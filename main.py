@@ -12,11 +12,14 @@ import re
 import tempfile
 import time
 import traceback
+import urllib.error
+import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
 from astrbot.api import AstrBotConfig, logger
-from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.message_components import Plain, Record
 from astrbot.api.provider import LLMResponse, ProviderRequest
 from astrbot.api.star import Context, Star, register
@@ -50,7 +53,7 @@ except ImportError:
 
 PLUGIN_NAME = "astrbot_plugin_bilingual_tts"
 PLUGIN_DISPLAY_NAME = "更好的TTS"
-PLUGIN_VERSION = "1.0.0"
+PLUGIN_VERSION = "1.1.0"
 
 VOICE_TAG_PATTERN = re.compile(r"<(?:voice|jp)>([\s\S]*?)</(?:voice|jp)>", re.IGNORECASE)
 UNCLOSED_TAG_PATTERN = re.compile(r"<(?:voice|jp)>[\s\S]*$", re.IGNORECASE)
@@ -78,7 +81,8 @@ VALID_OUTPUT_MODES = ("voice_then_text", "text_then_voice", "voice_only")
 SMART_POST_CHECK_CHAR_LIMIT = 120
 AUDIO_CACHE_EXTS = frozenset({".wav", ".mp3", ".ogg", ".silk", ".flac", ".aac", ".m4a"})
 AFTER_SENT_DELETE_DELAY_SEC = 5.0
-CACHE_DELETE_DELAY_SEC = 60.0
+CACHE_DELETE_DELAY_SEC = 180.0
+DEFERRED_CACHE_DELETE_DELAY_SEC = 600.0
 STALE_CACHE_AGE_SEC = 600.0
 SESSIONS_SAVE_DEBOUNCE_SEC = 10.0
 
@@ -103,6 +107,34 @@ PREVIEW_SAMPLES = {
 DEFAULT_JUDGE_RULES = (
     "短句日常口语聊天说，用户明确要求发语音/朗读时说；"
     "长篇解释、代码、列表总结或用户拒绝时不发语音。"
+)
+
+SPEAK_TENDENCY_TIERS = (
+    (
+        20,
+        "极低意愿",
+        "【说话倾向：极低】除非用户明确要求发语音/朗读，或处于极强情绪/关键互动瞬间，否则一律只发文字、不要附带语音。",
+    ),
+    (
+        45,
+        "偏低意愿",
+        "【说话倾向：偏低】保持克制，仅在用户明确要求发语音，或非常有情绪起伏/撒娇/吐槽的简短互动时附带语音；常规问答、平淡闲聊和长回复不发语音。",
+    ),
+    (
+        75,
+        "适中意愿",
+        "【说话倾向：适中】日常闲聊、问候、情绪表达和简短口语回复适合发语音，用户明确要求时发语音；长篇解释、代码、列表总结或用户拒绝时不发语音。",
+    ),
+    (
+        99,
+        "偏高意愿",
+        "【说话倾向：偏高】你很乐意用语音交流，绝大多数自然对话、问答和互动都尽量附带语音；仅在回复为大段代码、长列表/表格、超长说明或用户拒绝语音时才不发语音。",
+    ),
+    (
+        100,
+        "极高意愿",
+        "【说话倾向：极高】你非常积极地使用语音回复，只要回复里有任何适合口语念出的内容就附带语音；仅在整条回复都是纯代码、纯链接、长数据表格或用户明确拒绝语音时才不发语音。",
+    ),
 )
 
 NON_CHAT_KEYWORDS = (
@@ -148,11 +180,19 @@ SMART_SELF_SAME_LANG_PROMPT = """
 3. 当判定需要发语音时，在回复最末尾换行附加 `<voice>...</voice>` 标签，里面用与你正文相同的语言写出适合直接朗读的纯口语台词（自行筛选或浓缩重点，禁止星号/括号动作描写、链接、代码或颜文字）；判定不发语音时，只输出正文，不要附加 `<voice>` 标签。
 """.strip()
 
+TOOL_CALLING_PROMPT_TEMPLATE = """
+[语音工具调用规则 - 系统自动附加]
+1. `send_voice_message` 是轻量级日常语音回复工具，不要因为它是工具调用就过度克制；只要符合下方说话倾向，优先直接调用它发送语音（不要在正文里输出 `<voice>` 标签）。
+2. 判定规则：{decision_hint}
+3. `text` 参数请填写自然口语化的{lang_hint}台词（禁止星号/括号动作描写、链接或代码）。{emotion_hint}
+4. 调用工具后请继续正常输出简短的文字回复（不要重复工具参数或提及此规则）。
+""".strip()
+
 
 @register(
     PLUGIN_NAME,
     "Amadeus",
-    "更好的TTS：支持左侧栏设置与多语言试听、Prompt 缓存保护、智能判断、概率触发、文本清洗、黑白名单及缓存清理",
+    "觉得大佐口音很难绷？一个可替代原版语音回复的简单 TTS 插件，支持独立语音语言、情绪语调与语速控制、智能判断等常用功能。",
     PLUGIN_VERSION,
 )
 class BetterTTSPlugin(Star):
@@ -298,6 +338,30 @@ class BetterTTSPlugin(Star):
             ).strip()
             changed = True
 
+        # 迁移旧版 trigger_mode / trigger_probability -> enable_smart_judge / speak_tendency
+        if "trigger_mode" in self.config:
+            if "enable_smart_judge" not in self.config:
+                legacy_mode = str(self.config.get("trigger_mode", "smart") or "smart").strip()
+                self.config["enable_smart_judge"] = legacy_mode != "probability"
+            changed = True
+        if "enable_tool_calling" in self.config:
+            if "enable_advanced_tts" not in self.config:
+                self.config["enable_advanced_tts"] = bool(self.config.get("enable_tool_calling", False))
+            changed = True
+        if "trigger_probability" in self.config:
+            if "speak_tendency" not in self.config:
+                legacy_mode = str(self.config.get("trigger_mode", "smart") or "smart").strip()
+                if legacy_mode == "probability":
+                    try:
+                        p_val = float(self.config.get("trigger_probability", 1.0))
+                        pct = int(round(p_val * 100)) if p_val <= 1.0 else int(round(p_val))
+                        self.config["speak_tendency"] = max(1, min(100, pct))
+                    except (TypeError, ValueError):
+                        self.config["speak_tendency"] = 50
+                else:
+                    self.config["speak_tendency"] = 50
+            changed = True
+
         if changed:
             self.config["advanced"] = {
                 "enable_text_clean": bool(adv.get("enable_text_clean", True)),
@@ -320,6 +384,9 @@ class BetterTTSPlugin(Star):
                 "custom_clean_rules",
                 "max_voice_length",
                 "custom_prompt_template",
+                "trigger_mode",
+                "trigger_probability",
+                "enable_tool_calling",
             ):
                 if legacy_key in self.config:
                     try:
@@ -593,18 +660,33 @@ class BetterTTSPlugin(Star):
         lang = self._get_target_language()
         return bool(lang) and lang not in SAME_LANG_ALIASES
 
-    def _get_trigger_mode(self) -> str:
-        mode = str(self.config.get("trigger_mode", "smart") or "smart").strip()
-        return mode if mode in VALID_TRIGGER_MODES else "smart"
+    def _get_enable_smart_judge(self) -> bool:
+        if "enable_smart_judge" in self.config:
+            return bool(self.config.get("enable_smart_judge", True))
+        legacy_mode = str(self.config.get("trigger_mode", "smart") or "smart").strip()
+        return legacy_mode != "probability"
 
-    def _get_probability(self) -> float:
-        try:
-            prob = float(self.config.get("trigger_probability", 1.0))
-            if not math.isfinite(prob):
-                return 1.0
-            return round(max(0.0, min(1.0, prob)), 4)
-        except (TypeError, ValueError):
-            return 1.0
+    def _get_speak_tendency(self) -> int:
+        if "speak_tendency" in self.config:
+            return self._clamp_int(self.config.get("speak_tendency"), 50, 1, 100)
+        if "trigger_probability" in self.config and not self._get_enable_smart_judge():
+            try:
+                prob = float(self.config.get("trigger_probability", 1.0))
+                if math.isfinite(prob):
+                    pct = int(round(prob * 100)) if prob <= 1.0 else int(round(prob))
+                    return max(1, min(100, pct))
+            except (TypeError, ValueError):
+                pass
+        return 50
+
+    @staticmethod
+    def _get_tendency_tier(tendency: int) -> tuple[str, str]:
+        val = max(1, min(100, int(tendency)))
+        for upper, label, rule in SPEAK_TENDENCY_TIERS:
+            if val <= upper:
+                return label, rule
+        _, label, rule = SPEAK_TENDENCY_TIERS[-1]
+        return label, rule
 
     def _get_enable_custom_judge(self) -> bool:
         return bool(self.config.get("enable_custom_judge", False))
@@ -613,14 +695,92 @@ class BetterTTSPlugin(Star):
         return str(self.config.get("custom_judge_rules", "") or "").strip()
 
     def _get_effective_judge_rules(self) -> str:
+        _, tier_rule = self._get_tendency_tier(self._get_speak_tendency())
         if self._get_enable_custom_judge():
             custom = self._get_custom_judge_rules()
             if custom:
-                return custom
-        return DEFAULT_JUDGE_RULES
+                return f"优先遵循规则：{custom}；同时结合{tier_rule}"
+        return tier_rule
 
-    def _get_judge_provider_id(self) -> str:
-        return str(self.config.get("judge_provider_id", "") or "").strip()
+    def _get_enable_advanced_tts(self) -> bool:
+        if "enable_advanced_tts" in self.config:
+            return bool(self.config.get("enable_advanced_tts", False))
+        return bool(self.config.get("enable_tool_calling", False))
+
+    @staticmethod
+    def _normalize_custom_tts_models(raw: Any) -> list[dict[str, Any]]:
+        if not isinstance(raw, list):
+            return []
+        out: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("id") or "").strip()[:64] or uuid.uuid4().hex[:10]
+            if mid in seen_ids:
+                mid = uuid.uuid4().hex[:10]
+            seen_ids.add(mid)
+            protocol = str(item.get("protocol") or "fish_audio").strip().lower()
+            if protocol not in ("fish_audio", "openai"):
+                protocol = "fish_audio"
+            name = str(item.get("name") or "").strip()[:80] or (
+                "Fish Audio 直连" if protocol == "fish_audio" else "OpenAI 兼容直连"
+            )
+            base_url = str(item.get("base_url") or "").strip()[:500]
+            api_key = str(item.get("api_key") or "").strip()[:500]
+            model = str(item.get("model") or "").strip()[:120]
+            voice_id = str(item.get("voice_id") or "").strip()[:200]
+            fmt = str(item.get("format") or "mp3").strip().lower()
+            if fmt not in ("mp3", "wav", "opus"):
+                fmt = "mp3"
+            try:
+                speed = float(item.get("speed", 1.0))
+                if not math.isfinite(speed):
+                    speed = 1.0
+            except (TypeError, ValueError):
+                speed = 1.0
+            speed = round(max(0.25, min(2.0, speed)), 2)
+            try:
+                volume = float(item.get("volume", 0.0))
+                if not math.isfinite(volume):
+                    volume = 0.0
+            except (TypeError, ValueError):
+                volume = 0.0
+            volume = round(max(-20.0, min(20.0, volume)), 1)
+            out.append(
+                {
+                    "id": mid,
+                    "name": name,
+                    "protocol": protocol,
+                    "base_url": base_url,
+                    "api_key": api_key,
+                    "model": model,
+                    "voice_id": voice_id,
+                    "speed": speed,
+                    "volume": volume,
+                    "format": fmt,
+                }
+            )
+            if len(out) >= 30:
+                break
+        return out
+
+    def _get_custom_tts_models(self) -> list[dict[str, Any]]:
+        return self._normalize_custom_tts_models(self.config.get("custom_tts_models", []))
+
+    def _get_active_custom_tts_id(self) -> str:
+        return str(self.config.get("active_custom_tts_id", "") or "").strip()
+
+    def _get_active_custom_tts_model(self, override_id: str = "") -> dict[str, Any] | None:
+        models = self._get_custom_tts_models()
+        if not models:
+            return None
+        target_id = override_id.strip() or self._get_active_custom_tts_id()
+        if target_id:
+            for m in models:
+                if m["id"] == target_id:
+                    return m
+        return models[0]
 
     def _get_output_mode(self) -> str:
         mode = str(self.config.get("output_mode", "voice_then_text") or "voice_then_text").strip()
@@ -687,11 +847,13 @@ class BetterTTSPlugin(Star):
             "enable": bool(self.config.get("enable", True)),
             "tts_provider_id": str(self.config.get("tts_provider_id", "") or "").strip(),
             "voice_language": self._get_target_language(),
-            "trigger_mode": self._get_trigger_mode(),
-            "trigger_probability": self._get_probability(),
+            "enable_smart_judge": self._get_enable_smart_judge(),
+            "speak_tendency": self._get_speak_tendency(),
             "enable_custom_judge": self._get_enable_custom_judge(),
             "custom_judge_rules": self._get_custom_judge_rules(),
-            "judge_provider_id": self._get_judge_provider_id(),
+            "enable_advanced_tts": self._get_enable_advanced_tts(),
+            "active_custom_tts_id": self._get_active_custom_tts_id(),
+            "custom_tts_models": self._get_custom_tts_models(),
             "output_mode": self._get_output_mode(),
             "enable_whitelist": self._get_enable_whitelist(),
             "whitelist_umos": self._get_whitelist_umos(),
@@ -984,23 +1146,44 @@ class BetterTTSPlugin(Star):
         if voice_language.lower() in SAME_LANG_ALIASES or voice_language in SAME_LANG_ALIASES:
             voice_language = SAME_LANG_LABEL
 
-        trigger_mode = str(payload.get("trigger_mode", "smart") or "smart").strip()
-        if trigger_mode not in VALID_TRIGGER_MODES:
-            return error_response("不支持的触发方案", status_code=400)
+        if "enable_smart_judge" in payload:
+            enable_smart_judge = bool(payload.get("enable_smart_judge", True))
+        else:
+            legacy_mode = str(payload.get("trigger_mode", "smart") or "smart").strip()
+            enable_smart_judge = legacy_mode != "probability"
 
-        try:
-            trigger_probability = float(payload.get("trigger_probability", 1.0))
-            if not math.isfinite(trigger_probability):
-                raise ValueError
-        except (TypeError, ValueError):
-            return error_response("触发概率必须是 0 到 1 之间的有效数字", status_code=400)
-        trigger_probability = round(max(0.0, min(1.0, trigger_probability)), 4)
+        if "speak_tendency" in payload:
+            raw_tendency = payload.get("speak_tendency", 50)
+            try:
+                speak_tendency = max(1, min(100, int(round(float(raw_tendency)))))
+            except (TypeError, ValueError):
+                return error_response("说话倾向必须是 1 到 100 之间的有效数字", status_code=400)
+        elif "trigger_probability" in payload:
+            try:
+                p_val = float(payload.get("trigger_probability", 1.0))
+                if not math.isfinite(p_val):
+                    raise ValueError
+                pct = int(round(p_val * 100)) if p_val <= 1.0 else int(round(p_val))
+                speak_tendency = max(1, min(100, pct))
+            except (TypeError, ValueError):
+                return error_response("说话倾向必须是 1 到 100 之间的有效数字", status_code=400)
+        else:
+            speak_tendency = 50
 
         enable_custom_judge = bool(payload.get("enable_custom_judge", False))
         custom_judge_rules = str(payload.get("custom_judge_rules", "") or "").strip()
         if len(custom_judge_rules) > MAX_TEXT_FIELD_LEN:
             return error_response(f"自定义判断规则长度不能超过 {MAX_TEXT_FIELD_LEN} 字符", status_code=400)
-        judge_provider_id = str(payload.get("judge_provider_id", "") or "").strip()[:200]
+        if "enable_advanced_tts" in payload:
+            enable_advanced_tts = bool(payload.get("enable_advanced_tts", False))
+        else:
+            enable_advanced_tts = bool(payload.get("enable_tool_calling", False))
+        custom_tts_models = self._normalize_custom_tts_models(
+            payload.get("custom_tts_models", self._get_custom_tts_models())
+        )
+        active_custom_tts_id = str(payload.get("active_custom_tts_id", "") or "").strip()[:64]
+        if custom_tts_models and not any(m["id"] == active_custom_tts_id for m in custom_tts_models):
+            active_custom_tts_id = custom_tts_models[0]["id"]
 
         output_mode = str(payload.get("output_mode", "voice_then_text") or "voice_then_text").strip()
         if output_mode not in VALID_OUTPUT_MODES:
@@ -1054,11 +1237,13 @@ class BetterTTSPlugin(Star):
         self.config["enable"] = enable
         self.config["tts_provider_id"] = tts_provider_id
         self.config["voice_language"] = voice_language
-        self.config["trigger_mode"] = trigger_mode
-        self.config["trigger_probability"] = trigger_probability
+        self.config["enable_smart_judge"] = enable_smart_judge
+        self.config["speak_tendency"] = speak_tendency
         self.config["enable_custom_judge"] = enable_custom_judge
         self.config["custom_judge_rules"] = custom_judge_rules
-        self.config["judge_provider_id"] = judge_provider_id
+        self.config["enable_advanced_tts"] = enable_advanced_tts
+        self.config["active_custom_tts_id"] = active_custom_tts_id
+        self.config["custom_tts_models"] = custom_tts_models
         self.config["output_mode"] = output_mode
         self.config["enable_whitelist"] = enable_whitelist
         self.config["whitelist_umos"] = whitelist_umos
@@ -1082,6 +1267,10 @@ class BetterTTSPlugin(Star):
             "custom_clean_rules",
             "max_voice_length",
             "custom_prompt_template",
+            "trigger_mode",
+            "trigger_probability",
+            "judge_provider_id",
+            "enable_tool_calling",
         ):
             if legacy_key in self.config:
                 try:
@@ -1101,8 +1290,8 @@ class BetterTTSPlugin(Star):
     async def _translate_for_preview(self, text: str, target_lang: str) -> str:
         if not hasattr(self.context, "llm_generate"):
             return text
-        chat_id = self._get_judge_provider_id()
-        if not chat_id and hasattr(self.context, "get_current_chat_provider_id"):
+        chat_id = ""
+        if hasattr(self.context, "get_current_chat_provider_id"):
             try:
                 chat_id = str(
                     await self.context.get_current_chat_provider_id(umo="") or ""
@@ -1133,6 +1322,119 @@ class BetterTTSPlugin(Star):
         except Exception as e:
             logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 试听转换语言失败 ({chat_id}): {e}")
             return text
+
+    @staticmethod
+    def _build_custom_tts_url(base_url: str, protocol: str) -> str:
+        url = (base_url or "").strip().rstrip("/")
+        if not url:
+            url = "https://api.fish.audio" if protocol == "fish_audio" else "https://api.openai.com/v1"
+        elif "://" not in url:
+            url = f"https://{url}"
+        if not url.lower().startswith(("http://", "https://")):
+            raise ValueError("自定义 TTS 接口地址仅支持 http:// 或 https:// 协议")
+        if protocol == "fish_audio":
+            if url.endswith("/v1/tts"):
+                return url
+            if url.endswith("/v1"):
+                return f"{url}/tts"
+            return f"{url}/v1/tts"
+        if url.endswith("/audio/speech"):
+            return url
+        if url.endswith("/v1"):
+            return f"{url}/audio/speech"
+        return f"{url}/v1/audio/speech"
+
+    def _synthesize_custom_tts_sync(
+        self,
+        model_cfg: dict[str, Any],
+        text: str,
+        emotion: str = "",
+        speed_override: float | None = None,
+    ) -> str:
+        protocol = str(model_cfg.get("protocol") or "fish_audio").lower()
+        url = self._build_custom_tts_url(str(model_cfg.get("base_url") or ""), protocol)
+        api_key = str(model_cfg.get("api_key") or "").strip()
+        model_name = str(model_cfg.get("model") or "").strip()
+        voice_id = str(model_cfg.get("voice_id") or "").strip()
+        fmt = str(model_cfg.get("format") or "mp3").lower()
+        if fmt not in ("mp3", "wav", "opus"):
+            fmt = "mp3"
+
+        speed = float(speed_override) if speed_override is not None else float(model_cfg.get("speed", 1.0))
+        speed = round(max(0.25, min(2.0, speed)), 2)
+        volume = float(model_cfg.get("volume", 0.0))
+
+        headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "User-Agent": "AstrBot-BetterTTS/1.0",
+        }
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        emo = str(emotion or "").strip().strip("()（）").strip()
+        if protocol == "fish_audio":
+            if model_name:
+                headers["model"] = model_name
+            final_text = f"({emo}) {text}" if emo and not text.lstrip().startswith("(") else text
+            body: dict[str, Any] = {
+                "text": final_text,
+                "format": fmt,
+                "prosody": {"speed": speed, "volume": volume},
+            }
+            if voice_id:
+                body["reference_id"] = voice_id
+        else:
+            body = {
+                "model": model_name or "tts-1",
+                "input": text,
+                "voice": voice_id or "alloy",
+                "response_format": fmt,
+                "speed": speed,
+            }
+            if emo:
+                body["instructions"] = emo
+
+        req_obj = urllib.request.Request(
+            url,
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req_obj, timeout=TTS_TIMEOUT_SEC) as resp:
+                audio_bytes = resp.read()
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            except Exception:
+                pass
+            raise RuntimeError(f"自定义 TTS 接口返回 HTTP {exc.code}: {err_body or exc.reason}") from exc
+
+        if not audio_bytes:
+            raise RuntimeError("自定义 TTS 接口返回了空音频数据")
+
+        temp_dir = self._get_temp_dir()
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        out_path = temp_dir / f"btts_custom_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}.{fmt}"
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=temp_dir, prefix="btts_tmp_", suffix=f".{fmt}", delete=False
+        ) as tf:
+            tf.write(audio_bytes)
+            tmp_path = tf.name
+        os.replace(tmp_path, out_path)
+        return str(out_path)
+
+    async def _synthesize_with_custom_tts(
+        self,
+        model_cfg: dict[str, Any],
+        text: str,
+        emotion: str = "",
+        speed_override: float | None = None,
+    ) -> str:
+        return await asyncio.to_thread(
+            self._synthesize_custom_tts_sync, model_cfg, text, emotion, speed_override
+        )
 
     @staticmethod
     def _read_preview_audio_sync(audio_path: str) -> tuple[bytes | None, str | None]:
@@ -1177,20 +1479,40 @@ class BetterTTSPlugin(Star):
         if len(speech_text) > 300:
             speech_text = speech_text[:300]
 
-        provider_id = str(payload.get("tts_provider_id", "") or "").strip()
-        tts_provider = await self._resolve_tts_provider(
-            event=None, override_provider_id=provider_id
-        )
-        if not tts_provider:
-            return error_response("未找到可用的 TTS 模型，请先在模型提供商中启用 TTS", status_code=400)
+        use_advanced = bool(payload.get("enable_advanced_tts", self._get_enable_advanced_tts()))
+        custom_id = str(payload.get("custom_tts_id", "") or "").strip()
+        custom_model = self._get_active_custom_tts_model(custom_id) if use_advanced else None
+        inline_custom = payload.get("custom_tts_model")
+        if use_advanced and isinstance(inline_custom, dict):
+            normalized = self._normalize_custom_tts_models([inline_custom])
+            if normalized:
+                custom_model = normalized[0]
 
         audio_path = None
         try:
-            async with self._tts_semaphore:
-                audio_path = await asyncio.wait_for(
-                    tts_provider.get_audio(speech_text),
-                    timeout=TTS_TIMEOUT_SEC,
+            if use_advanced and custom_model:
+                async with self._tts_semaphore:
+                    audio_path = await asyncio.wait_for(
+                        self._synthesize_with_custom_tts(custom_model, speech_text),
+                        timeout=TTS_TIMEOUT_SEC,
+                    )
+            else:
+                provider_id = str(payload.get("tts_provider_id", "") or "").strip()
+                tts_provider = await self._resolve_tts_provider(
+                    event=None, override_provider_id=provider_id
                 )
+                if not tts_provider:
+                    msg = (
+                        "请先添加自定义直连 TTS 模型，或在模型提供商中启用默认 TTS"
+                        if use_advanced
+                        else "未找到可用的 TTS 模型，请先在模型提供商中启用 TTS"
+                    )
+                    return error_response(msg, status_code=400)
+                async with self._tts_semaphore:
+                    audio_path = await asyncio.wait_for(
+                        tts_provider.get_audio(speech_text),
+                        timeout=TTS_TIMEOUT_SEC,
+                    )
             if not audio_path:
                 return error_response("TTS 模型未返回有效音频文件", status_code=500)
             audio_bytes, err = await asyncio.to_thread(self._read_preview_audio_sync, audio_path)
@@ -1300,6 +1622,13 @@ class BetterTTSPlugin(Star):
             self._pending_cleanup_tasks[path_str] = task
         except RuntimeError:
             pass
+
+    def _cancel_cache_cleanup(self, path_str: str):
+        if not path_str:
+            return
+        prev_task = self._pending_cleanup_tasks.pop(path_str, None)
+        if prev_task and not prev_task.done():
+            prev_task.cancel()
 
     # ------------------------------------------------------------------
     # TTS 供应商解析与预编译文本清洗
@@ -1444,73 +1773,6 @@ class BetterTTSPlugin(Star):
     # 智能判断模型与 Prompt 构造（含 Prompt 缓存保护）
     # ------------------------------------------------------------------
 
-    async def _judge_pre_with_chat_model(self, judge_id: str, user_msg: str) -> str:
-        if not hasattr(self.context, "llm_generate"):
-            return "SHORT"
-        custom_rules = self._get_custom_judge_rules() if self._get_enable_custom_judge() else ""
-        if custom_rules:
-            prompt = (
-                "请根据用户的自定义判断规则，评估当前用户消息是否需要附带语音回复。\n"
-                f"自定义规则：{custom_rules}\n"
-                f"用户消息：{user_msg}\n"
-                "若明显符合规则需要发语音或需结合回复再定请输出 SHORT；明显不符合规则请输出 SKIP。\n"
-                "请只输出 SHORT 或 SKIP 其中一个词。"
-            )
-        else:
-            prompt = (
-                "判断用户消息是否适合让聊天机器人附带语音回复。\n"
-                "规则：\n"
-                "- EXPLICIT：用户明确要求发语音、说话、开口念出来或用某语言说\n"
-                "- SHORT：日常闲聊、问候、吐槽、情绪互动或简短问答\n"
-                "- SKIP：需要长篇解释、代码、列表总结、教程、资料查询，或用户拒绝语音\n"
-                f"用户消息：{user_msg}\n"
-                "请只输出 EXPLICIT、SHORT 或 SKIP 其中一个词，不要输出任何其他内容。"
-            )
-        try:
-            resp = await asyncio.wait_for(
-                self.context.llm_generate(chat_provider_id=judge_id, prompt=prompt),
-                timeout=LLM_JUDGE_TIMEOUT_SEC,
-            )
-            text = str(getattr(resp, "completion_text", "") or "").strip().upper()
-            if "EXPLICIT" in text:
-                return "EXPLICIT"
-            if "SKIP" in text:
-                return "SKIP"
-            return "SHORT"
-        except asyncio.TimeoutError:
-            logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 辅助对话模型预判超时 ({judge_id})")
-            return "SKIP"
-        except Exception as e:
-            logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 辅助对话模型预判失败 ({judge_id}): {e}")
-            return "SKIP"
-
-    async def _judge_post_with_chat_model(
-        self, judge_id: str, user_msg: str, reply_text: str
-    ) -> bool:
-        if not hasattr(self.context, "llm_generate"):
-            return False
-        rules = self._get_effective_judge_rules()
-        prompt = (
-            "判断这条机器人回复是否应该转为语音发送。\n"
-            f"判断规则：{rules}\n"
-            f"用户消息：{user_msg}\n"
-            f"机器人回复（{len(reply_text)}字）：{reply_text[:400]}\n"
-            "请只输出 YES 或 NO，不要输出任何其他内容。"
-        )
-        try:
-            resp = await asyncio.wait_for(
-                self.context.llm_generate(chat_provider_id=judge_id, prompt=prompt),
-                timeout=LLM_JUDGE_TIMEOUT_SEC,
-            )
-            text = str(getattr(resp, "completion_text", "") or "").strip().upper()
-            return "YES" in text and "NO" not in text
-        except asyncio.TimeoutError:
-            logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 辅助对话模型终判超时 ({judge_id})")
-            return False
-        except Exception as e:
-            logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 辅助对话模型终判失败 ({judge_id}): {e}")
-            return False
-
     def _build_split_prompt(self, lang: str, self_decide: bool) -> str:
         custom_tpl = self._get_custom_prompt_template()
         judge_rules = self._get_effective_judge_rules()
@@ -1579,6 +1841,15 @@ class BetterTTSPlugin(Star):
     # 核心事件钩子链
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _disable_voice_tool_in_request(req: ProviderRequest):
+        func_tool = getattr(req, "func_tool", None)
+        if func_tool is not None and hasattr(func_tool, "remove_tool"):
+            try:
+                func_tool.remove_tool("send_voice_message")
+            except Exception:
+                pass
+
     @filter.on_llm_request()
     async def inject_voice_prompt(self, event: AstrMessageEvent, req: ProviderRequest):
         self._record_session_from_event(event)
@@ -1589,44 +1860,75 @@ class BetterTTSPlugin(Star):
             or self._is_group_in_cooldown(event)
         ):
             setattr(event, "_btts_trigger", False)
+            self._disable_voice_tool_in_request(req)
             return
 
         user_msg = (getattr(event, "message_str", "") or getattr(req, "prompt", "") or "").strip()
         setattr(event, "_btts_user_msg", user_msg)
 
-        trigger_mode = self._get_trigger_mode()
+        enable_tool = self._get_enable_advanced_tts()
+        enable_smart = self._get_enable_smart_judge()
+        tendency = self._get_speak_tendency()
         split_mode = self._is_split_language_mode()
-        judge_id = self._get_judge_provider_id()
         lang = self._get_target_language()
         cooldown_active = self._get_group_cooldown() > 0
 
-        if trigger_mode == "smart":
-            if not judge_id:
-                setattr(event, "_btts_trigger", "self_smart")
-                setattr(event, "_btts_smart_stage", "self")
-                judge_rules = self._get_effective_judge_rules()
-                injected = (
-                    self._build_split_prompt(lang, self_decide=True)
-                    if split_mode
-                    else SMART_SELF_SAME_LANG_PROMPT.format(judge_rules=judge_rules)
-                )
-                is_dynamic = cooldown_active
-            else:
-                if not split_mode:
-                    setattr(event, "_btts_trigger", "judge_post")
-                    setattr(event, "_btts_smart_stage", "post_only")
-                    return
-                stage = await self._judge_pre_with_chat_model(judge_id, user_msg)
-                setattr(event, "_btts_smart_stage", stage)
-                if stage == "SKIP":
+        if enable_tool:
+            if not enable_smart:
+                triggered = tendency >= 100 or (random.random() <= tendency / 100.0)
+                if not triggered:
                     setattr(event, "_btts_trigger", False)
+                    self._disable_voice_tool_in_request(req)
                     return
-                setattr(event, "_btts_trigger", True)
-                injected = self._build_split_prompt(lang, self_decide=False)
-                is_dynamic = True
+                decision_hint = "本轮已触发语音回复，请务必先调用 `send_voice_message` 发送一条语音。"
+                is_dynamic = cooldown_active or tendency < 100
+            else:
+                decision_hint = f"请积极按规则判断是否发语音，符合条件就直接调用工具：{self._get_effective_judge_rules()}"
+                is_dynamic = cooldown_active
+
+            setattr(event, "_btts_trigger", "tool_calling")
+            setattr(event, "_btts_smart_stage", "")
+            lang_hint = f"自然{lang}" if split_mode else "与正文相同的"
+            custom_model = self._get_active_custom_tts_model()
+            if custom_model:
+                proto = str(custom_model.get("protocol") or "fish_audio").lower()
+                if proto == "fish_audio":
+                    emotion_hint = (
+                        "每次调用请务必结合台词语境主动填写 `emotion`（用简洁英文情绪/语气词，如 "
+                        "happy、excited、gentle、shy、proud、sad、angry、surprised、whispering、sarcastic、calm，不要加括号），"
+                        "并可按情绪微调 `speed`（如兴奋/吐槽 1.05~1.2，温柔/低落 0.85~0.95，常规 1.0）。"
+                    )
+                else:
+                    emotion_hint = (
+                        "每次调用请务必结合台词语境主动填写 `emotion`（简短语气/情感指令，如 "
+                        "cheerful and playful、soft and gentle、proud and teasing、excited、sad），"
+                        "并可按情绪微调 `speed`（0.85~1.2，常规 1.0）。"
+                    )
+            else:
+                emotion_hint = "可按语境填写 `emotion` 与 `speed` 参数。"
+            injected = TOOL_CALLING_PROMPT_TEMPLATE.format(
+                lang_hint=lang_hint,
+                decision_hint=decision_hint,
+                emotion_hint=emotion_hint,
+            )
+            self._inject_prompt_to_request(req, injected, dynamic=is_dynamic)
+            return
+
+        # 未开启工具调用：移除 send_voice_message，走零延迟一轮标签输出
+        self._disable_voice_tool_in_request(req)
+
+        if enable_smart:
+            setattr(event, "_btts_trigger", "self_smart")
+            setattr(event, "_btts_smart_stage", "self")
+            judge_rules = self._get_effective_judge_rules()
+            injected = (
+                self._build_split_prompt(lang, self_decide=True)
+                if split_mode
+                else SMART_SELF_SAME_LANG_PROMPT.format(judge_rules=judge_rules)
+            )
+            is_dynamic = cooldown_active
         else:
-            prob = self._get_probability()
-            triggered = prob >= 1.0 or (prob > 0.0 and random.random() <= prob)
+            triggered = tendency >= 100 or (random.random() <= tendency / 100.0)
             setattr(event, "_btts_trigger", triggered)
             setattr(event, "_btts_smart_stage", "")
             if not triggered:
@@ -1636,7 +1938,7 @@ class BetterTTSPlugin(Star):
                 if split_mode
                 else SAME_LANG_SPLIT_PROMPT
             )
-            is_dynamic = cooldown_active or prob < 1.0
+            is_dynamic = cooldown_active or tendency < 100
 
         self._inject_prompt_to_request(req, injected, dynamic=is_dynamic)
 
@@ -1727,14 +2029,25 @@ class BetterTTSPlugin(Star):
             return
 
         reply_plain = " ".join(plain_texts).strip()
-        user_msg = str(
-            getattr(event, "_btts_user_msg", "") or getattr(event, "message_str", "") or ""
-        ).strip()
-        smart_stage = str(getattr(event, "_btts_smart_stage", "") or "")
-        judge_id = self._get_judge_provider_id()
         split_mode = self._is_split_language_mode()
 
-        if triggered == "self_smart":
+        if triggered == "tool_calling":
+            # 工具调用模式下若模型已通过 send_voice_message 发送语音，不再重复合成；
+            # 若处于仅发语音模式，剥离多余的纯文本节点避免同时发出文字。
+            if getattr(event, "_btts_tool_sent", False):
+                if output_mode == "voice_only":
+                    non_plain = [c for c in new_chain if not isinstance(c, Plain)]
+                    result.chain = non_plain
+                elif chain_modified and new_chain:
+                    result.chain = new_chain
+                return
+            # 若模型未调工具但仍附带了 <voice> 标签，则兜底消费标签。
+            if not found_tag:
+                if chain_modified and new_chain:
+                    result.chain = new_chain
+                return
+            speech_text = " ".join(voice_segments).strip()
+        elif triggered == "self_smart":
             if split_mode:
                 if not found_tag:
                     if chain_modified and new_chain:
@@ -1748,28 +2061,11 @@ class BetterTTSPlugin(Star):
                     speech_text = reply_plain
                 else:
                     return
-        elif triggered == "judge_post":
-            if not reply_plain:
-                return
-            should_speak = await self._judge_post_with_chat_model(judge_id, user_msg, reply_plain)
-            if not should_speak:
+        elif split_mode:
+            if not found_tag:
                 if chain_modified and new_chain:
                     result.chain = new_chain
                 return
-            speech_text = reply_plain
-        elif split_mode:
-            if not found_tag:
-                return
-            if smart_stage == "SHORT" and judge_id and (
-                self._get_enable_custom_judge() or len(reply_plain) > SMART_POST_CHECK_CHAR_LIMIT
-            ):
-                should_speak = await self._judge_post_with_chat_model(
-                    judge_id, user_msg, reply_plain
-                )
-                if not should_speak:
-                    if chain_modified and new_chain:
-                        result.chain = new_chain
-                    return
             speech_text = " ".join(voice_segments).strip()
         else:
             if triggered is not True:
@@ -1780,6 +2076,7 @@ class BetterTTSPlugin(Star):
             speech_text = self._clean_speech_text(speech_text)
 
         audio_record = None
+        audio_path = ""
         if (
             speech_text
             and MEANINGFUL_SPEECH_PATTERN.search(speech_text)
@@ -1803,9 +2100,6 @@ class BetterTTSPlugin(Star):
                         )
                     if audio_path:
                         audio_record = Record.fromFileSystem(audio_path)
-                        paths = list(getattr(event, "_btts_cleanup_paths", []) or [])
-                        paths.append(audio_path)
-                        setattr(event, "_btts_cleanup_paths", paths)
                         self._schedule_cache_cleanup(audio_path, delay=CACHE_DELETE_DELAY_SEC)
                     else:
                         self._rollback_group_cooldown(gkey, prev_ts)
@@ -1825,25 +2119,202 @@ class BetterTTSPlugin(Star):
             )
 
         if audio_record:
+            # 将语音与文字拆分为独立消息发送，保持主 result.chain 为纯文本/图片，
+            # 避免 AstrBot ResultDecorateStage 因含 Record 跳过 Reply 引用与 At 装饰。
             if output_mode == "voice_then_text":
-                new_chain.insert(0, audio_record)
+                if new_chain:
+                    try:
+                        await event.send(MessageChain([audio_record]))
+                        if audio_path:
+                            self._schedule_cache_cleanup(
+                                audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC
+                            )
+                    except Exception:
+                        logger.warning(
+                            f"[{PLUGIN_DISPLAY_NAME}] 独立发送前置语音失败，回退至同链发送:\n{traceback.format_exc()}"
+                        )
+                        new_chain.insert(0, audio_record)
+                        if audio_path:
+                            paths = list(getattr(event, "_btts_cleanup_paths", []) or [])
+                            paths.append(audio_path)
+                            setattr(event, "_btts_cleanup_paths", paths)
+                else:
+                    new_chain = [audio_record]
+                    if audio_path:
+                        paths = list(getattr(event, "_btts_cleanup_paths", []) or [])
+                        paths.append(audio_path)
+                        setattr(event, "_btts_cleanup_paths", paths)
             elif output_mode == "text_then_voice":
-                new_chain.append(audio_record)
+                if new_chain:
+                    deferred = list(getattr(event, "_btts_deferred_voices", []) or [])
+                    deferred.append((audio_record, audio_path))
+                    setattr(event, "_btts_deferred_voices", deferred)
+                    if audio_path:
+                        self._schedule_cache_cleanup(
+                            audio_path, delay=DEFERRED_CACHE_DELETE_DELAY_SEC
+                        )
+                else:
+                    new_chain = [audio_record]
+                    if audio_path:
+                        paths = list(getattr(event, "_btts_cleanup_paths", []) or [])
+                        paths.append(audio_path)
+                        setattr(event, "_btts_cleanup_paths", paths)
             else:
                 non_plain = [c for c in new_chain if not isinstance(c, Plain)]
                 new_chain = [audio_record, *non_plain]
+                if audio_path:
+                    paths = list(getattr(event, "_btts_cleanup_paths", []) or [])
+                    paths.append(audio_path)
+                    setattr(event, "_btts_cleanup_paths", paths)
 
         if new_chain:
             result.chain = new_chain
 
     @filter.after_message_sent()
     async def on_after_message_sent(self, event: AstrMessageEvent):
+        deferred = list(getattr(event, "_btts_deferred_voices", []) or [])
+        if deferred:
+            setattr(event, "_btts_deferred_voices", [])
+            for audio_record, audio_path in deferred:
+                if audio_path and not await asyncio.to_thread(os.path.isfile, audio_path):
+                    self._cancel_cache_cleanup(audio_path)
+                    logger.warning(
+                        f"[{PLUGIN_DISPLAY_NAME}] 后置语音缓存文件已不存在（可能因上游响应超时过久已被清理），已跳过发送: {audio_path}"
+                    )
+                    continue
+                try:
+                    await event.send(MessageChain([audio_record]))
+                except Exception:
+                    logger.error(
+                        f"[{PLUGIN_DISPLAY_NAME}] 发送后置语音失败:\n{traceback.format_exc()}"
+                    )
+                finally:
+                    if audio_path:
+                        self._schedule_cache_cleanup(
+                            audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC
+                        )
+
         paths = list(getattr(event, "_btts_cleanup_paths", []) or [])
         if not paths:
             return
         setattr(event, "_btts_cleanup_paths", [])
         for audio_path in paths:
             self._schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
+
+    @filter.llm_tool(name="send_voice_message")
+    async def send_voice_message_tool(
+        self,
+        event: AstrMessageEvent,
+        text: str,
+        language: str = "",
+        emotion: str = "",
+        speed: float = 1.0,
+    ) -> str:
+        """轻量级日常聊天语音发送工具，用于向当前会话发送一条口语语音消息。只要符合系统提示中的说话倾向或日常闲聊/情绪互动场景，就应积极直接调用，不必因为是工具调用而过度保守。
+
+        Args:
+            text(string): 要朗读的纯口语台词内容，不要包含星号动作描写、代码块或链接。
+            language(string): 语音语言名称（可选，如 日语、英语、中文），留空则沿用插件配置。
+            emotion(string): 当前台词对应的情绪/语调标签（强烈建议每次调用都结合台词语气填写，不要留空；如 happy、excited、gentle、shy、proud、sad、angry、surprised、whispering、sarcastic、calm）。
+            speed(number): 语速倍率（默认 1.0，范围 0.25~2.0；可随情绪微调，如兴奋/吐槽 1.05~1.2，温柔/低落 0.85~0.95）。
+        """
+        if not bool(self.config.get("enable", True)) or not self._get_enable_advanced_tts():
+            return "语音工具未启用，请直接输出文字回复。"
+        if not self._is_event_allowed(event):
+            return "当前会话未开放语音权限，请直接输出文字回复。"
+        if getattr(event, "_btts_tool_sent", False):
+            return (
+                "本轮已发送过语音，请直接结束本轮回复，不要再输出文字。"
+                if self._get_output_mode() == "voice_only"
+                else "本轮已发送过语音，请直接输出简短的文字回复即可。"
+            )
+
+        speech_text = str(text or "").strip()
+        if speech_text and (self._get_enable_text_clean() or self._get_custom_clean_rules()):
+            speech_text = self._clean_speech_text(speech_text)
+
+        max_len = self._get_max_voice_length()
+        if not speech_text or not MEANINGFUL_SPEECH_PATTERN.search(speech_text):
+            return "台词内容为空或无有效发音字符，已跳过语音发送。"
+        if len(speech_text) > max_len:
+            return f"台词长度 {len(speech_text)} 超过上限 {max_len}，请改用简短文字回复。"
+
+        reserved, gkey, prev_ts = self._try_reserve_group_cooldown(event)
+        if not reserved:
+            return "群聊语音仍在冷却中，本轮请只发文字回复。"
+
+        try:
+            custom_model = self._get_active_custom_tts_model()
+            lang_label = str(language or "").strip() or self._get_target_language()
+            extra_info = []
+            if emotion:
+                extra_info.append(f"emotion={emotion}")
+            speed_override = None
+            try:
+                sp = float(speed)
+                if math.isfinite(sp) and abs(sp - 1.0) > 1e-3:
+                    speed_override = max(0.25, min(2.0, sp))
+                    extra_info.append(f"speed={speed_override}")
+            except (TypeError, ValueError):
+                pass
+            extra_str = f" [{', '.join(extra_info)}]" if extra_info else ""
+
+            if custom_model:
+                logger.info(
+                    f"[{PLUGIN_DISPLAY_NAME}] [高级TTS/{custom_model['name']}] 正在合成语音 ({lang_label}){extra_str}: {speech_text}"
+                )
+                async with self._tts_semaphore:
+                    audio_path = await asyncio.wait_for(
+                        self._synthesize_with_custom_tts(
+                            custom_model,
+                            speech_text,
+                            emotion=str(emotion or "").strip(),
+                            speed_override=speed_override,
+                        ),
+                        timeout=TTS_TIMEOUT_SEC,
+                    )
+            else:
+                tts_provider = await self._resolve_tts_provider(event)
+                if not tts_provider:
+                    self._rollback_group_cooldown(gkey, prev_ts)
+                    return "未配置自定义模型且未找到可用的默认 TTS 供应商，请只发文字回复。"
+                logger.info(
+                    f"[{PLUGIN_DISPLAY_NAME}] [高级TTS/回退默认] 正在合成语音 ({lang_label}){extra_str}: {speech_text}"
+                )
+                async with self._tts_semaphore:
+                    audio_path = await asyncio.wait_for(
+                        tts_provider.get_audio(speech_text),
+                        timeout=TTS_TIMEOUT_SEC,
+                    )
+            if not audio_path:
+                self._rollback_group_cooldown(gkey, prev_ts)
+                return "TTS 合成返回空路径，请改用文字回复。"
+
+            audio_record = Record.fromFileSystem(audio_path)
+            output_mode = self._get_output_mode()
+            if output_mode == "text_then_voice":
+                # 工具调用后模型还需继续生成文字回复（遇到上游超时重试可能耗时数分钟），
+                # 延长后置语音兜底保留窗口，待 on_after_message_sent 发完后再转为 5s 清理。
+                self._schedule_cache_cleanup(audio_path, delay=DEFERRED_CACHE_DELETE_DELAY_SEC)
+                deferred = list(getattr(event, "_btts_deferred_voices", []) or [])
+                deferred.append((audio_record, audio_path))
+                setattr(event, "_btts_deferred_voices", deferred)
+            else:
+                self._schedule_cache_cleanup(audio_path, delay=CACHE_DELETE_DELAY_SEC)
+                await event.send(MessageChain([audio_record]))
+                self._schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
+
+            setattr(event, "_btts_tool_sent", True)
+            if output_mode == "voice_only":
+                return "语音已发送。当前为「仅发语音」模式，请直接结束本轮回复，不要再输出多余文字。"
+            return "语音已准备并安排发送，请继续输出简短的文字回复。"
+        except asyncio.TimeoutError:
+            self._rollback_group_cooldown(gkey, prev_ts)
+            return "TTS 合成超时，请直接用文字回复。"
+        except Exception:
+            self._rollback_group_cooldown(gkey, prev_ts)
+            logger.error(f"[{PLUGIN_DISPLAY_NAME}] [Tool] 合成失败:\n{traceback.format_exc()}")
+            return "语音合成失败，请直接用文字回复。"
 
     # ------------------------------------------------------------------
     # 管理员快捷指令
@@ -1852,18 +2323,21 @@ class BetterTTSPlugin(Star):
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("btts")
     async def btts_command(self, event: AstrMessageEvent, action: str = "", value: str = ""):
-        """管理「更好的TTS」插件：/btts [on|off|lang <语言>|mode <prob|smart>|prob <0~1>|allow|ban]"""
+        """管理「更好的TTS」插件：/btts [on|off|lang <语言>|smart <on|off>|tendency <1~100>|adv <on|off>|allow|ban]"""
         self._record_session_from_event(event)
         act = action.strip().lower()
         if not act:
             status = "开启" if self.config.get("enable", True) else "关闭"
             lang = self._get_target_language()
-            mode = self._get_trigger_mode()
-            judge_id = self._get_judge_provider_id()
+            smart_on = self._get_enable_smart_judge()
+            tendency = self._get_speak_tendency()
+            tier_label, _ = self._get_tendency_tier(tendency)
+            adv_on = self._get_enable_advanced_tts()
+            custom_m = self._get_active_custom_tts_model() if adv_on else None
             mode_text = (
-                f"按概率触发（{int(round(self._get_probability() * 100))}%）"
-                if mode == "probability"
-                else f"智能判断（{judge_id if judge_id else '主模型一轮内判断'}）"
+                f"智能判断开启（说话倾向 {tendency} · {tier_label}）"
+                if smart_on
+                else f"纯概率触发（{tendency}%）"
             )
             pid = self.config.get("tts_provider_id", "") or "自动（默认/首个可用）"
             out_map = {
@@ -1875,12 +2349,13 @@ class BetterTTSPlugin(Star):
             yield event.plain_result(
                 f"【{PLUGIN_DISPLAY_NAME} v{PLUGIN_VERSION}】\n"
                 f"状态：{status}（{out_text}）\n"
-                f"触发方案：{mode_text}\n"
+                f"触发策略：{mode_text}\n"
+                f"高级 TTS：{'开启（' + (custom_m['name'] if custom_m else '回退默认') + ' + 工具调用）' if adv_on else '关闭'}\n"
                 f"语音语言：{lang}\n"
                 f"TTS 模型：{pid}\n"
                 f"白名单：{'开启' if self._get_enable_whitelist() else '关闭'}（{len(self._get_whitelist_umos())}项） | "
                 f"黑名单：{'开启' if self._get_enable_blacklist() else '关闭'}（{len(self._get_blacklist_umos())}项）\n"
-                "用法：/btts on | off | lang <语言> | mode <prob|smart> | prob <0~1> | allow | ban"
+                "用法：/btts on | off | lang <语言> | smart <on|off> | tendency <1~100> | adv <on|off> | allow | ban"
             )
             return
 
@@ -1909,36 +2384,48 @@ class BetterTTSPlugin(Star):
             yield event.plain_result(f"语音语言已切换为：{self._get_target_language()}")
             return
 
-        if act in ("mode", "trigger", "模式", "方案"):
+        if act in ("smart", "mode", "trigger", "智能", "模式", "方案"):
             v = value.strip().lower()
-            if v in ("prob", "probability", "概率"):
-                self.config["trigger_mode"] = "probability"
+            if v in ("off", "false", "0", "prob", "probability", "关", "关闭", "概率"):
+                self.config["enable_smart_judge"] = False
                 self.config.save_config()
                 yield event.plain_result(
-                    f"已切换为「按概率触发」（当前概率：{int(round(self._get_probability() * 100))}%）。"
+                    f"已关闭智能判断，当前按纯概率触发（{self._get_speak_tendency()}%）。"
                 )
                 return
-            if v in ("smart", "decision", "ai", "智能", "判断"):
-                self.config["trigger_mode"] = "smart"
+            if v in ("on", "true", "1", "smart", "decision", "ai", "开", "开启", "智能", "判断"):
+                self.config["enable_smart_judge"] = True
                 self.config.save_config()
-                yield event.plain_result("已切换为「智能判断」（短句说、长句不说、被要求时说）。")
+                t = self._get_speak_tendency()
+                tier_label, _ = self._get_tendency_tier(t)
+                yield event.plain_result(f"已开启智能判断（当前说话倾向：{t} · {tier_label}）。")
                 return
             yield event.plain_result(
-                "请指定方案：/btts mode prob（按概率）或 /btts mode smart（智能判断）"
+                "请指定开关：/btts smart on（开启智能判断）或 /btts smart off（关闭，改走纯概率）"
             )
             return
 
-        if act in ("prob", "probability", "概率"):
+        if act in ("tendency", "prob", "probability", "倾向", "概率"):
             try:
-                p = float(value.strip())
-                if not math.isfinite(p) or not (0.0 <= p <= 1.0):
+                raw = float(value.strip())
+                if not math.isfinite(raw):
+                    raise ValueError
+                if 0.0 < raw <= 1.0 and "." in value.strip():
+                    val = int(round(raw * 100))
+                else:
+                    val = int(round(raw))
+                if not (1 <= val <= 100):
                     raise ValueError
             except Exception:
-                yield event.plain_result("请输入 0 到 1 之间的小数，例如：/btts prob 0.5")
+                yield event.plain_result("请输入 1 到 100 之间的整数，例如：/btts tendency 70")
                 return
-            self.config["trigger_probability"] = round(p, 4)
+            self.config["speak_tendency"] = val
             self.config.save_config()
-            yield event.plain_result(f"TTS 触发概率已更新为：{int(round(p * 100))}%（{p}）")
+            if self._get_enable_smart_judge():
+                tier_label, _ = self._get_tendency_tier(val)
+                yield event.plain_result(f"说话倾向已更新为：{val}（智能判断：{tier_label}）")
+            else:
+                yield event.plain_result(f"说话倾向已更新为：{val}%（纯概率触发）")
             return
 
         if act in ("allow", "whitelist", "白名单"):
@@ -1958,6 +2445,21 @@ class BetterTTSPlugin(Star):
             yield event.plain_result(f"已将当前会话加入白名单并开启白名单：{target_umo}")
             return
 
+        if act in ("adv", "advanced", "tool", "tools", "高级", "工具", "工具调用"):
+            v = value.strip().lower()
+            if v in ("on", "true", "1", "开", "开启"):
+                self.config["enable_advanced_tts"] = True
+                self.config.save_config()
+                yield event.plain_result("已开启高级 TTS（自定义直连 + 自动工具调用）。")
+                return
+            if v in ("off", "false", "0", "关", "关闭"):
+                self.config["enable_advanced_tts"] = False
+                self.config.save_config()
+                yield event.plain_result("已关闭高级 TTS，恢复一轮标签输出。")
+                return
+            yield event.plain_result("请指定开关：/btts adv on 或 /btts adv off")
+            return
+
         if act in ("ban", "blacklist", "黑名单"):
             umo, _, _, canonical_group_umo = self._extract_event_identity(event)
             target_umo = canonical_group_umo or umo
@@ -1974,5 +2476,5 @@ class BetterTTSPlugin(Star):
             return
 
         yield event.plain_result(
-            "未知参数。用法：/btts on | off | lang <语言> | mode <prob|smart> | prob <0~1> | allow | ban"
+            "未知参数。用法：/btts on | off | lang <语言> | smart <on|off> | tendency <1~100> | adv <on|off> | allow | ban"
         )

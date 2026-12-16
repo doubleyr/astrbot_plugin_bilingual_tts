@@ -1,9 +1,9 @@
 name: astrbot_plugin_bilingual_tts
 display_name: 更好的TTS
-short_desc: 替代原生 TTS 的增强语音插件，支持多语言分轨、智能判断、黑白名单与在线试听。
-desc: 替代原生 TTS 的增强语音插件：支持自选 TTS 模型与多语言在线试听、智能判断（支持自定义规则或另选对话模型）、概率触发、Prompt 缓存保护、隔离对话兼容、语音文本清洗、黑白名单会话控制及发送后自动缓存清理，并在左侧栏提供独立设置页。
+short_desc: 觉得大佐口音很难绷？现在你的 Bot 可以在发中文的同时说日语了。
+desc: 觉得大佐口音很难绷？现在你的 Bot 可以在发中文的同时说日语了。一个可替代原版语音回复的简单 TTS 插件，支持独立语音语言、情绪语调与语速控制、智能判断和在线试听等常用功能。
 help: 请先关闭 AstrBot 原版「配置 -> AI -> 语音回复」总开关，再在左侧栏「更好的TTS」页面完成配置。
-version: "1.0.0"
+version: "1.1.0"
 author: Amadeus
 repo: https://github.com/doubleyr/astrbot_plugin_bilingual_tts
 social_link: https://github.com/doubleyr
@@ -17,5 +17,5 @@ views:
   - name: settings
     target: plugin_page
     title: 更好的TTS
-    description: 配置语音模型、多语言分轨、智能判断、黑白名单与在线试听。
+    description: 配置多语言语音、高级 TTS、说话倾向、智能判断、在线试听与黑白名单。
     icon: views/settings/icon.svg

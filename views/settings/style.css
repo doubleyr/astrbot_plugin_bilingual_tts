@@ -1114,6 +1114,30 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+.range-val-wide {
+  min-width: auto;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+
+.tendency-slider-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.tendency-scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-muted, var(--text-secondary));
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+  padding: 0 2px;
+  user-select: none;
+}
+
 /* =========================================================
    UMO 会话芯片容器
    ========================================================= */
@@ -1301,6 +1325,7 @@ button:disabled {
   width: 100%;
   max-width: 500px;
   max-height: 86vh;
+  max-height: 86dvh;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 20px;
@@ -1618,5 +1643,176 @@ button:disabled {
   *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+  }
+}
+
+/* =========================================================
+   高级 TTS 与自定义直连模型列表
+   ========================================================= */
+.adv-tts-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-subtle, rgba(128, 128, 128, 0.16));
+}
+
+.custom-tts-box {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--subtle, rgba(128, 128, 128, 0.06));
+  border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.14));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.custom-tts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.custom-tts-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.custom-tts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ctts-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--card-bg, rgba(255, 255, 255, 0.04));
+  border: 1.5px solid transparent;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.ctts-item.is-active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.ctts-item-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ctts-radio {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--text-muted, #888);
+  flex-shrink: 0;
+  position: relative;
+}
+
+.ctts-item.is-active .ctts-radio {
+  border-color: var(--primary);
+}
+
+.ctts-item.is-active .ctts-radio::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+
+.ctts-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.ctts-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ctts-proto-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--subtle-strong, rgba(128, 128, 128, 0.14));
+  color: var(--text-secondary);
+}
+
+.ctts-meta {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+
+.ctts-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ctts-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 2px 8px 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+.ctts-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ctts-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ctts-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ctts-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 560px) {
+  .ctts-grid-2,
+  .ctts-grid-3 {
+    grid-template-columns: 1fr;
   }
 }

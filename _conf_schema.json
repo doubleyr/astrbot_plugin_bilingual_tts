@@ -8,53 +8,62 @@
   },
   "tts_provider_id": {
     "description": "TTS 模型",
-    "hint": "选择用于合成语音的 TTS 供应商；留空则自动使用默认或首个可用 TTS 供应商。",
+    "hint": "选择用于合成语音的 AstrBot 后台 TTS 供应商；留空则自动使用默认或首个可用 TTS 供应商。",
     "obvious_hint": false,
     "type": "string",
     "_special": "select_provider_tts",
     "default": ""
   },
+  "enable_advanced_tts": {
+    "description": "启用高级 TTS",
+    "hint": "开启后自定义模型支持语调、语速控制；模型会使用工具传参，会增加一定延迟和消耗。",
+    "obvious_hint": false,
+    "type": "bool",
+    "default": false
+  },
+  "active_custom_tts_id": {
+    "description": "当前自定义 TTS 模型 ID",
+    "hint": "仅「启用高级 TTS」开启时生效，对应下方自定义直连模型列表中的选中项。",
+    "obvious_hint": false,
+    "type": "string",
+    "default": ""
+  },
+  "custom_tts_models": {
+    "description": "自定义直连 TTS 模型列表",
+    "hint": "在独立设置页中添加和管理 Fish Audio 或 OpenAI 兼容直连 TTS 接口。",
+    "obvious_hint": false,
+    "type": "list",
+    "default": []
+  },
   "voice_language": {
     "description": "语音语言",
-    "hint": "常用：日语、英语、韩语、粤语、中文、跟随正文，也可直接输入任意语言（如法语、四川话）。选「跟随正文」由模型挑选正文口语台词朗读；其他语言自动分轨生成对应语种的口语台词。",
+    "hint": "常用：日语、英语、韩语、粤语、中文、跟随正文，也可直接输入任意语言（如法语、四川话）。选「跟随正文」由模型挑选正文口语台词朗读；其他语言自动生成对应语种的口语台词。",
     "obvious_hint": false,
     "type": "string",
     "default": "日语"
   },
-  "trigger_mode": {
-    "description": "语音触发方案",
-    "hint": "「智能判断」遵循短句说、长句不说、被要求时说；「按概率触发」按设定概率随机发语音。",
+  "enable_smart_judge": {
+    "description": "智能判断说话时机",
+    "hint": "开启后由模型结合语境与「说话倾向」决定是否发语音；关闭后退化为按「说话倾向」百分比纯概率触发。",
     "obvious_hint": false,
-    "type": "string",
-    "options": [
-      "smart",
-      "probability"
-    ],
-    "labels": [
-      "智能判断",
-      "按概率触发"
-    ],
-    "subtitles": [
-      "按语义与长度自动判断是否发语音（推荐）",
-      "按固定概率随机触发，未命中不注入提示词"
-    ],
-    "default": "smart"
+    "type": "bool",
+    "default": true
   },
-  "trigger_probability": {
-    "description": "触发概率",
-    "hint": "仅「按概率触发」模式生效。0 为不触发，1 为每次必触发。",
+  "speak_tendency": {
+    "description": "说话倾向",
+    "hint": "1~100，默认 50。开启智能判断时控制模型的开口意愿（分 5 档）；关闭智能判断时作为纯触发概率（1%~100%）。",
     "obvious_hint": false,
-    "type": "float",
+    "type": "int",
     "slider": {
-      "min": 0,
-      "max": 1,
-      "step": 0.05
+      "min": 1,
+      "max": 100,
+      "step": 1
     },
-    "default": 1.0
+    "default": 50
   },
   "enable_custom_judge": {
     "description": "启用自定义判断规则",
-    "hint": "仅「智能判断」模式生效。开启后可自定义何时发语音的判断标准。",
+    "hint": "仅「智能判断」开启时生效。开启后可自定义何时发语音的判断标准。",
     "obvious_hint": false,
     "type": "bool",
     "default": false
@@ -64,14 +73,6 @@
     "hint": "填写你的判断标准（例如：情绪激动、撒娇或用户要求时才发语音；正经解答或超过 50 字不发）。",
     "obvious_hint": false,
     "type": "text",
-    "default": ""
-  },
-  "judge_provider_id": {
-    "description": "判断用对话模型（可选）",
-    "hint": "仅「智能判断」模式生效。留空则由主模型在回复时一轮内顺手判断，零额外请求；也可另选一个对话模型单独判断。",
-    "obvious_hint": false,
-    "type": "string",
-    "_special": "select_provider",
     "default": ""
   },
   "output_mode": {
@@ -163,7 +164,7 @@
       },
       "auto_clean_cache": {
         "description": "自动清理语音缓存",
-        "hint": "语音发送完成后 5 秒自动删除临时音频文件（60 秒定时兜底），避免长期占用磁盘。",
+        "hint": "语音发送完成后 5 秒自动删除临时音频文件（超时自动兜底清理），避免长期占用磁盘。",
         "obvious_hint": false,
         "type": "bool",
         "default": true

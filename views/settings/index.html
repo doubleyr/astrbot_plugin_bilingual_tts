@@ -27,7 +27,7 @@
         <div class="hero-title-group">
           <div class="title-row">
             <h1>更好的TTS</h1>
-            <span id="version-badge" class="ver-pill">v3.1.0</span>
+            <span id="version-badge" class="ver-pill">v1.0.0</span>
           </div>
           <div class="live-status" id="live-status">
             <span class="status-dot" id="status-dot"></span>
@@ -80,30 +80,72 @@
       </div>
 
       <div class="card">
-        <!-- TTS 模型 + 试听台 -->
+        <!-- TTS 模型 + 高级直连 TTS + 试听台 -->
         <div class="setting-row setting-row-stack">
-          <div class="setting-row-top">
-            <div class="setting-meta">
-              <div class="label-row">
-                <label for="tts_provider_id">TTS 模型</label>
-                <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-tts">?</button>
+          <div id="wrap-official-tts" class="collapse-wrap" data-open="true">
+            <div class="collapse-inner">
+              <div class="setting-row-top">
+                <div class="setting-meta">
+                  <div class="label-row">
+                    <label for="tts_provider_id">TTS 模型</label>
+                    <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-tts">?</button>
+                  </div>
+                </div>
+                <div class="setting-control">
+                  <div class="select-wrap">
+                    <select id="tts_provider_id" class="input-select"></select>
+                    <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="6 9 12 15 18 9" />
+                    </svg>
+                  </div>
+                </div>
               </div>
-              <p class="brief">用于语音合成的底层声线供应商</p>
-            </div>
-            <div class="setting-control">
-              <div class="select-wrap">
-                <select id="tts_provider_id" class="input-select"></select>
-                <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="6 9 12 15 18 9" />
-                </svg>
+
+              <div id="detail-tts" class="collapse-wrap" data-open="false">
+                <div class="collapse-inner">
+                  <div class="detail-box">
+                    从 AstrBot 已启用的 TTS 供应商中选择；保持「自动」时会依次回退到当前会话默认或首个可用 TTS 供应商。
+                  </div>
+                </div>
               </div>
             </div>
           </div>
 
-          <div id="detail-tts" class="collapse-wrap" data-open="false">
+          <!-- 高级 TTS 开关 -->
+          <div class="adv-tts-bar">
+            <div class="setting-meta">
+              <div class="label-row">
+                <label for="enable_advanced_tts">高级 TTS</label>
+                <span id="adv-tts-badge" class="count-pill hidden">已开启</span>
+                <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-adv-tts">?</button>
+              </div>
+              <p class="brief">开启后自定义模型支持语调、语速控制；模型会使用工具传参，会增加一定延迟和消耗</p>
+            </div>
+            <div class="setting-control">
+              <label class="switch">
+                <input id="enable_advanced_tts" type="checkbox" />
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+
+          <div id="detail-adv-tts" class="collapse-wrap" data-open="false">
             <div class="collapse-inner">
               <div class="detail-box">
-                从 AstrBot 已启用的 TTS 供应商中选择；保持「自动」时会依次回退到当前会话默认或首个可用 TTS 供应商。
+                开启后可自行添加 Fish Audio（<code>/v1/tts</code>）或 OpenAI 兼容（<code>/v1/audio/speech</code>）模型，支持语调与语速控制；由于改由模型通过工具传参，每次发语音会多一次模型往返，带来额外延迟和 Token 消耗。
+              </div>
+            </div>
+          </div>
+
+          <!-- 自定义直连模型列表（平滑展开） -->
+          <div id="wrap-custom-tts" class="collapse-wrap" data-open="false">
+            <div class="collapse-inner">
+              <div class="custom-tts-box">
+                <div class="custom-tts-header">
+                  <span class="custom-tts-title">自定义模型列表</span>
+                  <button id="btn-add-custom-tts" class="btn-tonal btn-sm" type="button">+ 添加模型</button>
+                </div>
+                <div id="custom-tts-list" class="custom-tts-list"></div>
               </div>
             </div>
           </div>
@@ -203,55 +245,65 @@
       </div>
 
       <div class="card">
-        <!-- 触发方案（滑动胶囊） -->
+        <!-- 说话倾向滑条（与智能判断共存） -->
         <div class="setting-row setting-row-stack">
-          <div class="setting-meta">
-            <div class="label-row">
-              <span>语音触发方案</span>
-              <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-mode">?</button>
+          <div class="setting-row-top">
+            <div class="setting-meta">
+              <div class="label-row">
+                <label for="speak_tendency">说话倾向</label>
+                <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-tendency">?</button>
+              </div>
+              <p class="brief" id="tendency-hint">适中意愿：日常短句开口，长文、代码或列表保持静默</p>
             </div>
-            <p class="brief">决定什么时候附带语音回复，兼顾自然度与 Prompt 缓存命中</p>
+            <div class="setting-control">
+              <span id="tendency-value" class="range-val range-val-wide">50 · 适中意愿</span>
+            </div>
+          </div>
+
+          <div id="detail-tendency" class="collapse-wrap" data-open="false">
+            <div class="collapse-inner">
+              <div class="detail-box">
+                <strong>开启智能判断时：</strong>滑条映射到 5 档语义意愿（1~20 极低、21~45 偏低、46~75 适中、76~99 偏高、100 极高），引导模型按语境决定开口频率，提示词静态固定不破坏缓存。<br />
+                <strong>关闭智能判断时：</strong>滑条直接作为纯触发概率（1%~100%），未命中时不注入提示词，动态注入自动走临时上下文保护缓存。
+              </div>
+            </div>
+          </div>
+
+          <div class="setting-control-full tendency-slider-wrap">
+            <input id="speak_tendency" class="custom-range" type="range" min="1" max="100" step="1" value="50" />
+            <div class="tendency-scale" aria-hidden="true">
+              <span>1</span>
+              <span>25</span>
+              <span>50</span>
+              <span>75</span>
+              <span>100</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 智能判断开关 -->
+        <div class="setting-row setting-row-stack">
+          <div class="setting-row-top">
+            <div class="setting-meta">
+              <div class="label-row">
+                <label for="enable_smart_judge">智能判断说话时机</label>
+                <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-mode">?</button>
+              </div>
+              <p class="brief">开启后由模型结合语境与说话倾向决定是否开口；关闭则改走纯概率</p>
+            </div>
+            <div class="setting-control">
+              <label class="switch">
+                <input id="enable_smart_judge" type="checkbox" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
           </div>
 
           <div id="detail-mode" class="collapse-wrap" data-open="false">
             <div class="collapse-inner">
               <div class="detail-box">
-                <strong>智能判断（推荐）：</strong>默认短句说、长句不说、被要求时说，主模型一轮内顺手判断，零额外请求；也支持自定义规则或另选对话模型。<br />
-                <strong>按概率触发：</strong>请求大模型前按概率掷骰子，未命中零注入，动态注入自动走临时上下文保护 KV 缓存。
-              </div>
-            </div>
-          </div>
-
-          <div class="setting-control-full">
-            <div class="segmented" id="trigger-mode-group" data-count="2">
-              <div class="seg-thumb" aria-hidden="true"></div>
-              <button type="button" class="seg-btn" data-mode="smart" data-index="0">智能判断</button>
-              <button type="button" class="seg-btn" data-mode="probability" data-index="1">按概率触发</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- 4a. 概率滑块（平滑展开） -->
-        <div id="row-probability" class="collapse-wrap sub-collapse" data-open="false">
-          <div class="collapse-inner">
-            <div class="setting-row sub-row">
-              <div class="setting-meta">
-                <div class="label-row">
-                  <label for="trigger_probability">触发概率</label>
-                  <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-prob">?</button>
-                </div>
-                <p class="brief">每次回复生成语音的几率（未命中零额外 Token）</p>
-                <div id="detail-prob" class="collapse-wrap" data-open="false">
-                  <div class="collapse-inner">
-                    <div class="detail-box">
-                      0% 为不触发，100% 为每次必发语音；小于 100% 时自动使用临时上下文块注入，不破坏大模型 Prompt 缓存。
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div class="setting-control range-wrap">
-                <input id="trigger_probability" class="custom-range" type="range" min="0" max="1" step="0.05" value="1" />
-                <span id="prob-value" class="range-val">100%</span>
+                <strong>开启（推荐）：</strong>默认由主模型一轮内顺手判断是否发语音，零额外请求与延迟；也支持自定义规则或另选对话模型辅助判断。<br />
+                <strong>关闭：</strong>不再由模型判断语境，直接按上方「说话倾向」数值作为百分比随机触发。
               </div>
             </div>
           </div>
@@ -298,33 +350,11 @@
                 </div>
               </div>
 
-              <div class="setting-row sub-row">
-                <div class="setting-meta">
-                  <div class="label-row">
-                    <label for="judge_provider_id">判断用对话模型（可选）</label>
-                    <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-judge">?</button>
-                  </div>
-                  <p class="brief">留空默认由主模型一轮内顺手判断，零额外请求</p>
-                  <div id="detail-judge" class="collapse-wrap" data-open="false">
-                    <div class="collapse-inner">
-                      <div class="detail-box">
-                        保持默认最省钱且零额外延迟；若希望由另一个轻量对话模型独立判断，可在此下拉选择。
-                      </div>
-                    </div>
-                  </div>
-                </div>
-                <div class="setting-control">
-                  <div class="select-wrap">
-                    <select id="judge_provider_id" class="input-select"></select>
-                    <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <polyline points="6 9 12 15 18 9" />
-                    </svg>
-                  </div>
-                </div>
-              </div>
             </div>
           </div>
         </div>
+
+
 
         <!-- 消息输出方式（三段滑动胶囊） -->
         <div class="setting-row setting-row-stack">
@@ -559,7 +589,7 @@
                     <label for="auto_clean_cache">自动清理语音缓存</label>
                     <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-cache">?</button>
                   </div>
-                  <p class="brief">发送完成后 5 秒自动清理临时音频（60 秒兜底）</p>
+                  <p class="brief">发送完成后 5 秒自动清理临时音频（超时自动兜底清理）</p>
                   <div id="detail-cache" class="collapse-wrap" data-open="false">
                     <div class="collapse-inner">
                       <div class="detail-box">
@@ -665,6 +695,90 @@
       <div class="modal-footer">
         <button id="modal-cancel" class="btn-ghost" type="button">取消</button>
         <button id="modal-confirm" class="btn-primary" type="button">确认选择</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 自定义直连 TTS 模型弹窗 -->
+  <div id="custom-tts-modal" class="modal-backdrop" data-open="false" role="dialog" aria-modal="true" aria-labelledby="ctts-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="ctts-modal-title">添加自定义 TTS 模型</h2>
+          <p class="modal-desc">支持 Fish Audio（<code>/v1/tts</code>）与 OpenAI 兼容（<code>/v1/audio/speech</code>）协议。</p>
+        </div>
+        <button id="ctts-close-x" class="btn-icon-ghost" type="button" aria-label="关闭">×</button>
+      </div>
+
+      <div class="ctts-form">
+        <div class="ctts-grid-2">
+          <div class="ctts-field">
+            <label for="ctts-name">显示名称</label>
+            <input id="ctts-name" class="input-text" type="text" placeholder="如：Fish Audio 亚托莉" />
+          </div>
+          <div class="ctts-field">
+            <label for="ctts-protocol">接口协议</label>
+            <div class="select-wrap">
+              <select id="ctts-protocol" class="input-select">
+                <option value="fish_audio">Fish Audio (/v1/tts)</option>
+                <option value="openai">OpenAI 兼容 (/v1/audio/speech)</option>
+              </select>
+              <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <div class="ctts-field">
+          <label for="ctts-base-url">API 地址（Base URL）</label>
+          <input id="ctts-base-url" class="input-text" type="text" placeholder="https://api.fish.audio" />
+        </div>
+
+        <div class="ctts-field">
+          <label for="ctts-api-key">API Key</label>
+          <input id="ctts-api-key" class="input-text" type="password" placeholder="sk-...（若自建无鉴权可留空）" />
+        </div>
+
+        <div class="ctts-grid-2">
+          <div class="ctts-field">
+            <label for="ctts-model">模型名</label>
+            <input id="ctts-model" class="input-text" type="text" placeholder="s1 / s3-pro / tts-1" />
+          </div>
+          <div class="ctts-field">
+            <label for="ctts-voice-id">音色 ID（reference_id / voice）</label>
+            <input id="ctts-voice-id" class="input-text" type="text" placeholder="留空或填音色 ID" />
+          </div>
+        </div>
+
+        <div class="ctts-grid-3">
+          <div class="ctts-field">
+            <label for="ctts-speed">默认语速</label>
+            <input id="ctts-speed" class="input-number" type="number" min="0.25" max="2" step="0.05" value="1.0" />
+          </div>
+          <div class="ctts-field" id="ctts-volume-wrap">
+            <label for="ctts-volume">音量（dB）</label>
+            <input id="ctts-volume" class="input-number" type="number" min="-20" max="20" step="1" value="0" />
+          </div>
+          <div class="ctts-field">
+            <label for="ctts-format">音频格式</label>
+            <div class="select-wrap">
+              <select id="ctts-format" class="input-select">
+                <option value="mp3">mp3</option>
+                <option value="wav">wav</option>
+                <option value="opus">opus</option>
+              </select>
+              <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="ctts-cancel" class="btn-ghost" type="button">取消</button>
+        <button id="ctts-save" class="btn-primary" type="button">保存模型</button>
       </div>
     </div>
   </div>

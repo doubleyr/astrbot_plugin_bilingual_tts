@@ -15,6 +15,22 @@ const OUTPUT_LABELS = {
   voice_only: "仅发语音",
 };
 
+const TENDENCY_TIERS = [
+  { max: 20, label: "极低意愿", hint: "极低意愿：仅在对方明确要求或情绪极强时开口" },
+  { max: 45, label: "偏低意愿", hint: "偏低意愿：克制开口，只挑最有情绪起伏的简短互动" },
+  { max: 75, label: "适中意愿", hint: "适中意愿：日常短句开口，长文、代码或列表保持静默" },
+  { max: 99, label: "偏高意愿", hint: "偏高意愿：除大段代码或长列表外，多数对话都会开口" },
+  { max: 100, label: "极高意愿", hint: "极高意愿：除纯代码/长表格等明显不适合朗读的内容外，几乎必说" },
+];
+
+function getTendencyTier(val) {
+  const n = Math.max(1, Math.min(100, Math.round(Number(val) || 100)));
+  for (const tier of TENDENCY_TIERS) {
+    if (n <= tier.max) return tier;
+  }
+  return TENDENCY_TIERS[TENDENCY_TIERS.length - 1];
+}
+
 const el = {
   versionBadge: document.getElementById("version-badge"),
   statusDot: document.getElementById("status-dot"),
@@ -29,7 +45,28 @@ const el = {
   floatingDiscardBtn: document.getElementById("floating-discard-btn"),
   floatingSaveBtn: document.getElementById("floating-save-btn"),
   enable: document.getElementById("enable"),
+  wrapOfficialTts: document.getElementById("wrap-official-tts"),
   ttsProvider: document.getElementById("tts_provider_id"),
+  enableAdvancedTts: document.getElementById("enable_advanced_tts"),
+  advTtsBadge: document.getElementById("adv-tts-badge"),
+  wrapCustomTts: document.getElementById("wrap-custom-tts"),
+  customTtsList: document.getElementById("custom-tts-list"),
+  btnAddCustomTts: document.getElementById("btn-add-custom-tts"),
+  cttsModal: document.getElementById("custom-tts-modal"),
+  cttsModalTitle: document.getElementById("ctts-modal-title"),
+  cttsCloseX: document.getElementById("ctts-close-x"),
+  cttsName: document.getElementById("ctts-name"),
+  cttsProtocol: document.getElementById("ctts-protocol"),
+  cttsBaseUrl: document.getElementById("ctts-base-url"),
+  cttsApiKey: document.getElementById("ctts-api-key"),
+  cttsModel: document.getElementById("ctts-model"),
+  cttsVoiceId: document.getElementById("ctts-voice-id"),
+  cttsSpeed: document.getElementById("ctts-speed"),
+  cttsVolumeWrap: document.getElementById("ctts-volume-wrap"),
+  cttsVolume: document.getElementById("ctts-volume"),
+  cttsFormat: document.getElementById("ctts-format"),
+  cttsCancel: document.getElementById("ctts-cancel"),
+  cttsSave: document.getElementById("ctts-save"),
   previewText: document.getElementById("preview-text"),
   previewBtn: document.getElementById("preview-btn"),
   previewBtnIcon: document.getElementById("preview-btn-icon"),
@@ -47,15 +84,14 @@ const el = {
   previewAudio: document.getElementById("preview-audio"),
   voiceLanguage: document.getElementById("voice_language"),
   langChips: document.getElementById("lang-chips"),
-  triggerModeGroup: document.getElementById("trigger-mode-group"),
-  rowProbability: document.getElementById("row-probability"),
+  enableSmartJudge: document.getElementById("enable_smart_judge"),
   groupSmart: document.getElementById("group-smart"),
-  triggerProbability: document.getElementById("trigger_probability"),
-  probValue: document.getElementById("prob-value"),
+  speakTendency: document.getElementById("speak_tendency"),
+  tendencyValue: document.getElementById("tendency-value"),
+  tendencyHint: document.getElementById("tendency-hint"),
   enableCustomJudge: document.getElementById("enable_custom_judge"),
   wrapCustomJudge: document.getElementById("wrap-custom-judge"),
   customJudgeRules: document.getElementById("custom_judge_rules"),
-  judgeProvider: document.getElementById("judge_provider_id"),
   outputModeGroup: document.getElementById("output-mode-group"),
   enableTextClean: document.getElementById("enable_text_clean"),
   wrapCustomClean: document.getElementById("wrap-custom-clean"),
@@ -95,8 +131,10 @@ const el = {
 };
 
 const state = {
-  triggerMode: "smart",
   outputMode: "voice_then_text",
+  customTtsModels: [],
+  activeCustomTtsId: "",
+  editingCustomTtsId: null,
   whitelistUmos: [],
   blacklistUmos: [],
   sessions: [],
@@ -128,11 +166,13 @@ function flattenConfig(cfg) {
     enable: cfg.enable,
     tts_provider_id: cfg.tts_provider_id,
     voice_language: cfg.voice_language,
-    trigger_mode: cfg.trigger_mode,
-    trigger_probability: cfg.trigger_probability,
+    enable_smart_judge: cfg.enable_smart_judge,
+    speak_tendency: cfg.speak_tendency,
     enable_custom_judge: cfg.enable_custom_judge,
     custom_judge_rules: cfg.custom_judge_rules,
-    judge_provider_id: cfg.judge_provider_id,
+    enable_advanced_tts: cfg.enable_advanced_tts,
+    active_custom_tts_id: cfg.active_custom_tts_id,
+    custom_tts_models: JSON.stringify(cfg.custom_tts_models || []),
     output_mode: cfg.output_mode,
     enable_whitelist: cfg.enable_whitelist,
     whitelist_umos: JSON.stringify(cfg.whitelist_umos || []),
@@ -168,10 +208,11 @@ function updateLiveStatus() {
     return;
   }
   const lang = (el.voiceLanguage.value || "").trim() || "日语";
-  const modeText =
-    state.triggerMode === "probability"
-      ? `按概率 ${el.probValue.textContent}`
-      : "智能判断";
+  const tendency = parseIntOrDefault(el.speakTendency.value, 50, 1, 100);
+  const baseMode = el.enableSmartJudge.checked
+    ? `智能判断 · 倾向 ${tendency}`
+    : `纯概率 ${tendency}%`;
+  const modeText = el.enableAdvancedTts.checked ? `高级TTS · ${baseMode}` : baseMode;
   const outText = OUTPUT_LABELS[state.outputMode] || "语音在前";
   el.statusSummary.textContent = `${modeText} · ${lang} · ${outText}`;
 }
@@ -249,17 +290,6 @@ function moveSegThumb(groupEl, index) {
   thumb.style.transform = `translateX(${index * 100}%)`;
 }
 
-function setTriggerMode(mode) {
-  state.triggerMode = mode === "probability" ? "probability" : "smart";
-  const idx = state.triggerMode === "probability" ? 1 : 0;
-  for (const btn of el.triggerModeGroup.querySelectorAll(".seg-btn")) {
-    btn.classList.toggle("active", btn.dataset.mode === state.triggerMode);
-  }
-  moveSegThumb(el.triggerModeGroup, idx);
-  setOpen(el.rowProbability, state.triggerMode === "probability");
-  setOpen(el.groupSmart, state.triggerMode === "smart");
-}
-
 function setOutputMode(mode) {
   const valid = ["voice_then_text", "text_then_voice", "voice_only"];
   const idx = valid.indexOf(mode);
@@ -270,14 +300,30 @@ function setOutputMode(mode) {
   moveSegThumb(el.outputModeGroup, idx >= 0 ? idx : 0);
 }
 
-function syncProbLabel() {
-  const val = Number.parseFloat(el.triggerProbability.value);
-  const pct = Number.isFinite(val) ? Math.round(val * 100) : 100;
-  el.probValue.textContent = `${pct}%`;
-  el.triggerProbability.style.setProperty("--range-pct", `${pct}%`);
+function syncTendencyUI() {
+  const val = parseIntOrDefault(el.speakTendency.value, 50, 1, 100);
+  const smartOn = Boolean(el.enableSmartJudge.checked);
+  const pct = ((val - 1) / 99) * 100;
+  el.speakTendency.style.setProperty("--range-pct", `${pct.toFixed(2)}%`);
+  if (smartOn) {
+    const tier = getTendencyTier(val);
+    el.tendencyValue.textContent = `${val} · ${tier.label}`;
+    el.tendencyHint.textContent = tier.hint;
+  } else {
+    el.tendencyValue.textContent = val >= 100 ? "100% · 每条必发" : `${val}% · 纯概率`;
+    el.tendencyHint.textContent =
+      val >= 100
+        ? "纯概率模式：每条回复都会触发语音合成（受最大字数与冷却限制）"
+        : `纯概率模式：每条回复有 ${val}% 的概率触发语音（未命中零额外 Token）`;
+  }
 }
 
 function syncVisibility() {
+  const advOn = Boolean(el.enableAdvancedTts.checked);
+  setOpen(el.wrapOfficialTts, !advOn);
+  setOpen(el.wrapCustomTts, advOn);
+  el.advTtsBadge.classList.toggle("hidden", !advOn);
+  setOpen(el.groupSmart, el.enableSmartJudge.checked);
   setOpen(el.wrapCustomJudge, el.enableCustomJudge.checked);
   setOpen(el.wrapCustomClean, el.enableTextClean.checked);
   setOpen(el.wrapWhitelist, el.enableWhitelist.checked);
@@ -333,6 +379,155 @@ function renderUmoChips(container, list, onRemove) {
     frag.appendChild(chip);
   }
   container.appendChild(frag);
+}
+
+function renderCustomTtsList() {
+  const container = el.customTtsList;
+  container.innerHTML = "";
+  if (!state.customTtsModels.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-hint";
+    empty.style.padding = "8px 4px";
+    empty.textContent = "暂无自定义模型，点击右上角「+ 添加模型」（未添加时将自动回退默认 TTS）";
+    container.appendChild(empty);
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const m of state.customTtsModels) {
+    const isActive = m.id === state.activeCustomTtsId;
+    const item = document.createElement("div");
+    item.className = `ctts-item${isActive ? " is-active" : ""}`;
+    item.addEventListener("click", (ev) => {
+      if (ev.target.closest("button")) return;
+      state.activeCustomTtsId = m.id;
+      renderCustomTtsList();
+      markDirty();
+    });
+
+    const main = document.createElement("div");
+    main.className = "ctts-item-main";
+    const radio = document.createElement("span");
+    radio.className = "ctts-radio";
+    const info = document.createElement("div");
+    info.className = "ctts-info";
+
+    const nameRow = document.createElement("div");
+    nameRow.className = "ctts-name-row";
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = m.name || "未命名模型";
+    const tag = document.createElement("span");
+    tag.className = "ctts-proto-tag";
+    tag.textContent = m.protocol === "openai" ? "OpenAI" : "Fish Audio";
+    nameRow.appendChild(nameSpan);
+    nameRow.appendChild(tag);
+
+    const meta = document.createElement("div");
+    meta.className = "ctts-meta";
+    const parts = [];
+    if (m.model) parts.push(m.model);
+    if (m.voice_id) parts.push(`音色: ${m.voice_id}`);
+    parts.push(`语速 ${m.speed ?? 1.0}x`);
+    meta.textContent = parts.join(" · ");
+
+    info.appendChild(nameRow);
+    info.appendChild(meta);
+    main.appendChild(radio);
+    main.appendChild(info);
+
+    const actions = document.createElement("div");
+    actions.className = "ctts-actions";
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn-ghost btn-sm";
+    editBtn.textContent = "编辑";
+    editBtn.addEventListener("click", () => openCustomTtsModal(m));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-ghost btn-sm";
+    delBtn.textContent = "删除";
+    delBtn.addEventListener("click", () => {
+      state.customTtsModels = state.customTtsModels.filter((x) => x.id !== m.id);
+      if (state.activeCustomTtsId === m.id) {
+        state.activeCustomTtsId = state.customTtsModels[0]?.id || "";
+      }
+      renderCustomTtsList();
+      markDirty();
+    });
+
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+    item.appendChild(main);
+    item.appendChild(actions);
+    frag.appendChild(item);
+  }
+  container.appendChild(frag);
+}
+
+function syncCttsProtocolFields() {
+  const isFish = el.cttsProtocol.value !== "openai";
+  el.cttsVolumeWrap.classList.toggle("hidden", !isFish);
+  el.cttsBaseUrl.placeholder = isFish ? "https://api.fish.audio" : "https://api.openai.com/v1";
+  el.cttsModel.placeholder = isFish ? "s1 / s3-pro" : "tts-1 / FunAudioLLM/CosyVoice2-0.5B";
+}
+
+function openCustomTtsModal(existing = null) {
+  state.editingCustomTtsId = existing ? existing.id : null;
+  el.cttsModalTitle.textContent = existing ? "编辑自定义 TTS 模型" : "添加自定义 TTS 模型";
+  el.cttsProtocol.value = existing?.protocol || "fish_audio";
+  el.cttsName.value = existing?.name || "";
+  el.cttsBaseUrl.value = existing?.base_url || (el.cttsProtocol.value === "fish_audio" ? "https://api.fish.audio" : "https://api.openai.com/v1");
+  el.cttsApiKey.value = existing?.api_key || "";
+  el.cttsModel.value = existing?.model || "";
+  el.cttsVoiceId.value = existing?.voice_id || "";
+  el.cttsSpeed.value = String(existing?.speed ?? 1.0);
+  el.cttsVolume.value = String(existing?.volume ?? 0);
+  el.cttsFormat.value = existing?.format || "mp3";
+  syncCttsProtocolFields();
+  setOpen(el.cttsModal, true);
+}
+
+function closeCustomTtsModal() {
+  setOpen(el.cttsModal, false);
+  state.editingCustomTtsId = null;
+}
+
+function saveCustomTtsFromModal() {
+  const protocol = el.cttsProtocol.value === "openai" ? "openai" : "fish_audio";
+  const name = (el.cttsName.value || "").trim() || (protocol === "fish_audio" ? "Fish Audio 直连" : "OpenAI 兼容直连");
+  const base_url = (el.cttsBaseUrl.value || "").trim();
+  if (!base_url) {
+    showToast("请填写 API 地址", true);
+    return;
+  }
+  const speedNum = Number.parseFloat(el.cttsSpeed.value);
+  const speed = Number.isFinite(speedNum) ? Math.max(0.25, Math.min(2.0, speedNum)) : 1.0;
+  const volNum = Number.parseFloat(el.cttsVolume.value);
+  const volume = Number.isFinite(volNum) ? Math.max(-20, Math.min(20, volNum)) : 0;
+
+  const entry = {
+    id: state.editingCustomTtsId || `ctts_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    protocol,
+    base_url,
+    api_key: (el.cttsApiKey.value || "").trim(),
+    model: (el.cttsModel.value || "").trim(),
+    voice_id: (el.cttsVoiceId.value || "").trim(),
+    speed: Math.round(speed * 100) / 100,
+    volume: Math.round(volume * 10) / 10,
+    format: el.cttsFormat.value || "mp3",
+  };
+
+  if (state.editingCustomTtsId) {
+    state.customTtsModels = state.customTtsModels.map((x) => (x.id === state.editingCustomTtsId ? entry : x));
+  } else {
+    state.customTtsModels.push(entry);
+    state.activeCustomTtsId = entry.id;
+  }
+  renderCustomTtsList();
+  markDirty();
+  closeCustomTtsModal();
 }
 
 function renderAllLists() {
@@ -497,17 +692,19 @@ function parseIntOrDefault(raw, fallback, minVal, maxVal) {
 function buildConfigPayload() {
   const rawMaxLen = (el.maxVoiceLength.value || "").trim();
   const rawCooldown = (el.groupCooldown.value || "").trim();
-  const probVal = Number.parseFloat(el.triggerProbability.value);
+  const tendencyVal = parseIntOrDefault(el.speakTendency.value, 50, 1, 100);
 
   return {
     enable: Boolean(el.enable.checked),
     tts_provider_id: el.ttsProvider.value || "",
     voice_language: (el.voiceLanguage.value || "").trim() || "日语",
-    trigger_mode: state.triggerMode,
-    trigger_probability: Number.isFinite(probVal) ? probVal : 1.0,
+    enable_smart_judge: Boolean(el.enableSmartJudge.checked),
+    speak_tendency: tendencyVal,
     enable_custom_judge: Boolean(el.enableCustomJudge.checked),
     custom_judge_rules: (el.customJudgeRules.value || "").trim(),
-    judge_provider_id: el.judgeProvider.value || "",
+    enable_advanced_tts: Boolean(el.enableAdvancedTts.checked),
+    active_custom_tts_id: state.activeCustomTtsId || "",
+    custom_tts_models: state.customTtsModels.map((m) => ({ ...m })),
     output_mode: state.outputMode,
     enable_whitelist: Boolean(el.enableWhitelist.checked),
     whitelist_umos: [...state.whitelistUmos],
@@ -581,9 +778,13 @@ async function previewTTS() {
     el.previewAudio.pause();
     syncPlayerPlayingUI(false);
 
+    const activeCustom = state.customTtsModels.find((m) => m.id === state.activeCustomTtsId) || state.customTtsModels[0] || null;
     const res = await bridge.apiPost("tts/preview", {
       text: (el.previewText.value || "").trim(),
       tts_provider_id: el.ttsProvider.value || "",
+      enable_advanced_tts: Boolean(el.enableAdvancedTts.checked),
+      custom_tts_id: state.activeCustomTtsId || "",
+      custom_tts_model: activeCustom,
       voice_language: (el.voiceLanguage.value || "").trim() || "日语",
     });
     if (!res?.audio_base64) {
@@ -685,13 +886,6 @@ function bindEvents() {
   });
 
   // 分段胶囊
-  el.triggerModeGroup.addEventListener("click", (ev) => {
-    const btn = ev.target.closest(".seg-btn");
-    if (!btn) return;
-    setTriggerMode(btn.dataset.mode);
-    markDirty();
-  });
-
   el.outputModeGroup.addEventListener("click", (ev) => {
     const btn = ev.target.closest(".seg-btn");
     if (!btn) return;
@@ -699,10 +893,31 @@ function bindEvents() {
     markDirty();
   });
 
-  // 滑块
-  el.triggerProbability.addEventListener("input", () => {
-    syncProbLabel();
+  // 说话倾向滑块
+  el.speakTendency.addEventListener("input", () => {
+    syncTendencyUI();
     markDirty();
+  });
+
+  // 智能判断开关
+  el.enableSmartJudge.addEventListener("change", () => {
+    syncTendencyUI();
+    syncVisibility();
+    markDirty();
+  });
+
+  // 高级 TTS 开关与自定义模型弹窗
+  el.enableAdvancedTts.addEventListener("change", () => {
+    syncVisibility();
+    markDirty();
+  });
+  el.btnAddCustomTts.addEventListener("click", () => openCustomTtsModal(null));
+  el.cttsProtocol.addEventListener("change", syncCttsProtocolFields);
+  el.cttsCloseX.addEventListener("click", closeCustomTtsModal);
+  el.cttsCancel.addEventListener("click", closeCustomTtsModal);
+  el.cttsSave.addEventListener("click", saveCustomTtsFromModal);
+  el.cttsModal.addEventListener("click", (ev) => {
+    if (ev.target === el.cttsModal) closeCustomTtsModal();
   });
 
   // 条件显隐开关
@@ -722,7 +937,6 @@ function bindEvents() {
     el.enable,
     el.ttsProvider,
     el.customJudgeRules,
-    el.judgeProvider,
     el.customCleanRules,
     el.maxVoiceLength,
     el.groupCooldown,
@@ -791,6 +1005,10 @@ function bindEvents() {
   el.floatingSaveBtn.addEventListener("click", saveConfig);
 
   window.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && el.cttsModal.dataset.open === "true") {
+      closeCustomTtsModal();
+      return;
+    }
     if (ev.key === "Escape" && el.umoModal.dataset.open === "true") {
       closeUmoModal();
       return;
@@ -811,13 +1029,34 @@ function applyConfig(cfg) {
     el.voiceLanguage.value = cfg.voice_language || "日语";
     syncLangUI();
 
-    setTriggerMode(cfg.trigger_mode || "smart");
-    el.triggerProbability.value = String(cfg.trigger_probability ?? 1.0);
-    syncProbLabel();
+    const smartEnabled =
+      cfg.enable_smart_judge !== undefined
+        ? Boolean(cfg.enable_smart_judge)
+        : cfg.trigger_mode !== "probability";
+    el.enableSmartJudge.checked = smartEnabled;
+
+    let tendency = 50;
+    if (cfg.speak_tendency !== undefined && cfg.speak_tendency !== null) {
+      tendency = parseIntOrDefault(String(cfg.speak_tendency), 50, 1, 100);
+    } else if (!smartEnabled && cfg.trigger_probability !== undefined) {
+      const p = Number(cfg.trigger_probability);
+      if (Number.isFinite(p)) {
+        tendency = Math.max(1, Math.min(100, Math.round(p <= 1 ? p * 100 : p)));
+      }
+    }
+    el.speakTendency.value = String(tendency);
+    syncTendencyUI();
 
     el.enableCustomJudge.checked = Boolean(cfg.enable_custom_judge);
     el.customJudgeRules.value = cfg.custom_judge_rules || "";
-    el.judgeProvider.value = cfg.judge_provider_id || "";
+    el.enableAdvancedTts.checked = Boolean(
+      cfg.enable_advanced_tts !== undefined ? cfg.enable_advanced_tts : cfg.enable_tool_calling
+    );
+    state.customTtsModels = Array.isArray(cfg.custom_tts_models)
+      ? cfg.custom_tts_models.map((m) => ({ ...m }))
+      : [];
+    state.activeCustomTtsId = cfg.active_custom_tts_id || (state.customTtsModels[0]?.id || "");
+    renderCustomTtsList();
 
     setOutputMode(cfg.output_mode || "voice_then_text");
 
@@ -881,12 +1120,7 @@ async function init() {
       cfg.tts_provider_id || "",
       "自动（默认 / 首个可用 TTS）"
     );
-    populateSelect(
-      el.judgeProvider,
-      data?.chat_providers || [],
-      cfg.judge_provider_id || "",
-      "默认（主模型一轮内顺手判断）"
-    );
+
     applyConfig(cfg);
   } catch (err) {
     el.statusSummary.textContent = "配置加载失败";
