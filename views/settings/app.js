@@ -15,20 +15,27 @@ const OUTPUT_LABELS = {
   voice_only: "仅发语音",
 };
 
-const TENDENCY_TIERS = [
-  { max: 20, label: "极低意愿", hint: "极低意愿：仅在对方明确要求或情绪极强时开口" },
-  { max: 45, label: "偏低意愿", hint: "偏低意愿：克制开口，只挑最有情绪起伏的简短互动" },
-  { max: 75, label: "适中意愿", hint: "适中意愿：日常短句开口，长文、代码或列表保持静默" },
-  { max: 99, label: "偏高意愿", hint: "偏高意愿：除大段代码或长列表外，多数对话都会开口" },
-  { max: 100, label: "极高意愿", hint: "极高意愿：除纯代码/长表格等明显不适合朗读的内容外，几乎必说" },
-];
+const TENDENCY_LEVELS = [0, 25, 50, 75, 100];
+
+const TENDENCY_TIERS = {
+  0: { label: "按需发", hint: "平时只发文字，明确要求语音时再发。" },
+  25: { label: "偶尔发", hint: "优先给情绪明显的短句配语音。" },
+  50: { label: "适中", hint: "日常短句可以发语音，长篇回复通常只发文字。" },
+  75: { label: "经常发", hint: "大多数回复都会配语音，长列表和大段代码除外。" },
+  100: { label: "尽量都发", hint: "适合朗读的内容尽量发语音。静音、冷却和跳过规则仍然生效。" },
+};
+
+function snapTendency(val, fallback = 50) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  const clamped = Math.max(0, Math.min(100, n));
+  const snapped = Math.round(clamped / 25) * 25;
+  return TENDENCY_LEVELS.includes(snapped) ? snapped : fallback;
+}
 
 function getTendencyTier(val) {
-  const n = Math.max(1, Math.min(100, Math.round(Number(val) || 100)));
-  for (const tier of TENDENCY_TIERS) {
-    if (n <= tier.max) return tier;
-  }
-  return TENDENCY_TIERS[TENDENCY_TIERS.length - 1];
+  const snapped = snapTendency(val, 50);
+  return TENDENCY_TIERS[snapped] || TENDENCY_TIERS[50];
 }
 
 const el = {
@@ -47,6 +54,7 @@ const el = {
   enable: document.getElementById("enable"),
   wrapOfficialTts: document.getElementById("wrap-official-tts"),
   ttsProvider: document.getElementById("tts_provider_id"),
+  singleRoundTool: document.getElementById("single_round_tool"),
   enableAdvancedTts: document.getElementById("enable_advanced_tts"),
   advTtsBadge: document.getElementById("adv-tts-badge"),
   wrapCustomTts: document.getElementById("wrap-custom-tts"),
@@ -59,12 +67,14 @@ const el = {
   cttsProtocol: document.getElementById("ctts-protocol"),
   cttsBaseUrl: document.getElementById("ctts-base-url"),
   cttsApiKey: document.getElementById("ctts-api-key"),
+  cttsApiKeyToggle: document.getElementById("ctts-api-key-toggle"),
   cttsModel: document.getElementById("ctts-model"),
   cttsVoiceId: document.getElementById("ctts-voice-id"),
   cttsSpeed: document.getElementById("ctts-speed"),
   cttsVolumeWrap: document.getElementById("ctts-volume-wrap"),
   cttsVolume: document.getElementById("ctts-volume"),
   cttsFormat: document.getElementById("ctts-format"),
+  cttsPing: document.getElementById("ctts-ping"),
   cttsCancel: document.getElementById("ctts-cancel"),
   cttsSave: document.getElementById("ctts-save"),
   previewText: document.getElementById("preview-text"),
@@ -86,7 +96,7 @@ const el = {
   langChips: document.getElementById("lang-chips"),
   enableSmartJudge: document.getElementById("enable_smart_judge"),
   groupSmart: document.getElementById("group-smart"),
-  speakTendency: document.getElementById("speak_tendency"),
+  tendencyGroup: document.getElementById("tendency-group"),
   tendencyValue: document.getElementById("tendency-value"),
   tendencyHint: document.getElementById("tendency-hint"),
   enableCustomJudge: document.getElementById("enable_custom_judge"),
@@ -96,6 +106,24 @@ const el = {
   enableTextClean: document.getElementById("enable_text_clean"),
   wrapCustomClean: document.getElementById("wrap-custom-clean"),
   customCleanRules: document.getElementById("custom_clean_rules"),
+  cleanRulesWarn: document.getElementById("clean-rules-warn"),
+  skipCodeAndUrl: document.getElementById("skip_code_and_url"),
+  skipRegexRules: document.getElementById("skip_regex_rules"),
+  skipRulesWarn: document.getElementById("skip-rules-warn"),
+  overridesCountPill: document.getElementById("overrides-count-pill"),
+  overridesList: document.getElementById("overrides-list"),
+  btnAddOverride: document.getElementById("btn-add-override"),
+  ovModal: document.getElementById("override-modal"),
+  ovCloseX: document.getElementById("ov-close-x"),
+  ovSessionPick: document.getElementById("ov-session-pick"),
+  ovUmo: document.getElementById("ov-umo"),
+  ovName: document.getElementById("ov-name"),
+  ovLang: document.getElementById("ov-lang"),
+  ovTendency: document.getElementById("ov-tendency"),
+  ovMuted: document.getElementById("ov-muted"),
+  ovCancel: document.getElementById("ov-cancel"),
+  ovSave: document.getElementById("ov-save"),
+  cttsPresets: document.getElementById("ctts-presets"),
   enableWhitelist: document.getElementById("enable_whitelist"),
   whitelistCountPill: document.getElementById("whitelist-count-pill"),
   wrapWhitelist: document.getElementById("wrap-whitelist"),
@@ -132,11 +160,14 @@ const el = {
 
 const state = {
   outputMode: "voice_then_text",
+  speakTendency: 50,
   customTtsModels: [],
   activeCustomTtsId: "",
   editingCustomTtsId: null,
   whitelistUmos: [],
   blacklistUmos: [],
+  sessionOverrides: [],
+  editingOverrideUmo: null,
   sessions: [],
   sessionMap: new Map(),
   modalTarget: null,
@@ -171,6 +202,7 @@ function flattenConfig(cfg) {
     enable_custom_judge: cfg.enable_custom_judge,
     custom_judge_rules: cfg.custom_judge_rules,
     enable_advanced_tts: cfg.enable_advanced_tts,
+    single_round_tool: cfg.single_round_tool,
     active_custom_tts_id: cfg.active_custom_tts_id,
     custom_tts_models: JSON.stringify(cfg.custom_tts_models || []),
     output_mode: cfg.output_mode,
@@ -178,8 +210,11 @@ function flattenConfig(cfg) {
     whitelist_umos: JSON.stringify(cfg.whitelist_umos || []),
     enable_blacklist: cfg.enable_blacklist,
     blacklist_umos: JSON.stringify(cfg.blacklist_umos || []),
+    session_overrides: JSON.stringify(cfg.session_overrides || []),
     enable_text_clean: adv.enable_text_clean,
     custom_clean_rules: adv.custom_clean_rules,
+    skip_code_and_url: adv.skip_code_and_url,
+    skip_regex_rules: adv.skip_regex_rules,
     max_voice_length: adv.max_voice_length,
     group_cooldown: adv.group_cooldown,
     auto_clean_cache: adv.auto_clean_cache,
@@ -208,7 +243,7 @@ function updateLiveStatus() {
     return;
   }
   const lang = (el.voiceLanguage.value || "").trim() || "日语";
-  const tendency = parseIntOrDefault(el.speakTendency.value, 50, 1, 100);
+  const tendency = snapTendency(state.speakTendency, 50);
   const baseMode = el.enableSmartJudge.checked
     ? `智能判断 · 倾向 ${tendency}`
     : `纯概率 ${tendency}%`;
@@ -300,21 +335,33 @@ function setOutputMode(mode) {
   moveSegThumb(el.outputModeGroup, idx >= 0 ? idx : 0);
 }
 
+function setSpeakTendency(val) {
+  const snapped = snapTendency(val, 50);
+  state.speakTendency = snapped;
+  const idx = TENDENCY_LEVELS.indexOf(snapped);
+  for (const btn of el.tendencyGroup.querySelectorAll(".seg-btn")) {
+    btn.classList.toggle("active", Number(btn.dataset.tendency) === snapped);
+  }
+  moveSegThumb(el.tendencyGroup, idx >= 0 ? idx : 2);
+  syncTendencyUI();
+}
+
 function syncTendencyUI() {
-  const val = parseIntOrDefault(el.speakTendency.value, 50, 1, 100);
+  const val = snapTendency(state.speakTendency, 50);
   const smartOn = Boolean(el.enableSmartJudge.checked);
-  const pct = ((val - 1) / 99) * 100;
-  el.speakTendency.style.setProperty("--range-pct", `${pct.toFixed(2)}%`);
   if (smartOn) {
     const tier = getTendencyTier(val);
     el.tendencyValue.textContent = `${val} · ${tier.label}`;
     el.tendencyHint.textContent = tier.hint;
   } else {
-    el.tendencyValue.textContent = val >= 100 ? "100% · 每条必发" : `${val}% · 纯概率`;
+    el.tendencyValue.textContent =
+      val <= 0 ? "0% · 按需发" : val >= 100 ? "100% · 尽量都发" : `${val}% · 纯概率`;
     el.tendencyHint.textContent =
-      val >= 100
-        ? "纯概率模式：每条回复都会触发语音合成（受最大字数与冷却限制）"
-        : `纯概率模式：每条回复有 ${val}% 的概率触发语音（未命中零额外 Token）`;
+      val <= 0
+        ? "平时只发文字，明确要求语音时再发。"
+        : val >= 100
+        ? "每次都尝试发语音。静音、冷却和跳过规则仍然有效。"
+        : `每次回复有 ${val}% 的机会发语音。`;
   }
 }
 
@@ -340,6 +387,9 @@ function syncVisibility() {
     "hidden",
     !el.enableBlacklist.checked || state.blacklistUmos.length === 0
   );
+
+  el.overridesCountPill.textContent = `${state.sessionOverrides.length} 项`;
+  el.overridesCountPill.classList.toggle("hidden", state.sessionOverrides.length === 0);
 }
 
 function getUmoDisplay(umo) {
@@ -417,7 +467,14 @@ function renderCustomTtsList() {
     nameSpan.textContent = m.name || "未命名模型";
     const tag = document.createElement("span");
     tag.className = "ctts-proto-tag";
-    tag.textContent = m.protocol === "openai" ? "OpenAI" : "Fish Audio";
+    const protoLabels = {
+      fish_audio: "Fish Audio",
+      openai: "OpenAI",
+      minimax: "MiniMax",
+      mimo: "MiMo",
+      nimo: "MiMo",
+    };
+    tag.textContent = protoLabels[m.protocol] || "Fish Audio";
     nameRow.appendChild(nameSpan);
     nameRow.appendChild(tag);
 
@@ -465,48 +522,156 @@ function renderCustomTtsList() {
   container.appendChild(frag);
 }
 
+const PROTOCOL_FORMATS = {
+  fish_audio: ["mp3", "wav", "opus"],
+  openai: ["mp3", "wav", "opus", "flac"],
+  minimax: ["mp3", "wav", "flac"],
+  mimo: ["mp3", "wav", "pcm16"],
+};
+
+const DANGEROUS_REGEX_CHECKS = [
+  [/\([^)]*(?<!\\)[+*](?!\?)[^)]*\)[+*]/, "【将拦截保存】存在嵌套量词，可能引发灾难性回溯"],
+  [/\([^)]*\|[^)]*(?<!\\)[+*](?!\?)[^)]*\)[+*]|\([^)]*(?<!\\)[+*](?!\?)[^)]*\|[^)]*\)[+*]/, "【将拦截保存】存在交替量词组合，可能导致指数级回溯"],
+  [/\(\s*\)[+*]/, "【将拦截保存】存在空匹配循环，可能导致死循环"],
+  [/\.\*\.\*|\.\+\.\+|\.\*\?\.\+|\.\+\?\.\*/, "【性能提示】存在连续通配符，长文本下可能引发回溯"],
+  [/\.\*(?!\?)[^\n]*\.\*(?!\?)|\.\+(?!\?)[^\n]*\.\+(?!\?)/, "【性能提示】存在多个贪婪通配符，长文本下易引发回溯"],
+];
+
+function checkRegexTextareaDanger(textareaEl, warnEl, splitArrow, titlePrefix) {
+  if (!textareaEl || !warnEl) return;
+  const raw = textareaEl.value || "";
+  const warnings = [];
+  const lines = raw.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line || line.startsWith("#")) continue;
+    let pat = line;
+    if (splitArrow && line.includes("=>")) {
+      pat = line.split("=>", 1)[0].trim();
+    }
+    if (!pat) continue;
+    if (pat.length > 500) {
+      warnings.push(`第 ${i + 1} 行：正则长度超过 500 字符`);
+      continue;
+    }
+    let matchedDanger = false;
+    for (const [rx, reason] of DANGEROUS_REGEX_CHECKS) {
+      if (rx.test(pat)) {
+        warnings.push(`第 ${i + 1} 行「${pat.slice(0, 32)}」：${reason}`);
+        matchedDanger = true;
+        break;
+      }
+    }
+    if (!matchedDanger) {
+      try {
+        new RegExp(pat);
+      } catch (_) {
+        warnings.push(`第 ${i + 1} 行「${pat.slice(0, 32)}」：非合法正则，运行时将按纯文本匹配`);
+      }
+    }
+  }
+  if (warnings.length > 0) {
+    const shown = warnings.slice(0, 4);
+    if (warnings.length > 4) shown.push(`另有 ${warnings.length - 4} 条告警...`);
+    warnEl.textContent = `${titlePrefix}检测提示：\n${shown.join("\n")}`;
+    warnEl.classList.remove("hidden");
+  } else {
+    warnEl.textContent = "";
+    warnEl.classList.add("hidden");
+  }
+}
+
+function setApiKeyVisible(visible) {
+  el.cttsApiKey.type = visible ? "text" : "password";
+  if (el.cttsApiKeyToggle) {
+    el.cttsApiKeyToggle.textContent = visible ? "隐藏" : "显示";
+  }
+}
+
 function syncCttsProtocolFields() {
-  const isFish = el.cttsProtocol.value !== "openai";
-  el.cttsVolumeWrap.classList.toggle("hidden", !isFish);
-  el.cttsBaseUrl.placeholder = isFish ? "https://api.fish.audio" : "https://api.openai.com/v1";
-  el.cttsModel.placeholder = isFish ? "s1 / s3-pro" : "tts-1 / FunAudioLLM/CosyVoice2-0.5B";
+  const proto = el.cttsProtocol.value || "fish_audio";
+  const showVol = proto === "fish_audio" || proto === "minimax";
+  el.cttsVolumeWrap.classList.toggle("hidden", !showVol);
+  const urlPh = {
+    fish_audio: "https://api.fish.audio",
+    openai: "https://api.openai.com/v1",
+    minimax: "https://api.minimaxi.com/v1（海外用 api.minimax.io/v1）",
+    mimo: "https://api.xiaomimimo.com/v1",
+  };
+  const modelPh = {
+    fish_audio: "s1 / s3-pro",
+    openai: "tts-1 / FunAudioLLM/CosyVoice2-0.5B",
+    minimax: "speech-2.8-hd / speech-02-hd",
+    mimo: "mimo-v2.5-tts / mimo-v2.5-tts-voicedesign",
+  };
+  const voicePh = {
+    fish_audio: "留空或填 Fish Audio reference_id",
+    openai: "如：alloy / nova 或硅基流动音色 ID",
+    minimax: "如：female-shaonv / male-qn-qingse",
+    mimo: "留空默认 mimo_default；voicedesign 模型填固定声线描述",
+  };
+  el.cttsBaseUrl.placeholder = urlPh[proto] || "https://api.fish.audio";
+  el.cttsModel.placeholder = modelPh[proto] || "s1";
+  el.cttsVoiceId.placeholder = voicePh[proto] || "留空或填音色 ID";
+
+  const allowed = PROTOCOL_FORMATS[proto] || ["mp3", "wav"];
+  for (const opt of el.cttsFormat.options) {
+    const ok = allowed.includes(opt.value);
+    opt.disabled = !ok;
+    opt.hidden = !ok;
+  }
+  if (!allowed.includes(el.cttsFormat.value)) {
+    el.cttsFormat.value = allowed[0] || "mp3";
+  }
 }
 
 function openCustomTtsModal(existing = null) {
   state.editingCustomTtsId = existing ? existing.id : null;
   el.cttsModalTitle.textContent = existing ? "编辑自定义 TTS 模型" : "添加自定义 TTS 模型";
-  el.cttsProtocol.value = existing?.protocol || "fish_audio";
+  const rawProto = existing?.protocol || "fish_audio";
+  const proto = rawProto === "nimo" ? "mimo" : rawProto;
+  const defUrls = {
+    fish_audio: "https://api.fish.audio",
+    openai: "https://api.openai.com/v1",
+    minimax: "https://api.minimaxi.com/v1",
+    mimo: "https://api.xiaomimimo.com/v1",
+  };
+  el.cttsProtocol.value = proto;
   el.cttsName.value = existing?.name || "";
-  el.cttsBaseUrl.value = existing?.base_url || (el.cttsProtocol.value === "fish_audio" ? "https://api.fish.audio" : "https://api.openai.com/v1");
+  el.cttsBaseUrl.value = existing?.base_url || defUrls[proto] || "https://api.fish.audio";
   el.cttsApiKey.value = existing?.api_key || "";
   el.cttsModel.value = existing?.model || "";
   el.cttsVoiceId.value = existing?.voice_id || "";
   el.cttsSpeed.value = String(existing?.speed ?? 1.0);
   el.cttsVolume.value = String(existing?.volume ?? 0);
   el.cttsFormat.value = existing?.format || "mp3";
+  setApiKeyVisible(false);
   syncCttsProtocolFields();
   setOpen(el.cttsModal, true);
 }
 
 function closeCustomTtsModal() {
   setOpen(el.cttsModal, false);
+  setApiKeyVisible(false);
   state.editingCustomTtsId = null;
 }
 
-function saveCustomTtsFromModal() {
-  const protocol = el.cttsProtocol.value === "openai" ? "openai" : "fish_audio";
-  const name = (el.cttsName.value || "").trim() || (protocol === "fish_audio" ? "Fish Audio 直连" : "OpenAI 兼容直连");
+function buildCustomTtsModalEntry() {
+  const validProtos = ["fish_audio", "openai", "minimax", "mimo"];
+  const protocol = validProtos.includes(el.cttsProtocol.value) ? el.cttsProtocol.value : "fish_audio";
+  const defNames = {
+    fish_audio: "Fish Audio 直连",
+    openai: "OpenAI 兼容直连",
+    minimax: "MiniMax T2A v2",
+    mimo: "小米 MiMo TTS",
+  };
+  const name = (el.cttsName.value || "").trim() || defNames[protocol];
   const base_url = (el.cttsBaseUrl.value || "").trim();
-  if (!base_url) {
-    showToast("请填写 API 地址", true);
-    return;
-  }
   const speedNum = Number.parseFloat(el.cttsSpeed.value);
   const speed = Number.isFinite(speedNum) ? Math.max(0.25, Math.min(2.0, speedNum)) : 1.0;
   const volNum = Number.parseFloat(el.cttsVolume.value);
   const volume = Number.isFinite(volNum) ? Math.max(-20, Math.min(20, volNum)) : 0;
-
-  const entry = {
+  return {
     id: state.editingCustomTtsId || `ctts_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     name,
     protocol,
@@ -518,6 +683,36 @@ function saveCustomTtsFromModal() {
     volume: Math.round(volume * 10) / 10,
     format: el.cttsFormat.value || "mp3",
   };
+}
+
+async function pingCustomTtsFromModal() {
+  const entry = buildCustomTtsModalEntry();
+  if (!entry.base_url) {
+    showToast("请先填写 API 地址", true);
+    return;
+  }
+  el.cttsPing.disabled = true;
+  const oldLabel = el.cttsPing.textContent;
+  el.cttsPing.textContent = "测试中...";
+  try {
+    const res = await bridge.apiPost("tts/ping", { custom_tts_model: entry });
+    const ms = res?.latency_ms ?? "?";
+    const detail = res?.detail ? ` · ${res.detail}` : "";
+    showToast(`连通成功（${ms}ms${detail}）`);
+  } catch (err) {
+    showToast(`连通失败：${err?.message || "未知错误"}`, true);
+  } finally {
+    el.cttsPing.disabled = false;
+    el.cttsPing.textContent = oldLabel;
+  }
+}
+
+function saveCustomTtsFromModal() {
+  const entry = buildCustomTtsModalEntry();
+  if (!entry.base_url) {
+    showToast("请填写 API 地址", true);
+    return;
+  }
 
   if (state.editingCustomTtsId) {
     state.customTtsModels = state.customTtsModels.map((x) => (x.id === state.editingCustomTtsId ? entry : x));
@@ -528,6 +723,201 @@ function saveCustomTtsFromModal() {
   renderCustomTtsList();
   markDirty();
   closeCustomTtsModal();
+}
+
+const CTTS_PRESETS = {
+  fish: {
+    name: "Fish Audio 官方",
+    protocol: "fish_audio",
+    base_url: "https://api.fish.audio",
+    model: "s1",
+    format: "mp3",
+  },
+  openai: {
+    name: "OpenAI 官方 TTS",
+    protocol: "openai",
+    base_url: "https://api.openai.com/v1",
+    model: "gpt-4o-mini-tts",
+    format: "mp3",
+  },
+  siliconflow: {
+    name: "硅基流动 CosyVoice2",
+    protocol: "openai",
+    base_url: "https://api.siliconflow.cn/v1",
+    model: "FunAudioLLM/CosyVoice2-0.5B",
+    format: "mp3",
+  },
+  minimax: {
+    name: "MiniMax T2A v2",
+    protocol: "minimax",
+    base_url: "https://api.minimaxi.com/v1",
+    model: "speech-2.8-hd",
+    format: "mp3",
+  },
+  mimo: {
+    name: "小米 MiMo TTS",
+    protocol: "mimo",
+    base_url: "https://api.xiaomimimo.com/v1",
+    model: "mimo-v2.5-tts",
+    format: "mp3",
+  },
+  relay: {
+    name: "自定义中转兼容",
+    protocol: "fish_audio",
+    base_url: "https://",
+    model: "s1",
+    format: "mp3",
+  },
+};
+
+function renderSessionOverrides() {
+  const container = el.overridesList;
+  container.innerHTML = "";
+  if (!state.sessionOverrides.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-hint";
+    empty.style.padding = "6px 2px";
+    empty.textContent = "还没单独设置过。所有群聊和私聊都沿用全局设置。";
+    container.appendChild(empty);
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const ov of state.sessionOverrides) {
+    const item = document.createElement("div");
+    item.className = "ctts-item";
+    item.style.cursor = "default";
+
+    const main = document.createElement("div");
+    main.className = "ctts-item-main";
+    const info = document.createElement("div");
+    info.className = "ctts-info";
+
+    const nameRow = document.createElement("div");
+    nameRow.className = "ctts-name-row";
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = ov.name || getUmoDisplay(ov.umo);
+    nameRow.appendChild(titleSpan);
+    if (ov.muted) {
+      const mTag = document.createElement("span");
+      mTag.className = "ctts-proto-tag";
+      mTag.textContent = "已静音";
+      nameRow.appendChild(mTag);
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "ctts-meta";
+    const tags = [ov.umo];
+    if (ov.voice_language) tags.push(`语种: ${ov.voice_language}`);
+    if (ov.speak_tendency !== null && ov.speak_tendency !== undefined) {
+      tags.push(`倾向: ${ov.speak_tendency}`);
+    }
+    meta.textContent = tags.join(" · ");
+
+    info.appendChild(nameRow);
+    info.appendChild(meta);
+    main.appendChild(info);
+
+    const actions = document.createElement("div");
+    actions.className = "ctts-actions";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn-ghost btn-sm";
+    editBtn.textContent = "编辑";
+    editBtn.addEventListener("click", () => openOverrideModal(ov));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-ghost btn-sm";
+    delBtn.textContent = "删除";
+    delBtn.addEventListener("click", () => {
+      state.sessionOverrides = state.sessionOverrides.filter((x) => x.umo !== ov.umo);
+      renderSessionOverrides();
+      syncVisibility();
+      markDirty();
+    });
+
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+    item.appendChild(main);
+    item.appendChild(actions);
+    frag.appendChild(item);
+  }
+  container.appendChild(frag);
+}
+
+function openOverrideModal(existing = null) {
+  state.editingOverrideUmo = existing ? existing.umo : null;
+  const frag = document.createDocumentFragment();
+  const defOpt = document.createElement("option");
+  defOpt.value = "";
+  defOpt.textContent = "-- 手动填写或从已记录会话挑选 --";
+  frag.appendChild(defOpt);
+  for (const s of state.sessions) {
+    const opt = document.createElement("option");
+    opt.value = s.umo;
+    opt.textContent = `${s.name || s.umo} (${s.umo})`;
+    frag.appendChild(opt);
+  }
+  el.ovSessionPick.innerHTML = "";
+  el.ovSessionPick.appendChild(frag);
+
+  el.ovUmo.value = existing?.umo || "";
+  el.ovName.value = existing?.name || "";
+  el.ovLang.value = existing?.voice_language || "";
+  el.ovTendency.value =
+    existing?.speak_tendency !== null && existing?.speak_tendency !== undefined
+      ? String(existing.speak_tendency)
+      : "";
+  el.ovMuted.checked = Boolean(existing?.muted);
+  el.ovSessionPick.value = existing?.umo && state.sessionMap.has(existing.umo) ? existing.umo : "";
+  setOpen(el.ovModal, true);
+}
+
+function closeOverrideModal() {
+  setOpen(el.ovModal, false);
+  state.editingOverrideUmo = null;
+}
+
+function saveOverrideFromModal() {
+  const umo = (el.ovUmo.value || "").trim();
+  if (!umo) {
+    showToast("请填写目标 UMO 或群号", true);
+    return;
+  }
+  const voice_language = (el.ovLang.value || "").trim();
+  const rawT = (el.ovTendency.value || "").trim();
+  let speak_tendency = null;
+  if (rawT !== "") {
+    speak_tendency = snapTendency(rawT, 50);
+  }
+  const muted = Boolean(el.ovMuted.checked);
+  if (!voice_language && speak_tendency === null && !muted) {
+    showToast("请选一种语言、调整说话倾向或打开静音。", true);
+    return;
+  }
+  const known = state.sessionMap.get(umo);
+  const name = (el.ovName.value || "").trim() || (known?.name && known.name !== umo ? known.name : "");
+  const entry = { umo, name, voice_language, speak_tendency, muted };
+
+  const targetKey = state.editingOverrideUmo || umo;
+  const idx = state.sessionOverrides.findIndex((x) => x.umo === targetKey);
+  if (idx >= 0) {
+    state.sessionOverrides[idx] = entry;
+    state.sessionOverrides = state.sessionOverrides.filter(
+      (x, i) => i === idx || x.umo !== umo
+    );
+  } else {
+    const dupIdx = state.sessionOverrides.findIndex((x) => x.umo === umo);
+    if (dupIdx >= 0) {
+      state.sessionOverrides[dupIdx] = entry;
+    } else {
+      state.sessionOverrides.push(entry);
+    }
+  }
+  renderSessionOverrides();
+  syncVisibility();
+  markDirty();
+  closeOverrideModal();
 }
 
 function renderAllLists() {
@@ -692,7 +1082,7 @@ function parseIntOrDefault(raw, fallback, minVal, maxVal) {
 function buildConfigPayload() {
   const rawMaxLen = (el.maxVoiceLength.value || "").trim();
   const rawCooldown = (el.groupCooldown.value || "").trim();
-  const tendencyVal = parseIntOrDefault(el.speakTendency.value, 50, 1, 100);
+  const tendencyVal = snapTendency(state.speakTendency, 50);
 
   return {
     enable: Boolean(el.enable.checked),
@@ -703,6 +1093,7 @@ function buildConfigPayload() {
     enable_custom_judge: Boolean(el.enableCustomJudge.checked),
     custom_judge_rules: (el.customJudgeRules.value || "").trim(),
     enable_advanced_tts: Boolean(el.enableAdvancedTts.checked),
+    single_round_tool: el.singleRoundTool.checked,
     active_custom_tts_id: state.activeCustomTtsId || "",
     custom_tts_models: state.customTtsModels.map((m) => ({ ...m })),
     output_mode: state.outputMode,
@@ -710,9 +1101,12 @@ function buildConfigPayload() {
     whitelist_umos: [...state.whitelistUmos],
     enable_blacklist: Boolean(el.enableBlacklist.checked),
     blacklist_umos: [...state.blacklistUmos],
+    session_overrides: state.sessionOverrides.map((x) => ({ ...x })),
     advanced: {
       enable_text_clean: Boolean(el.enableTextClean.checked),
       custom_clean_rules: (el.customCleanRules.value || "").trim(),
+      skip_code_and_url: Boolean(el.skipCodeAndUrl.checked),
+      skip_regex_rules: (el.skipRegexRules.value || "").trim(),
       max_voice_length: parseIntOrDefault(rawMaxLen, 200, 10, 2000),
       group_cooldown: parseIntOrDefault(rawCooldown, 0, 0, 3600),
       auto_clean_cache: Boolean(el.autoCleanCache.checked),
@@ -893,9 +1287,11 @@ function bindEvents() {
     markDirty();
   });
 
-  // 说话倾向滑块
-  el.speakTendency.addEventListener("input", () => {
-    syncTendencyUI();
+  // 说话倾向 5 格分段胶囊
+  el.tendencyGroup.addEventListener("click", (ev) => {
+    const btn = ev.target.closest(".seg-btn");
+    if (!btn) return;
+    setSpeakTendency(Number(btn.dataset.tendency));
     markDirty();
   });
 
@@ -912,7 +1308,61 @@ function bindEvents() {
     markDirty();
   });
   el.btnAddCustomTts.addEventListener("click", () => openCustomTtsModal(null));
-  el.cttsProtocol.addEventListener("change", syncCttsProtocolFields);
+  el.cttsPresets.addEventListener("click", (ev) => {
+    const btn = ev.target.closest(".chip");
+    if (!btn) return;
+    const preset = CTTS_PRESETS[btn.dataset.preset];
+    if (!preset) return;
+    el.cttsName.value = preset.name;
+    el.cttsProtocol.value = preset.protocol;
+    el.cttsBaseUrl.value = preset.base_url;
+    el.cttsModel.value = preset.model;
+    el.cttsFormat.value = preset.format;
+    syncCttsProtocolFields();
+  });
+  el.btnAddOverride.addEventListener("click", () => openOverrideModal(null));
+  el.ovCloseX.addEventListener("click", closeOverrideModal);
+  el.ovCancel.addEventListener("click", closeOverrideModal);
+  el.ovSave.addEventListener("click", saveOverrideFromModal);
+  el.ovModal.addEventListener("click", (ev) => {
+    if (ev.target === el.ovModal) closeOverrideModal();
+  });
+  el.ovSessionPick.addEventListener("change", () => {
+    const umo = el.ovSessionPick.value;
+    if (!umo) return;
+    el.ovUmo.value = umo;
+    const s = state.sessionMap.get(umo);
+    if (s && s.name && !el.ovName.value.trim()) {
+      el.ovName.value = s.name;
+    }
+  });
+  el.cttsProtocol.addEventListener("change", () => {
+    const defUrls = new Set([
+      "",
+      "https://api.fish.audio",
+      "https://api.openai.com/v1",
+      "https://api.minimaxi.com/v1",
+      "https://api.xiaomimimo.com/v1",
+    ]);
+    const nextUrls = {
+      fish_audio: "https://api.fish.audio",
+      openai: "https://api.openai.com/v1",
+      minimax: "https://api.minimaxi.com/v1",
+      mimo: "https://api.xiaomimimo.com/v1",
+    };
+    if (defUrls.has((el.cttsBaseUrl.value || "").trim())) {
+      el.cttsBaseUrl.value = nextUrls[el.cttsProtocol.value] || "https://api.fish.audio";
+    }
+    syncCttsProtocolFields();
+  });
+  if (el.cttsApiKeyToggle) {
+    el.cttsApiKeyToggle.addEventListener("click", () => {
+      setApiKeyVisible(el.cttsApiKey.type === "password");
+    });
+  }
+  if (el.cttsPing) {
+    el.cttsPing.addEventListener("click", pingCustomTtsFromModal);
+  }
   el.cttsCloseX.addEventListener("click", closeCustomTtsModal);
   el.cttsCancel.addEventListener("click", closeCustomTtsModal);
   el.cttsSave.addEventListener("click", saveCustomTtsFromModal);
@@ -936,8 +1386,11 @@ function bindEvents() {
   for (const inputEl of [
     el.enable,
     el.ttsProvider,
+    el.singleRoundTool,
     el.customJudgeRules,
     el.customCleanRules,
+    el.skipCodeAndUrl,
+    el.skipRegexRules,
     el.maxVoiceLength,
     el.groupCooldown,
     el.autoCleanCache,
@@ -946,6 +1399,19 @@ function bindEvents() {
     inputEl.addEventListener("input", markDirty);
     inputEl.addEventListener("change", markDirty);
   }
+
+  el.customCleanRules.addEventListener("input", () =>
+    checkRegexTextareaDanger(el.customCleanRules, el.cleanRulesWarn, true, "清洗规则")
+  );
+  el.customCleanRules.addEventListener("change", () =>
+    checkRegexTextareaDanger(el.customCleanRules, el.cleanRulesWarn, true, "清洗规则")
+  );
+  el.skipRegexRules.addEventListener("input", () =>
+    checkRegexTextareaDanger(el.skipRegexRules, el.skipRulesWarn, false, "跳过正则")
+  );
+  el.skipRegexRules.addEventListener("change", () =>
+    checkRegexTextareaDanger(el.skipRegexRules, el.skipRulesWarn, false, "跳过正则")
+  );
 
   // 会话选择器弹窗
   el.btnPickWhitelist.addEventListener("click", () => openUmoModal("whitelist"));
@@ -1005,6 +1471,10 @@ function bindEvents() {
   el.floatingSaveBtn.addEventListener("click", saveConfig);
 
   window.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && el.ovModal.dataset.open === "true") {
+      closeOverrideModal();
+      return;
+    }
     if (ev.key === "Escape" && el.cttsModal.dataset.open === "true") {
       closeCustomTtsModal();
       return;
@@ -1037,18 +1507,18 @@ function applyConfig(cfg) {
 
     let tendency = 50;
     if (cfg.speak_tendency !== undefined && cfg.speak_tendency !== null) {
-      tendency = parseIntOrDefault(String(cfg.speak_tendency), 50, 1, 100);
+      tendency = snapTendency(cfg.speak_tendency, 50);
     } else if (!smartEnabled && cfg.trigger_probability !== undefined) {
       const p = Number(cfg.trigger_probability);
       if (Number.isFinite(p)) {
-        tendency = Math.max(1, Math.min(100, Math.round(p <= 1 ? p * 100 : p)));
+        tendency = snapTendency(p <= 1 ? p * 100 : p, 50);
       }
     }
-    el.speakTendency.value = String(tendency);
-    syncTendencyUI();
+    setSpeakTendency(tendency);
 
     el.enableCustomJudge.checked = Boolean(cfg.enable_custom_judge);
     el.customJudgeRules.value = cfg.custom_judge_rules || "";
+    el.singleRoundTool.checked = cfg.single_round_tool === true;
     el.enableAdvancedTts.checked = Boolean(
       cfg.enable_advanced_tts !== undefined ? cfg.enable_advanced_tts : cfg.enable_tool_calling
     );
@@ -1072,7 +1542,15 @@ function applyConfig(cfg) {
 
     el.enableBlacklist.checked = Boolean(cfg.enable_blacklist);
     state.blacklistUmos = Array.isArray(cfg.blacklist_umos) ? [...cfg.blacklist_umos] : [];
+    state.sessionOverrides = Array.isArray(cfg.session_overrides)
+      ? cfg.session_overrides.map((x) => ({ ...x }))
+      : [];
+    el.skipCodeAndUrl.checked = adv.skip_code_and_url !== false;
+    el.skipRegexRules.value = adv.skip_regex_rules || "";
+    checkRegexTextareaDanger(el.customCleanRules, el.cleanRulesWarn, true, "清洗规则");
+    checkRegexTextareaDanger(el.skipRegexRules, el.skipRulesWarn, false, "跳过正则");
 
+    renderSessionOverrides();
     renderAllLists();
 
     const maxLen = Number(adv.max_voice_length ?? 200);

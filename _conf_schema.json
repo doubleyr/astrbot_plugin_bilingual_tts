@@ -1,14 +1,14 @@
 {
   "enable": {
     "description": "启用语音回复",
-    "hint": "开启后由本插件接管语音合成。请先关闭 AstrBot 原版「配置 → AI → 语音回复」总开关，避免重复发送两条语音。",
+    "hint": "由本插件发送语音。请先关闭 AstrBot 自带的语音回复，避免重复发送。",
     "obvious_hint": false,
     "type": "bool",
     "default": true
   },
   "tts_provider_id": {
     "description": "TTS 模型",
-    "hint": "选择用于合成语音的 AstrBot 后台 TTS 供应商；留空则自动使用默认或首个可用 TTS 供应商。",
+    "hint": "选“自动”时优先用当前会话的默认模型，其次用第一个可用的 TTS 模型。",
     "obvious_hint": false,
     "type": "string",
     "_special": "select_provider_tts",
@@ -16,68 +16,75 @@
   },
   "enable_advanced_tts": {
     "description": "启用高级 TTS",
-    "hint": "开启后自定义模型支持语调、语速控制；模型会使用工具传参，会增加一定延迟和消耗。",
+    "hint": "打开后可直接接入自定义语音合成服务，让模型通过工具调整情绪和语速。只想让文字和语音用不同的语言，保持关闭即可。",
+    "obvious_hint": false,
+    "type": "bool",
+    "default": false
+  },
+  "single_round_tool": {
+    "description": "单轮工具回复（实验）",
+    "hint": "让模型调用语音工具时一并提交正文，省去工具返回后再写正文的等待。仅适用于原生非流式对话。缺少正文或需要多个工具时，按原流程继续。",
     "obvious_hint": false,
     "type": "bool",
     "default": false
   },
   "active_custom_tts_id": {
     "description": "当前自定义 TTS 模型 ID",
-    "hint": "仅「启用高级 TTS」开启时生效，对应下方自定义直连模型列表中的选中项。",
+    "hint": "对应你在插件设置页选中的语音模型。开启「高级 TTS」后生效。",
     "obvious_hint": false,
     "type": "string",
     "default": ""
   },
   "custom_tts_models": {
     "description": "自定义直连 TTS 模型列表",
-    "hint": "在独立设置页中添加和管理 Fish Audio 或 OpenAI 兼容直连 TTS 接口。",
+    "hint": "选择接口预设，填写地址、密钥和音色。添加后可以测试连接和试听。",
     "obvious_hint": false,
     "type": "list",
     "default": []
   },
   "voice_language": {
     "description": "语音语言",
-    "hint": "常用：日语、英语、韩语、粤语、中文、跟随正文，也可直接输入任意语言（如法语、四川话）。选「跟随正文」由模型挑选正文口语台词朗读；其他语言自动生成对应语种的口语台词。",
+    "hint": "单独设置 Bot 说话用的语言，不影响文字回复。可选常用语言，也可以自己填语言或方言。选“跟随正文”时，模型会从正文中挑选适合朗读的内容。",
     "obvious_hint": false,
     "type": "string",
     "default": "日语"
   },
   "enable_smart_judge": {
     "description": "智能判断说话时机",
-    "hint": "开启后由模型结合语境与「说话倾向」决定是否发语音；关闭后退化为按「说话倾向」百分比纯概率触发。",
+    "hint": "根据聊天内容和最近几轮的回复决定是否发语音。连续发过语音后会降低频率，收到语音时更倾向于用语音回复。",
     "obvious_hint": false,
     "type": "bool",
     "default": true
   },
   "speak_tendency": {
     "description": "说话倾向",
-    "hint": "1~100，默认 50。开启智能判断时控制模型的开口意愿（分 5 档）；关闭智能判断时作为纯触发概率（1%~100%）。",
+    "hint": "数值越高，越常发语音。默认 50。关闭智能判断后，数值表示发语音的概率。",
     "obvious_hint": false,
     "type": "int",
     "slider": {
-      "min": 1,
+      "min": 0,
       "max": 100,
-      "step": 1
+      "step": 25
     },
     "default": 50
   },
   "enable_custom_judge": {
     "description": "启用自定义判断规则",
-    "hint": "仅「智能判断」开启时生效。开启后可自定义何时发语音的判断标准。",
+    "hint": "开启智能判断后，可以用自己的话写明什么时候发语音。关闭此项后恢复默认规则。",
     "obvious_hint": false,
     "type": "bool",
     "default": false
   },
   "custom_judge_rules": {
     "description": "自定义判断规则",
-    "hint": "填写你的判断标准（例如：情绪激动、撒娇或用户要求时才发语音；正经解答或超过 50 字不发）。",
+    "hint": "比如“打招呼时发语音，讲题时只发文字”。",
     "obvious_hint": false,
     "type": "text",
     "default": ""
   },
   "output_mode": {
     "description": "消息输出方式",
-    "hint": "控制语音与文字的组合顺序。选「仅发语音」时，合成失败仍会自动兜底发送文字。",
+    "hint": "可选先发语音、先发文字或仅发语音。选择“仅发语音”时，台词过长或合成失败会改发文字。",
     "obvious_hint": false,
     "type": "string",
     "options": [
@@ -91,15 +98,15 @@
       "仅发语音"
     ],
     "subtitles": [
-      "先发语音气泡，再附文字内容",
-      "先发文字内容，再附语音气泡",
-      "仅发语音（合成失败或超长自动兜底发文字）"
+      "先发语音，再发文字",
+      "先发文字，再发语音",
+      "合成失败或台词太长时改发文字"
     ],
     "default": "voice_then_text"
   },
   "enable_whitelist": {
     "description": "启用白名单",
-    "hint": "开启后仅白名单内的群聊或私聊会触发语音。",
+    "hint": "只在选中的群聊和私聊里发语音。",
     "obvious_hint": false,
     "type": "bool",
     "default": false
@@ -114,7 +121,7 @@
   },
   "enable_blacklist": {
     "description": "启用黑名单",
-    "hint": "开启后黑名单内的群聊或私聊不发语音（优先级高于白名单）。",
+    "hint": "名单内的群聊和私聊只回文字。黑名单优先于白名单。",
     "obvious_hint": false,
     "type": "bool",
     "default": false
@@ -127,6 +134,13 @@
     "_special": "umo",
     "default": []
   },
+  "session_overrides": {
+    "description": "群聊和私聊设置",
+    "hint": "单独设置当前会话的语音语言、说话倾向或静音。未设置的选项沿用全局设置。",
+    "obvious_hint": false,
+    "type": "list",
+    "default": []
+  },
   "advanced": {
     "description": "高级设置",
     "hint": "文本清洗、字数上限、群聊冷却、缓存清理与自定义提示词模板。",
@@ -136,42 +150,56 @@
     "items": {
       "enable_text_clean": {
         "description": "语音文本清洗",
-        "hint": "开启后在朗读前自动清理代码块、URL 链接、Markdown 符号与星号动作描写。",
+        "hint": "朗读前去掉网址、Markdown 符号和星号里的动作描写。关闭后，自定义清洗规则也会停用。",
         "obvious_hint": false,
         "type": "bool",
         "default": true
       },
       "custom_clean_rules": {
         "description": "自定义清洗规则（可选）",
-        "hint": "每行一条规则：「原词 => 替换词」或直接写要删掉的词（支持正则），以 # 开头为注释。",
+        "hint": "每行写一条。写 TTS => 语音，Bot 就会把“TTS”念成“语音”。只写原词就直接删掉。支持正则，行首加 # 可以把这条规则注释掉。",
+        "obvious_hint": false,
+        "type": "text",
+        "default": ""
+      },
+      "skip_code_and_url": {
+        "description": "跳过代码块和链接",
+        "hint": "台词里有代码块或网址时，整条回复只发文字。只想删掉这些内容再朗读，可关闭此项并开启文本清洗。",
+        "obvious_hint": false,
+        "type": "bool",
+        "default": true
+      },
+      "skip_regex_rules": {
+        "description": "自定义跳过规则",
+        "hint": "每行一条正则表达式。匹配任意一条时，只发文字。",
         "obvious_hint": false,
         "type": "text",
         "default": ""
       },
       "max_voice_length": {
         "description": "最大语音字数",
-        "hint": "语音文本超过此字数时跳过合成，默认 200。",
+        "hint": "超过上限只发文字，默认 200 字。",
         "obvious_hint": false,
         "type": "int",
         "default": 200
       },
       "group_cooldown": {
         "description": "群聊冷却时间（秒）",
-        "hint": "同一群聊两次语音的最小间隔秒数，0 表示不限制。",
+        "hint": "同一个群两条语音之间的最短间隔。填 0 不限制。各群单独计时，私聊不受影响。",
         "obvious_hint": false,
         "type": "int",
         "default": 0
       },
       "auto_clean_cache": {
         "description": "自动清理语音缓存",
-        "hint": "语音发送完成后 5 秒自动删除临时音频文件（超时自动兜底清理），避免长期占用磁盘。",
+        "hint": "语音发出 5 秒后删掉临时音频文件。没发出去的文件也会定时清理。",
         "obvious_hint": false,
         "type": "bool",
         "default": true
       },
       "custom_prompt_template": {
         "description": "自定义提示词模板",
-        "hint": "留空使用内置模板；支持 {lang} 占位符，须保留 <voice>...</voice> 标签约定。",
+        "hint": "留空使用默认模板。{lang} 代表语音语言，请保留 <voice>...</voice> 标签，方便插件提取台词。",
         "obvious_hint": false,
         "type": "text",
         "default": ""

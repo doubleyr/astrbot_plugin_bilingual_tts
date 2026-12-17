@@ -1024,6 +1024,10 @@ button:disabled {
   width: calc((100% - 8px) / 3);
 }
 
+.segmented[data-count="5"] .seg-thumb {
+  width: calc((100% - 8px) / 5);
+}
+
 .seg-btn {
   position: relative;
   z-index: 1;
@@ -1815,4 +1819,46 @@ button:disabled {
   .ctts-grid-3 {
     grid-template-columns: 1fr;
   }
+}
+
+.password-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-input-wrap .input-text {
+  padding-right: 54px;
+}
+
+.password-toggle-btn {
+  position: absolute;
+  right: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-sec);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.password-toggle-btn:hover {
+  background: var(--subtle-strong);
+  color: var(--text);
+}
+
+.inline-warn {
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-line;
 }

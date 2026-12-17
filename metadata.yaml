@@ -1,13 +1,15 @@
 name: astrbot_plugin_bilingual_tts
 display_name: 更好的TTS
-short_desc: 觉得大佐口音很难绷？现在你的 Bot 可以在发中文的同时说日语了。
-desc: 觉得大佐口音很难绷？现在你的 Bot 可以在发中文的同时说日语了。一个可替代原版语音回复的简单 TTS 插件，支持独立语音语言、情绪语调与语速控制、智能判断和在线试听等常用功能。
-help: 请先关闭 AstrBot 原版「配置 -> AI -> 语音回复」总开关，再在左侧栏「更好的TTS」页面完成配置。
-version: "1.1.0"
+short_desc: 文字回中文，语音说日语。Bot 的语音语言可以单独设置，不影响文字回复。
+desc: 让 Bot 用中文打字、用日语说话，不用再让日语音色硬念中文。语音语言可以选日语、英语、韩语、粤语，也可以自己填。每个群聊和私聊都能单独设置。默认支持双语单轮直出。聊天模型一次写好正文和语音台词，不用另调一个模型翻译。文字可以完整回答问题，语音只说一句符合角色口吻的台词。
+help: 先在「配置 → AI → 语音回复」关闭 AstrBot 自带的语音回复。默认模式下请保留已启用的 TTS 供应商。打开左侧栏「更好的TTS」，选择模型和语言，试听后保存。
+version: "1.2.0"
 author: Amadeus
 repo: https://github.com/doubleyr/astrbot_plugin_bilingual_tts
 social_link: https://github.com/doubleyr
 category: media
+support_platforms:
+  - aiocqhttp
 tags:
   - tts
   - voice
@@ -17,5 +19,5 @@ views:
   - name: settings
     target: plugin_page
     title: 更好的TTS
-    description: 配置多语言语音、高级 TTS、说话倾向、智能判断、在线试听与黑白名单。
+    description: 单独设置语音语言，选择模型和音色，调整发语音的频率并试听。
     icon: views/settings/icon.svg

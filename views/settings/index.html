@@ -27,7 +27,7 @@
         <div class="hero-title-group">
           <div class="title-row">
             <h1>更好的TTS</h1>
-            <span id="version-badge" class="ver-pill">v1.0.0</span>
+            <span id="version-badge" class="ver-pill">v1.2.0</span>
           </div>
           <div class="live-status" id="live-status">
             <span class="status-dot" id="status-dot"></span>
@@ -104,7 +104,7 @@
               <div id="detail-tts" class="collapse-wrap" data-open="false">
                 <div class="collapse-inner">
                   <div class="detail-box">
-                    从 AstrBot 已启用的 TTS 供应商中选择；保持「自动」时会依次回退到当前会话默认或首个可用 TTS 供应商。
+                    选“自动”时优先用当前会话的默认模型，其次用第一个可用的 TTS 模型。
                   </div>
                 </div>
               </div>
@@ -119,7 +119,7 @@
                 <span id="adv-tts-badge" class="count-pill hidden">已开启</span>
                 <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-adv-tts">?</button>
               </div>
-              <p class="brief">开启后自定义模型支持语调、语速控制；模型会使用工具传参，会增加一定延迟和消耗</p>
+              <p class="brief">打开后可直接接入自定义语音合成服务，让模型通过工具调整情绪和语速。只想让文字和语音用不同的语言，保持关闭即可。</p>
             </div>
             <div class="setting-control">
               <label class="switch">
@@ -132,7 +132,7 @@
           <div id="detail-adv-tts" class="collapse-wrap" data-open="false">
             <div class="collapse-inner">
               <div class="detail-box">
-                开启后可自行添加 Fish Audio（<code>/v1/tts</code>）或 OpenAI 兼容（<code>/v1/audio/speech</code>）模型，支持语调与语速控制；由于改由模型通过工具传参，每次发语音会多一次模型往返，带来额外延迟和 Token 消耗。
+                支持 Fish Audio、OpenAI 兼容接口、MiniMax T2A v2 和小米 MiMo-V2.5-TTS。情绪和语速的效果取决于所选模型。默认先调用语音工具，再让模型写正文。
               </div>
             </div>
           </div>
@@ -141,10 +141,26 @@
           <div id="wrap-custom-tts" class="collapse-wrap" data-open="false">
             <div class="collapse-inner">
               <div class="custom-tts-box">
+                <div class="setting-row-top">
+                  <div class="setting-meta">
+                    <div class="label-row">
+                      <label for="single_round_tool">单轮工具回复</label>
+                      <span class="count-pill">实验</span>
+                    </div>
+                    <p class="brief">让模型调用语音工具时一并提交正文，省去工具返回后再写正文的等待。仅适用于原生非流式对话。缺少正文或需要多个工具时，按原流程继续。</p>
+                  </div>
+                  <div class="setting-control">
+                    <label class="switch">
+                      <input id="single_round_tool" type="checkbox" />
+                      <span class="slider"></span>
+                    </label>
+                  </div>
+                </div>
                 <div class="custom-tts-header">
                   <span class="custom-tts-title">自定义模型列表</span>
                   <button id="btn-add-custom-tts" class="btn-tonal btn-sm" type="button">+ 添加模型</button>
                 </div>
+                <p class="brief">选择接口预设，填写地址、密钥和音色。添加后可以测试连接和试听。</p>
                 <div id="custom-tts-list" class="custom-tts-list"></div>
               </div>
             </div>
@@ -204,13 +220,13 @@
               <label for="voice_language">语音语言</label>
               <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-lang">?</button>
             </div>
-            <p class="brief">点选常用语种，或直接输入任意自定义语言/方言</p>
+            <p class="brief">单独设置 Bot 说话用的语言，不影响文字回复。可选常用语言，也可以自己填语言或方言。选“跟随正文”时，模型会从正文中挑选适合朗读的内容。</p>
           </div>
 
           <div id="detail-lang" class="collapse-wrap" data-open="false">
             <div class="collapse-inner">
               <div class="detail-box">
-                选「跟随正文」时由模型挑选正文中的口语台词朗读；选日语、英语等其他语言或输入任意语言（如法语、四川话）时，自动分轨生成对应语种口语台词。
+                语音可以使用日语、英语、韩语、粤语等。实际发音取决于所选音色支持的语言。
               </div>
             </div>
           </div>
@@ -250,33 +266,33 @@
           <div class="setting-row-top">
             <div class="setting-meta">
               <div class="label-row">
-                <label for="speak_tendency">说话倾向</label>
+                <span>说话倾向</span>
                 <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-tendency">?</button>
               </div>
-              <p class="brief" id="tendency-hint">适中意愿：日常短句开口，长文、代码或列表保持静默</p>
+              <p class="brief" id="tendency-hint">日常短句可以发语音，长篇回复通常只发文字。</p>
             </div>
             <div class="setting-control">
-              <span id="tendency-value" class="range-val range-val-wide">50 · 适中意愿</span>
+              <span id="tendency-value" class="range-val range-val-wide">50 · 适中</span>
             </div>
           </div>
 
           <div id="detail-tendency" class="collapse-wrap" data-open="false">
             <div class="collapse-inner">
               <div class="detail-box">
-                <strong>开启智能判断时：</strong>滑条映射到 5 档语义意愿（1~20 极低、21~45 偏低、46~75 适中、76~99 偏高、100 极高），引导模型按语境决定开口频率，提示词静态固定不破坏缓存。<br />
-                <strong>关闭智能判断时：</strong>滑条直接作为纯触发概率（1%~100%），未命中时不注入提示词，动态注入自动走临时上下文保护缓存。
+                数值越高，越常发语音。默认 50。关闭智能判断后，数值表示发语音的概率。<br />
+                设为 0 时，明确要求发语音仍会触发。
               </div>
             </div>
           </div>
 
-          <div class="setting-control-full tendency-slider-wrap">
-            <input id="speak_tendency" class="custom-range" type="range" min="1" max="100" step="1" value="50" />
-            <div class="tendency-scale" aria-hidden="true">
-              <span>1</span>
-              <span>25</span>
-              <span>50</span>
-              <span>75</span>
-              <span>100</span>
+          <div class="setting-control-full">
+            <div class="segmented" id="tendency-group" data-count="5">
+              <div class="seg-thumb" aria-hidden="true"></div>
+              <button type="button" class="seg-btn" data-tendency="0" data-index="0">0</button>
+              <button type="button" class="seg-btn" data-tendency="25" data-index="1">25</button>
+              <button type="button" class="seg-btn" data-tendency="50" data-index="2">50</button>
+              <button type="button" class="seg-btn" data-tendency="75" data-index="3">75</button>
+              <button type="button" class="seg-btn" data-tendency="100" data-index="4">100</button>
             </div>
           </div>
         </div>
@@ -289,7 +305,7 @@
                 <label for="enable_smart_judge">智能判断说话时机</label>
                 <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-mode">?</button>
               </div>
-              <p class="brief">开启后由模型结合语境与说话倾向决定是否开口；关闭则改走纯概率</p>
+              <p class="brief">根据聊天内容和最近几轮的回复决定是否发语音。连续发过语音后会降低频率，收到语音时更倾向于用语音回复。</p>
             </div>
             <div class="setting-control">
               <label class="switch">
@@ -302,8 +318,8 @@
           <div id="detail-mode" class="collapse-wrap" data-open="false">
             <div class="collapse-inner">
               <div class="detail-box">
-                <strong>开启（推荐）：</strong>默认由主模型一轮内顺手判断是否发语音，零额外请求与延迟；也支持自定义规则或另选对话模型辅助判断。<br />
-                <strong>关闭：</strong>不再由模型判断语境，直接按上方「说话倾向」数值作为百分比随机触发。
+                关闭后按「说话倾向」的百分比随机发送。
+                静音和群聊冷却仍然有效。
               </div>
             </div>
           </div>
@@ -320,7 +336,7 @@
                       <label for="enable_custom_judge">自定义判断规则</label>
                       <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-custom-judge">?</button>
                     </div>
-                    <p class="brief">用自然语言定制什么时候该开口说话</p>
+                    <p class="brief">开启智能判断后，可以用自己的话写明什么时候发语音。关闭此项后恢复默认规则。</p>
                   </div>
                   <div class="setting-control">
                     <label class="switch">
@@ -333,7 +349,7 @@
                 <div id="detail-custom-judge" class="collapse-wrap" data-open="false">
                   <div class="collapse-inner">
                     <div class="detail-box">
-                      关闭时采用默认规则「短句日常说、长句不说、被要求时说」；开启后主模型与辅助判断模型均按你填写的标准执行。
+                      规则只在智能判断开启时生效。
                     </div>
                   </div>
                 </div>
@@ -344,7 +360,7 @@
                       id="custom_judge_rules"
                       class="input-textarea"
                       rows="3"
-                      placeholder="示例：情绪激动、撒娇、打招呼或对方要求发语音时才说；正经科普、写代码或超过 60 字的回复一律不发语音。"
+                      placeholder="打招呼时发语音，讲题时只发文字。"
                     ></textarea>
                   </div>
                 </div>
@@ -363,13 +379,13 @@
               <span>消息输出方式</span>
               <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-output">?</button>
             </div>
-            <p class="brief">控制语音气泡与文字回复的展示顺序</p>
+            <p class="brief">可选先发语音、先发文字或仅发语音。选择“仅发语音”时，台词过长或合成失败会改发文字。</p>
           </div>
 
           <div id="detail-output" class="collapse-wrap" data-open="false">
             <div class="collapse-inner">
               <div class="detail-box">
-                选「仅发语音」时，若 TTS 合成失败、超时或超长，仍会自动兜底发送文字，绝不吞消息。
+                发送顺序不影响模型的调用次数。
               </div>
             </div>
           </div>
@@ -395,6 +411,34 @@
         <span>会话访问控制</span>
       </div>
 
+      <div class="card" style="margin-bottom: 12px;">
+        <div class="setting-row setting-row-stack">
+          <div class="setting-row-top">
+            <div class="setting-meta">
+              <div class="label-row">
+                <label>群聊和私聊设置</label>
+                <span id="overrides-count-pill" class="count-pill hidden">0 项</span>
+                <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-overrides">?</button>
+              </div>
+              <p class="brief">单独设置当前会话的语音语言、说话倾向或静音。未设置的选项沿用全局设置。</p>
+            </div>
+            <div class="setting-control">
+              <button id="btn-add-override" class="btn-tonal btn-sm" type="button">+ 添加会话</button>
+            </div>
+          </div>
+
+          <div id="detail-overrides" class="collapse-wrap" data-open="false">
+            <div class="collapse-inner">
+              <div class="detail-box">
+                会话设置优先于全局设置，黑名单仍然生效。
+              </div>
+            </div>
+          </div>
+
+          <div id="overrides-list" class="ctts-list"></div>
+        </div>
+      </div>
+
       <div class="card">
         <!-- 白名单 -->
         <div class="setting-row setting-row-stack">
@@ -405,7 +449,7 @@
                 <span id="whitelist-count-pill" class="count-pill hidden">0 项</span>
                 <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-whitelist">?</button>
               </div>
-              <p class="brief">仅白名单内的群聊或私聊会触发语音</p>
+              <p class="brief">只在选中的群聊和私聊里发语音。</p>
             </div>
             <div class="setting-control">
               <label class="switch">
@@ -418,7 +462,7 @@
           <div id="detail-whitelist" class="collapse-wrap" data-open="false">
             <div class="collapse-inner">
               <div class="detail-box">
-                开启后仅选中的会话会合成并发送语音（完整兼容隔离对话），未命中会话零提示词注入。
+                只在选中的群聊和私聊里发语音。一个会话同时在两个名单里时，按黑名单处理。
               </div>
             </div>
           </div>
@@ -447,7 +491,7 @@
                 <span id="blacklist-count-pill" class="count-pill is-danger hidden">0 项</span>
                 <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-blacklist">?</button>
               </div>
-              <p class="brief">黑名单内的会话不发语音（优先级高于白名单）</p>
+              <p class="brief">名单内的群聊和私聊只回文字。黑名单优先于白名单。</p>
             </div>
             <div class="setting-control">
               <label class="switch">
@@ -460,7 +504,7 @@
           <div id="detail-blacklist" class="collapse-wrap" data-open="false">
             <div class="collapse-inner">
               <div class="detail-box">
-                开启后，命中黑名单的群聊或私聊将被静默跳过（完整兼容隔离对话），仅保留文字回复。
+                这些群聊和私聊只收文字。想恢复语音，先把它们移出黑名单。
               </div>
             </div>
           </div>
@@ -516,7 +560,7 @@
                       <label for="enable_text_clean">语音文本清洗</label>
                       <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-clean">?</button>
                     </div>
-                    <p class="brief">朗读前自动清理代码块、网址、Markdown 符号与星号动作描写</p>
+                    <p class="brief">朗读前去掉网址、Markdown 符号和星号里的动作描写。关闭后，自定义清洗规则也会停用。</p>
                   </div>
                   <div class="setting-control">
                     <label class="switch">
@@ -529,7 +573,7 @@
                 <div id="detail-clean" class="collapse-wrap" data-open="false">
                   <div class="collapse-inner">
                     <div class="detail-box">
-                      开启后自动剔除怪符号，避免 TTS 念出星号或链接；下方自定义规则会在启动或保存时预编译缓存，零运行时正则开销。
+                      每行写一条。写 TTS =&gt; 语音，Bot 就会把“TTS”念成“语音”。只写原词就直接删掉。支持正则，行首加 # 可以把这条规则注释掉。
                     </div>
                   </div>
                 </div>
@@ -547,7 +591,47 @@
   # 删掉中文括号里的动作描写：
   （.*?）"
                     ></textarea>
+                    <div id="clean-rules-warn" class="inline-warn hidden" role="alert"></div>
                   </div>
+                </div>
+              </div>
+
+              <!-- 防社死智能跳过 -->
+              <div class="setting-row setting-row-stack">
+                <div class="setting-row-top">
+                  <div class="setting-meta">
+                    <div class="label-row">
+                      <label for="skip_code_and_url">跳过代码块和链接</label>
+                      <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-skip">?</button>
+                    </div>
+                    <p class="brief">台词里有代码块或网址时，整条回复只发文字。只想删掉这些内容再朗读，可关闭此项并开启文本清洗。</p>
+                  </div>
+                  <div class="setting-control">
+                    <label class="switch">
+                      <input id="skip_code_and_url" type="checkbox" />
+                      <span class="slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div id="detail-skip" class="collapse-wrap" data-open="false">
+                  <div class="collapse-inner">
+                    <div class="detail-box">
+                      每行一条正则表达式。匹配任意一条时，只发文字。
+                    </div>
+                  </div>
+                </div>
+
+                <div class="setting-control-full">
+                  <textarea
+                    id="skip_regex_rules"
+                    class="input-textarea input-code"
+                    rows="2"
+                    placeholder="可选：自定义整条跳过正则（每行一条，命中即不发语音）：
+  ^\d{4,8}$
+  ERROR:"
+                  ></textarea>
+                  <div id="skip-rules-warn" class="inline-warn hidden" role="alert"></div>
                 </div>
               </div>
 
@@ -558,7 +642,7 @@
                     <label for="max_voice_length">最大语音字数</label>
                     <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-maxlen">?</button>
                   </div>
-                  <p class="brief">超长跳过合成，留空默认 200</p>
+                  <p class="brief">超过上限只发文字，默认 200 字。</p>
                   <input id="max_voice_length" class="input-number" type="number" min="10" max="2000" step="10" placeholder="默认 200" />
                   <div id="detail-maxlen" class="collapse-wrap" data-open="false">
                     <div class="collapse-inner">
@@ -572,11 +656,11 @@
                     <label for="group_cooldown">群聊冷却时间（秒）</label>
                     <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-cooldown">?</button>
                   </div>
-                  <p class="brief">同群最小间隔，留空默认 0（不限）</p>
+                  <p class="brief">同一个群两条语音之间的最短间隔。填 0 不限制。各群单独计时，私聊不受影响。</p>
                   <input id="group_cooldown" class="input-number" type="number" min="0" max="3600" step="5" placeholder="默认 0（不限）" />
                   <div id="detail-cooldown" class="collapse-wrap" data-open="false">
                     <div class="collapse-inner">
-                      <div class="detail-box">同一群聊两次语音的最小间隔（原子占位防并发抢跑），私聊不受限。</div>
+                      <div class="detail-box">各群单独计时，私聊不受影响。</div>
                     </div>
                   </div>
                 </div>
@@ -589,7 +673,7 @@
                     <label for="auto_clean_cache">自动清理语音缓存</label>
                     <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-cache">?</button>
                   </div>
-                  <p class="brief">发送完成后 5 秒自动清理临时音频（超时自动兜底清理）</p>
+                  <p class="brief">语音发出 5 秒后删掉临时音频文件。没发出去的文件也会定时清理。</p>
                   <div id="detail-cache" class="collapse-wrap" data-open="false">
                     <div class="collapse-inner">
                       <div class="detail-box">
@@ -613,13 +697,13 @@
                     <label for="custom_prompt_template">自定义提示词模板</label>
                     <button class="info-btn" type="button" aria-label="查看详情" data-detail="detail-tpl">?</button>
                   </div>
-                  <p class="brief">留空使用内置分轨规则（支持 <code>{lang}</code> 占位符）</p>
+                  <p class="brief">留空使用默认模板。{lang} 代表语音语言，请保留 &lt;voice&gt;...&lt;/voice&gt; 标签，方便插件提取台词。</p>
                 </div>
 
                 <div id="detail-tpl" class="collapse-wrap" data-open="false">
                   <div class="collapse-inner">
                     <div class="detail-box">
-                      仅在非「跟随正文」模式下生效。模板中可用 <code>{lang}</code> 表示目标语种，且必须保留 <code>&lt;voice&gt;...&lt;/voice&gt;</code> 标签约定。
+                      自定义模板仅在普通模式且语音语言未选“跟随正文”时生效。
                     </div>
                   </div>
                 </div>
@@ -685,11 +769,11 @@
             id="modal-manual-input"
             class="input-text"
             type="text"
-            placeholder="输入 UMO（如 ATRI:GroupMessage:123456）或纯群号/QQ号"
+            placeholder="输入 UMO（如 aiocqhttp:GroupMessage:123456）或纯群号/QQ号"
           />
           <button id="modal-manual-add" class="btn-tonal" type="button">添加</button>
         </div>
-        <p class="brief">按 Enter 快速添加；支持通配符，例如 <code>ATRI:GroupMessage:*</code> 匹配所有群聊。</p>
+        <p class="brief">按 Enter 快速添加；支持通配符，例如 <code>aiocqhttp:GroupMessage:*</code> 匹配该实例的所有群聊。</p>
       </div>
 
       <div class="modal-footer">
@@ -705,16 +789,27 @@
       <div class="modal-header">
         <div>
           <h2 id="ctts-modal-title">添加自定义 TTS 模型</h2>
-          <p class="modal-desc">支持 Fish Audio（<code>/v1/tts</code>）与 OpenAI 兼容（<code>/v1/audio/speech</code>）协议。</p>
+          <p class="modal-desc">支持 Fish Audio（<code>/v1/tts</code>）、OpenAI 兼容（<code>/v1/audio/speech</code>）、MiniMax T2A v2（<code>/t2a_v2</code>）与小米 MiMo-V2.5-TTS（<code>/chat/completions</code>）。</p>
         </div>
         <button id="ctts-close-x" class="btn-icon-ghost" type="button" aria-label="关闭">×</button>
       </div>
 
       <div class="ctts-form">
+        <div class="ctts-field">
+          <label>常用接口</label>
+          <div id="ctts-presets" class="chip-row">
+            <button type="button" class="chip" data-preset="fish">Fish Audio 官方</button>
+            <button type="button" class="chip" data-preset="openai">OpenAI 官方</button>
+            <button type="button" class="chip" data-preset="siliconflow">硅基流动 CosyVoice2</button>
+            <button type="button" class="chip" data-preset="minimax">MiniMax T2A v2</button>
+            <button type="button" class="chip" data-preset="mimo">小米 MiMo TTS</button>
+            <button type="button" class="chip" data-preset="relay">通用中转/自建</button>
+          </div>
+        </div>
         <div class="ctts-grid-2">
           <div class="ctts-field">
             <label for="ctts-name">显示名称</label>
-            <input id="ctts-name" class="input-text" type="text" placeholder="如：Fish Audio 亚托莉" />
+            <input id="ctts-name" class="input-text" type="text" placeholder="如：Fish Audio 日语音色" />
           </div>
           <div class="ctts-field">
             <label for="ctts-protocol">接口协议</label>
@@ -722,6 +817,8 @@
               <select id="ctts-protocol" class="input-select">
                 <option value="fish_audio">Fish Audio (/v1/tts)</option>
                 <option value="openai">OpenAI 兼容 (/v1/audio/speech)</option>
+                <option value="minimax">MiniMax T2A v2 (/t2a_v2)</option>
+                <option value="mimo">小米 MiMo-V2.5-TTS (/chat/completions)</option>
               </select>
               <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="6 9 12 15 18 9" />
@@ -737,7 +834,10 @@
 
         <div class="ctts-field">
           <label for="ctts-api-key">API Key</label>
-          <input id="ctts-api-key" class="input-text" type="password" placeholder="sk-...（若自建无鉴权可留空）" />
+          <div class="password-input-wrap">
+            <input id="ctts-api-key" class="input-text" type="password" placeholder="sk-...（若自建无鉴权可留空）" />
+            <button id="ctts-api-key-toggle" class="password-toggle-btn" type="button" aria-label="显示或隐藏 API Key" title="显示/隐藏 API Key">显示</button>
+          </div>
         </div>
 
         <div class="ctts-grid-2">
@@ -767,6 +867,8 @@
                 <option value="mp3">mp3</option>
                 <option value="wav">wav</option>
                 <option value="opus">opus</option>
+                <option value="flac">flac</option>
+                <option value="pcm16">pcm16</option>
               </select>
               <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="6 9 12 15 18 9" />
@@ -777,8 +879,88 @@
       </div>
 
       <div class="modal-footer">
+        <button id="ctts-ping" class="btn-tonal" type="button" style="margin-right:auto;" title="MiniMax 仅查音色列表不计费；其余协议将发送一条“你好”短试听验证连通（可能消耗极少量额度）">测试连通</button>
         <button id="ctts-cancel" class="btn-ghost" type="button">取消</button>
         <button id="ctts-save" class="btn-primary" type="button">保存模型</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 会话独立配置弹窗 -->
+  <div id="override-modal" class="modal-backdrop" data-open="false" role="dialog" aria-modal="true" aria-labelledby="ov-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="ov-modal-title">会话设置</h2>
+          <p class="modal-desc">可从已记录会话中选择，或直接填写群号 / UMO。</p>
+        </div>
+        <button id="ov-close-x" class="btn-icon-ghost" type="button" aria-label="关闭">×</button>
+      </div>
+
+      <div class="ctts-form">
+        <div class="ctts-field">
+          <label for="ov-session-pick">快速选择已记录会话</label>
+          <div class="select-wrap">
+            <select id="ov-session-pick" class="input-select">
+              <option value="">-- 手动填写或从下方列表挑选 --</option>
+            </select>
+            <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </div>
+        </div>
+
+        <div class="ctts-grid-2">
+          <div class="ctts-field">
+            <label for="ov-umo">目标 UMO 或纯群号</label>
+            <input id="ov-umo" class="input-text" type="text" placeholder="如 123456 或 aiocqhttp:GroupMessage:123456" />
+          </div>
+          <div class="ctts-field">
+            <label for="ov-name">备注名称（可选）</label>
+            <input id="ov-name" class="input-text" type="text" placeholder="如：二次元水群" />
+          </div>
+        </div>
+
+        <div class="ctts-grid-2">
+          <div class="ctts-field">
+            <label for="ov-lang">语音语言</label>
+            <input id="ov-lang" class="input-text" type="text" placeholder="留空继承全局（如 日语 / 中文 / 跟随正文）" />
+          </div>
+          <div class="ctts-field">
+            <label for="ov-tendency">说话倾向</label>
+            <div class="select-wrap">
+              <select id="ov-tendency" class="input-select">
+                <option value="">继承全局</option>
+                <option value="0">0（按需发 / 0%）</option>
+                <option value="25">25（偶尔发 / 25%）</option>
+                <option value="50">50（适中 / 50%）</option>
+                <option value="75">75（经常发 / 75%）</option>
+                <option value="100">100（尽量都发 / 100%）</option>
+              </select>
+              <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-row" style="padding: 8px 0 2px;">
+          <div class="setting-meta">
+            <div class="label-row"><label for="ov-muted">静音这个会话</label></div>
+            <p class="brief">停止在当前会话自动发送语音，直到手动关闭此项。</p>
+          </div>
+          <div class="setting-control">
+            <label class="switch">
+              <input id="ov-muted" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="ov-cancel" class="btn-ghost" type="button">取消</button>
+        <button id="ov-save" class="btn-primary" type="button">保存设置</button>
       </div>
     </div>
   </div>
