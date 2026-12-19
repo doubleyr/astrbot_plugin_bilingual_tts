@@ -1,64 +1,72 @@
 {
   "enable": {
     "description": "启用语音回复",
-    "hint": "由本插件发送语音。请先关闭 AstrBot 自带的语音回复，避免重复发送。",
+    "hint": "请关闭 AstrBot 自带的语音回复。方案、声音与试听在侧栏「更好的TTS」中设置。",
     "obvious_hint": false,
     "type": "bool",
-    "default": true
+    "default": true,
+    "invisible": true
   },
   "tts_provider_id": {
     "description": "TTS 模型",
-    "hint": "选“自动”时优先用当前会话的默认模型，其次用第一个可用的 TTS 模型。",
+    "hint": "请在侧栏的声音设置中选择供应商。",
     "obvious_hint": false,
     "type": "string",
     "_special": "select_provider_tts",
-    "default": ""
+    "default": "",
+    "invisible": true
   },
   "enable_advanced_tts": {
-    "description": "启用高级 TTS",
-    "hint": "打开后可直接接入自定义语音合成服务，让模型通过工具调整情绪和语速。只想让文字和语音用不同的语言，保持关闭即可。",
+    "description": "工具调用",
+    "hint": "默认使用工具。开启简单模式后，模型无法逐句调整情绪和语速。",
     "obvious_hint": false,
     "type": "bool",
-    "default": false
+    "default": true,
+    "invisible": true
   },
   "single_round_tool": {
-    "description": "单轮工具回复（实验）",
-    "hint": "让模型调用语音工具时一并提交正文，省去工具返回后再写正文的等待。仅适用于原生非流式对话。缺少正文或需要多个工具时，按原流程继续。",
+    "description": "旧版配置兼容字段",
+    "hint": "工具模式统一优先在一轮内完成。",
     "obvious_hint": false,
     "type": "bool",
-    "default": false
+    "default": true,
+    "invisible": true
   },
   "active_custom_tts_id": {
     "description": "当前自定义 TTS 模型 ID",
-    "hint": "对应你在插件设置页选中的语音模型。开启「高级 TTS」后生效。",
+    "hint": "对应你在插件设置页选中的语音模型。直连声音也可用于简单模式。",
     "obvious_hint": false,
     "type": "string",
-    "default": ""
+    "default": "",
+    "invisible": true
   },
   "custom_tts_models": {
     "description": "自定义直连 TTS 模型列表",
-    "hint": "选择接口预设，填写地址、密钥和音色。添加后可以测试连接和试听。",
+    "hint": "共享接口、密钥和模型 ID。音色、语速和音量在声音中设置。",
     "obvious_hint": false,
     "type": "list",
-    "default": []
+    "default": [],
+    "invisible": true
   },
   "voice_language": {
     "description": "语音语言",
     "hint": "单独设置 Bot 说话用的语言，不影响文字回复。可选常用语言，也可以自己填语言或方言。选“跟随正文”时，模型会从正文中挑选适合朗读的内容。",
     "obvious_hint": false,
     "type": "string",
-    "default": "日语"
+    "default": "日语",
+    "invisible": true
   },
   "enable_smart_judge": {
     "description": "智能判断说话时机",
     "hint": "根据聊天内容和最近几轮的回复决定是否发语音。连续发过语音后会降低频率，收到语音时更倾向于用语音回复。",
     "obvious_hint": false,
     "type": "bool",
-    "default": true
+    "default": true,
+    "invisible": true
   },
   "speak_tendency": {
     "description": "说话倾向",
-    "hint": "数值越高，越常发语音。默认 50。关闭智能判断后，数值表示发语音的概率。",
+    "hint": "智能判断按应邀、偶尔、日常、主动、总是五档选择场景。按概率时数值为百分比。",
     "obvious_hint": false,
     "type": "int",
     "slider": {
@@ -66,21 +74,24 @@
       "max": 100,
       "step": 25
     },
-    "default": 50
+    "default": 50,
+    "invisible": true
   },
   "enable_custom_judge": {
     "description": "启用自定义判断规则",
     "hint": "开启智能判断后，可以用自己的话写明什么时候发语音。关闭此项后恢复默认规则。",
     "obvious_hint": false,
     "type": "bool",
-    "default": false
+    "default": false,
+    "invisible": true
   },
   "custom_judge_rules": {
     "description": "自定义判断规则",
     "hint": "比如“打招呼时发语音，讲题时只发文字”。",
     "obvious_hint": false,
     "type": "text",
-    "default": ""
+    "default": "",
+    "invisible": true
   },
   "output_mode": {
     "description": "消息输出方式",
@@ -102,22 +113,8 @@
       "先发文字，再发语音",
       "合成失败或台词太长时改发文字"
     ],
-    "default": "voice_then_text"
-  },
-  "enable_whitelist": {
-    "description": "启用白名单",
-    "hint": "只在选中的群聊和私聊里发语音。",
-    "obvious_hint": false,
-    "type": "bool",
-    "default": false
-  },
-  "whitelist_umos": {
-    "description": "白名单会话来源",
-    "hint": "仅「启用白名单」开启时生效。",
-    "obvious_hint": false,
-    "type": "list",
-    "_special": "umo",
-    "default": []
+    "default": "voice_then_text",
+    "invisible": true
   },
   "enable_blacklist": {
     "description": "启用黑名单",
@@ -134,11 +131,19 @@
     "_special": "umo",
     "default": []
   },
-  "session_overrides": {
-    "description": "群聊和私聊设置",
-    "hint": "单独设置当前会话的语音语言、说话倾向或静音。未设置的选项沿用全局设置。",
+  "enable_whitelist": {
+    "description": "启用白名单",
+    "hint": "只在选中的群聊和私聊里发语音。",
+    "obvious_hint": false,
+    "type": "bool",
+    "default": false
+  },
+  "whitelist_umos": {
+    "description": "白名单会话来源",
+    "hint": "仅「启用白名单」开启时生效。",
     "obvious_hint": false,
     "type": "list",
+    "_special": "umo",
     "default": []
   },
   "advanced": {
@@ -204,6 +209,55 @@
         "type": "text",
         "default": ""
       }
-    }
+    },
+    "invisible": true
+  },
+  "persona_voices": {
+    "description": "人格专属语音",
+    "type": "list",
+    "default": [],
+    "invisible": true
+  },
+  "default_voice_enabled": {
+    "description": "默认人格启用语音",
+    "type": "bool",
+    "default": true,
+    "invisible": true
+  },
+  "voice_id": {
+    "description": "默认人格的自定义音色 ID",
+    "type": "string",
+    "default": "",
+    "invisible": true
+  },
+  "persona_config_version": {
+    "description": "人格语音配置版本",
+    "type": "int",
+    "default": 0,
+    "invisible": true
+  },
+  "voice_plans": {
+    "description": "有序语音方案",
+    "type": "list",
+    "default": [],
+    "invisible": true
+  },
+  "provider_models": {
+    "description": "已启用供应商的共享模型选择",
+    "type": "list",
+    "default": [],
+    "invisible": true
+  },
+  "voice_presets": {
+    "description": "可复用声音",
+    "type": "list",
+    "default": [],
+    "invisible": true
+  },
+  "voice_rules": {
+    "description": "可复用语音规则",
+    "type": "list",
+    "default": [],
+    "invisible": true
   }
 }

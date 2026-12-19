@@ -1,9 +1,9 @@
 name: astrbot_plugin_bilingual_tts
 display_name: 更好的TTS
-short_desc: 文字回中文，语音说日语。Bot 的语音语言可以单独设置，不影响文字回复。
-desc: 让 Bot 用中文打字、用日语说话，不用再让日语音色硬念中文。语音语言可以选日语、英语、韩语、粤语，也可以自己填。每个群聊和私聊都能单独设置。默认支持双语单轮直出。聊天模型一次写好正文和语音台词，不用另调一个模型翻译。文字可以完整回答问题，语音只说一句符合角色口吻的台词。
-help: 先在「配置 → AI → 语音回复」关闭 AstrBot 自带的语音回复。默认模式下请保留已启用的 TTS 供应商。打开左侧栏「更好的TTS」，选择模型和语言，试听后保存。
-version: "1.2.0"
+short_desc: 支持双语回复、智能发声和多音色管理，可按人格或会话设置语音方案。
+desc: 文字正文和语音台词可使用不同语言。支持按人格、群聊和私聊设置声音、语言、发声频率及输出方式。支持 Fish Audio、OpenAI 兼容接口、MiniMax 和小米 MiMo，可调音、试听和下载音频。
+help: 关闭 AstrBot 自带的语音回复。在侧栏「更好的TTS」的声音库中选择供应商并保存声音，再新建语音方案，选择目标、声音和规则。
+version: "1.3.0"
 author: Amadeus
 repo: https://github.com/doubleyr/astrbot_plugin_bilingual_tts
 social_link: https://github.com/doubleyr
@@ -19,5 +19,5 @@ views:
   - name: settings
     target: plugin_page
     title: 更好的TTS
-    description: 单独设置语音语言，选择模型和音色，调整发语音的频率并试听。
+    description: 管理语音方案、声音和规则，设置双语回复、智能发声及会话名单。
     icon: views/settings/icon.svg
