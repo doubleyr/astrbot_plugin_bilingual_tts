@@ -1,0 +1,185 @@
+"""SQLite voice library. Keep file reads off the event loop."""
+
+from __future__ import annotations
+
+import base64
+import sqlite3
+import threading
+import uuid
+from contextlib import closing
+
+from .files import AudioFiles
+
+
+class VoiceLibrary:
+    def __init__(self, *, files: AudioFiles):
+        self.files = files
+        self.deleting_samples: set[str] = set()
+        self.deletion_revision = 0
+        self._sample_lock = threading.Lock()
+        self.sample_reader = None
+        self._reader_identity = None
+        self.closing = False
+
+    @staticmethod
+    def _is_mp3_sample(raw: bytes) -> bool:
+        # 跳过 ID3v2 元数据，确认首个 MPEG Layer III 帧头。
+        offset = 0
+        if raw.startswith(b"ID3"):
+            if any(n > 127 for n in raw[6:10]):
+                return False
+            offset = 10 + sum(n << shift for n, shift in zip(raw[6:10], (21, 14, 7, 0)))
+        if offset + 4 >= len(raw):
+            return False
+        a, b, c = raw[offset : offset + 3]
+        return a == 255 and b & 0xE6 == 0xE2 and b & 0x18 != 8 and c >> 4 not in (0, 15) and c & 12 != 12
+
+    @classmethod
+    def decode_clip(cls, encoded):
+        if not isinstance(encoded, str) or len(encoded) > 5592408:
+            raise ValueError("请上传不超过 4 MiB 的 MP3 或 WAV")
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            raise ValueError("无法读取音频数据") from None
+        if not 44 < len(raw) <= 4194304:
+            raise ValueError("音频为空、过短或超过 4 MiB")
+        if raw.startswith(b"RIFF") and raw[8:12] == b"WAVE" and b"fmt " in raw and b"data" in raw:
+            return raw, "audio/wav"
+        if cls._is_mp3_sample(raw):
+            return raw, "audio/mpeg"
+        raise ValueError("仅支持 MP3 和 WAV 音频")
+
+    def close_sample_reader(self):
+        with self._sample_lock:
+            if self.sample_reader is not None:
+                self.sample_reader.close()
+                self.sample_reader = None
+
+    def sample_exists(self, sample_id):
+        """Verify every hit without fetching the BLOB. One serialized, read-only connection.
+        Autocommit + closing each cursor ensures concurrent deletions are immediately visible.
+        """
+        path = self.files.get_plugin_data_dir() / "voice_library.sqlite3"
+        with self._sample_lock:
+            if self.closing:
+                return False
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                return False
+            identity = (path, stat.st_dev, stat.st_ino)
+            if self.sample_reader is None or self._reader_identity != identity:
+                if self.sample_reader is not None:
+                    self.sample_reader.close()
+                    self.sample_reader = None
+                self.sample_reader = sqlite3.connect(
+                    path.resolve().as_uri() + "?mode=ro",
+                    uri=True,
+                    timeout=1,
+                    isolation_level=None,
+                    check_same_thread=False,
+                )
+                self._reader_identity = identity
+            with closing(
+                self.sample_reader.execute("SELECT 1 FROM library WHERE id=? AND mime<>''", (sample_id,))
+            ) as cursor:
+                return cursor.fetchone() is not None
+
+    def sample_ids(self) -> set[str]:
+        """Fetch only keys for new bindings, without scanning audio or transcripts."""
+        path = self.files.get_plugin_data_dir() / "voice_library.sqlite3"
+        if not path.is_file():
+            return set()
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            return {key for (key,) in db.execute("SELECT id FROM library WHERE mime<>''")}
+
+    def execute(self, req, *, raw_audio=False):
+        """样本和预设独立于方案保存。索引查询不读取音频。"""
+        action = req.get("action", "list")
+        key = req.get("id", "")
+        if not isinstance(key, str):
+            raise ValueError("条目标识无效")
+        path = self.files.get_plugin_data_dir() / "voice_library.sqlite3"
+        if action == "list" and not path.exists():
+            return {"items": []}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(path, timeout=3)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("""CREATE TABLE IF NOT EXISTS library (
+                id TEXT PRIMARY KEY, name TEXT, source TEXT, voice TEXT, mime TEXT, audio BLOB
+            )""")
+            db.execute("CREATE TABLE IF NOT EXISTS clip_names (id TEXT PRIMARY KEY, stem TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS clip_texts (id TEXT PRIMARY KEY, transcript TEXT)")
+            if action == "read":
+                row = db.execute(
+                    "SELECT name,mime,audio FROM library WHERE id=? AND audio IS NOT NULL", (key,)
+                ).fetchone()
+                if not row:
+                    raise ValueError("参考音频不存在，请重新选择")
+                if raw_audio:
+                    return row["audio"]
+                return {
+                    "name": row["name"],
+                    "mime": row["mime"],
+                    "audio": base64.b64encode(row["audio"]).decode("ascii"),
+                }
+            if action in ("upload", "preset", "rename"):
+                name = req.get("name", "")
+                if not isinstance(name, str) or len(name.strip()) > 80:
+                    raise ValueError("名称最多 80 字")
+                name = name.strip()
+                if not name:
+                    db.execute("BEGIN IMMEDIATE")
+                    audio = action == "upload"
+                    if action == "rename":
+                        audio = bool(
+                            db.execute(
+                                "SELECT 1 FROM library WHERE id=? AND audio IS NOT NULL", (key,)
+                            ).fetchone()
+                        )
+                    prefix = "音频" if audio else "音色"
+                    taken = {r[0] for r in db.execute("SELECT name FROM library WHERE id<>?", (key,))}
+                    n = 1
+                    while f"{prefix}{n}" in taken:
+                        n += 1
+                    name = f"{prefix}{n}"
+            if action == "upload":
+                raw, mime = self.decode_clip(req.get("audio"))
+                key = uuid.uuid4().hex
+                db.execute("INSERT INTO library VALUES (?,?, '', '', ?,?)", (key, name, mime, raw))
+            elif action == "transcript":
+                value = req.get("text")
+                if not isinstance(value, str) or len(value) > 2000:
+                    raise ValueError("参考音频原文最多 2000 字")
+                db.execute("BEGIN IMMEDIATE")
+                if not db.execute(
+                    "SELECT 1 FROM library WHERE id=? AND audio IS NOT NULL", (key,)
+                ).fetchone():
+                    raise ValueError("参考音频不存在，请重新选择")
+                # An explicitly cleared text must not fall back to a legacy voice's copy.
+                db.execute("INSERT OR REPLACE INTO clip_texts VALUES (?,?)", (key, value.strip()))
+            elif action == "preset":
+                source, voice = req.get("source"), req.get("voice")
+                if not isinstance(source, str) or not 1 <= len(source) <= 210:
+                    raise ValueError("请选择供应商")
+                if not isinstance(voice, str) or not 1 <= len(voice.strip()) <= 200:
+                    raise ValueError("请输入音色 ID，最多 200 字")
+                key = uuid.uuid4().hex
+                db.execute(
+                    "INSERT INTO library (id,name,source,voice,mime,audio) VALUES (?,?,?,?, '',NULL)",
+                    (key, name, source, voice.strip()),
+                )
+            elif action == "rename":
+                if not db.execute("UPDATE library SET name=? WHERE id=?", (name, key)).rowcount:
+                    raise ValueError("条目不存在，请刷新")
+            elif action == "delete":
+                db.execute("DELETE FROM library WHERE id=?", (key,))
+                db.execute("DELETE FROM clip_names WHERE id=?", (key,))
+                db.execute("DELETE FROM clip_texts WHERE id=?", (key,))
+            elif action != "list":
+                raise ValueError("未知的管理操作")
+            rows = db.execute("""SELECT id,name,source,voice,mime,length(audio) AS size,
+                              transcript FROM library LEFT JOIN clip_texts USING(id) ORDER BY library.rowid DESC""")
+            return {"items": [dict(row) for row in rows], "id": key}

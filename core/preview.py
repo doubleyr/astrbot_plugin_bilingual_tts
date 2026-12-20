@@ -1,0 +1,392 @@
+"""Connection probes and non-chat previews."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import mimetypes
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from astrbot.api import logger
+from astrbot.api.star import Context
+
+from ..compat import (
+    aiohttp,
+    error_response,
+    json_response,
+    web_request,
+)
+from ..defaults import (
+    AUDIO_MIME_MAP,
+    MAX_PREVIEW_AUDIO_BYTES,
+    MEANINGFUL_SPEECH_PATTERN,
+    PLUGIN_DISPLAY_NAME,
+    PREVIEW_SAMPLES,
+    PREVIEW_TRANSLATE_TIMEOUT_SEC,
+    SAME_LANG_ALIASES,
+    SAME_LANG_LABEL,
+    TTS_TIMEOUT_SEC,
+)
+from ..providers import endpoint, minimax
+from .catalog import ProviderCatalog
+from .cleaning import SpeechCleaner
+from .errors import SpeechQueueFull, preview_error
+from .files import AudioFiles
+from .http import Transport
+from .plans import VoicePlans
+from .settings import Settings
+from .synthesis import Synthesizer
+from .validation import (
+    clamp_int,
+    normalize_custom_tts_models,
+)
+
+
+class Preview:
+    def __init__(
+        self,
+        *,
+        context: Context,
+        catalog: ProviderCatalog,
+        cleaning: SpeechCleaner,
+        files: AudioFiles,
+        http: Transport,
+        plans: VoicePlans,
+        settings: Settings,
+        synthesis: Synthesizer,
+    ):
+        self.context = context
+        self.catalog = catalog
+        self.cleaning = cleaning
+        self.files = files
+        self.http = http
+        self.plans = plans
+        self.settings = settings
+        self.synthesis = synthesis
+
+    async def _translate_for_preview(self, text: str, target_lang: str) -> str:
+        if not hasattr(self.context, "llm_generate"):
+            return text
+        chat_id = ""
+        if hasattr(self.context, "get_current_chat_provider_id"):
+            try:
+                chat_id = str(await self.context.get_current_chat_provider_id(umo="") or "").strip()
+            except Exception:
+                chat_id = ""
+        if not chat_id:
+            chats = self.catalog.list_chat_providers()
+            if chats:
+                chat_id = chats[0]["id"]
+        if not chat_id:
+            return text
+
+        prompt = (
+            f"请把下面这句话转换成自然、口语化的{target_lang}台词，"
+            f"只输出转换后的台词本身，不要任何解释、引号或动作描写：\n{text}"
+        )
+        try:
+            resp = await asyncio.wait_for(
+                self.context.llm_generate(chat_provider_id=chat_id, prompt=prompt),
+                timeout=PREVIEW_TRANSLATE_TIMEOUT_SEC,
+            )
+            out = str(getattr(resp, "completion_text", "") or "").strip()
+            return out if out else text
+        except asyncio.TimeoutError:
+            logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 试听转换语言超时")
+            return text
+        except Exception as e:
+            logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 试听转换语言失败 ({type(e).__name__})")
+            return text
+
+    def _ping_minimax_sync(self, model_cfg: dict[str, Any]) -> dict[str, Any]:
+        probe_url, headers, payload = minimax.ping_params(model_cfg)
+        req_obj = urllib.request.Request(probe_url, data=payload, method="POST")
+        for header, value in headers.items():
+            req_obj.add_unredirected_header(header, value)
+        try:
+            with urllib.request.urlopen(req_obj, timeout=10.0) as resp:
+                data = json.loads(self.http.read_urllib_bytes_limited(resp).decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read(1024).decode("utf-8", errors="replace")[:300]
+            except Exception:
+                pass
+            raise RuntimeError(f"MiniMax HTTP {exc.code}: {err_body or exc.reason}") from exc
+        return minimax.ping_result(data)
+
+    async def _ping_minimax_async(self, model_cfg: dict[str, Any]) -> dict[str, Any]:
+        session = self.http.get_http_session()
+        if session is None:
+            return await asyncio.to_thread(self._ping_minimax_sync, model_cfg)
+        probe_url, headers, payload = minimax.ping_params(model_cfg)
+        timeout = aiohttp.ClientTimeout(total=10.0)
+        async with session.post(
+            probe_url, data=payload, headers=headers, timeout=timeout, allow_redirects=False
+        ) as resp:
+            if resp.status >= 400:
+                err_body = (await resp.content.read(1024)).decode("utf-8", errors="replace")[:300]
+                raise RuntimeError(f"MiniMax HTTP {resp.status}: {err_body or resp.reason}")
+            raw = await self.http.read_aiohttp_bytes_limited(resp)
+            data = json.loads(raw.decode("utf-8"))
+        return minimax.ping_result(data)
+
+    async def _discover_models(self, cfg):
+        """只查询提供兼容模型目录的协议。目录成功不代表具备合成权限。"""
+        session = self.http.get_http_session()
+        if session is None:
+            return []
+        address = endpoint(cfg["base_url"], cfg["protocol"])
+        parts = 2 if cfg["protocol"] in ("openai", "mimo") else 1
+        url = address.rsplit("/", parts)[0] + "/models"
+        headers = {"Accept": "application/json"}
+        key = cfg.get("api_key")
+        if key:
+            headers["Authorization"] = "Bearer " + key
+            if cfg["protocol"] == "mimo":
+                headers["api-key"] = key
+        async with session.get(
+            url, headers=headers, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=5)
+        ) as resp:
+            if resp.status != 200:
+                return []
+            raw = await self.http.read_aiohttp_bytes_limited(resp, 2 * 1024 * 1024)
+        data = json.loads(raw)
+        rows = data.get("data", data.get("models")) if isinstance(data, dict) else data
+        if not isinstance(rows, list):
+            return []
+        ids = {}
+        for row in rows:
+            name = row.get("id") if isinstance(row, dict) else row
+            if isinstance(name, str) and 0 < len(name.strip()) <= 120 and name != key:
+                ids[name.strip()] = None
+        return sorted(
+            ids, key=lambda n: (not re.search(r"tts|speech|voice|cosy|audio", n, re.I), n.lower())
+        )[:500]
+
+    async def api_ping_custom_tts(self):
+        try:
+            return await asyncio.wait_for(self._test_connection(), timeout=19)
+        except asyncio.TimeoutError:
+            return error_response("连接测试超时，请稍后重试", status_code=504)
+
+    async def _test_connection(self):
+        payload = await web_request.json(default=None)
+        if not isinstance(payload, dict):
+            return error_response("无效的请求数据", status_code=400)
+        hosted = payload.get("tts_provider_id")
+        if hosted:
+            provider = self.catalog.connected_provider(hosted)
+            if provider is None:
+                return error_response("供应商不可用", status_code=400)
+            try:
+                model_cfg = self.catalog.connection_request(provider, {"model_id": payload.get("model_id")})
+            except ValueError:
+                return error_response("请检查 AstrBot 供应商地址", status_code=400)
+        else:
+            try:
+                model = self.settings.resolve_saved_key(payload.get("custom_tts_model"))
+            except ValueError as exc:
+                return error_response(str(exc), status_code=400)
+            normalized = normalize_custom_tts_models([model])
+            if not normalized:
+                return error_response("缺少连接参数", status_code=400)
+            model_cfg = normalized[0]
+        if not model_cfg.get("base_url"):
+            return error_response("请先填写 API 地址", status_code=400)
+
+        t0 = time.monotonic()
+        audio_path = ""
+        try:
+            try:
+                models = await asyncio.wait_for(self._discover_models(model_cfg), timeout=5)
+            except Exception:
+                models = []
+            if models:
+                return json_response(
+                    {"ok": True, "models": models, "latency_ms": int((time.monotonic() - t0) * 1000)}
+                )
+            if model_cfg.get("protocol") == "minimax":
+                info = await asyncio.wait_for(
+                    self._ping_minimax_async(model_cfg),
+                    timeout=12.0,
+                )
+                latency_ms = int((time.monotonic() - t0) * 1000)
+                return json_response({"ok": True, "latency_ms": latency_ms, **info})
+
+            async with self.synthesis.speech_slot(13.0) as remaining:
+                audio_path = await asyncio.wait_for(
+                    self.synthesis.synthesize_with_custom_tts(
+                        model_cfg,
+                        "你好",
+                        bypass_cache=True,
+                        max_retries=0,
+                        total_timeout=12.0,
+                    ),
+                    timeout=remaining,
+                )
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            size_kb = (
+                round(Path(audio_path).stat().st_size / 1024, 1)
+                if audio_path and os.path.isfile(audio_path)
+                else 0
+            )
+            return json_response(
+                {"ok": True, "latency_ms": latency_ms, "detail": f"已返回 {size_kb} KB 音频"}
+            )
+        except SpeechQueueFull:
+            return error_response("语音服务繁忙，请稍后再试", status_code=503)
+        except asyncio.TimeoutError:
+            return error_response("连通测试超时（>12s），请检查接口地址或网络", status_code=504)
+        except Exception:
+            return error_response("连接测试失败，请检查地址、密钥及模型 ID", status_code=500)
+        finally:
+            if audio_path:
+                await asyncio.to_thread(self.files.safe_remove_file_sync, audio_path)
+
+    @staticmethod
+    def _read_preview_audio_sync(audio_path: str) -> tuple[bytes | None, str | None]:
+        p = Path(audio_path)
+        if not p.is_file():
+            return None, "TTS 模型未返回有效音频文件"
+        size = p.stat().st_size
+        if size <= 0:
+            return None, "TTS 返回了空音频文件"
+        if size > MAX_PREVIEW_AUDIO_BYTES:
+            return None, "生成的试听音频过大，已拦截"
+        return p.read_bytes(), None
+
+    async def api_preview_tts(self):
+        try:
+            return await asyncio.wait_for(self._preview_request(), timeout=35)
+        except asyncio.TimeoutError:
+            return error_response("试听超时，请稍后重试", status_code=504)
+
+    async def _preview_request(self):
+        payload = await web_request.json(default=None)
+        if not isinstance(payload, dict):
+            return error_response("无效的请求数据", status_code=400)
+
+        # 试听使用独立参数，兼容旧版请求中附带的清洗规则。
+        adv = payload.get("advanced")
+        if not isinstance(adv, dict):
+            return await self._preview_voice(payload)
+        try:
+            parsed = self.settings.parse_config({"advanced": adv, "custom_tts_models": []})
+        except (TypeError, ValueError, OverflowError) as exc:
+            return error_response(str(exc), status_code=400)
+        token = self.plans.turn_voice.set(parsed)
+        try:
+            return await self._preview_voice(payload)
+        finally:
+            self.plans.turn_voice.reset(token)
+
+    async def _preview_voice(self, payload):
+        use_advanced = bool(payload.get("enable_advanced_tts", self.plans.get_enable_advanced_tts()))
+        provider_id = str(payload.get("tts_provider_id", "") or "").strip()
+        if not use_advanced and not self.catalog.connected_provider(provider_id):
+            return error_response("请先选择可用的语音供应商", status_code=400)
+        raw_text = str(payload.get("text", "") or "").strip()[:500]
+        target_lang = str(payload.get("voice_language", "") or self.plans.get_target_language()).strip()[
+            :64
+        ]
+        if target_lang.lower() in SAME_LANG_ALIASES or target_lang in SAME_LANG_ALIASES:
+            target_lang = SAME_LANG_LABEL
+
+        if raw_text and raw_text == PREVIEW_SAMPLES.get(target_lang):
+            # 内置台词已经使用目标语言，不需要额外调用翻译模型。
+            speech_text = raw_text
+        elif not raw_text:
+            if target_lang in PREVIEW_SAMPLES:
+                speech_text = PREVIEW_SAMPLES[target_lang]
+            else:
+                speech_text = await self._translate_for_preview(
+                    "你好呀，这是一段语音试听测试。", target_lang
+                )
+        elif target_lang not in (SAME_LANG_LABEL, "中文"):
+            speech_text = await self._translate_for_preview(raw_text, target_lang)
+        else:
+            speech_text = raw_text
+
+        if self.plans.get_enable_text_clean():
+            speech_text = self.cleaning.clean_speech_text(speech_text)
+        if not speech_text or not MEANINGFUL_SPEECH_PATTERN.search(speech_text):
+            return error_response("清洗后没有可朗读的有效文本，请换一句试试", status_code=400)
+        if len(speech_text) > 300:
+            speech_text = speech_text[:300]
+
+        custom_id = str(payload.get("custom_tts_id", "") or "").strip()
+        custom_model = self.plans.get_active_custom_tts_model(custom_id) if use_advanced else None
+        inline_custom = payload.get("custom_tts_model")
+        if use_advanced and isinstance(inline_custom, dict):
+            try:
+                inline_custom = self.settings.resolve_saved_key(inline_custom)
+            except ValueError as exc:
+                return error_response(str(exc), status_code=400)
+            normalized = normalize_custom_tts_models([inline_custom])
+            if normalized:
+                custom_model = normalized[0]
+                custom_model["sample_id"] = inline_custom.get("sample_id")
+                custom_model["sample_text"] = inline_custom.get("sample_text")
+                if custom_model["protocol"] == "minimax":
+                    custom_model["preview_pitch"] = clamp_int(payload.get("pitch"), 0, -12, 12)
+
+        if use_advanced and custom_id and not custom_model:
+            return error_response("请重新选择自定义模型", status_code=400)
+        audio_path = None
+        try:
+            if use_advanced and custom_model:
+                async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC) as remaining:
+                    audio_path = await asyncio.wait_for(
+                        self.synthesis.synthesize_with_custom_tts(
+                            custom_model, speech_text, emotion=str(payload.get("emotion") or "")[:120]
+                        ),
+                        timeout=remaining,
+                    )
+            else:
+                tts_provider = self.catalog.connected_provider(provider_id)
+                if not tts_provider:
+                    return error_response("未找到可用的语音模型，请检查声音设置", status_code=400)
+                options = payload.get("voice_options")
+                async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC) as remaining:
+                    audio_path = await asyncio.wait_for(
+                        self.synthesis.provider_audio(
+                            tts_provider,
+                            speech_text,
+                            options=options if isinstance(options, dict) else {},
+                            emotion=payload.get("emotion"),
+                            pitch=payload.get("pitch"),
+                            preview=True,
+                        ),
+                        timeout=remaining,
+                    )
+            if not audio_path:
+                return error_response("TTS 模型未返回有效音频文件", status_code=500)
+            audio_bytes, err = await asyncio.to_thread(self._read_preview_audio_sync, audio_path)
+            if err or not audio_bytes:
+                return error_response(err or "读取音频失败", status_code=500)
+            ext = Path(audio_path).suffix.lower()
+            mime = AUDIO_MIME_MAP.get(ext) or mimetypes.guess_type(audio_path)[0] or "audio/wav"
+            return json_response(
+                {
+                    "mime": mime,
+                    "audio_base64": base64.b64encode(audio_bytes).decode("ascii"),
+                    "text_used": speech_text,
+                }
+            )
+        except asyncio.TimeoutError:
+            return error_response("试听合成超时，请检查 TTS 供应商连接", status_code=504)
+        except Exception as e:
+            opts = custom_model if use_advanced else payload.get("voice_options")
+            sample = isinstance(opts, dict) and bool(opts.get("sample_id"))
+            return error_response(preview_error(e, sample), status_code=502)
+        finally:
+            if audio_path:
+                await asyncio.to_thread(self.files.safe_remove_file_sync, audio_path)

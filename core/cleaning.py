@@ -1,0 +1,193 @@
+"""Validate user rules, filter and clean spoken text."""
+
+from __future__ import annotations
+
+import re
+
+from astrbot.api import logger
+
+from ..defaults import (
+    CODE_BLOCK_PATTERN,
+    CRITICAL_DANGER_REGEX_NAMES,
+    DANGEROUS_REGEX_PATTERNS,
+    INLINE_CODE_PATTERN,
+    MD_BOLD_PATTERN,
+    MD_EMPHASIS_PATTERN,
+    MD_HEADING_QUOTE_PATTERN,
+    MD_LINK_PATTERN,
+    PLUGIN_DISPLAY_NAME,
+    REGEX_QUANTIFIER_PATTERN,
+    STAR_ACTION_PATTERN,
+    URL_PATTERN,
+    WHITESPACE_PATTERN,
+)
+from .plans import VoicePlans
+
+
+class SpeechCleaner:
+    def __init__(self, *, plans: VoicePlans):
+        self.plans = plans
+        self._compiled_clean_rules_src: str | None = None
+        self._compiled_clean_rules: tuple[tuple[re.Pattern[str] | None, str, str], ...] = ()
+        self._compiled_skip_rules_src: str | None = None
+        self._compiled_skip_rules: tuple[tuple[re.Pattern[str] | None, str], ...] = ()
+
+    @staticmethod
+    def _detect_dangerous_regex(pat: str) -> tuple[bool, list[tuple[str, str]]]:
+        if not pat:
+            return False, []
+        warnings: list[tuple[str, str]] = []
+        for check_re, name, desc in DANGEROUS_REGEX_PATTERNS:
+            if check_re.search(pat):
+                warnings.append((name, desc))
+        if len(pat) > 500:
+            warnings.append(("过长正则", f"长度 {len(pat)} 字符，可能影响匹配性能"))
+        q_count = len(REGEX_QUANTIFIER_PATTERN.findall(pat))
+        if q_count > 10:
+            warnings.append(("过多量词", f"包含 {q_count} 个量词，可能引发回溯开销"))
+        has_critical = any(name in CRITICAL_DANGER_REGEX_NAMES for name, _ in warnings)
+        return has_critical, warnings
+
+    @classmethod
+    def validate_custom_clean_rules(cls, raw_rules: str) -> str | None:
+        if not raw_rules:
+            return None
+        for idx, raw_line in enumerate(raw_rules.splitlines(), 1):
+            rule = raw_line.strip()
+            if not rule or rule.startswith("#"):
+                continue
+            pat = rule.split("=>", 1)[0].strip() if "=>" in rule else rule
+            if not pat:
+                continue
+            has_critical, warnings = cls._detect_dangerous_regex(pat)
+            if has_critical:
+                names = "、".join(w[0] for w in warnings if w[0] in CRITICAL_DANGER_REGEX_NAMES)
+                return f"自定义清洗规则第 {idx} 行存在回溯风险（{names}），可能导致卡顿，已拦截"
+        return None
+
+    @classmethod
+    def validate_skip_regex_rules(cls, raw_rules: str) -> str | None:
+        if not raw_rules:
+            return None
+        for idx, raw_line in enumerate(raw_rules.splitlines(), 1):
+            rule = raw_line.strip()
+            if not rule or rule.startswith("#"):
+                continue
+            has_critical, warnings = cls._detect_dangerous_regex(rule)
+            if has_critical:
+                names = "、".join(w[0] for w in warnings if w[0] in CRITICAL_DANGER_REGEX_NAMES)
+                return f"智能跳过正则第 {idx} 行存在回溯风险（{names}），可能导致卡顿，已拦截"
+        return None
+
+    def _get_compiled_clean_rules(
+        self,
+    ) -> tuple[tuple[re.Pattern[str] | None, str, str], ...]:
+        raw_rules = self.plans.get_custom_clean_rules()
+        if raw_rules == self._compiled_clean_rules_src:
+            return self._compiled_clean_rules
+
+        compiled: list[tuple[re.Pattern[str] | None, str, str]] = []
+        for idx, line in enumerate(raw_rules.splitlines(), 1):
+            rule = line.strip()
+            if not rule or rule.startswith("#"):
+                continue
+            if "=>" in rule:
+                pat, repl = rule.split("=>", 1)
+                pat = pat.strip()
+                repl = repl.strip()
+            else:
+                pat, repl = rule, ""
+            if not pat:
+                continue
+            has_critical, warnings = self._detect_dangerous_regex(pat)
+            if has_critical:
+                names = "、".join(w[0] for w in warnings if w[0] in CRITICAL_DANGER_REGEX_NAMES)
+                logger.warning(
+                    f"[{PLUGIN_DISPLAY_NAME}] 自定义清洗规则第 {idx} 行命中危险正则 ({names})，已降级为普通文本匹配以避免 ReDoS。"
+                )
+                compiled.append((None, pat, repl))
+                continue
+            if warnings:
+                logger.warning(
+                    f"[{PLUGIN_DISPLAY_NAME}] 自定义清洗规则第 {idx} 行存在潜在性能风险: "
+                    + "; ".join(f"{n}({d})" for n, d in warnings)
+                )
+            try:
+                compiled.append((re.compile(pat), pat, repl))
+            except re.error:
+                compiled.append((None, pat, repl))
+
+        self._compiled_clean_rules_src = raw_rules
+        self._compiled_clean_rules = tuple(compiled)
+        return self._compiled_clean_rules
+
+    def clean_speech_text(self, text: str) -> str:
+        if not text:
+            return ""
+        cleaned = text
+
+        for regex, raw_pat, repl in self._get_compiled_clean_rules():
+            if regex is not None:
+                cleaned = regex.sub(repl, cleaned)
+            else:
+                cleaned = cleaned.replace(raw_pat, repl)
+
+        if self.plans.get_enable_text_clean():
+            cleaned = CODE_BLOCK_PATTERN.sub(" ", cleaned)
+            cleaned = MD_LINK_PATTERN.sub(r"\1", cleaned)
+            cleaned = URL_PATTERN.sub(" ", cleaned)
+            cleaned = INLINE_CODE_PATTERN.sub(r"\1", cleaned)
+            cleaned = MD_BOLD_PATTERN.sub(r"\1", cleaned)
+            cleaned = STAR_ACTION_PATTERN.sub(" ", cleaned)
+            cleaned = MD_HEADING_QUOTE_PATTERN.sub("", cleaned)
+            cleaned = MD_EMPHASIS_PATTERN.sub("", cleaned)
+
+        return WHITESPACE_PATTERN.sub(" ", cleaned).strip()
+
+    def _get_compiled_skip_rules(self) -> tuple[tuple[re.Pattern[str] | None, str], ...]:
+        raw_rules = self.plans.get_skip_regex_rules()
+        if raw_rules == self._compiled_skip_rules_src:
+            return self._compiled_skip_rules
+        compiled: list[tuple[re.Pattern[str] | None, str]] = []
+        for idx, line in enumerate(raw_rules.splitlines(), 1):
+            rule = line.strip()
+            if not rule or rule.startswith("#"):
+                continue
+            has_critical, warnings = self._detect_dangerous_regex(rule)
+            if has_critical:
+                names = "、".join(w[0] for w in warnings if w[0] in CRITICAL_DANGER_REGEX_NAMES)
+                logger.warning(
+                    f"[{PLUGIN_DISPLAY_NAME}] 智能跳过正则第 {idx} 行命中危险正则 ({names})，已降级为普通子串匹配以避免 ReDoS。"
+                )
+                compiled.append((None, rule))
+                continue
+            if warnings:
+                logger.warning(
+                    f"[{PLUGIN_DISPLAY_NAME}] 智能跳过正则第 {idx} 行存在潜在性能风险: "
+                    + "; ".join(f"{n}({d})" for n, d in warnings)
+                )
+            try:
+                compiled.append((re.compile(rule), rule))
+            except re.error:
+                compiled.append((None, rule))
+        self._compiled_skip_rules_src = raw_rules
+        self._compiled_skip_rules = tuple(compiled)
+        return self._compiled_skip_rules
+
+    def check_skip_before_tts(self, raw_speech_text: str, reply_plain: str, from_tag: bool) -> str | None:
+        """在清洗与合成前检查是否应整条跳过语音（防代码块、纯链接或命中跳过正则）。"""
+        target = raw_speech_text if from_tag else (reply_plain or raw_speech_text)
+        if not target:
+            return "台词为空"
+        if self.plans.get_skip_code_and_url():
+            if CODE_BLOCK_PATTERN.search(target):
+                return "包含代码块"
+            if URL_PATTERN.search(target):
+                return "包含网址链接"
+        for regex, raw_pat in self._get_compiled_skip_rules():
+            if regex is not None:
+                if regex.search(target) or (reply_plain and regex.search(reply_plain)):
+                    return "命中跳过正则"
+            elif raw_pat in target or (reply_plain and raw_pat in reply_plain):
+                return "命中跳过关键词"
+        return None

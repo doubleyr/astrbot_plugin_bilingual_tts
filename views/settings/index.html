@@ -5,6 +5,30 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>更好的TTS · 语音方案</title>
 <link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./plans.css">
+<link rel="stylesheet" href="./studio.css">
+<link rel="stylesheet" href="./library.css">
+<link rel="stylesheet" href="./dialogs.css">
+<link rel="stylesheet" href="./layout.css">
+<link rel="modulepreload" href="./access.js">
+<link rel="modulepreload" href="./analysis.js">
+<link rel="modulepreload" href="./app.js">
+<link rel="modulepreload" href="./bridge.js">
+<link rel="modulepreload" href="./components.js">
+<link rel="modulepreload" href="./connections.js">
+<link rel="modulepreload" href="./drag.js">
+<link rel="modulepreload" href="./editor.js">
+<link rel="modulepreload" href="./library.js">
+<link rel="modulepreload" href="./models.js">
+<link rel="modulepreload" href="./navigation.js">
+<link rel="modulepreload" href="./plans.js">
+<link rel="modulepreload" href="./player.js">
+<link rel="modulepreload" href="./rules.js">
+<link rel="modulepreload" href="./store.js">
+<link rel="modulepreload" href="./studio.js">
+<link rel="modulepreload" href="./sync.js">
+<link rel="modulepreload" href="./tones.js">
+<link rel="modulepreload" href="./voices.js">
 </head>
 <body>
 <p id="loading" role="status">正在加载设置…</p>
@@ -12,6 +36,8 @@
   <header><div id="top" class="container"></div><nav class="container" aria-label="功能页面"></nav></header>
   <div class="container">
     <p class="danger" id="alert" role="alert" hidden>请先关闭 AstrBot 自带的语音回复，避免重复发送。</p>
+    <div id="migration" class="notice" hidden role="status"></div>
+    <div id="libraryWarning" class="notice" role="alert" hidden>音色库暂时无法读取。请检查数据目录后刷新，原录音仍可能在库中。</div>
     <div id="failure" role="alert" hidden><span></span><button class="btn" data-a="retry">重试</button></div>
     <div class="workspace">
       <section id="plans" aria-labelledby="plans-title">
@@ -22,10 +48,12 @@
           </div>
           <button class="btn primary" id="new" data-a="new"></button>
         </div>
+        <div id="planCheck" class="notice" hidden></div>
         <div class="stack" id="list"></div>
         <div id="empty"></div>
       </section>
       <section id="studio" aria-label="声音库" hidden></section>
+      <section id="cloning" aria-label="音色管理" hidden></section>
       <section id="general" aria-label="设置" hidden></section>
     </div>
   </div>
@@ -34,12 +62,14 @@
  <form method="dialog">
   <div class="dialog-title"><h3 id="leave-title">声音有未保存的修改</h3></div>
   <div class="dialog-body"><p>要先保存这次调音吗？</p></div>
-  <div class="action"><button class="btn" value="cancel" autofocus>取消</button>
-   <button class="btn" value="discard">放弃</button><button class="btn primary" value="save">保存声音</button></div>
+  <div class="action">
+   <button class="btn" value="discard">放弃</button>
+   <button class="btn primary" value="save">保存声音</button>
+  </div>
  </form>
 </dialog>
 <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
 <button type="button" id="backTop" class="back-top" aria-label="回到顶部" hidden></button>
 <div class="toast" id="toast" role="status" hidden></div>
-<script type="module" src="./app.js"></script>
+<script type="module" src="./start.js"></script>
 </body></html>

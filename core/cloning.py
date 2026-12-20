@@ -1,0 +1,206 @@
+"""Coordinate cloud consent and safe removal of referenced recordings."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import copy
+import json
+import sqlite3
+
+from astrbot.api import AstrBotConfig
+
+from ..compat import (
+    aiohttp,
+    error_response,
+    json_response,
+    web_request,
+)
+from ..defaults import (
+    COSYVOICE_MODEL,
+)
+from ..providers import codec, endpoint
+from .cache import AudioCache
+from .catalog import ProviderCatalog
+from .http import Transport
+from .library import VoiceLibrary
+from .plans import VoicePlans
+from .settings import Settings
+
+
+class VoiceManager:
+    def __init__(
+        self,
+        *,
+        config: AstrBotConfig,
+        cache: AudioCache,
+        catalog: ProviderCatalog,
+        http: Transport,
+        library: VoiceLibrary,
+        plans: VoicePlans,
+        settings: Settings,
+    ):
+        self.config = config
+        self.cache = cache
+        self.catalog = catalog
+        self.http = http
+        self.library = library
+        self.plans = plans
+        self.settings = settings
+        self._clone_busy = False
+
+    def _library_connection(self, source):
+        if isinstance(source, str) and len(source) > 2:
+            if source.startswith("m:"):
+                model = self.plans.get_active_custom_tts_model(source[2:])
+                if model:
+                    return model
+            elif source.startswith("p:"):
+                provider = self.catalog.connected_provider(source[2:])
+                if provider is not None:
+                    model_id = next(
+                        (
+                            r.get("model")
+                            for r in self.config.get("provider_models") or []
+                            if isinstance(r, dict) and r.get("id") == source[2:]
+                        ),
+                        "",
+                    )
+                    return self.catalog.connection_request(provider, {"model_id": model_id})
+        raise ValueError("请先保存并启用供应商连接")
+
+    async def _voice_api(self, cfg, operation, *, fields=None, body=None):
+        # URL 和凭据只取已保存的连接，不跟随跳转，不将第三方原始响应写入日志。
+        proto = cfg["protocol"]
+        url = endpoint(cfg["base_url"], proto)
+        suffix = codec(proto).PATH
+        url = url.removesuffix(suffix) + "/" + operation
+        session = self.http.get_http_session()
+        if not session or not cfg.get("api_key"):
+            raise ValueError("请检查 aiohttp 和供应商密钥")
+        kwargs = {}
+        if fields:
+            form = aiohttp.FormData()
+            for key, value in fields.items():
+                if isinstance(value, tuple):
+                    raw, mime = value
+                    ext = "mp3" if mime == "audio/mpeg" else "wav"
+                    form.add_field(key, raw, filename=f"{key}.{ext}", content_type=mime)
+                else:
+                    form.add_field(key, value)
+            kwargs["data"] = form
+        elif body is not None:
+            kwargs["json"] = body
+        headers = {"Authorization": "Bearer " + cfg["api_key"]}
+        async with session.request(
+            "POST" if kwargs else "GET",
+            url,
+            headers=headers,
+            timeout=aiohttp.ClientTimeout(total=45),
+            allow_redirects=False,
+            **kwargs,
+        ) as resp:
+            if not 200 <= resp.status < 300:
+                raise ValueError(f"供应商返回 HTTP {resp.status}，请检查接口、权限和音频要求")
+            raw = await self.http.read_aiohttp_bytes_limited(resp, 2 * 1024 * 1024)
+        try:
+            result = json.loads(raw)
+        except ValueError:
+            raise ValueError("供应商未返回 JSON 数据") from None
+        if not isinstance(result, dict):
+            raise ValueError("供应商响应格式错误")
+        if proto == "minimax":
+            status = (result.get("base_resp") or {}).get("status_code")
+            if type(status) is not int:
+                raise ValueError("MiniMax 未返回有效状态码，请检查服务商后台")
+            if status != 0:
+                raise ValueError(f"MiniMax 请求失败（状态码 {status}），请检查克隆权限、音频时长和格式")
+        return result
+
+    async def _create_cloud_voice(self, req):
+        source = req.get("source")
+        cfg = self._library_connection(source)
+        proto = cfg["protocol"]
+        if (
+            proto not in ("minimax", "openai")
+            or proto != req.get("protocol")
+            or cfg.get("model") == COSYVOICE_MODEL
+            or req.get("confirmed") is not True
+        ):
+            raise ValueError("请核对连接并确认有权使用该声音")
+        if not isinstance(req.get("name", ""), str) or len(req.get("name", "")) > 80:
+            raise ValueError("名称最多 80 字")
+        clip = await asyncio.to_thread(self.library.execute, {"action": "read", "id": req.get("id")})
+        sample = (base64.b64decode(clip["audio"]), clip["mime"])
+        name = req.get("name", "").strip() or clip["name"]
+        voice = await codec(proto).create_voice(
+            self._voice_api, cfg, req, name, sample, self.library.decode_clip
+        )
+        try:
+            saved = await asyncio.to_thread(
+                self.library.execute, dict(action="preset", source=source, name=name, voice=voice)
+            )
+        except (OSError, sqlite3.Error, ValueError):
+            return {"voice": voice, "unsaved": True}
+        return {**saved, "voice": voice}
+
+    async def _delete_library_item(self, req):
+        key = req.get("id")
+        if not isinstance(key, str) or not key:
+            raise ValueError("请选择要删除的条目")
+        if key in self.library.deleting_samples:
+            raise ValueError("正在删除，请稍候")
+        if req.get("revision") != self.settings.revision():
+            return json_response({"conflict": True})
+        presets = copy.deepcopy(self.config.get("voice_presets") or [])
+        affected = [v for v in presets if isinstance(v, dict) and v.get("sample_id") == key]
+        if affected:
+            for v in affected:
+                v.pop("sample_id", None)
+                v.pop("sample_text", None)
+                v.update(tone_missing=True, voice_id="")
+            if not self.settings.command_update(self.config, voice_presets=presets):
+                raise ValueError("无法保存声音设置，录音已保留。请检查磁盘空间。")
+        revision = self.settings.revision()
+        self.cache.evict_sample(key)
+        self.library.deletion_revision += 1
+        self.library.deleting_samples.add(key)
+        try:
+            try:
+                result = await asyncio.to_thread(self.library.execute, req)
+            except (OSError, sqlite3.Error):
+                return json_response(
+                    {"revision": revision, "detached": bool(affected), "delete_failed": True}
+                )
+            return json_response({**result, "revision": revision})
+        finally:
+            self.library.deleting_samples.discard(key)
+            self.library.deletion_revision += 1
+
+    async def api_library(self):
+        req = await web_request.json(default=None)
+        if not isinstance(req, dict):
+            return error_response("无效请求", status_code=400)
+        try:
+            if req.get("action") == "delete":
+                return await self._delete_library_item(req)
+            if req.get("action") == "clone":
+                if req.get("revision") != self.settings.revision():
+                    return json_response({"conflict": True})
+                if self._clone_busy:
+                    return error_response("已有云端音色正在创建，请等待结果，勿重复提交", status_code=409)
+                self._clone_busy = True
+                try:
+                    # Isolate slow file uploads from the four slots reserved for speech.
+                    return json_response(await asyncio.wait_for(self._create_cloud_voice(req), 95))
+                except ValueError:
+                    raise
+                except Exception:
+                    return error_response("创建结果未知，请先检查供应商后台，避免重复创建", status_code=502)
+                finally:
+                    self._clone_busy = False
+            return json_response(await asyncio.to_thread(self.library.execute, req))
+        except ValueError as exc:
+            return error_response(str(exc), status_code=400)
+        except (OSError, sqlite3.Error):
+            return error_response("音色库读写失败，请检查插件数据目录", status_code=500)

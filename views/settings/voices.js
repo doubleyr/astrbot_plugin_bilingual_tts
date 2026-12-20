@@ -1,0 +1,135 @@
+import { state, viewState } from './store.js';
+import {
+  connectionName,
+  controlsFor,
+  impactedPlans,
+  modelFor,
+  modelUsers,
+  providerFor,
+  sourceKey,
+  syncModels,
+  toneName,
+  uid,
+  voiceDefaults,
+  voiceUsers,
+} from './models.js';
+import { flushChanges } from './sync.js';
+import { refresh } from './plans.js';
+import { displayVoice, editVoice, renderShelf } from './studio.js';
+import { endSample } from './player.js';
+import { $, confirmRemoval, dialog, esc, icon, optionRow, popup, wave } from './components.js';
+function detachConnection(model, draft) {
+  const affected = modelUsers(model);
+  state.models = state.models.filter((m) => m.id !== model.id);
+  draft?.drafts?.delete('m:' + model.id);
+  viewState.toneVisit?.draft?.drafts?.delete('m:' + model.id);
+  if (viewState.toneVisit?.source === 'm:' + model.id) viewState.toneVisit.source = '';
+  const targets = [
+    ...affected,
+    ...(draft ? [draft] : []),
+    ...(viewState.toneVisit?.draft && viewState.toneVisit.draft !== draft ? [viewState.toneVisit.draft] : []),
+  ];
+  for (const v of targets) {
+    if (v.active_custom_tts_id !== model.id) continue;
+    v.active_custom_tts_id = '';
+    v.voice_id = '';
+    for (const k of ['sample_id', 'sample_text', 'tone_missing', 'speed', 'volume', 'model_id']) delete v[k];
+  }
+  syncModels();
+  renderShelf();
+  impactedPlans(affected).forEach(refresh);
+  flushChanges();
+}
+function deleteVoice(i, back, after = back) {
+  const users = voiceUsers(i);
+  const remove = () => {
+    state.voices.splice(i, 1);
+    for (const plan of state.plans) {
+      if (plan.voice === i) plan.voice = -1;
+      else if (plan.voice > i) plan.voice--;
+    }
+    users.forEach(refresh);
+    viewState.desk = null;
+    if (state.test.voice === i) {
+      endSample();
+      state.test.voice = state.voices.length ? 0 : -1;
+      viewState.studioAdding = false;
+    } else if (state.test.voice > i) {
+      state.test.voice--;
+    }
+    displayVoice();
+    flushChanges();
+  };
+  confirmRemoval('声音', state.voices[i].name, users, remove, back, after);
+}
+function addFromSource(p, v, back) {
+  const m = modelFor(v);
+  if (!m && !providerFor(v)) return editVoice(p, undefined, null, back);
+  editVoice(
+    p,
+    undefined,
+    {
+      id: uid(),
+      name: '',
+      active_custom_tts_id: m?.id || '',
+      tts_provider_id: m ? '' : v.tts_provider_id,
+      model_id: v.model_id,
+      voice_id: '',
+      ...(m ? voiceDefaults(m) : {}),
+    },
+    back
+  );
+}
+function chooseSound(p) {
+  const selected = p.voice;
+  const back = () => chooseSound(p);
+  const groups = new Map();
+  state.voices.forEach((v, i) => {
+    const k = sourceKey(v);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(i);
+  });
+  const rows = Array.from(groups.values(), (indices) => {
+    const first = indices[0],
+      v = state.voices[first],
+      m = modelFor(v);
+    const title = m ? connectionName(m) : v.model;
+    return `<section class="voice-group">
+   <div class="source-label"><strong class="cut" title="${esc(title)}">${esc(title)}</strong>
+    ${controlsFor(v) ? `<button class="link" data-reuse="${first}">${icon('plus')}再添声音</button>` : ''}
+   </div>
+   ${indices
+     .map((i) => {
+       const voice = state.voices[i];
+       const hp = providerFor(voice);
+       const sub = !controlsFor(voice)
+         ? '需选供应商'
+         : toneName(voice) ||
+           (hp ? (hp.default_voice ? 'AstrBot 默认 · ' + hp.default_voice : 'AstrBot 默认音色') : '默认音色');
+       return optionRow('voice', i, selected === i, wave(i), voice.name, sub);
+     })
+     .join('')}</section>`;
+  });
+  popup(
+    '选择声音',
+    rows.join('') || '<small class="empty-library">还没有声音，添加后即可选用。</small>',
+    `<button class="btn primary" id="create">${icon('plus')}添加声音</button>`
+  );
+  dialog.querySelectorAll('[data-reuse]').forEach((btn) => {
+    btn.onclick = () => addFromSource(p, state.voices[btn.dataset.reuse], back);
+  });
+  $('#create').onclick = () => editVoice(p, undefined, null, back);
+  dialog.querySelectorAll('[data-voice]').forEach((btn) => {
+    const n = Number(btn.dataset.voice),
+      row = btn.parentElement;
+    btn.onclick = () => {
+      p.voice = n;
+      refresh(p);
+      dialog.close();
+    };
+    row.querySelector('[data-a=modify]').onclick = () => editVoice(null, n, null, back);
+    row.querySelector('[data-a=removeItem]').onclick = () => deleteVoice(n, back);
+  });
+}
+
+export { detachConnection, deleteVoice, addFromSource, chooseSound };

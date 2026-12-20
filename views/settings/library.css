@@ -1,0 +1,121 @@
+/* ==========================================================================
+   Page 3: Tone Management (#cloning)
+   ========================================================================== */
+#cloneManager { display: block; }
+#cloneManager > .heading #returnVoice { text-decoration: none; }
+.clone-card { overflow: hidden; }
+.clone-card > .dialog-body {
+  max-height: none;
+  overflow: visible;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.clone-card > .dialog-body > * { flex: none; min-width: 0; }
+
+#cloneManager .field { margin: 0; min-width: 0; }
+#cloneManager .clone-guide {
+  background: var(--tint);
+  border: 1px solid color-mix(in srgb, var(--brand) 22%, transparent);
+  border-radius: 13px;
+  padding: 12px 15px;
+}
+.clone-guide strong { display: block; color: var(--strong); margin-bottom: 4px; font-size: 13.5px; }
+#cloneManager .tabs { margin: 0; display: flex; width: 100%; }
+#cloneManager .tabs button { flex: 1; height: 34px; }
+#cloneManager small, #tonePicker small { display: block; line-height: 1.6; color: var(--dim); font-weight: 400; }
+
+#clipPanel, #toneEdit, #toneList { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+#clipPanel audio { width: 100%; height: 42px; border-radius: 10px; }
+#uploadClip { color: var(--strong); }
+.tone-heading { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }
+.tone-empty {
+  text-align: center;
+  padding: 22px 12px;
+  background: var(--field);
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+}
+.tone-fine { font-size: 12px; }
+#toneEdit {
+  padding: 14px;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+}
+#toneEdit .gather { justify-content: flex-end; }
+.tone-msg:not(:empty) {
+  padding: 8px 20px 14px;
+  color: var(--strong);
+  font-size: 13px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+#toneList .option-row { min-width: 0; margin: 0; }
+#toneList .option-main { padding-inline: 10px; min-width: 0; }
+#toneList .option-tools { flex-shrink: 0; gap: 2px; }
+#toneList .option-tools button { width: 32px; height: 34px; }
+
+#cloneOptions, #consentPanel { display: grid; gap: 11px; grid-template-columns: minmax(0, 1fr); }
+#cloneOptions {
+  border-radius: 13px;
+  background: var(--field);
+  border: 1px solid var(--line);
+  padding: 14px;
+}
+#cloneOptions .field, #clipPanel .field { margin: 0; }
+#cloneOptions textarea { min-height: 86px; width: 100%; background: var(--paper); }
+#cloneOptions details[open] { display: grid; gap: 10px; }
+#cloneOptions summary { cursor: pointer; color: var(--strong); font-size: 13px; font-weight: 500; }
+#consentFile { padding: 7px 10px; font-size: 12.5px; background: var(--paper); border: 1px solid var(--border); border-radius: 10px; }
+.cloud-check { display: flex; align-items: flex-start; gap: 9px; font-size: 13px; line-height: 1.55; cursor: pointer; }
+.cloud-check input { flex: none; width: 17px; height: 17px; margin-top: 2px; accent-color: var(--brand); }
+
+@media (min-width: 660px) {
+  #cloning #clipPanel { grid-template-columns: minmax(0, 1fr) auto; align-items: end; column-gap: 12px; }
+  #cloning #clipPanel :is(small, audio) { grid-column: 1 / -1; }
+  #cloning #uploadClip { height: 40px; }
+}
+
+/* ==========================================================================
+   Page 4: General Settings (#general)
+   ========================================================================== */
+#general .bottom { padding: 4px 20px; }
+#general .control {
+  border-top: 1px solid var(--line);
+  min-height: 60px;
+  gap: 12px;
+}
+#general .bottom > div:first-child .control,
+#general .bottom > .control:first-child { border-top: 0; }
+
+.access {
+  display: grid;
+  gap: 10px;
+  padding: 0 0 16px;
+  margin-top: -4px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.access .select { color: var(--strong); scroll-margin-bottom: 90px; }
+.access .select small { display: inline; margin-left: auto; }
+.access .select small + svg { margin-left: 0; }
+.access .tags { max-height: 164px; overflow: auto; gap: 6px; }
+.access .chip { max-width: 100%; }
+.access .chip button { flex: none; }
+
+#settingsActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--paper);
+  border: 1px solid var(--edge);
+  box-shadow: var(--shadow);
+}
+#save { min-width: 112px; }
+#save svg { width: 16px; height: 16px; }
+

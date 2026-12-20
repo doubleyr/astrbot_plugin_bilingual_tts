@@ -18,7 +18,7 @@
   },
   "enable_advanced_tts": {
     "description": "工具调用",
-    "hint": "默认使用工具。开启简单模式后，模型无法逐句调整情绪和语速。",
+    "hint": "默认使用工具。开启简单模式后对话模型不使用工具，无法根据语境自动调节情绪和语速，可以略微节省 token。",
     "obvious_hint": false,
     "type": "bool",
     "default": true,
@@ -66,7 +66,7 @@
   },
   "speak_tendency": {
     "description": "说话倾向",
-    "hint": "智能判断按应邀、偶尔、日常、主动、总是五档选择场景。按概率时数值为百分比。",
+    "hint": "智能判断按应邀、偶尔、日常、主动、总是五档选择场景。按概率时使用独立的触发概率。",
     "obvious_hint": false,
     "type": "int",
     "slider": {
@@ -75,6 +75,18 @@
       "step": 25
     },
     "default": 50,
+    "invisible": true
+  },
+  "speak_probability": {
+    "description": "触发概率（百分比）",
+    "type": "int",
+    "default": 50,
+    "invisible": true
+  },
+  "user_lists_reviewed": {
+    "description": "已确认旧会话名单的处理方式",
+    "type": "bool",
+    "default": false,
     "invisible": true
   },
   "enable_custom_judge": {
@@ -118,33 +130,43 @@
   },
   "enable_blacklist": {
     "description": "启用黑名单",
-    "hint": "名单内的群聊和私聊只回文字。黑名单优先于白名单。",
+    "hint": "名单内的 QQ 用户只回文字（群聊和私聊均生效）。黑名单优先于白名单。",
     "obvious_hint": false,
     "type": "bool",
     "default": false
   },
-  "blacklist_umos": {
-    "description": "黑名单会话来源",
-    "hint": "仅「启用黑名单」开启时生效。",
+  "blacklist_users": {
+    "description": "黑名单用户 QQ 号",
+    "hint": "填写纯数字 QQ 号。仅「启用黑名单」开启时生效。",
     "obvious_hint": false,
     "type": "list",
-    "_special": "umo",
     "default": []
+  },
+  "blacklist_umos": {
+    "description": "旧版黑名单会话来源（兼容保留）",
+    "type": "list",
+    "default": [],
+    "invisible": true
   },
   "enable_whitelist": {
     "description": "启用白名单",
-    "hint": "只在选中的群聊和私聊里发语音。",
+    "hint": "只对名单内的 QQ 用户发语音（群聊和私聊均生效）。白名单为空时全部只回文字。",
     "obvious_hint": false,
     "type": "bool",
     "default": false
   },
-  "whitelist_umos": {
-    "description": "白名单会话来源",
-    "hint": "仅「启用白名单」开启时生效。",
+  "whitelist_users": {
+    "description": "白名单用户 QQ 号",
+    "hint": "填写纯数字 QQ 号。仅「启用白名单」开启时生效。",
     "obvious_hint": false,
     "type": "list",
-    "_special": "umo",
     "default": []
+  },
+  "whitelist_umos": {
+    "description": "旧版白名单会话来源（兼容保留）",
+    "type": "list",
+    "default": [],
+    "invisible": true
   },
   "advanced": {
     "description": "高级设置",
