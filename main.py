@@ -235,6 +235,10 @@ class BetterTTSPlugin(Star):
 
     @filter.on_llm_request()
     async def inject_voice_prompt(self, event: AstrMessageEvent, req: ProviderRequest):
+        if not self.config.get("enable", True) or self.plans.closing:
+            self.sessions.record_session_from_event(event)
+            self.prompts.block_voice_request(event, req, "disabled")
+            return
         async with self.plans.voice_scope(event):
             return await self.prompts.inject_voice_prompt_scoped(event, req)
 
@@ -245,8 +249,7 @@ class BetterTTSPlugin(Star):
 
     @filter.on_decorating_result(priority=10)
     async def handle_bilingual_tts(self, event: AstrMessageEvent):
-        async with self.plans.voice_scope(event):
-            return await self.delivery.handle_bilingual_tts_scoped(event)
+        return await self.delivery.handle_bilingual_tts(event)
 
     @filter.after_message_sent()
     async def on_after_message_sent(self, event: AstrMessageEvent):
@@ -283,6 +286,8 @@ class BetterTTSPlugin(Star):
             speed(number): 相对所选声音的语速倍率（默认 1.0，范围 0.85~1.15）。
             reply_text(string): 完整文字回复，不含语音标签；还需其他工具时填空字符串。
         """
+        if not self.config.get("enable", True) or self.plans.closing:
+            return "语音工具未启用，请直接输出文字回复。"
         # 在首次 await 前占用本事件，避免并行工具调用同时通过已发送检查。
         if getattr(event, "_btts_tool_running", False):
             return "本轮正在处理语音，请勿重复调用。"

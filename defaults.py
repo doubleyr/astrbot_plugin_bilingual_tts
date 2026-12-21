@@ -4,14 +4,14 @@ import re
 
 PLUGIN_NAME = "astrbot_plugin_bilingual_tts"
 PLUGIN_DISPLAY_NAME = "更好的TTS"
-PLUGIN_VERSION = "1.5.0"
+PLUGIN_VERSION = "1.5.1"
 COSYVOICE_MODEL = "FunAudioLLM/CosyVoice2-0.5B"
 
 VOICE_TAG_PATTERN = re.compile(
-    r"<(?:voice|jp)(?:\s+score\s*=\s*['\"]?([1-5])['\"]?)?[^>]*>([\s\S]*?)</(?:voice|jp)>",
+    r"<(?:voice|jp)(?=[\s>])(?:\s+score\s*=\s*['\"]?([1-5])['\"]?)?[^>]*>([\s\S]*?)</(?:voice|jp)>",
     re.IGNORECASE,
 )
-UNCLOSED_TAG_PATTERN = re.compile(r"<(?:voice|jp)(?:\s+[^>]*)?>[\s\S]*$", re.IGNORECASE)
+UNCLOSED_TAG_PATTERN = re.compile(r"</?(?:voice|jp)(?:\s+[^>]*)?>", re.IGNORECASE)
 VOICE_MARKER_PATTERN = re.compile(r"\[voice\]", re.IGNORECASE)
 MEANINGFUL_SPEECH_PATTERN = re.compile(r"[\w\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 # A negative request must not count as an invitation to speak.
@@ -51,6 +51,7 @@ TTS_QUEUE_SEC = 2.0
 ACCESS_KEYS = ("enable",)
 SAVE_FAILED = "保存失败，已恢复原设置。请检查配置目录权限和磁盘空间后重试。"
 TTS_TIMEOUT_SEC = 15.0
+VOICE_SEND_TIMEOUT_SEC = 15.0
 TTS_VOICE_ONLY_TIMEOUT_SEC = 30.0
 TTS_PER_ATTEMPT_TIMEOUT_SEC = 12.0
 TTS_VOICE_ONLY_RETRY_COUNT = 2

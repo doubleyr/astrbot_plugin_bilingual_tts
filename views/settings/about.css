@@ -240,6 +240,10 @@
   line-height: 1.65;
   margin: 10px 0;
 }
+.cf-worker-body { overflow-wrap: anywhere; }
+.cf-worker-body table { width: 100%; font-size: 13px; border-collapse: collapse; }
+.cf-worker-body :is(th, td) { padding: 6px 4px; text-align: left; border-bottom: 1px solid var(--line); }
+.cf-worker-body pre { max-height: 320px; }
 .cf-code-wrap {
   position: relative;
   min-width: 0;

@@ -80,7 +80,7 @@
 ## 常见问题
 
 - **试听正常，聊天没语音？** 用 `/btts status` 查开关和命中方案；方案缺少目标、声音、服务、音色或规则时只发文字，不继续往下匹配。
-- **正文发了，语音一直没来？** 打开「运行诊断」点「刷新」看跳过原因和合成状态；开流式回复时可先关闭测试。
+- **正文发了，语音一直没来？** 打开「运行诊断」点「刷新」看跳过原因和合成状态；开流式回复时可先关闭测试。插件直接发送语音时最多等 15 秒，超时后平台仍可能送达，插件不会自动重发该条语音。
 - **找不到群？** 先在群里和机器人聊一句，再回「选择目标 → 会话」点「刷新列表」。
 - **Edge TTS 提示缺依赖？** 市场或 WebUI 安装本插件会自动安装 `requirements.txt` 中的 `edge-tts`；若手动解压覆盖，请在 AstrBot 运行环境执行 `pip install edge-tts` 并重启。
 
@@ -90,38 +90,91 @@
 
 不知道选哪个语音服务？下面按上手难度整理了本插件内置的全部 13 种协议（含硅基流动预设）的用法与官网入口：
 
-### 免费 & 低门槛推荐
-
-- **Fish Audio（免费额度高 · 需代理/反代）**：注册即有免费额度，社区自带海量热门角色音色 ID，也支持直接上传 10–30 秒参考音频即时克隆。**国内服务器通常无法直连 `api.fish.audio`**：可在服务设置里填 HTTP 代理（留空自动跟随宿主机 `HTTPS_PROXY`），或将「API 地址 / 转发反代地址」改为自建 Cloudflare Worker 反代域名（见下方 15 行安全模板）。官网：https://fish.audio
-- **Edge TTS（免费免 Key）**：无需注册与 API Key，插件已在 `requirements.txt` 声明 `edge-tts` 由 AstrBot 自动安装（手动解压请先 `pip install edge-tts`）；选「Edge TTS」预设即可用，已内置 21 个常用官方音色；国内服务器直连微软异常时在服务「代理地址」填代理（留空自动跟随系统代理）。项目页：https://github.com/rany2/edge-tts
-
 <details>
-<summary>国内自建 Fish Audio Cloudflare Worker 反代模板（15 行 · 锁死仅转发 <code>/v1/tts</code>）</summary>
+<summary>海外语音转发 · 一个 Cloudflare Worker 接 6 家服务，无需购买域名</summary>
 
-已有个人域名和 Cloudflare 账号时，新建一个 Worker 粘贴下方代码并绑定自定义域名（如 `https://fish.你的域名.com`），再填入「API 地址 / 转发反代地址」即可；本模板仅转发 `POST /v1/tts` 到官方接口，不记录密钥且防开放代理滥用：
+可以直接把下面的代码发给 AI，告诉它「帮我部署到 Cloudflare Workers，用默认域名，给我各家服务在插件里要填的地址。」
+
+1. 登录 [Cloudflare](https://dash.cloudflare.com/)，进入「Workers 和 Pages」→「创建应用程序」→「从 Hello World 开始」，取名后点「部署」。
+2. 点「编辑代码」，用下方代码替换全部内容，再点「部署」。打开分配的 `workers.dev` 地址，看到 `TTS Worker OK` 就部署好了。
+3. 在插件「声音库」添加对应服务，把 Worker 地址加上下表后缀，填到「API 地址 / 转发反代地址」。API Key 只填在插件里。「代理地址」留空，点「测试连接」，再试听。
+
+例如，Worker 地址是 `https://tts.demo.workers.dev`，用 Fish Audio 就填 `https://tts.demo.workers.dev/fish`。
+
+| 服务 | 地址后缀 |
+| --- | --- |
+| Fish Audio | `/fish` |
+| OpenAI 官方 | `/openai` |
+| ElevenLabs | `/elevenlabs` |
+| Google Gemini | `/gemini` |
+| MiniMax 国际站 | `/minimax` |
+| 微软 Azure | `/azure/eastus` |
+
+Azure 请把 `eastus` 换成语音资源的区域代码。Edge TTS 无需填 API 地址，连接不上时在「代理地址」填 HTTP 代理。
+
+如果 AstrBot 所在服务器连不上 `workers.dev`，可给 Worker 绑定自定义域名，后缀不变。
+
+**Worker 代码（整段复制）**
 
 ```js
+const routes = [
+  ['fish', 'api.fish.audio', /^POST \/v1\/tts$/, 'authorization', 'model'],
+  ['openai', 'api.openai.com', /^(GET \/v1\/models|POST \/v1\/audio\/(speech|voices|voice_consents))$/, 'authorization'],
+  ['elevenlabs', 'api.elevenlabs.io', /^(GET \/v1\/models|POST \/v1\/(voices\/add|text-to-speech\/[\w.-]+))$/, 'xi-api-key'],
+  ['gemini', 'generativelanguage.googleapis.com', /^(GET \/v1beta\/models|POST \/v1beta\/models\/[\w.-]+:generateContent)$/, 'x-goog-api-key'],
+  ['minimax', 'api.minimax.io', /^POST \/v1\/(t2a_v2|get_voice|files\/upload|voice_clone)$/, 'authorization'],
+  ['azure', 'tts.speech.microsoft.com', /^POST \/cognitiveservices\/v1$/, 'ocp-apim-subscription-key', 'x-microsoft-outputformat']
+];
+
 export default {
   async fetch(request) {
     const url = new URL(request.url);
-    if (request.method !== 'POST' || url.pathname !== '/v1/tts') {
-      return new Response('Not Found', { status: 404 });
+    const method = request.method;
+    if (method === 'GET' && url.pathname === '/') {
+      return new Response('TTS Worker OK');
     }
+    const missing = () => new Response('Not found', { status: 404 });
+    const parts = url.pathname.slice(1).split('/');
+    const service = parts.shift();
+    const route = routes.find(r => r[0] === service);
+    if (!route) return missing();
+    let [, host, allowed, key, extra] = route;
+    if (service === 'azure') {
+      const region = parts.shift() || '';
+      if (!/^[a-z][a-z0-9]{1,39}$/.test(region)) return missing();
+      host = region + '.' + host;
+    }
+    let path = '/' + parts.join('/');
+    if (service === 'openai' && /^\/v1\/(voices|voice_consents)$/.test(path)) {
+      path = path.replace('/v1/', '/v1/audio/');
+    }
+    if (!allowed.test(method + ' ' + path)) return missing();
     const headers = new Headers();
-    for (const k of ['authorization', 'content-type', 'model']) {
-      const v = request.headers.get(k);
-      if (v) headers.set(k, v);
+    for (const name of ['content-type', 'accept', key, extra]) {
+      if (name && request.headers.has(name)) headers.set(name, request.headers.get(name));
     }
-    return fetch('https://api.fish.audio/v1/tts', {
-      method: 'POST',
-      headers,
-      body: request.body,
+    if (!headers.get(key)) return new Response('Missing API key', { status: 401 });
+    const target = new URL('https://' + host + path);
+    if (service === 'elevenlabs' && url.searchParams.has('output_format')) {
+      target.searchParams.set('output_format', url.searchParams.get('output_format'));
+    }
+    const response = await fetch(target, {
+      method, headers, body: request.body, redirect: 'manual'
     });
-  },
+    if (response.status >= 300 && response.status < 400) {
+      return new Response('Unexpected redirect', { status: 502 });
+    }
+    return response;
+  }
 };
 ```
 
 </details>
+
+### 免费 & 低门槛推荐
+
+- **Fish Audio（免费额度高 · 支持转发）**：注册即有免费额度，社区自带海量热门角色音色 ID，也支持直接上传 10–30 秒参考音频即时克隆。直连失败时可用上方的 Worker 教程，地址后缀为 `/fish`。官网：https://fish.audio
+- **Edge TTS（免费免 Key）**：无需注册与 API Key，插件已在 `requirements.txt` 声明 `edge-tts` 由 AstrBot 自动安装（手动解压请先 `pip install edge-tts`）；选「Edge TTS」预设即可用，已内置 21 个常用官方音色；国内服务器直连微软异常时在服务「代理地址」填代理（留空自动跟随系统代理）。项目页：https://github.com/rany2/edge-tts
 
 ### 国内直连（注册填 Key 即用）
 
@@ -132,11 +185,11 @@ export default {
 - **阶跃星辰 StepFun**：国内直连，创建 API Key 填入即可（Step Plan 订阅用户改填 `https://api.stepfun.com/step_plan/v1`）；内置 8 个官方音色，支持多情绪与云端复刻。官网：https://platform.stepfun.com
 - **DeepSeek TTS**：国内直连，填 DeepSeek API Key 即可；已内置官方仅有的 `stella`（女声）/ `tide`（男声），不支持变速与情绪。官网：https://platform.deepseek.com
 
-### 海外官方接口（需海外网络、代理或兼容中转）
+### 海外官方接口（直连失败可用上方转发教程）
 
-- **OpenAI 官方 TTS（OpenAI 兼容）**：获取 OpenAI API Key，选「OpenAI 官方 TTS」填入（无海外网络可填服务代理或改填兼容中转地址）；已内置全部官方音色，`gpt-4o-mini-tts` 支持语气指令。官网：https://platform.openai.com
-- **ElevenLabs**：拟真度高且有免费体验额度，填 `xi-api-key` 即可（无海外网络可填服务代理或换中转）；云端复刻需 Starter 及以上订阅。官网：https://elevenlabs.io
-- **Google Gemini TTS**：在 Google AI Studio 创建 API Key（无海外网络可填服务代理或换中转），输出固定 24 kHz WAV，已内置 12 个预置音色，支持高级参数双人对话。官网：https://aistudio.google.com
+- **OpenAI 官方 TTS（OpenAI 兼容）**：获取 OpenAI API Key，选「OpenAI 官方 TTS」填入；已内置全部官方音色，`gpt-4o-mini-tts` 支持语气指令。官网：https://platform.openai.com
+- **ElevenLabs**：拟真度高且有免费体验额度，填 `xi-api-key` 即可；云端复刻需 Starter 及以上订阅。官网：https://elevenlabs.io
+- **Google Gemini TTS**：在 Google AI Studio 创建 API Key，输出固定 24 kHz WAV，已内置 12 个预置音色，支持高级参数双人对话。官网：https://aistudio.google.com
 
 ### 配置较复杂 / 需自建服务（无法开箱即用）
 

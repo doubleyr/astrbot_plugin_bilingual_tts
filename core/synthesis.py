@@ -265,29 +265,32 @@ class Synthesizer:
             proxy = normalize_proxy_url(model_cfg.get("proxy"))
             audio_bytes = b""
 
+            # Keep the successful synthesis URL across retries within the same budget.
+            dl_url = ""
             for attempt in range(retry_limit + 1):
                 remaining = deadline - time.monotonic()
                 if remaining < 1.5:
                     raise TimeoutError("自定义 TTS 合成超时")
                 req_timeout = min(TTS_PER_ATTEMPT_TIMEOUT_SEC, remaining)
-                req_obj = urllib.request.Request(url, data=payload_bytes, method="POST")
-                for header, value in headers.items():
-                    req_obj.add_unredirected_header(header, value)
                 try:
-                    with self.http.open_urllib(req_obj, timeout=req_timeout, proxy=proxy) as resp:
-                        raw_resp = self.http.read_urllib_bytes_limited(resp)
+                    if not dl_url:
+                        req_obj = urllib.request.Request(url, data=payload_bytes, method="POST")
+                        for header, value in headers.items():
+                            req_obj.add_unredirected_header(header, value)
+                        with self.http.open_urllib(req_obj, timeout=req_timeout, proxy=proxy) as resp:
+                            raw_resp = self.http.read_urllib_bytes_limited(resp)
 
-                    audio_bytes, dl_url, is_filtered = self._parse_custom_tts_response(
-                        protocol, raw_resp, wire_format
-                    )
-                    if is_filtered:
-                        raise RuntimeError("语音服务请求被内容过滤拦截")
+                        audio_bytes, dl_url, is_filtered = self._parse_custom_tts_response(
+                            protocol, raw_resp, wire_format
+                        )
+                        if is_filtered:
+                            raise RuntimeError("语音服务请求被内容过滤拦截")
                     if dl_url:
                         dl_req = urllib.request.Request(
                             dl_url,
                             headers={"User-Agent": f"AstrBot-BetterTTS/{PLUGIN_VERSION}"},
                         )
-                        dl_timeout = min(TTS_PER_ATTEMPT_TIMEOUT_SEC, max(2.0, deadline - time.monotonic()))
+                        dl_timeout = min(TTS_PER_ATTEMPT_TIMEOUT_SEC, max(0.01, deadline - time.monotonic()))
                         with self.http.open_urllib(dl_req, timeout=dl_timeout, proxy=proxy) as dl_resp:
                             audio_bytes = self._wrap_pcm_if_needed(
                                 self.http.read_urllib_bytes_limited(dl_resp), wire_format
@@ -434,49 +437,52 @@ class Synthesizer:
         proxy_arg = proxy or None
         audio_bytes = b""
 
+        # Keep the successful synthesis URL across retries within the same budget.
+        dl_url = ""
         for attempt in range(retry_limit + 1):
             remaining = deadline - time.monotonic()
             if remaining < 1.5:
                 raise TimeoutError("自定义 TTS 合成超时")
             req_timeout = aiohttp.ClientTimeout(total=min(TTS_PER_ATTEMPT_TIMEOUT_SEC, remaining))
             try:
-                async with session.post(
-                    url,
-                    data=payload_bytes,
-                    headers=headers,
-                    timeout=req_timeout,
-                    allow_redirects=False,
-                    proxy=proxy_arg,
-                ) as resp:
-                    if 300 <= resp.status < 400:
-                        raise RuntimeError("请填写最终的 TTS 接口地址")
-                    if resp.status >= 400:
-                        err_body = (await resp.content.read(1024)).decode("utf-8", errors="replace")[:300]
-                        if (
-                            resp.status in TTS_TRANSIENT_HTTP_CODES
-                            and attempt < retry_limit
-                            and (deadline - time.monotonic())
-                            > (TTS_RETRY_BACKOFF_SEC * (attempt + 1)) + 2.5
-                        ):
-                            backoff = TTS_RETRY_BACKOFF_SEC * (attempt + 1)
-                            logger.warning(
-                                f"[{PLUGIN_DISPLAY_NAME}] TTS 遇到瞬时错误 HTTP {resp.status}，{backoff:.1f}s 后第 {attempt + 1} 次重试..."
+                if not dl_url:
+                    async with session.post(
+                        url,
+                        data=payload_bytes,
+                        headers=headers,
+                        timeout=req_timeout,
+                        allow_redirects=False,
+                        proxy=proxy_arg,
+                    ) as resp:
+                        if 300 <= resp.status < 400:
+                            raise RuntimeError("请填写最终的 TTS 接口地址")
+                        if resp.status >= 400:
+                            err_body = (await resp.content.read(1024)).decode("utf-8", errors="replace")[:300]
+                            if (
+                                resp.status in TTS_TRANSIENT_HTTP_CODES
+                                and attempt < retry_limit
+                                and (deadline - time.monotonic())
+                                > (TTS_RETRY_BACKOFF_SEC * (attempt + 1)) + 2.5
+                            ):
+                                backoff = TTS_RETRY_BACKOFF_SEC * (attempt + 1)
+                                logger.warning(
+                                    f"[{PLUGIN_DISPLAY_NAME}] TTS 遇到瞬时错误 HTTP {resp.status}，{backoff:.1f}s 后第 {attempt + 1} 次重试..."
+                                )
+                                await asyncio.sleep(backoff)
+                                continue
+                            raise RuntimeError(
+                                f"自定义 TTS 接口返回 HTTP {resp.status}: {err_body or resp.reason}"
                             )
-                            await asyncio.sleep(backoff)
-                            continue
-                        raise RuntimeError(
-                            f"自定义 TTS 接口返回 HTTP {resp.status}: {err_body or resp.reason}"
-                        )
-                    raw_resp = await self.http.read_aiohttp_bytes_limited(resp)
+                        raw_resp = await self.http.read_aiohttp_bytes_limited(resp)
 
-                audio_bytes, dl_url, is_filtered = self._parse_custom_tts_response(
-                    protocol, raw_resp, wire_format
-                )
-                if is_filtered:
-                    raise RuntimeError("语音服务请求被内容过滤拦截")
+                    audio_bytes, dl_url, is_filtered = self._parse_custom_tts_response(
+                        protocol, raw_resp, wire_format
+                    )
+                    if is_filtered:
+                        raise RuntimeError("语音服务请求被内容过滤拦截")
                 if dl_url:
                     dl_timeout = aiohttp.ClientTimeout(
-                        total=min(TTS_PER_ATTEMPT_TIMEOUT_SEC, max(2.0, deadline - time.monotonic()))
+                        total=min(TTS_PER_ATTEMPT_TIMEOUT_SEC, max(0.01, deadline - time.monotonic()))
                     )
                     async with session.get(
                         dl_url,
@@ -484,6 +490,12 @@ class Synthesizer:
                         timeout=dl_timeout,
                         proxy=proxy_arg,
                     ) as dl_resp:
+                        if (dl_resp.status in TTS_TRANSIENT_HTTP_CODES
+                                and attempt < retry_limit
+                                and deadline - time.monotonic() > TTS_RETRY_BACKOFF_SEC * (attempt + 1) + 2.5):
+                            dl_resp.release()
+                            await asyncio.sleep(TTS_RETRY_BACKOFF_SEC * (attempt + 1))
+                            continue
                         if dl_resp.status >= 400:
                             raise RuntimeError(f"音频下载失败 HTTP {dl_resp.status}")
                         audio_bytes = self._wrap_pcm_if_needed(

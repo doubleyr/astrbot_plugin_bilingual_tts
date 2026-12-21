@@ -125,7 +125,7 @@
 <section class="chapter"><div><h2 tabindex="-1">常见问题</h2><a href="#/general">打开运行诊断 →</a></div>
 <ul>
 <li><strong>试听正常，聊天没语音？</strong> 用 <code>/btts status</code> 查开关和命中方案；方案缺少目标、声音、服务、音色或规则时只发文字，不继续往下匹配。</li>
-<li><strong>正文发了，语音一直没来？</strong> 打开「运行诊断」点「刷新」看跳过原因和合成状态；开流式回复时可先关闭测试。</li>
+<li><strong>正文发了，语音一直没来？</strong> 打开「运行诊断」点「刷新」看跳过原因和合成状态；开流式回复时可先关闭测试。插件直接发送语音时最多等 15 秒，超时后平台仍可能送达，插件不会自动重发该条语音。</li>
 <li><strong>找不到群？</strong> 先在群里和机器人聊一句，再回「选择目标 → 会话」点「刷新列表」。</li>
 <li><strong>Edge TTS 提示缺依赖？</strong> 市场或 WebUI 安装本插件会自动安装 <code>requirements.txt</code> 中的 <code>edge-tts</code>；若手动解压覆盖，请在 AstrBot 运行环境执行 <code>pip install edge-tts</code> 并重启。</li>
 </ul>
@@ -133,11 +133,76 @@
 </section>
 <section class="chapter" id="about-no-api"><div><h2 tabindex="-1">没有 API？</h2><a href="#/studio">去添加语音服务 →</a></div>
 <p>不知道选哪个语音服务？下面按上手难度整理了本插件内置的全部 13 种协议（含硅基流动预设）的用法与官网入口，点击链接可查看或复制地址。</p>
+<details class="cf-worker">
+  <summary><span>海外语音转发 · 一个 Cloudflare Worker 接 6 家服务，无需购买域名</span></summary>
+  <div class="cf-worker-body">
+    <p>可以直接把下面的代码发给 AI，告诉它「帮我部署到 Cloudflare Workers，用默认域名，给我各家服务在插件里要填的地址。」</p>
+    <ol><li>登录 <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener noreferrer">Cloudflare</a>，进入「Workers 和 Pages」→「创建应用程序」→「从 Hello World 开始」，取名后点「部署」。</li><li>点「编辑代码」，用下方代码替换全部内容，再点「部署」。打开分配的 <code>workers.dev</code> 地址，看到 <code>TTS Worker OK</code> 就部署好了。</li><li>在插件「声音库」添加对应服务，把 Worker 地址加上下表后缀，填到「API 地址 / 转发反代地址」。API Key 只填在插件里。「代理地址」留空，点「测试连接」，再试听。</li></ol>
+    <p>例如，Worker 地址是 <code>https://tts.demo.workers.dev</code>，用 Fish Audio 就填 <code>https://tts.demo.workers.dev/fish</code>。</p>
+    <table><thead><tr><th>服务</th><th>地址后缀</th></tr></thead><tbody><tr><td>Fish Audio</td><td><code>/fish</code></td></tr><tr><td>OpenAI 官方</td><td><code>/openai</code></td></tr><tr><td>ElevenLabs</td><td><code>/elevenlabs</code></td></tr><tr><td>Google Gemini</td><td><code>/gemini</code></td></tr><tr><td>MiniMax 国际站</td><td><code>/minimax</code></td></tr><tr><td>微软 Azure</td><td><code>/azure/eastus</code></td></tr></tbody></table>
+    <p>Azure 请把 <code>eastus</code> 换成语音资源的区域代码。Edge TTS 无需填 API 地址，连接不上时在「代理地址」填 HTTP 代理。</p>
+    <p>如果 AstrBot 所在服务器连不上 <code>workers.dev</code>，可给 Worker 绑定自定义域名，后缀不变。</p>
+    <div class="cf-code-wrap">
+      <button type="button" class="btn soft cf-copy-btn" id="copyCfWorker">复制 Worker 代码</button>
+      <pre id="cfWorkerCode"><code>const routes = [
+  ['fish', 'api.fish.audio', /^POST \/v1\/tts$/, 'authorization', 'model'],
+  ['openai', 'api.openai.com', /^(GET \/v1\/models|POST \/v1\/audio\/(speech|voices|voice_consents))$/, 'authorization'],
+  ['elevenlabs', 'api.elevenlabs.io', /^(GET \/v1\/models|POST \/v1\/(voices\/add|text-to-speech\/[\w.-]+))$/, 'xi-api-key'],
+  ['gemini', 'generativelanguage.googleapis.com', /^(GET \/v1beta\/models|POST \/v1beta\/models\/[\w.-]+:generateContent)$/, 'x-goog-api-key'],
+  ['minimax', 'api.minimax.io', /^POST \/v1\/(t2a_v2|get_voice|files\/upload|voice_clone)$/, 'authorization'],
+  ['azure', 'tts.speech.microsoft.com', /^POST \/cognitiveservices\/v1$/, 'ocp-apim-subscription-key', 'x-microsoft-outputformat']
+];
+
+export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+    const method = request.method;
+    if (method === 'GET' &amp;&amp; url.pathname === '/') {
+      return new Response('TTS Worker OK');
+    }
+    const missing = () =&gt; new Response('Not found', { status: 404 });
+    const parts = url.pathname.slice(1).split('/');
+    const service = parts.shift();
+    const route = routes.find(r =&gt; r[0] === service);
+    if (!route) return missing();
+    let [, host, allowed, key, extra] = route;
+    if (service === 'azure') {
+      const region = parts.shift() || '';
+      if (!/^[a-z][a-z0-9]{1,39}$/.test(region)) return missing();
+      host = region + '.' + host;
+    }
+    let path = '/' + parts.join('/');
+    if (service === 'openai' &amp;&amp; /^\/v1\/(voices|voice_consents)$/.test(path)) {
+      path = path.replace('/v1/', '/v1/audio/');
+    }
+    if (!allowed.test(method + ' ' + path)) return missing();
+    const headers = new Headers();
+    for (const name of ['content-type', 'accept', key, extra]) {
+      if (name &amp;&amp; request.headers.has(name)) headers.set(name, request.headers.get(name));
+    }
+    if (!headers.get(key)) return new Response('Missing API key', { status: 401 });
+    const target = new URL('https://' + host + path);
+    if (service === 'elevenlabs' &amp;&amp; url.searchParams.has('output_format')) {
+      target.searchParams.set('output_format', url.searchParams.get('output_format'));
+    }
+    const response = await fetch(target, {
+      method, headers, body: request.body, redirect: 'manual'
+    });
+    if (response.status &gt;= 300 &amp;&amp; response.status &lt; 400) {
+      return new Response('Unexpected redirect', { status: 502 });
+    }
+    return response;
+  }
+};</code></pre>
+    </div>
+  </div>
+</details>
+
 <h3>免费 &amp; 低门槛推荐</h3>
 <div class="api-grid">
   <article class="api-card is-featured">
-    <div class="api-card-head"><strong>Fish Audio</strong><span class="guide-tag is-good">免费额度高 · 需代理/反代</span></div>
-    <p>注册即有免费额度，社区自带海量热门角色音色 ID，也支持上传 10–30 秒参考音频即时克隆。<strong>国内服务器通常无法直连 <code>api.fish.audio</code></strong>：可在服务设置里填 HTTP 代理（留空自动跟随宿主机 <code>HTTPS_PROXY</code>），或将 API 地址改为自建 Cloudflare Worker 反代域名（见下方 15 行安全模板）。</p>
+    <div class="api-card-head"><strong>Fish Audio</strong><span class="guide-tag is-good">免费额度高 · 支持转发</span></div>
+    <p>注册即有免费额度，社区自带海量热门角色音色 ID，也支持上传 10–30 秒参考音频即时克隆。直连失败时可用上方的 Worker 教程，地址后缀为 <code>/fish</code>。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://fish.audio">https://fish.audio ↗</a>
   </article>
   <article class="api-card is-featured">
@@ -146,33 +211,7 @@
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://github.com/rany2/edge-tts">https://github.com/rany2/edge-tts ↗</a>
   </article>
 </div>
-<details class="cf-worker">
-  <summary><span>国内自建 Fish Audio Cloudflare Worker 反代模板（15 行 · 锁死仅转发 <code>/v1/tts</code>）</span></summary>
-  <div class="cf-worker-body">
-    <p>已有个人域名和 Cloudflare 账号时，新建一个 Worker 粘贴下方代码并绑定自定义域名（如 <code>https://fish.你的域名.com</code>），再填入「API 地址 / 转发反代地址」即可；本模板仅转发 <code>POST /v1/tts</code> 到官方接口，不记录密钥且防开放代理滥用。</p>
-    <div class="cf-code-wrap">
-      <button type="button" class="btn soft cf-copy-btn" id="copyCfWorker">复制 Worker 代码</button>
-      <pre id="cfWorkerCode"><code>export default {
-  async fetch(request) {
-    const url = new URL(request.url);
-    if (request.method !== 'POST' || url.pathname !== '/v1/tts') {
-      return new Response('Not Found', { status: 404 });
-    }
-    const headers = new Headers();
-    for (const k of ['authorization', 'content-type', 'model']) {
-      const v = request.headers.get(k);
-      if (v) headers.set(k, v);
-    }
-    return fetch('https://api.fish.audio/v1/tts', {
-      method: 'POST',
-      headers,
-      body: request.body,
-    });
-  },
-};</code></pre>
-    </div>
-  </div>
-</details>
+
 <h3>国内直连（注册填 Key 即用）</h3>
 <div class="api-grid">
   <article class="api-card">
@@ -206,21 +245,21 @@
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://platform.deepseek.com">https://platform.deepseek.com ↗</a>
   </article>
 </div>
-<h3>海外官方接口（需海外网络、代理或兼容中转）</h3>
+<h3>海外官方接口（直连失败可用上方转发教程）</h3>
 <div class="api-grid">
   <article class="api-card">
     <div class="api-card-head"><strong>OpenAI 官方 TTS</strong><span class="guide-tag">13 个固定音色</span></div>
-    <p>获取 OpenAI API Key 后选「OpenAI 官方 TTS」（无海外网络可填服务代理或改填兼容中转地址）；已内置全部官方音色，<code>gpt-4o-mini-tts</code> 支持语气指令。</p>
+    <p>获取 OpenAI API Key 后选「OpenAI 官方 TTS」；已内置全部官方音色，<code>gpt-4o-mini-tts</code> 支持语气指令。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://platform.openai.com">https://platform.openai.com ↗</a>
   </article>
   <article class="api-card">
     <div class="api-card-head"><strong>ElevenLabs</strong><span class="guide-tag">拟真高音质</span></div>
-    <p>有免费体验额度，填 <code>xi-api-key</code> 即可（无海外网络可填服务代理或换中转）；音色 ID 从官方 Voice Library 复制，云端复刻需 Starter 及以上订阅。</p>
+    <p>有免费体验额度，填 <code>xi-api-key</code> 即可；音色 ID 从官方 Voice Library 复制，云端复刻需 Starter 及以上订阅。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://elevenlabs.io">https://elevenlabs.io ↗</a>
   </article>
   <article class="api-card">
     <div class="api-card-head"><strong>Google Gemini TTS</strong><span class="guide-tag">12 个预置音色</span></div>
-    <p>在 Google AI Studio 创建 API Key（无海外网络可填服务代理或换中转），输出固定 24 kHz WAV；已内置常用预置音色，支持高级参数双人对话。</p>
+    <p>在 Google AI Studio 创建 API Key，输出固定 24 kHz WAV；已内置常用预置音色，支持高级参数双人对话。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://aistudio.google.com">https://aistudio.google.com ↗</a>
   </article>
 </div>

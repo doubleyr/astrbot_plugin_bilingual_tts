@@ -114,7 +114,7 @@ function matchControl(mode) {
     </div>
   </div>`;
 }
-function card(p) {
+function planCaption(p) {
   const open = openSet.has(p.id),
     v = state.voices[p.voice];
   const t = p.targets;
@@ -147,23 +147,30 @@ function card(p) {
     ? '<span class="wide">' + wide + '</span><span class="compact">' + narrow + '</span>'
     : '未选择目标';
   const missing = missingFields(p);
-  const caption = missing.length
+  return missing.length
     ? `<span class="pending" title="缺少${missing.join('、')}，暂不发声"><span class="cut">待选${missing.join('、')}</span></span>`
     : p.muted
       ? `${who}<span class="sep"></span>仅发文字`
       : open
         ? `${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')}</span><span class="sep"></span><span class="cut">${esc(p.lang)}</span><span class="output-summary"><span class="sep"></span>${p.out}</span>`
         : `${who}<span class="sep"></span>${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')} · ${esc(p.lang)}</span>`;
+}
+function card(p) {
+  const open = openSet.has(p.id);
   return `<article class="card ${open ? 'open' : ''} ${p.enabled ? '' : 'disabled'}" data-id="${p.id}">
  <div class="head" data-a="fold">
  ${action('drag', 'grip', '拖动排序，或按上下键移动', 'handle')}
  ${wave(p.id)}
  <div class="fill">
  <button class="name" data-a="rename" title="${open ? '修改名称' : '展开方案'}"><span class="cut" title="${esc(p.name)}">${esc(p.name)}</span>${icon('pen')}</button>
- <div class="caption">${caption}</div></div>
+ <div class="caption">${planCaption(p)}</div></div>
  <div class="tools">${toggle('enabled', p.enabled, '启用此方案')}${action('deletePlan', 'bin', '删除方案', 'icon trash')}${action('fold', 'down', open ? '收起方案' : '展开方案', 'icon fold', `aria-expanded="${open}"`)}</div>
  </div>
- <div class="slide editor ${open ? 'shown' : ''}" ${open ? '' : 'inert'}><div class="inner"><div class="body">
+ <div class="slide editor ${open ? 'shown' : ''}" ${open ? '' : 'inert'}><div class="inner">${open ? planBody(p) : ''}</div></div></article>`;
+}
+function planBody(p) {
+  const v = state.voices[p.voice], t = p.targets;
+  return `<div class="body">
  <div class="group"><div class="lab"><span class="step" aria-hidden="true">1</span>目标</div>
  ${matchControl(p.targetMode)}
  <div class="tags">${t.map((i) => `<span class="chip ${i >= targetIndex.people ? 'chat' : ''}">${icon(targetIcon(i))}<span class="cut">${esc(targetIndex.labels[i])}</span>${action('remove', 'x', '移除' + targetIndex.labels[i], '', `data-i="${i}"`)}</span>`).join('')}
@@ -205,7 +212,7 @@ function card(p) {
  }</div>
  <div class="foot"><button data-a="collapse">${icon('up')}收起方案</button>
  <div class="gather">${action('copy', 'copy', '复制方案')}${action('options', 'more', '更多操作')}</div></div>
- </div></div></div></article>`;
+ </div>`;
 }
 function render() {
   $('#top').innerHTML =
@@ -416,10 +423,18 @@ function setPlanOpen(plan, yes) {
   fold.title = yes ? '收起方案' : '展开方案';
   fold.setAttribute('aria-label', fold.title);
   fold.setAttribute('aria-expanded', String(yes));
-  const temp = document.createElement('template');
-  temp.innerHTML = card(plan);
-  node.querySelector('.caption').innerHTML = temp.content.querySelector('.caption').innerHTML;
-  expand(node.querySelector('.editor'), yes);
+  node.querySelector('.caption').innerHTML = planCaption(plan);
+  const editor = node.querySelector('.editor');
+  const inner = editor.firstElementChild;
+  clearTimeout(editor.releaseTimer);
+  if (yes && !inner.firstElementChild) inner.innerHTML = planBody(plan);
+  expand(editor, yes);
+  if (!yes) {
+    // Keep the body through the closing animation. Reopening cancels disposal.
+    editor.releaseTimer = setTimeout(() => {
+      if (editor.inert) inner.replaceChildren();
+    }, reduce.matches ? 0 : 350);
+  }
 }
 function controlPlan(p, block) {
   const yes = !openSet.has(p.id);

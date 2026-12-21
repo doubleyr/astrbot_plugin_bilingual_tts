@@ -121,7 +121,7 @@ const knownModels = {
   deepseek: ['deepseek-tts'],
 };
 const protocolHints = {
-  fish_audio: '注册即有免费额度，支持社区音色 ID 与 10–30 秒参考音频即时克隆；国内网络可在下方填 HTTP 代理，或将下方地址改为自建反代域名。',
+  fish_audio: '注册即有免费额度，支持社区音色 ID 与 10–30 秒参考音频即时克隆；国内网络可在下方填 HTTP 代理，或将下方地址改为自己的 Worker 地址（末尾加 /fish）。',
   openai: '支持 OpenAI 官方及兼容接口（如硅基流动 CosyVoice2）。gpt-4o-mini-tts 支持情绪指令；tts-1 系列不支持情绪。',
   minimax: '填写 MiniMax API Key（国内默认 api.minimaxi.com，国际站改用 api.minimax.io），支持调参与云端复刻。',
   mimo: '填写小米 MiMo 开放平台 API Key，支持情绪描述与参考音频即时克隆，不支持语速/音量/音调滑杆。',
@@ -137,7 +137,7 @@ const protocolHints = {
 };
 const presetOptionLabels = {
   edge_tts: 'Edge TTS（免费免 Key · 推荐）',
-  fish: 'Fish Audio 官方（免费额度高 · 需代理或反代）',
+  fish: 'Fish Audio 官方（免费额度高 · 支持转发）',
   siliconflow: '硅基流动 CosyVoice2（国内直连）',
   minimax: 'MiniMax T2A v2（国内直连）',
   dashscope: '阿里云百炼 DashScope（国内直连）',
@@ -186,29 +186,29 @@ function protocolNotice(proto, url = '', proxy = '') {
   if (proto === 'fish_audio' && !hasProxy && (!lowUrl || lowUrl.includes('api.fish.audio'))) {
     return {
       warn: false,
-      title: '海外官方接口提示（国内需代理或反代）',
-      body: '国内服务器通常无法直连 api.fish.audio。可在上方填写本机 HTTP 代理（如 http://127.0.0.1:7890，或配置宿主机 HTTPS_PROXY），或将上方「API 地址 / 转发反代地址」改为自建 Cloudflare Worker 反代域名（点「没有 API？」查看 15 行安全模板）。',
+      title: '海外官方接口提示（国内支持转发）',
+      body: '直连失败时点「没有 API？」查看海外语音转发教程。Fish Audio 的 Worker 地址末尾加 /fish。',
     };
   }
   if (proto === 'openai' && !hasProxy && (!lowUrl || lowUrl.includes('api.openai.com'))) {
     return {
       warn: false,
       title: '海外官方接口提示',
-      body: '直连 OpenAI 官方接口需海外网络；无海外网络时可在上方填代理地址、将 API 地址改为兼容中转，或改选国内预设（如硅基流动 CosyVoice2）。',
+      body: '直连失败时点「没有 API？」查看转发教程。OpenAI 官方的 Worker 地址末尾加 /openai。',
     };
   }
   if (proto === 'elevenlabs' && !hasProxy && (!lowUrl || lowUrl.includes('api.elevenlabs.io'))) {
     return {
       warn: false,
       title: '海外官方接口提示',
-      body: '直连 ElevenLabs 官方接口需海外网络（可在上方填代理地址或改填兼容中转地址）；云端声音克隆需 Starter 及以上订阅。',
+      body: '按「没有 API？」教程转发时，地址末尾加 /elevenlabs。云端声音克隆需 Starter 及以上订阅。',
     };
   }
   if (proto === 'gemini' && !hasProxy && (!lowUrl || lowUrl.includes('generativelanguage.googleapis.com'))) {
     return {
       warn: false,
       title: '海外官方接口提示',
-      body: '直连 Google Gemini 官方接口需海外网络（可在上方填代理地址或改填兼容中转地址）；输出固定为 24 kHz WAV。',
+      body: '按「没有 API？」教程转发时，地址末尾加 /gemini。输出固定为 24 kHz WAV。',
     };
   }
   return null;
@@ -381,7 +381,7 @@ function editModel(existing, done, back, draft) {
     urlInput.placeholder = isEdge
       ? '免填地址'
       : proto === 'fish_audio'
-        ? '默认 https://api.fish.audio，或填自建反代域名'
+        ? '默认 https://api.fish.audio，或填 Worker 地址并加 /fish'
         : '官方地址或兼容中转/反代地址';
     const keyDisabled = isEdge || !!$('#clearKey')?.checked;
     keyInput.disabled = keyDisabled;

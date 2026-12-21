@@ -31,6 +31,14 @@ from .rhythm import ConversationRhythm
 from .sessions import SessionDirectory
 
 
+# Keep protocol examples literal, even when a real speech tag follows the example.
+_CODE = re.compile(
+    r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*\r?$|\Z)"
+    r"|(?<!`)(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)",
+    re.MULTILINE,
+)
+
+
 class PromptBuilder:
     def __init__(self, *, plans: VoicePlans, rhythm: ConversationRhythm, sessions: SessionDirectory):
         self.plans = plans
@@ -79,10 +87,30 @@ class PromptBuilder:
         if not raw_text:
             return [], False, False, "", 3
         lower = raw_text.lower()
-        has_voice_tag = "<voice" in lower or "<jp" in lower or bool(VOICE_TAG_PATTERN.search(raw_text))
+        if "<voice" not in lower and "<jp" not in lower and "[voice]" not in lower:
+            return [], False, False, raw_text, 3
+        original = raw_text
+        code = []
+        if "`" in raw_text or "~~~" in raw_text:
+            prefix = "\x00code:"
+            while prefix in raw_text:
+                prefix += ":"
+
+            def protect(match):
+                code.append(match.group())
+                return f"{prefix}{len(code)};"
+
+            raw_text = _CODE.sub(protect, raw_text)
+
+        def restore(text):
+            if not code:
+                return text
+            return re.sub(prefix + r"(\d+);", lambda m: code[int(m[1]) - 1], text)
+
+        has_voice_tag = bool(UNCLOSED_TAG_PATTERN.search(raw_text))
         has_marker = bool(VOICE_MARKER_PATTERN.search(raw_text))
         if not has_voice_tag and not has_marker:
-            return [], False, False, raw_text, 3
+            return [], False, False, original, 3
 
         segments: list[str] = []
         scores: list[int] = []
@@ -90,7 +118,7 @@ class PromptBuilder:
             for score_str, body in VOICE_TAG_PATTERN.findall(raw_text):
                 s = body.strip()
                 if s:
-                    segments.append(s)
+                    segments.append(restore(s))
                     if score_str and score_str.isdigit():
                         scores.append(max(1, min(5, int(score_str))))
 
@@ -98,11 +126,9 @@ class PromptBuilder:
         cleaned = VOICE_TAG_PATTERN.sub("", raw_text)
         cleaned = UNCLOSED_TAG_PATTERN.sub("", cleaned)
         cleaned = VOICE_MARKER_PATTERN.sub("", cleaned).strip()
-        if not cleaned and not segments and (has_voice_tag or has_marker):
-            # Empty and broken tag-only replies need a readable fallback in history as well as chat.
-            plain = re.sub(r"</?(?:voice|jp)\b[^>]*(?:>|$)", "", raw_text, flags=re.I)
-            cleaned = VOICE_MARKER_PATTERN.sub("", plain).strip() or "这次没收到有效台词，请再试一次。"
-        return segments, has_voice_tag, has_marker, cleaned, max_score
+        if not cleaned and not segments:
+            cleaned = "这次没收到有效台词，请再试一次。"
+        return segments, has_voice_tag, has_marker, restore(cleaned), max_score
 
     @staticmethod
     def _disable_voice_tool_in_request(req: ProviderRequest):
@@ -272,6 +298,12 @@ class PromptBuilder:
             event._btts_draw = random.random()
         return event._btts_draw < probability / 100.0
 
+    def block_voice_request(self, event, req, reason):
+        event._btts_trigger = False
+        self._decision(event, reason)
+        event._btts_tool_blocked_reason = "当前会话未启用语音"
+        self._disable_voice_tool_in_request(req)
+
     async def inject_voice_prompt_scoped(self, event, req):
         self.sessions.record_session_from_event(event)
 
@@ -294,14 +326,11 @@ class PromptBuilder:
             return
 
         if not self.plans.voice_enabled() or not self.plans.still_allowed(event):
-            setattr(event, "_btts_trigger", False)
             reason = ("disabled" if not self.plans.config.get("enable", True) else
                       "muted_plan" if self.plans.voice.get("_muted") else
                       "unmatched" if self.plans.voice.get("_source") == "未匹配方案" else
                       "incomplete" if not self.plans.voice_enabled() else "changed")
-            self._decision(event, reason)
-            setattr(event, "_btts_tool_blocked_reason", "当前会话未启用语音")
-            self._disable_voice_tool_in_request(req)
+            self.block_voice_request(event, req, reason)
             return
 
         transcript = self.rhythm.quoted_transcript(event)

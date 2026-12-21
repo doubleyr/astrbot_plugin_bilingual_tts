@@ -19,6 +19,7 @@ from ..defaults import (
     MEANINGFUL_SPEECH_PATTERN,
     PLUGIN_DISPLAY_NAME,
     TTS_TIMEOUT_SEC,
+    VOICE_SEND_TIMEOUT_SEC,
     TTS_VOICE_ONLY_RETRY_COUNT,
     TTS_VOICE_ONLY_TIMEOUT_SEC,
 )
@@ -74,6 +75,8 @@ class ReplyDelivery:
 
     async def strip_voice_tags_from_llm_response(self, event: AstrMessageEvent, resp: LLMResponse):
         """在响应落盘进多轮历史前剥离 <voice> 标签，避免上下文污染与重复 Token 消耗。"""
+        if not getattr(event, "_btts_trigger", False):
+            return
         completion = getattr(resp, "completion_text", None)
         if not isinstance(completion, str) or not completion:
             return
@@ -103,8 +106,19 @@ class ReplyDelivery:
             except Exception:
                 pass
 
-    async def handle_bilingual_tts_scoped(self, event):
+    async def handle_bilingual_tts(self, event):
         self.sessions.record_session_from_event(event)
+        # Only replies from a voice turn belong to this plugin. A mid-turn
+        # disable still needs cleanup of tags already requested from the model.
+        if not getattr(event, "_btts_trigger", False) and not getattr(event, "_btts_llm_extract", None):
+            if deferred := getattr(event, "_btts_deferred", None):
+                event._btts_deferred = event._btts_target_result = None
+                self._abort_deferred(deferred)
+            return
+        async with self.plans.voice_scope(event):
+            await self.handle_bilingual_tts_scoped(event)
+
+    async def handle_bilingual_tts_scoped(self, event):
         result = event.get_result()
         if not result or not result.chain:
             return
@@ -183,6 +197,11 @@ class ReplyDelivery:
         split_mode = self.plans.is_split_language_mode()
         force_speak = bool(getattr(event, "_btts_force_speak", False))
         threshold = int(getattr(event, "_btts_threshold", 3) or 3)
+
+        if getattr(event, "_btts_send_unknown", False):
+            if chain_modified and new_chain:
+                result.chain = new_chain
+            return
 
         if triggered == "tool_calling":
             if getattr(event, "_btts_tool_sent", False):
@@ -377,9 +396,21 @@ class ReplyDelivery:
             if output_mode == "voice_then_text":
                 if new_chain:
                     try:
-                        receipt = await event.send(MessageChain([audio_record]))
+                        receipt = await asyncio.wait_for(
+                            event.send(MessageChain([audio_record])), timeout=VOICE_SEND_TIMEOUT_SEC
+                        )
                         if audio_path:
                             self.files.schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
+                    except asyncio.TimeoutError:
+                        event._btts_send_unknown = True
+                        # The adapter may already have delivered the record. Never resend it.
+                        self.rhythm.rollback_group_cooldown(gkey, reservation)
+                        self.rhythm.trace("direct", "send", ms=round((time.monotonic() - started) * 1000),
+                                          detail="发送超时，结果未知")
+                        self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
+                        logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 前置语音发送超时，保留正文。")
+                        result.chain = new_chain
+                        return
                     except Exception:
                         logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 独立发送前置语音失败，回退至同链发送。")
                         new_chain.insert(0, audio_record)
@@ -495,7 +526,7 @@ class ReplyDelivery:
             record = Record.fromFileSystem(path)
             outcome = "send"
             sending = time.monotonic()
-            receipt = await asyncio.wait_for(event.send(MessageChain([record])), timeout=15)
+            receipt = await asyncio.wait_for(event.send(MessageChain([record])), timeout=VOICE_SEND_TIMEOUT_SEC)
             outcome = "sent"
             if not self.plans.closing:
                 self.rhythm.record_voice_transcript(event, speech.text, receipt)

@@ -25,6 +25,7 @@ from ..defaults import (
     MEANINGFUL_SPEECH_PATTERN,
     PLUGIN_DISPLAY_NAME,
     TTS_TIMEOUT_SEC,
+    VOICE_SEND_TIMEOUT_SEC,
     TTS_VOICE_ONLY_RETRY_COUNT,
     TTS_VOICE_ONLY_TIMEOUT_SEC,
 )
@@ -59,10 +60,6 @@ class SpeechTool:
         self.synthesis = synthesis
 
     async def begin_voice_turn(self, event: AstrMessageEvent, run_context):
-        async with self.plans.voice_scope(event):
-            return await self._begin_voice_turn_scoped(event, run_context)
-
-    async def _begin_voice_turn_scoped(self, event, run_context):
         if (
             getattr(event, "_btts_trigger", None) != "tool_calling"
             or MessageCompleted is None
@@ -211,6 +208,8 @@ class SpeechTool:
             return "语音工具未启用，请直接输出文字回复。"
         if not self.plans.still_allowed(event):
             return "当前会话未开放语音权限，请直接输出文字回复。"
+        if getattr(event, "_btts_send_unknown", False):
+            return "语音发送超时，状态未知，请勿重发，请直接用文字回复。"
         blocked_reason = str(getattr(event, "_btts_tool_blocked_reason", "") or "")
         if blocked_reason or getattr(event, "_btts_trigger", None) is False:
             reason_tip = f"（{blocked_reason}）" if blocked_reason else ""
@@ -349,7 +348,9 @@ class SpeechTool:
                 return finish("语音已合成，将在正文发出后立即发送，请继续输出简短的文字回复。", spoke=False)
             audio_record = Record.fromFileSystem(audio_path)
             status = "send"
-            receipt = await event.send(MessageChain([audio_record]))
+            receipt = await asyncio.wait_for(
+                event.send(MessageChain([audio_record])), timeout=VOICE_SEND_TIMEOUT_SEC
+            )
             status = "sent"
             self.files.schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
             event._btts_tool_sent = True
@@ -371,6 +372,11 @@ class SpeechTool:
         except Exception as exc:
             self.rhythm.rollback_group_cooldown(gkey, reservation)
             if status == "send":
+                if isinstance(exc, asyncio.TimeoutError):
+                    event._btts_send_unknown = True
+                    detail = "发送超时，结果未知"
+                    logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 语音发送超时，保留文字回复。")
+                    return finish("语音发送超时，状态未知，请勿重发，请直接用文字回复。")
                 return finish("语音发送异常，请直接用文字回复。")
             detail = preview_error(exc).replace("试听", "合成")
             logger.error(
