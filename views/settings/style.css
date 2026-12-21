@@ -352,16 +352,7 @@ nav a[aria-current]::after {
 nav a:hover { color: var(--strong); }
 nav svg { width: 16px; height: 16px; }
 
-#settingsDot {
-  height: 6px;
-  width: 6px;
-  border-radius: 50%;
-  background: var(--brand);
-  position: absolute;
-  right: -9px;
-  top: 11px;
-  box-shadow: 0 0 0 2px var(--paper);
-}
+
 
 /* Alerts & Workspace Container */
 #alert, #failure {
@@ -407,7 +398,6 @@ nav svg { width: 16px; height: 16px; }
   color: var(--dim);
   font-size: 13px;
 }
-#help { display: flex; }
 
 .count {
   font-size: 12.5px;

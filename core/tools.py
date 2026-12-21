@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+import time
 import uuid
 
 from astrbot.api import logger
@@ -20,7 +21,6 @@ from ..compat import (
 from ..defaults import (
     AFTER_SENT_DELETE_DELAY_SEC,
     CACHE_DELETE_DELAY_SEC,
-    DEFERRED_CACHE_DELETE_DELAY_SEC,
     MAX_TEXT_FIELD_LEN,
     MEANINGFUL_SPEECH_PATTERN,
     PLUGIN_DISPLAY_NAME,
@@ -35,7 +35,7 @@ from .files import AudioFiles
 from .plans import VoicePlans
 from .prompts import PromptBuilder
 from .rhythm import ConversationRhythm
-from .synthesis import Synthesizer
+from .synthesis import DeferredSpeech, Synthesizer
 
 
 class SpeechTool:
@@ -97,10 +97,12 @@ class SpeechTool:
             or turn.cancellation_requested
             or event.is_stopped()
         ):
-            # 取消后不让其他阶段误发本轮暂存的语音；文件已有兜底清理。
-            if response is None:
-                event._btts_deferred_voices = []
-                event._btts_deferred_transcript = ""
+            deferred = getattr(event, "_btts_deferred", None)
+            event._btts_deferred = None
+            if deferred is not None:
+                self.rhythm.rollback_group_cooldown(deferred.gkey, deferred.reservation)
+                if deferred.audio_path:
+                    self.files.schedule_cache_cleanup(deferred.audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
             return
 
         # 此时运行器已补齐 tool 消息，历史仍未提交。通过原生消息事件走
@@ -123,6 +125,9 @@ class SpeechTool:
                 spoke_voice=True,
                 force_speak=bool(getattr(event, "_btts_force_speak", False)),
             )
+        if getattr(event, "_btts_deferred", None):
+            logger.info(f"[{PLUGIN_DISPLAY_NAME}] 单轮正文完成，语音待发送")
+            return
         logger.info(f"[{PLUGIN_DISPLAY_NAME}] 单轮完成 voice={int(spoke)} text={int(output is not None)}")
 
     def _prepare_single_round(self, event, reply_text):
@@ -130,7 +135,7 @@ class SpeechTool:
         run = getattr(event, "_btts_run", None)
 
         def fallback(reason):
-            # 在工具执行时核对运行器保留的定义。只记状态，不能据此推断供应商收到的请求。
+            # 在工具执行时核对运行器保留的定义。只记状态，不能据此推断语音服务收到的请求。
             required = "unknown"
             for tool in getattr(getattr(run, "tools", None), "tools", ()) or ():
                 if getattr(tool, "name", None) == "send_voice_message":
@@ -193,12 +198,18 @@ class SpeechTool:
             return None
         if not math.isfinite(factor) or factor == 1.0:
             return None
-        return float(base) * max(0.85, min(1.15, factor))
+        try:
+            base = float(base)
+        except (ValueError, TypeError, OverflowError):
+            return None
+        if not math.isfinite(base):
+            return None
+        return base * max(0.85, min(1.15, factor))
 
     async def send_voice_message_tool_scoped(self, event, text, language, emotion, speed, reply_text):
         if not self.plans.voice_enabled() or not self.plans.get_enable_advanced_tts():
             return "语音工具未启用，请直接输出文字回复。"
-        if not self.plans.is_event_allowed(event):
+        if not self.plans.still_allowed(event):
             return "当前会话未开放语音权限，请直接输出文字回复。"
         blocked_reason = str(getattr(event, "_btts_tool_blocked_reason", "") or "")
         if blocked_reason or getattr(event, "_btts_trigger", None) is False:
@@ -208,7 +219,7 @@ class SpeechTool:
             return (
                 "本轮已发送过语音，请直接结束本轮回复，不要再输出文字。"
                 if self.plans.get_output_mode() == "voice_only"
-                else "本轮已发送过语音，请直接输出简短的文字回复即可。"
+                else "本轮已安排语音，请直接输出简短的文字回复即可。"
             )
 
         if getattr(event, "_btts_pending_reply", None) is not None:
@@ -229,29 +240,47 @@ class SpeechTool:
             # 执行器看到 None 时会检查事件结果，切勿在此提前 set_result。
             return None
 
+        event._btts_tool_attempted = True
         output_mode = self.plans.get_output_mode()
         speech_text = str(text or "").strip()
         skip_reason = self.cleaning.check_skip_before_tts(speech_text, speech_text, from_tag=True)
         if skip_reason:
+            self.rhythm.skip(event, "rule")
             return finish(f"台词命中跳过规则（{skip_reason}），请直接输出文字回复。")
         if speech_text and self.plans.get_enable_text_clean():
             speech_text = self.cleaning.clean_speech_text(speech_text)
 
         max_len = self.plans.get_max_voice_length()
         if not speech_text or len(MEANINGFUL_SPEECH_PATTERN.findall(speech_text)) < 2:
+            self.rhythm.skip(event, "short")
             return finish("台词内容为空或有效字符过少，已跳过语音发送。")
         if len(speech_text) > max_len:
+            self.rhythm.skip(event, "long")
             return finish(f"台词长度 {len(speech_text)} 超过上限 {max_len}，请改用简短文字回复。")
+
+        custom_model = self.plans.get_active_custom_tts_model()
+        emotion = self.plans.voice.get("emotion") or emotion
+        base_speed = (custom_model or self.plans.voice).get("speed") or 1.0
+        speed_override = self._tool_speed(base_speed, speed)
+        if output_mode == "text_async_voice":
+            if self.rhythm.is_group_in_cooldown(event):
+                self.rhythm.skip(event, "cooldown")
+                return finish("群聊语音仍在冷却中，本轮请只发文字回复。")
+            if not self.plans.still_allowed(event):
+                return finish("语音权限已变更，请直接用文字回复。")
+            event._btts_deferred = DeferredSpeech(speech_text, str(emotion or "").strip(), speed_override)
+            # This flag gates duplicate tools. Delivery is counted only after event.send returns.
+            event._btts_tool_sent = True
+            return finish("已安排在正文后尝试发送语音，请继续输出简短的文字回复。", spoke=False)
 
         reserved, gkey, reservation = self.rhythm.try_reserve_group_cooldown(event)
         if not reserved:
+            self.rhythm.skip(event, "cooldown")
             return finish("群聊语音仍在冷却中，本轮请只发文字回复。")
 
+        started = time.monotonic()
+        status, detail = "synthesis", ""
         try:
-            custom_model = self.plans.get_active_custom_tts_model()
-            emotion = self.plans.voice.get("emotion") or emotion
-            base_speed = (custom_model or self.plans.voice).get("speed") or 1.0
-            speed_override = self._tool_speed(base_speed, speed)
             path_label = "单轮" if plan is not None else "常规"
 
             is_voice_only = output_mode == "voice_only"
@@ -300,26 +329,31 @@ class SpeechTool:
 
             if not self.plans.still_allowed(event):
                 self.rhythm.rollback_group_cooldown(gkey, reservation)
+                status = "blocked"
                 self.files.schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
                 return finish("语音权限已变更，请直接用文字回复。")
+            self.files.schedule_cache_cleanup(audio_path, delay=CACHE_DELETE_DELAY_SEC)
+            if output_mode == "text_then_voice":
+                synth_ms = round((time.monotonic() - started) * 1000)
+                event._btts_deferred = DeferredSpeech(
+                    speech_text,
+                    str(emotion or "").strip(),
+                    speed_override,
+                    audio_path=audio_path,
+                    gkey=gkey,
+                    reservation=reservation,
+                    synth_ms=synth_ms,
+                )
+                event._btts_tool_sent = True
+                status = "deferred"
+                return finish("语音已合成，将在正文发出后立即发送，请继续输出简短的文字回复。", spoke=False)
             audio_record = Record.fromFileSystem(audio_path)
-            if output_mode == "text_then_voice":
-                # 正文由宿主统一发送，常规模式还可能等待模型二轮返回。
-                # 延长后置语音兜底保留窗口，待 on_after_message_sent 发完后再转为 5s 清理。
-                self.files.schedule_cache_cleanup(audio_path, delay=DEFERRED_CACHE_DELETE_DELAY_SEC)
-                deferred = list(getattr(event, "_btts_deferred_voices", []) or [])
-                deferred.append((audio_record, audio_path))
-                setattr(event, "_btts_deferred_voices", deferred)
-            else:
-                self.files.schedule_cache_cleanup(audio_path, delay=CACHE_DELETE_DELAY_SEC)
-                await event.send(MessageChain([audio_record]))
-                self.files.schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
-
-            setattr(event, "_btts_tool_sent", True)
-            if output_mode == "text_then_voice":
-                event._btts_deferred_transcript = speech_text
-            else:
-                self.rhythm.record_voice_transcript(event, speech_text)
+            status = "send"
+            receipt = await event.send(MessageChain([audio_record]))
+            status = "sent"
+            self.files.schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
+            event._btts_tool_sent = True
+            self.rhythm.record_voice_transcript(event, speech_text, receipt)
             if output_mode == "voice_only":
                 return finish(
                     "语音已发送。当前为「仅发语音」模式，请直接结束本轮回复，不要再输出多余文字。",
@@ -327,17 +361,22 @@ class SpeechTool:
                 )
             return finish("语音已准备并安排发送，请继续输出简短的文字回复。", spoke=True)
         except SpeechQueueFull:
+            status = "busy"
             self.rhythm.rollback_group_cooldown(gkey, reservation)
             return finish("语音服务繁忙，请直接用文字回复。")
         except asyncio.CancelledError:
+            status = "cancelled"
             self.rhythm.rollback_group_cooldown(gkey, reservation)
             raise
-        except asyncio.TimeoutError:
-            self.rhythm.rollback_group_cooldown(gkey, reservation)
-            return finish("TTS 合成超时，请直接用文字回复。")
         except Exception as exc:
             self.rhythm.rollback_group_cooldown(gkey, reservation)
+            if status == "send":
+                return finish("语音发送异常，请直接用文字回复。")
+            detail = preview_error(exc).replace("试听", "合成")
             logger.error(
                 f"[{PLUGIN_DISPLAY_NAME}] [Tool] 合成失败 ({type(exc).__name__}) {preview_error(exc).replace('试听', '合成')}"
             )
             return finish("语音合成失败，请直接用文字回复。")
+        finally:
+            if status != "deferred":
+                self.rhythm.trace("direct", status, ms=round((time.monotonic() - started) * 1000), detail=detail)

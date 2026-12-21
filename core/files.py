@@ -57,11 +57,6 @@ class AudioFiles:
     def get_sessions_file(self) -> Path:
         return self.get_plugin_data_dir() / "known_sessions.json"
 
-    def get_auto_clean_cache(self) -> bool:
-        adv = self.config.get("advanced") or {}
-        val = adv.get("auto_clean_cache", True)
-        return True if val is None else bool(val)
-
     def write_temp_audio_sync(self, audio_bytes: bytes, ext: str) -> str:
         temp_dir = self._get_plugin_temp_dir()
         temp_dir.mkdir(parents=True, exist_ok=True)
@@ -114,18 +109,14 @@ class AudioFiles:
     def _cleanup_stale_audio_cache_sync(self) -> int:
         now = time.time()
         removed = 0
-        targets = (
-            (self._get_plugin_temp_dir(), False),
-            (self._get_temp_dir(), True),
-        )
-        for directory, prefix_only in targets:
+        for directory in (self._get_plugin_temp_dir(), self._get_temp_dir()):
             if not directory.is_dir() or directory.is_symlink():
                 continue
             try:
                 for item in directory.iterdir():
                     if not item.is_file() or item.suffix.lower() not in AUDIO_CACHE_EXTS:
                         continue
-                    if prefix_only and not item.name.startswith("btts_"):
+                    if item.is_symlink() or not item.name.startswith("btts_"):
                         continue
                     try:
                         if (now - item.stat().st_mtime) > STALE_CACHE_AGE_SEC:
@@ -156,7 +147,7 @@ class AudioFiles:
                 self.pending_cleanup_tasks.pop(path_str, None)
 
     def schedule_cache_cleanup(self, path_str: str, delay: float = CACHE_DELETE_DELAY_SEC):
-        if self._closed or not path_str or not self.get_auto_clean_cache():
+        if self._closed or not path_str:
             return
         if not self._is_safe_temp_audio_path(path_str):
             return
@@ -184,6 +175,5 @@ class AudioFiles:
             task.cancel()
         if pending:
             await asyncio.gather(*pending.values(), return_exceptions=True)
-            if self.get_auto_clean_cache():
-                await asyncio.to_thread(self.remove_audio_files_sync, list(pending))
+            await asyncio.to_thread(self.remove_audio_files_sync, list(pending))
         self.pending_cleanup_tasks.clear()

@@ -163,7 +163,7 @@ class VoiceLibrary:
             elif action == "preset":
                 source, voice = req.get("source"), req.get("voice")
                 if not isinstance(source, str) or not 1 <= len(source) <= 210:
-                    raise ValueError("请选择供应商")
+                    raise ValueError("请选择语音服务")
                 if not isinstance(voice, str) or not 1 <= len(voice.strip()) <= 200:
                     raise ValueError("请输入音色 ID，最多 200 字")
                 key = uuid.uuid4().hex

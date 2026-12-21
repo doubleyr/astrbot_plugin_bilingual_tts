@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import math
-import re
 import time
 
 from astrbot.api import AstrBotConfig
@@ -14,7 +13,6 @@ from astrbot.api.message_components import Record
 from ..defaults import (
     AFTER_SENT_DELETE_DELAY_SEC,
     CACHE_DELETE_DELAY_SEC,
-    MAX_UMO_LIST_ITEMS,
     PLUGIN_DISPLAY_NAME,
     PLUGIN_VERSION,
     SAME_LANG_ALIASES,
@@ -67,13 +65,12 @@ class Commands:
     async def _btts_status_scoped(self, event):
         self.sessions.record_session_from_event(event)
         status = "开启" if self.plans.voice_enabled() else "关闭"
-        if not self.plans.is_event_allowed(event):
-            status = "会话被黑白名单限制"
-        if self.plans.voice.get("_muted"):
+        if not self.plans.voice.get("_enabled"):
             return event.plain_result(
                 f"【{PLUGIN_DISPLAY_NAME} v{PLUGIN_VERSION}】\n"
                 f"人格：{self.plans.voice['_persona_id']}（{self.plans.voice['_source']}）\n"
-                "此方案仅发文字，不再继续匹配其他方案。"
+                "当前只发文字。\n"
+                f"{self.rhythm.delivery_summary()}"
             )
         lang = self.plans.get_target_language()
         smart_on = self.plans.get_enable_smart_judge()
@@ -87,11 +84,12 @@ class Commands:
             if smart_on
             else (f"纯概率触发（{prob}%）" if prob > 0 else "纯概率触发（0% · 应邀）")
         )
-        pid = self.plans.voice.get("tts_provider_id", "") or "未选择供应商"
+        pid = self.plans.voice.get("tts_provider_id", "") or "未选择语音服务"
         if self.plans.uses_direct_model():
             pid = custom_m["name"] if custom_m else "自定义模型已失效"
         out_map = {
             "voice_then_text": "语音在前 + 文字",
+            "text_async_voice": "正文不等语音",
             "text_then_voice": "文字在前 + 语音",
             "voice_only": "仅发语音",
         }
@@ -100,8 +98,6 @@ class Commands:
         rstate = self.rhythm.session_rhythm.get(rkey, {})
         now_m = time.monotonic()
         rhythm_tags = []
-        if int(rstate.get("mute_turns") or 0) > 0 and now_m < float(rstate.get("mute_until") or 0.0):
-            rhythm_tags.append(f"临时静音中(余{rstate['mute_turns']}轮)")
         if (
             smart_on
             and 0 < tendency < 100
@@ -111,8 +107,6 @@ class Commands:
             rhythm_tags.append(f"活跃加分中(余{rstate['boost_turns']}轮)")
         if self.rhythm.is_group_in_cooldown(event):
             rhythm_tags.append("群聊冷却中")
-        if any(self.settings.legacy_lists().values()):
-            rhythm_tags.append("旧会话名单待确认，请打开插件设置")
         rhythm_str = " | ".join(rhythm_tags) if rhythm_tags else "常规"
         return event.plain_result(
             f"【{PLUGIN_DISPLAY_NAME} v{PLUGIN_VERSION}】\n"
@@ -120,11 +114,10 @@ class Commands:
             f"状态：{status}（{out_text}）\n"
             f"触发策略：{mode_text}\n"
             f"会话节奏：{rhythm_str}\n"
-            f"语音模式：{'工具调用' if adv_on else '简单模式'}\n"
+            f"{self.rhythm.delivery_summary()}\n"
+            f"语音模式：{'工具模式' if adv_on else '简单模式'}\n"
             f"语音语言：{lang}\n"
-            f"TTS 模型：{pid}\n"
-            f"用户白名单：{'开启' if self.plans.get_enable_whitelist() else '关闭'}（{len(self.plans.get_whitelist_users())}人） | "
-            f"用户黑名单：{'开启' if self.plans.get_enable_blacklist() else '关闭'}（{len(self.plans.get_blacklist_users())}人）"
+            f"语音服务：{pid}"
         )
 
     async def btts_on(self, event: AstrMessageEvent):
@@ -153,7 +146,7 @@ class Commands:
 
     async def _btts_say_scoped(self, event, text):
         self.sessions.record_session_from_event(event)
-        if not self.plans.voice_enabled() or not self.plans.is_event_allowed(event):
+        if not self.plans.voice_enabled() or not self.plans.still_allowed(event):
             return event.plain_result("插件、当前方案或会话已关闭语音。"), None
         speech_text = str(text or "").strip()
         if not speech_text:
@@ -171,7 +164,7 @@ class Commands:
             else:
                 tts_provider = self.catalog.connected_provider(self.plans.voice.get("tts_provider_id"))
                 if not tts_provider:
-                    return event.plain_result("未找到可用的 TTS 供应商，请在后台或声音设置中配置。"), None
+                    return event.plain_result("未找到可用的语音服务，请在后台或声音设置中配置。"), None
                 async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC, event) as remaining:
                     audio_path = await asyncio.wait_for(
                         self.synthesis.provider_audio(tts_provider, speech_text),
@@ -294,7 +287,7 @@ class Commands:
             if not self.settings.command_update(settings, enable_advanced_tts=True):
                 yield event.plain_result(SAVE_FAILED)
                 return
-            yield event.plain_result(f"{label}已切换到工具调用模式。")
+            yield event.plain_result(f"{label}已切换到工具模式。")
             return
         if v in ("off", "false", "0", "关", "关闭"):
             if not self.settings.command_update(settings, enable_advanced_tts=False):
@@ -303,48 +296,3 @@ class Commands:
             yield event.plain_result(f"{label}已切换到简单模式。")
             return
         yield event.plain_result("请指定开关：/btts adv on 或 /btts adv off")
-
-    async def btts_allow(self, event: AstrMessageEvent, qq_id: str = ""):
-        """将指定用户 QQ 号加入语音白名单并开启白名单"""
-        self.sessions.record_session_from_event(event)
-        uid = str(qq_id or "").strip()
-        if not uid:
-            yield event.plain_result("请指定用户 QQ 号，例如：/btts allow 123456789")
-            return
-        if not re.fullmatch(r"\d{1,20}", uid):
-            yield event.plain_result("QQ 号必须为纯数字，例如：/btts allow 123456789")
-            return
-        wl = self.plans.get_whitelist_users()
-        if uid not in wl:
-            if len(wl) >= MAX_UMO_LIST_ITEMS:
-                yield event.plain_result("名单已有 500 人，请先在设置页移除不再需要的用户。")
-                return
-            wl.append(uid)
-        bl = [x for x in self.plans.get_blacklist_users() if x != uid]
-        if not self.settings.command_update(
-            self.config, enable_whitelist=True, whitelist_users=wl, blacklist_users=bl
-        ):
-            yield event.plain_result(SAVE_FAILED)
-            return
-        yield event.plain_result(f"已将用户 {uid} 加入白名单并开启白名单。")
-
-    async def btts_ban(self, event: AstrMessageEvent, qq_id: str = ""):
-        """将指定用户 QQ 号加入语音黑名单并开启黑名单"""
-        self.sessions.record_session_from_event(event)
-        uid = str(qq_id or "").strip()
-        if not uid:
-            yield event.plain_result("请指定用户 QQ 号，例如：/btts ban 123456789")
-            return
-        if not re.fullmatch(r"\d{1,20}", uid):
-            yield event.plain_result("QQ 号必须为纯数字，例如：/btts ban 123456789")
-            return
-        bl = self.plans.get_blacklist_users()
-        if uid not in bl:
-            if len(bl) >= MAX_UMO_LIST_ITEMS:
-                yield event.plain_result("名单已有 500 人，请先在设置页移除不再需要的用户。")
-                return
-            bl.append(uid)
-        if not self.settings.command_update(self.config, enable_blacklist=True, blacklist_users=bl):
-            yield event.plain_result(SAVE_FAILED)
-            return
-        yield event.plain_result(f"已将用户 {uid} 加入黑名单并开启黑名单。")

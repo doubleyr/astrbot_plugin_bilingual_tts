@@ -90,9 +90,6 @@ class LegacyMigration:
                     True if adv.get("skip_code_and_url") is None else bool(adv.get("skip_code_and_url"))
                 ),
                 "skip_regex_rules": str(adv.get("skip_regex_rules", "") or "").strip(),
-                "auto_clean_cache": (
-                    True if adv.get("auto_clean_cache") is None else bool(adv.get("auto_clean_cache"))
-                ),
                 "custom_prompt_template": str(adv.get("custom_prompt_template", "") or "").strip(),
             }
             for legacy_key in (

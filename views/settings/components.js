@@ -2,6 +2,7 @@ import { state, viewState } from './store.js';
 import { impactedPlans } from './models.js';
 const $ = (s) => document.querySelector(s);
 const paths = {
+  book: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
   rule: 'M6 4h2m8 0h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2M8 2h8v5H8zM8 12h8m-8 5h5',
   download: 'M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
   eye: 'M2 12q10-16 20 0-10 16-20 0Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
@@ -52,7 +53,7 @@ const esc = (v) =>
     .replaceAll('"', '&quot;');
 const action = (a, k, title, cls = 'icon', extra = '') =>
   `<button class="${cls}" data-a="${a}" title="${esc(title)}" aria-label="${esc(title)}" ${extra}>${icon(k)}</button>`;
-const help = (k) => action('hint', 'question', '查看说明', 'help', `data-key="${k}"`);
+const help = (k) => action('hint', 'question', info[k][0] + '说明', 'help', `data-key="${k}"`);
 const toggle = (a, on, title, off = false) =>
   `<button class="switch" role="switch" aria-label="${title}" data-a="${a}" aria-checked="${on}" ${off ? 'disabled' : ''}></button>`;
 const wave = (n) =>
@@ -61,12 +62,18 @@ const select = (label, key, choices, value) =>
   `<div class="select-wrap"><select aria-label="${label}" data-key="${key}">${choices.map((x) => `<option ${x === value ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>${icon('down')}</div>`;
 let timer;
 const info = {
-  rank: [
-    '方案优先级',
-    '拖动左侧手柄排序。多个方案同时匹配时，使用最上方已开启的方案。也可以点「···」上移或下移。',
-  ],
-  targets: ['选择目标', '人格或会话命中任意一项即可。选「全部会话」可作为通用方案，放在最后即可。'],
-  global: ['通用设置', '黑白名单按发消息用户的 QQ 号生效（群聊与私聊均适用）。黑名单优先于白名单。'],
+  language: ['语音语言', [['', '语音语言按方案保存，可以和正文不同，无需第二个模型翻译。']]],
+  tone: ['参考音频或音色 ID', [
+    ['音色 ID', '从语音服务的官网或在线音色库获取对应的音色 ID，填入后即可使用。'],
+    ['参考音频', '部分模型支持用上传的录音克隆声音。有些服务会先创建云端音色并返回 ID。'],
+  ]],
+  output: ['输出方式', [
+    ['语音在前', '等语音合成后，先发语音再发文字（默认）。'],
+    ['文字在前', '等语音合成后，先发文字再发语音。'],
+    ['正文不等语音', '正文生成好了直接输出，语音可能会延迟数秒。'],
+    ['仅发语音', '只发语音，合成失败时保留文字。'],
+    ['仅发文字', '本方案不发语音，也不再匹配其他方案。'],
+  ]],
 };
 const openSet = new Set();
 const list = $('#list'),
@@ -145,15 +152,15 @@ function optionRow(kind, index, selected, badge, title, subtitle, editable = tru
   </button>${tools}</div>`;
 }
 function confirmRemoval(type, name, users, remove, back, after = back) {
-  const connection = type === '连接';
+  const connection = type === '语音服务';
   const plans = connection ? impactedPlans(users) : users;
   const impact = users.length
-    ? `<p>${connection ? '以下 ' + users.length + ' 个声音将清空连接和音色，关联的 ' + plans.length + ' 个方案暂不发声。' : '以下 ' + users.length + ' 个方案的' + type + '将留空，暂不发声。'}可稍后重新选择。</p>
+    ? `<p>${connection ? '以下 ' + users.length + ' 个声音将清空服务和音色，关联的 ' + plans.length + ' 个方案暂不发声。' : '以下 ' + users.length + ' 个方案的' + type + '将留空，暂不发声。'}</p>
   <div class="rule-users"><div class="tags">${users.map((p) => `<span class="cut" title="${esc(p.name)}">${esc(p.name)}</span>`).join('')}</div></div>`
     : '';
   popup(
     '删除' + type + '？',
-    `<p>确定删除「${esc(name)}」吗？</p>${impact}${connection ? '<p>已收藏的音色 ID 仍可在音色管理中查看，录音和云端资源保留。</p>' : ''}<small>确认后将自动保存。</small>`,
+    `<p>确定删除「${esc(name)}」吗？</p>${impact}${connection ? '<p>本地音色库和云端资源保留。</p>' : ''}`,
     ok('确认删除'),
     back
   );

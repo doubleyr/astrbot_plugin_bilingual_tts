@@ -1,9 +1,9 @@
 name: astrbot_plugin_bilingual_tts
 display_name: 更好的TTS
-short_desc: 支持双语回复、智能发声和多音色管理，可按人格或会话设置语音方案。
-desc: 文字正文和语音台词可使用不同语言。支持按人格、群聊和私聊设置声音、语言、发声频率及输出方式。支持 Fish Audio、OpenAI 兼容接口、MiniMax 和小米 MiMo，支持音色预设、参考音频克隆、调音、试听和下载。克隆能力取决于模型和账户权限。
-help: 关闭 AstrBot 自带的语音回复。在侧栏「更好的TTS」的声音库中选择供应商并保存声音，再新建语音方案，选择目标、声音和规则。
-version: "1.4.0"
+short_desc: 支持双语回复、音频克隆、智能发声、情绪路由与多音色管理；按人格、会话或 QQ 号分方案发声，内置 13 种 TTS 协议。
+desc: 支持双语回复、音频克隆、智能发声、情绪路由与多音色管理；按人格、会话或 QQ 号分方案发声，内置 Fish Audio、OpenAI 兼容、MiniMax、小米 MiMo、ElevenLabs、火山豆包、阿里云百炼、GPT-SoVITS、Edge TTS、微软 Azure、Google Gemini、阶跃星辰与 DeepSeek。
+help: 重点：开始前请先去 AstrBot「配置 → AI → 语音回复」关掉原版语音回复，防止发两次语音。点顶部「声音库 → + 新建声音」添加服务、选音色并点「保存声音」，再切到「语音方案 → + 新建方案」选好群/私聊并在「2 声音」里绑定即可。
+version: "1.5.0"
 author: Amadeus
 repo: https://github.com/doubleyr/astrbot_plugin_bilingual_tts
 social_link: https://github.com/doubleyr
@@ -19,5 +19,5 @@ views:
   - name: settings
     target: plugin_page
     title: 更好的TTS
-    description: 管理语音方案、声音、音色和规则，设置双语回复、智能发声及用户黑白名单。
+    description: 设置语音方案，管理声音，查看运行诊断和使用指南。
     icon: views/settings/icon.svg

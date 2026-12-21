@@ -39,6 +39,8 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         "format": fmt,
         "prosody": {"speed": speed, "volume": round(max(-20.0, min(20.0, volume)), 1)},
     }
+    if req.sample_rate:
+        body["sample_rate"] = req.sample_rate
     if req.sample:
         try:
             import msgpack

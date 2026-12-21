@@ -22,19 +22,25 @@ def preview_error(exc, sample=False):
         or code in (408, 504)
         or re.search(r"timed? ?out|超时", reason)
     ):
-        return "试听超时，请检查网络和供应商响应速度。"
+        return "试听超时，请检查网络和语音服务响应速度。"
     if code in (401, 403):
         return "鉴权失败或权限不足，请检查密钥、模型和音色权限。"
     if code == 429:
-        return "请求受限，请检查额度或稍后再试。"
+        return "请求受限，请稍后再试。"
     if "参考音频不存在" in reason:
         return "参考音频已不可用，请重新选择音色。"
     if "参考音频原文" in reason:
         return "请在音色管理补充录音原文，再重新选用。"
     if "安装 msgpack" in reason:
         return "Fish Audio 即时克隆需要安装 msgpack 依赖。"
+    if "安装 edge-tts" in reason:
+        return "使用 Edge TTS 需要先安装 edge-tts 依赖（请重装/重载插件自动安装，或在 AstrBot 环境执行 pip install edge-tts）。"
+    if "超过 10000 字符" in reason or "超过 64 kib" in reason:
+        return "文本超出 DeepSeek TTS 单次长度限制，请缩短后重试。"
+    if "服务端本地" in reason or "服务端参考音频路径" in reason:
+        return "GPT-SoVITS 需在音色 ID 填写服务端参考音频路径（仅本机部署可直接选用参考音频）。"
     if "内容过滤" in reason:
-        return "供应商拦截了试听内容，请更换台词。"
+        return "语音服务拦截了试听内容，请更换台词。"
     if code == 413:
         return "请求过大，请缩短录音或减小文件。"
     if code == 415:
@@ -47,11 +53,13 @@ def preview_error(exc, sample=False):
     if code == 404:
         return "找不到接口或模型，请检查地址和模型名称。"
     if code and code >= 500:
-        return f"供应商服务异常（HTTP {code}），请稍后再试。"
+        return f"语音服务异常（HTTP {code}），请稍后再试。"
+    if re.search(r"proxy|tunnel connection failed|代理", reason):
+        return "代理连接失败，请检查代理地址、端口与网络是否可用。"
     if "网络请求失败" in reason:
-        return "无法连接语音服务，请检查网络和接口地址。"
+        return "无法连接语音服务，请检查网络、代理或接口地址。"
     if "未返回有效音频" in reason or "空音频" in reason or "未找到音频" in reason:
-        return "供应商未返回有效音频，请检查模型和输出格式。"
+        return "语音服务未返回有效音频，请检查模型和输出格式。"
     if sample:
         return "参考音频合成失败，请核对模型的克隆能力、录音格式及权限。"
     return "合成失败，请检查连接、模型和音色 ID。"

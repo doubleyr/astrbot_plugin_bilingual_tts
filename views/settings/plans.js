@@ -4,6 +4,8 @@ import {
   confirmRemoval,
   dialog,
   esc,
+  errorBox,
+  warn,
   expand,
   fadeIn,
   finish,
@@ -32,15 +34,15 @@ import {
   targetIcon,
 } from './models.js';
 import { pages, state, targetIndex } from './store.js';
-import { renderGeneral } from './access.js';
+import { mountDiagnostics } from './diagnostics.js';
 import { bounded, bridge } from './bridge.js';
 import { displayVoice } from './studio.js';
 const tendencies = [
-  ['应邀', '只有对方明确要求发语音或念出来时才开口。'],
-  ['偶尔', '通常在安慰、撒娇或吐槽等情绪明显的互动中开口。'],
-  ['日常', '问候、闲聊和表达心情时开口，长篇解释通常只发文字。'],
-  ['主动', '大多数对话都开口，包括简短问答和确认。'],
-  ['总是', '适合朗读时尽量开口，长回答也配一句短台词。'],
+  ['应邀', '仅在明确请求语音时触发。'],
+  ['偶尔', '模型判断很适合语音时才触发。'],
+  ['日常', '模型根据对话内容决定是否发语音。'],
+  ['主动', '降低触发门槛，增加发声频率。'],
+  ['总是', '每轮都尝试生成语音。'],
 ];
 const probSnaps = [0, 25, 50, 75, 100];
 function snapProb(val) {
@@ -49,36 +51,68 @@ function snapProb(val) {
   return v;
 }
 function probSummary(prob) {
-  return prob
-    ? `每轮有 ${prob}% 的概率请求语音，不根据聊天内容评分。明确要求时直接触发。`
-    : '仅在明确要求发语音时触发。';
+  if (!prob) return '仅在明确请求语音时触发。';
+  if (prob === 100) return '每轮都请求生成语音。';
+  return '明确要求发语音时，不受概率限制。';
 }
+const segment = (a, k, selected, title) =>
+  `<button type="button" data-a="${a}" data-n="${k}" aria-pressed="${selected}" class="${selected ? 'on' : ''}">${title}</button>`;
 function frequency(p) {
   const [label, effect] = tendencies[p.tendency / 25];
-  const summary = p.smart ? label + ' · ' + effect : probSummary(p.prob);
-  const segment = (a, k, selected, title) =>
-    `<button type="button" data-a="${a}" data-n="${k}" aria-pressed="${selected}" class="${selected ? 'on' : ''}">${title}</button>`;
-  const badge = p.smart
-    ? esc(label)
-    : `<label class="exact"><input type="number" inputmode="numeric" aria-label="精确触发概率" data-exact min="0" max="100" step="1" value="${p.prob}">%</label>`;
-  const body = p.smart
-    ? `<div class="segments">${tendencies.map(([name], i) => segment('tendency', i * 25, p.tendency === i * 25, name)).join('')}</div>`
-    : `<div class="prob-slider-box">
-   <div class="prob-track-wrap" style="--pct:${p.prob}%">
-    <div class="prob-ticks" aria-hidden="true">${probSnaps.map((n) => `<span style="left:${n}%"></span>`).join('')}</div>
-    <input class="slider prob-range" type="range" min="0" max="100" step="1" value="${p.prob}" data-prob="1" aria-label="触发概率百分比">
-   </div>
-   <div class="prob-marks">${probSnaps.map((n) => `<button type="button" class="prob-mark ${p.prob === n ? 'on' : ''}" data-a="prob" data-n="${n}" aria-pressed="${p.prob === n}">${n}%</button>`).join('')}</div>
+  return `<div class="speak-card" data-smart="${p.smart}">
+    <div class="speak-head">
+      <div class="speak-title"><span class="lab">发声策略</span>
+       <div class="swap">
+        <span class="speak-badge smart-side">${label}</span>
+        <label class="exact prob-side"><input type="number" inputmode="numeric" aria-label="精确触发概率" data-exact style="--digits:${String(p.prob).length}" min="0" max="100" step="1" value="${p.prob}">%</label>
+       </div>
+      </div>
+      <div class="segments speak-mode glide">${segment('smart', 1, p.smart, '智能判断')}${segment('smart', 0, !p.smart, '按概率')}</div>
+    </div>
+    <div class="swap speak-body">
+      <div class="segments smart-side">${tendencies.map(([name], i) => segment('tendency', i * 25, p.tendency === i * 25, name)).join('')}</div>
+      <div class="prob-slider-box prob-side">
+       <div class="prob-track-wrap" style="--pct:${p.prob}%">
+        <div class="prob-ticks" aria-hidden="true">${probSnaps.map((n) => `<span style="left:${n}%"></span>`).join('')}</div>
+        <input class="slider prob-range" type="range" min="0" max="100" step="1" value="${p.prob}" data-prob aria-label="触发概率百分比">
+       </div>
+       <div class="prob-marks" aria-hidden="true">${probSnaps.map(n => `<span style="left:${n}%" class="prob-mark ${p.prob === n ? 'on' : ''}" data-n="${n}">${n}%</span>`).join('')}</div>
+      </div>
+    </div>
+    <div class="swap" aria-live="polite">
+      <small class="effect smart-side">${effect}</small>
+      <small class="effect prob-side">${probSummary(p.prob)}</small>
+    </div>
   </div>`;
-  return `<div class="speak-card">
-  <div class="speak-head">
-   <div class="speak-title"><span class="lab">发声策略</span><span class="speak-badge" data-speak-badge>${badge}</span></div>
-   <div class="segments speak-mode">${segment('smart', 1, p.smart, '智能判断')}${segment('smart', 0, !p.smart, '按概率')}</div>
-  </div>
-  <div class="speak-body">${body}
-   <small class="effect" data-speak-effect aria-live="polite">${summary}</small>
-  </div>
- </div>`;
+}
+function paintFrequency(root, p) {
+  root.dataset.smart = String(p.smart);
+  const [label, effect] = tendencies[p.tendency / 25];
+  root.querySelector('.speak-badge').textContent = label;
+  root.querySelector('.effect.smart-side').textContent = effect;
+  root.querySelector('.effect.prob-side').textContent = probSummary(p.prob);
+  const exact = root.querySelector('[data-exact]');
+  exact.value = String(p.prob);
+  exact.style.setProperty('--digits', exact.value.length);
+  root.querySelector('[data-prob]').value = String(p.prob);
+  root.querySelector('.prob-track-wrap').style.setProperty('--pct', p.prob + '%');
+  for (const item of root.querySelectorAll('[data-n]')) {
+    const key = item.dataset.a;
+    const value = key === 'smart' ? Number(p.smart) : key === 'tendency' ? p.tendency : p.prob;
+    const on = Number(item.dataset.n) === value;
+    item.classList.toggle('on', on);
+    if (key) item.setAttribute('aria-pressed', String(on));
+  }
+}
+function matchControl(mode) {
+  return `<div class="switches match-control" data-match="${mode}">
+    <div class="control"><span class="lab">匹配方式</span>
+    <div class="segments glide" role="group" aria-label="目标匹配方式">${segment('match','or',mode === 'or','或')}${segment('match','and',mode === 'and','与')}</div></div>
+    <div class="swap" aria-live="polite">
+      <small class="effect any-match">匹配任意一个目标即可。</small>
+      <small class="effect all-match">每类目标都要匹配，同类满足一项即可。</small>
+    </div>
+  </div>`;
 }
 function card(p) {
   const open = openSet.has(p.id),
@@ -107,14 +141,16 @@ function card(p) {
         esc(t.length === 1 && targetIndex.labels[t[0]].length <= 4 ? targetIndex.labels[t[0]] : a.length)
     )
     .join('<span></span>');
-  const who = t.length
+  const who = p.users.length
+    ? icon('user') + '<span class="cut">' + (p.users.length === 1 ? 'QQ ' + esc(p.users[0]) : p.users.length + ' 人') + (t.length ? (p.targetMode === 'and' ? ' · 与其他目标' : ' · 或其他目标') : '') + '</span>'
+    : t.length
     ? '<span class="wide">' + wide + '</span><span class="compact">' + narrow + '</span>'
     : '未选择目标';
   const missing = missingFields(p);
   const caption = missing.length
-    ? `<span class="pending" title="缺少${missing.join('、')}，暂不发声"><b>!</b><span class="cut">缺少${missing.join('、')}</span></span>`
+    ? `<span class="pending" title="缺少${missing.join('、')}，暂不发声"><span class="cut">待选${missing.join('、')}</span></span>`
     : p.muted
-      ? '仅发文字'
+      ? `${who}<span class="sep"></span>仅发文字`
       : open
         ? `${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')}</span><span class="sep"></span><span class="cut">${esc(p.lang)}</span><span class="output-summary"><span class="sep"></span>${p.out}</span>`
         : `${who}<span class="sep"></span>${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')} · ${esc(p.lang)}</span>`;
@@ -128,9 +164,13 @@ function card(p) {
  <div class="tools">${toggle('enabled', p.enabled, '启用此方案')}${action('deletePlan', 'bin', '删除方案', 'icon trash')}${action('fold', 'down', open ? '收起方案' : '展开方案', 'icon fold', `aria-expanded="${open}"`)}</div>
  </div>
  <div class="slide editor ${open ? 'shown' : ''}" ${open ? '' : 'inert'}><div class="inner"><div class="body">
- <div class="group"><div class="lab"><span class="step" aria-hidden="true">1</span>目标${help('targets')}</div>
+ <div class="group"><div class="lab"><span class="step" aria-hidden="true">1</span>目标</div>
+ ${matchControl(p.targetMode)}
  <div class="tags">${t.map((i) => `<span class="chip ${i >= targetIndex.people ? 'chat' : ''}">${icon(targetIcon(i))}<span class="cut">${esc(targetIndex.labels[i])}</span>${action('remove', 'x', '移除' + targetIndex.labels[i], '', `data-i="${i}"`)}</span>`).join('')}
- <button class="add" data-a="targets">${icon('plus')}${t.length ? '添加' : '选择人格或会话'}</button></div></div>
+ ${p.users.slice(0, 4).map((uid, i) => `<span class="chip qq">${icon('user')}<span class="cut">QQ ${esc(uid)}</span>${action('removeUser','x','移除 '+uid,'',`data-i="${i}"`)}</span>`).join('')}
+ ${p.users.length > 4 ? `<button class="chip qq" data-a="targets">共 ${p.users.length} 人</button>` : ''}
+ <button class="add" data-a="targets">${icon('plus')}${t.length || p.users.length ? '添加' : '选择人格、会话或 QQ 号'}</button></div>
+ </div>
  ${
    p.muted
      ? ''
@@ -140,22 +180,27 @@ function card(p) {
  </div></div>
  <div class="group"><div class="lab"><span class="step" aria-hidden="true">3</span>规则</div><div class="sound">
  <button class="select fill ${!ruleFor(p) && !p.muted ? 'unfilled' : ''}" data-a="rules" aria-haspopup="dialog"><span class="miniwave">${icon('rule')}</span><span class="cut">${esc(ruleFor(p)?.name || '选择规则')}</span>${icon('down')}</button>
+ ${action('editPlanRule', 'pen', ruleFor(p) ? '编辑当前方案的规则' : '为当前方案新建规则', 'btn listen')}
  </div></div>
 `
  }
  <div class="two pair delivery">
- <div class="control" ${p.muted ? 'hidden' : ''}><span class="lab">语音语言</span>${select('语音语言', 'lang', [...new Set([...languages, p.lang, '自定义…'])], p.lang)}</div>
- <div class="control"><span class="lab">输出方式</span>${select('输出方式', 'out', [...Object.keys(outputs), '仅发文字'], p.muted ? '仅发文字' : p.out)}</div></div>
+ <div class="control" ${p.muted ? 'hidden' : ''}><span class="lab">语音语言${help("language")}</span>${select('语音语言', 'lang', [...new Set([...languages, p.lang, '自定义…'])], p.lang)}</div>
+ <div class="control"><span class="lab">输出方式${help('output')}</span>${select('输出方式', 'out', [...Object.keys(outputs), '仅发文字'], p.muted ? '仅发文字' : p.out)}</div></div>
  <div class="more">${
    p.muted
      ? '<small class="effect">匹配此方案后只发送文字，不再继续匹配其他方案。</small>'
      : `
  ${frequency(p)}
- <div class="two pair"><label class="control"><span class="lab">字数上限</span><input type="number" min="10" max="2000" data-key="limit" value="${esc(p.limit)}"></label>
- <label class="control"><span class="lab">冷却（秒）</span><input type="number" min="0" max="3600" data-key="cooldown" value="${esc(p.cooldown)}"></label></div>
- <div class="switches">
- <div class="control"><span class="lab">简单模式</span>${toggle('simple', !p.advanced, '简单模式')}</div>
- <small>开启后对话模型不使用工具，无法根据语境自动调节情绪和语速，可以略微节省 token。</small>
+ <div class="two pair"><label class="control"><span class="lab">台词字数上限</span><input type="number" min="10" max="2000" data-key="limit" value="${esc(p.limit)}"></label>
+ <label class="control"><span class="lab">群冷却（秒）</span><input type="number" min="0" max="3600" data-key="cooldown" value="${esc(p.cooldown)}"></label></div>
+ <div class="switches" data-tool="${p.advanced}">
+   <div class="control"><span class="lab">语音模式</span>
+   <div class="segments glide">${segment('mode',1,p.advanced,'工具模式')}${segment('mode',0,!p.advanced,'简单模式')}</div></div>
+   <div class="swap">
+     <small class="effect tool-side">模型通过调用语音工具按语境自动调整情绪和语速（具体支持项由语音服务决定）。</small>
+     <small class="effect simple-side">模型不会根据语境自动调整语速、音量和情绪，统一按声音库参数朗读。</small>
+   </div>
  </div>`
  }</div>
  <div class="foot"><button data-a="collapse">${icon('up')}收起方案</button>
@@ -170,11 +215,10 @@ function render() {
   $('nav').innerHTML = Object.entries(pages)
     .map(
       ([id, title], i) =>
-        `<a href="#/${id}" data-page="${id}">${icon(['layers', 'wave', 'copy', 'sliders'][i])}${title}${id === 'general' ? '<i id="settingsDot" hidden></i>' : ''}</a>`
+        `<a href="#/${id}" data-page="${id}">${icon(['layers', 'wave', 'sliders', 'book'][i])}${title}</a>`
     )
     .join('');
   $('#count').textContent = state.plans.length;
-  $('#help').innerHTML = help('rank');
   $('#new').innerHTML = icon('plus') + '新建方案';
   $('#empty').innerHTML =
     `<div class="steps">${icon('chat')}${icon('right')}${icon('wave')}${icon('right')}${icon('check')}</div>
@@ -182,7 +226,7 @@ function render() {
  <div class="start-actions"><button class="btn soft" data-a="startVoice">${icon('wave')}先建声音</button>
  <button class="btn primary" data-a="new">${icon('plus')}新建方案</button></div>`;
   list.innerHTML = state.plans.map(card).join('');
-  renderGeneral();
+  mountDiagnostics($('#general'));
 }
 function refresh(p) {
   const node = list.querySelector('[data-id="' + p.id + '"]');
@@ -211,16 +255,31 @@ function rename(p) {
 }
 function chooseTargets(p, create) {
   let draft = new Set(p.targets);
+  const users = new Set(p.users);
   popup(
     create ? '新建方案 · 选择目标' : '选择目标',
-    `<div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button></div>
+    `${matchControl(p.targetMode)}<div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button><button id="tab2">QQ 号</button></div>
+ <div id="qqEntry" hidden>
+ <textarea rows="2" id="entries" aria-label="添加 QQ 号" placeholder="输入 QQ 号，用空格、逗号或换行分隔"></textarea></div>${errorBox}
  <input type="search" id="search" placeholder="搜索人格"><div id="choices"></div><div class="row" id="manual" hidden><input placeholder="完整会话 UMO" maxlength="1024"><button class="btn">添加</button></div>`,
     '<button id="reloadTargets" class="link">刷新列表</button>' + ok('确定')
   );
-  let tab = 0;
+  let tab = p.users.length ? 2 : 0;
   function update() {
-    $('#manual').hidden = !tab;
+    $('#manual').hidden = tab !== 1;
+    $('#qqEntry').hidden = tab !== 2;
     const filter = $('#search').value.toLowerCase();
+    if (tab === 2) {
+      const people = new Map(state.users.map(u => [u.user_id, u.name || u.user_id]));
+      for (const id of users) if (!people.has(id)) people.set(id, id);
+      $('#choices').innerHTML = [...people].filter(([id, name]) =>
+        (id + ' ' + name).toLowerCase().includes(filter)
+      ).map(([id, name]) => `<label class="choice">${icon('user')}<span>${esc(name)}${name !== id ? `<small>${esc(id)}</small>` : ''}</span>
+        <input type="checkbox" value="${esc(id)}" ${users.has(id) ? 'checked' : ''}></label>`).join('')
+        || '<small class="empty-library">没有匹配的用户，可直接填写 QQ 号。</small>';
+      numbers();
+      return;
+    }
     $('#choices').innerHTML =
       targetIndex.labels
         .map((name, i) => {
@@ -238,17 +297,23 @@ function chooseTargets(p, create) {
     const a = [...draft].filter((i) => i < targetIndex.people).length;
     $('#tab0').textContent = '人格' + (a ? ' · ' + a : '');
     $('#tab1').textContent = '会话' + (draft.size - a ? ' · ' + (draft.size - a) : '');
+    const count = new Set([...users, ...typed()]).size;
+    $('#tab2').textContent = 'QQ 号' + (count ? ' · ' + count : '');
+    const size = draft.size + count;
     dialog.querySelector('[data-a=ok]').textContent =
-      (create ? (draft.size ? '创建方案' : '稍后选目标') : '确定') +
-      (draft.size ? ' (' + draft.size + ')' : '');
+      (create ? (size ? '创建方案' : '稍后选目标') : '确定') + (size ? ' (' + size + ')' : '');
   }
-  for (let j = 0; j < 2; j++)
+  const typed = () => $('#entries').value.split(/[\s,，;；]+/).filter(Boolean);
+  $('#entries').oninput = () => {
+    $('#error').textContent = '';
+    numbers();
+  };
+  for (let j = 0; j < 3; j++)
     $('#tab' + j).onclick = () => {
       tab = j;
-      $('#tab0').classList.toggle('on', !j);
-      $('#tab1').classList.toggle('on', !!j);
+      for (let i = 0; i < 3; i++) $('#tab' + i).classList.toggle('on', i === j);
       $('#search').value = '';
-      $('#search').placeholder = j ? '搜索群聊或私聊' : '搜索人格';
+      $('#search').placeholder = ['搜索人格','搜索群聊或私聊','搜索昵称或 QQ 号'][j];
       update();
     };
   $('#reloadTargets').onclick = async (e) => {
@@ -278,7 +343,7 @@ function chooseTargets(p, create) {
               : targetIndex.keys[i] + (data.personas.includes(targetIndex.keys[i]) ? '' : '（未找到）');
         }
       mergeSessions(data.sessions);
-      renderGeneral();
+      state.users = data.users || [];
       state.providers = data.tts_providers;
       syncModels();
       displayVoice();
@@ -314,13 +379,23 @@ function chooseTargets(p, create) {
   };
   $('#search').oninput = update;
   $('#choices').onchange = (e) => {
-    const i = Number(e.target.value);
-    if (e.target.checked) draft.add(i);
-    else draft.delete(i);
+    const collection = tab === 2 ? users : draft;
+    const i = tab === 2 ? e.target.value : Number(e.target.value);
+    if (e.target.checked) collection.add(i);
+    else collection.delete(i);
     numbers();
   };
-  update();
+  $('#tab' + tab).click();
   finish(() => {
+    const ids = [...new Set([...users, ...typed()])];
+    const invalid = ids.some(v => !/^[0-9]{1,20}$/.test(v));
+    if (invalid || ids.length > 500) {
+      $('#tab2').click();
+      $('#entries').focus();
+      return warn(invalid ? 'QQ 号应为 1 至 20 位数字' : '每个方案最多选择 500 位用户');
+    }
+    p.targetMode = dialog.querySelector('.match-control').dataset.match;
+    p.users = ids;
     p.targets = [...draft].sort((a, b) => a - b);
     if (!create) {
       refresh(p);
@@ -432,6 +507,7 @@ function addPlan(copy, voiceIndex) {
     : makePlan(
         {
           name: numbered('方案', state.plans),
+          rule_id: state.rules.find(r => r.id === 'default')?.id || '',
           enabled: true,
           muted: false,
           personas: [],
@@ -456,7 +532,7 @@ function insertPlan(p, copy) {
   if (!copy) {
     requestAnimationFrame(() => {
       node
-        .querySelector(p.targets.length ? '[data-a=voices]' : '[data-a=targets]')
+        .querySelector(p.targets.length || p.users.length ? '[data-a=voices]' : '[data-a=targets]')
         .focus({ preventScroll: true });
       node.scrollIntoView({ block: 'start', behavior: reduce.matches ? 'instant' : 'smooth' });
     });
@@ -493,7 +569,7 @@ export {
   deletePlan,
   addPlan,
   snapProb,
-  probSummary,
+  paintFrequency,
   move,
   flip,
   syncOrder,

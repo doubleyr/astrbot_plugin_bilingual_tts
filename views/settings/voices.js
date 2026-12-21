@@ -22,18 +22,12 @@ function detachConnection(model, draft) {
   const affected = modelUsers(model);
   state.models = state.models.filter((m) => m.id !== model.id);
   draft?.drafts?.delete('m:' + model.id);
-  viewState.toneVisit?.draft?.drafts?.delete('m:' + model.id);
-  if (viewState.toneVisit?.source === 'm:' + model.id) viewState.toneVisit.source = '';
-  const targets = [
-    ...affected,
-    ...(draft ? [draft] : []),
-    ...(viewState.toneVisit?.draft && viewState.toneVisit.draft !== draft ? [viewState.toneVisit.draft] : []),
-  ];
+  const targets = [...affected, ...(draft ? [draft] : [])];
   for (const v of targets) {
     if (v.active_custom_tts_id !== model.id) continue;
     v.active_custom_tts_id = '';
     v.voice_id = '';
-    for (const k of ['sample_id', 'sample_text', 'tone_missing', 'speed', 'volume', 'model_id']) delete v[k];
+    for (const k of ['sample_id', 'sample_text', 'tone_missing', 'use_default_tone', 'format', 'sample_rate', 'speed', 'volume', 'model_id']) delete v[k];
   }
   syncModels();
   renderShelf();
@@ -96,16 +90,11 @@ function chooseSound(p) {
     const title = m ? connectionName(m) : v.model;
     return `<section class="voice-group">
    <div class="source-label"><strong class="cut" title="${esc(title)}">${esc(title)}</strong>
-    ${controlsFor(v) ? `<button class="link" data-reuse="${first}">${icon('plus')}再添声音</button>` : ''}
    </div>
    ${indices
      .map((i) => {
        const voice = state.voices[i];
-       const hp = providerFor(voice);
-       const sub = !controlsFor(voice)
-         ? '需选供应商'
-         : toneName(voice) ||
-           (hp ? (hp.default_voice ? 'AstrBot 默认 · ' + hp.default_voice : 'AstrBot 默认音色') : '默认音色');
+       const sub = controlsFor(voice) ? toneName(voice) : '需选语音服务';
        return optionRow('voice', i, selected === i, wave(i), voice.name, sub);
      })
      .join('')}</section>`;
@@ -115,9 +104,6 @@ function chooseSound(p) {
     rows.join('') || '<small class="empty-library">还没有声音，添加后即可选用。</small>',
     `<button class="btn primary" id="create">${icon('plus')}添加声音</button>`
   );
-  dialog.querySelectorAll('[data-reuse]').forEach((btn) => {
-    btn.onclick = () => addFromSource(p, state.voices[btn.dataset.reuse], back);
-  });
   $('#create').onclick = () => editVoice(p, undefined, null, back);
   dialog.querySelectorAll('[data-voice]').forEach((btn) => {
     const n = Number(btn.dataset.voice),

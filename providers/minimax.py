@@ -127,7 +127,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         voice_setting["emotion"] = mm_emo
     audio_setting: dict[str, Any] = {
         "format": mm_fmt,
-        "sample_rate": 32000,
+        "sample_rate": req.sample_rate or 32000,
         "channel": 1,
     }
     if mm_fmt == "mp3":

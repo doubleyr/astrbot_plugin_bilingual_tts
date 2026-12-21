@@ -12,6 +12,7 @@ from ..defaults import (
     NON_CHAT_KEYWORDS,
     PLUGIN_DISPLAY_NAME,
 )
+from ..providers import audio_options
 
 
 class ProviderCatalog:
@@ -168,19 +169,33 @@ class ProviderCatalog:
 
     @staticmethod
     def provider_protocol(provider) -> str:
-        # AstrBot 4.30.5。只识别已核对的适配器，不根据用户填写的名称猜测。
+        # 只识别已核对的 AstrBot TTS 适配器，不根据用户填写的名称猜测。
         cfg = getattr(provider, "provider_config", None)
-        kind = cfg.get("type") if isinstance(cfg, dict) else None
+        if not isinstance(cfg, dict):
+            return ""
+        kind = cfg.get("type")
+        if kind == "azure_tts":
+            key = str(cfg.get("azure_tts_subscription_key") or "").strip().lower()
+            if key.startswith("other["):
+                return ""
         return {
             "fishaudio_tts_api": "fish_audio",
             "minimax_tts_api": "minimax",
             "mimo_tts_api": "mimo",
             "openai_tts_api": "openai",
+            "elevenlabs_tts_api": "elevenlabs",
+            "volcengine_tts": "volcengine",
+            "dashscope_tts": "dashscope",
+            "edge_tts": "edge_tts",
+            "azure_tts": "azure",
+            "gemini_tts": "gemini",
+            "stepfun_tts_api": "stepfun",
+            "deepseek_tts_api": "deepseek",
         }.get(kind, "")
 
     @staticmethod
     def _provider_default_voice(provider: Any, proto: str) -> str:
-        """读取 AstrBot 后台 TTS 供应商已配置的音色，留空时作为默认音色回退。"""
+        """读取用户选择「使用默认音色」时对应的 AstrBot 后台音色。"""
         cfg = getattr(provider, "provider_config", None)
         if not isinstance(cfg, dict):
             cfg = {}
@@ -236,6 +251,22 @@ class ProviderCatalog:
                     cfg.get("voice_id"),
                 ]
             )
+        elif proto == "elevenlabs":
+            candidates.extend([cfg.get("elevenlabs-tts-voice-id"), getattr(provider, "voice_id", "")])
+        elif proto == "volcengine":
+            candidates.extend([cfg.get("volcengine_voice_type"), getattr(provider, "voice_type", "")])
+        elif proto == "dashscope":
+            candidates.extend([cfg.get("dashscope_tts_voice"), getattr(provider, "voice", "")])
+        elif proto == "edge_tts":
+            candidates.extend([cfg.get("edge-tts-voice"), getattr(provider, "voice", "")])
+        elif proto == "azure":
+            candidates.extend([cfg.get("azure_tts_voice")])
+        elif proto == "gemini":
+            candidates.extend([cfg.get("gemini_tts_voice_name"), getattr(provider, "voice_name", "")])
+        elif proto == "stepfun":
+            candidates.extend([cfg.get("stepfun-tts-voice"), getattr(provider, "voice", "")])
+        elif proto == "deepseek":
+            candidates.extend([cfg.get("deepseek-tts-voice"), getattr(provider, "voice_id", "")])
         for item in candidates:
             val = str(item or "").strip()
             if val:
@@ -243,7 +274,7 @@ class ProviderCatalog:
         return ""
 
     def connected_provider(self, provider_id):
-        """只接受已启用、协议受支持的 TTS 连接，禁止回退到第一个供应商。"""
+        """只接受已启用、协议受支持的 TTS 连接，禁止回退到第一个语音服务。"""
         if not provider_id:
             return None
         try:
@@ -259,18 +290,53 @@ class ProviderCatalog:
         # 仅后端读取连接凭据。页面不能覆盖请求地址、协议、密钥或请求头。
         proto = self.provider_protocol(provider)
         if not proto:
-            raise ValueError("请选择支持的语音供应商")
+            raise ValueError("请选择支持的语音服务")
         cfg = provider.provider_config
         base = str(cfg.get("api_base") or getattr(provider, "api_base", "") or "").strip()
-        if not base and proto == "openai":
+        api_key = str(cfg.get("api_key") or "").strip()
+        if proto == "openai" and not base:
             base = str(getattr(getattr(provider, "client", None), "base_url", "") or "")
-        if not base.startswith(("http://", "https://")):
-            raise ValueError("请在 AstrBot 检查语音供应商的 API 地址")
+        elif proto == "elevenlabs" and not base:
+            base = "https://api.elevenlabs.io/v1"
+        elif proto == "volcengine":
+            if not base:
+                base = "https://openspeech.bytedance.com/api/v1/tts"
+            appid = str(cfg.get("appid") or "").strip()
+            cluster = str(cfg.get("volcengine_cluster") or "").strip()
+            if appid and api_key and ":" not in api_key and "|" not in api_key:
+                api_key = f"{appid}:{api_key}:{cluster}" if cluster else f"{appid}:{api_key}"
+        elif proto == "dashscope":
+            if not base:
+                base = "https://dashscope.aliyuncs.com"
+        elif proto == "edge_tts":
+            base = "https://speech.platform.bing.com"
+        elif proto == "azure":
+            region = str(cfg.get("azure_tts_region") or "eastus").strip()
+            base = f"https://{region}.tts.speech.microsoft.com"
+            api_key = str(cfg.get("azure_tts_subscription_key") or "").strip()
+        elif proto == "gemini":
+            base = str(cfg.get("gemini_tts_api_base") or "https://generativelanguage.googleapis.com").strip()
+            api_key = str(cfg.get("gemini_tts_api_key") or api_key).strip()
+        elif proto == "stepfun" and not base:
+            base = "https://api.stepfun.com/v1"
+        elif proto == "deepseek" and not base:
+            base = "https://api.deepseek.com/v1"
+
+        if proto != "edge_tts" and not base.startswith(("http://", "https://")):
+            raise ValueError("请在 AstrBot 检查语音服务的 API 地址")
         defaults = {
             "fish_audio": "s1",
             "minimax": "speech-2.8-hd",
             "openai": "gpt-4o-mini-tts",
             "mimo": "mimo-v2.5-tts",
+            "elevenlabs": "eleven_multilingual_v2",
+            "volcengine": "seed-tts-2.0",
+            "dashscope": str(cfg.get("model") or "cosyvoice-v3-flash").strip(),
+            "edge_tts": "edge-tts",
+            "azure": "azure-neural",
+            "gemini": str(cfg.get("gemini_tts_model") or "gemini-2.5-flash-preview-tts").strip(),
+            "stepfun": str(cfg.get("model") or "stepaudio-2.5-tts").strip(),
+            "deepseek": "deepseek-tts",
         }
         model = str(opts.get("model_id") or "").strip()[:120] or defaults[proto]
         pid, _, _ = self._extract_provider_id_and_type(provider)
@@ -281,12 +347,13 @@ class ProviderCatalog:
             id="host:" + pid,
             protocol=proto,
             base_url=base,
-            api_key=str(cfg.get("api_key") or "").strip(),
+            api_key=api_key,
             model=model,
-            format="wav" if proto == "mimo" else "mp3",
+            **audio_options(proto, opts, model),
             voice_id=voice_id,
             sample_id=opts.get("sample_id"),
             sample_text=opts.get("sample_text"),
             speed=opts.get("speed") if opts.get("speed") is not None else 1.0,
             volume=opts.get("volume") if opts.get("volume") is not None else 0.0,
+            extra=opts.get("extra") if isinstance(opts.get("extra"), dict) else {},
         )

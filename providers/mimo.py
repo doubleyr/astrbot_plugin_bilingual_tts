@@ -56,7 +56,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     if "Authorization" in headers:
         headers["api-key"] = headers["Authorization"].removeprefix("Bearer ")
     text = req.text
-    speed = req.speed
     emo = req.emotion
     voice_id = req.voice
     model_name = req.model
@@ -65,25 +64,13 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     mimo_fmt = fmt if fmt in ("mp3", "wav", "pcm16") else "wav"
     out_ext = "wav" if mimo_fmt == "pcm16" else mimo_fmt
     mimo_model = model_name or "mimo-v2.5-tts"
-    speed_hint = ""
-    if speed >= 1.15:
-        speed_hint = "语速偏快"
-    elif speed >= 1.05:
-        speed_hint = "语速稍快"
-    elif speed <= 0.85:
-        speed_hint = "语速偏慢"
-    elif speed <= 0.95:
-        speed_hint = "语速稍慢"
-
     messages: list[dict[str, str]] = []
     if mimo_model == "mimo-v2.5-tts-voicedesign":
-        prompt_parts = [p for p in (voice_id, emo, speed_hint) if p]
+        prompt_parts = [p for p in (voice_id, emo) if p]
         design_prompt = "；".join(prompt_parts) if prompt_parts else "自然、清晰的中文女声"
         messages.append({"role": "user", "content": design_prompt})
-    else:
-        style_parts = [p for p in (emo, speed_hint) if p]
-        if style_parts:
-            messages.append({"role": "user", "content": "；".join(style_parts)})
+    elif emo:
+        messages.append({"role": "user", "content": emo})
     messages.append({"role": "assistant", "content": text})
     audio_cfg: dict[str, Any] = {"format": mimo_fmt}
     if req.sample:

@@ -1,4 +1,4 @@
-"""Coordinate cloud consent and safe removal of referenced recordings."""
+"""Coordinate cloud voice creation and safe removal of referenced recordings."""
 
 from __future__ import annotations
 
@@ -19,13 +19,14 @@ from ..compat import (
 from ..defaults import (
     COSYVOICE_MODEL,
 )
-from ..providers import codec, endpoint
+from ..providers import codec, effective_profile, endpoint
 from .cache import AudioCache
 from .catalog import ProviderCatalog
 from .http import Transport
 from .library import VoiceLibrary
 from .plans import VoicePlans
 from .settings import Settings
+from .validation import normalize_proxy_url
 
 
 class VoiceManager:
@@ -67,48 +68,53 @@ class VoiceManager:
                         "",
                     )
                     return self.catalog.connection_request(provider, {"model_id": model_id})
-        raise ValueError("请先保存并启用供应商连接")
+        raise ValueError("请先保存并启用语音服务")
 
     async def _voice_api(self, cfg, operation, *, fields=None, body=None):
         # URL 和凭据只取已保存的连接，不跟随跳转，不将第三方原始响应写入日志。
         proto = cfg["protocol"]
         url = endpoint(cfg["base_url"], proto)
         suffix = codec(proto).PATH
-        url = url.removesuffix(suffix) + "/" + operation
+        url = url.removesuffix(suffix) + "/" + operation.lstrip("/")
         session = self.http.get_http_session()
         if not session or not cfg.get("api_key"):
-            raise ValueError("请检查 aiohttp 和供应商密钥")
+            raise ValueError("请检查 aiohttp 和语音服务密钥")
         kwargs = {}
         if fields:
             form = aiohttp.FormData()
             for key, value in fields.items():
                 if isinstance(value, tuple):
                     raw, mime = value
-                    ext = "mp3" if mime == "audio/mpeg" else "wav"
+                    ext = "mp3" if mime == "audio/mpeg" else ("m4a" if mime == "audio/mp4" else "wav")
                     form.add_field(key, raw, filename=f"{key}.{ext}", content_type=mime)
                 else:
                     form.add_field(key, value)
             kwargs["data"] = form
         elif body is not None:
             kwargs["json"] = body
-        headers = {"Authorization": "Bearer " + cfg["api_key"]}
+        if proto == "elevenlabs":
+            headers = {"xi-api-key": cfg["api_key"]}
+        else:
+            headers = {"Authorization": "Bearer " + cfg["api_key"]}
+        proxy = normalize_proxy_url(cfg.get("proxy")) or None
         async with session.request(
             "POST" if kwargs else "GET",
             url,
             headers=headers,
             timeout=aiohttp.ClientTimeout(total=45),
             allow_redirects=False,
+            proxy=proxy,
             **kwargs,
         ) as resp:
             if not 200 <= resp.status < 300:
-                raise ValueError(f"供应商返回 HTTP {resp.status}，请检查接口、权限和音频要求")
+                raise ValueError(f"语音服务返回 HTTP {resp.status}，请检查接口、权限和音频要求")
             raw = await self.http.read_aiohttp_bytes_limited(resp, 2 * 1024 * 1024)
         try:
             result = json.loads(raw)
         except ValueError:
-            raise ValueError("供应商未返回 JSON 数据") from None
+            raise ValueError("语音服务未返回 JSON 数据") from None
         if not isinstance(result, dict):
-            raise ValueError("供应商响应格式错误")
+            raise ValueError("语音服务响应格式错误")
         if proto == "minimax":
             status = (result.get("base_resp") or {}).get("status_code")
             if type(status) is not int:
@@ -121,13 +127,13 @@ class VoiceManager:
         source = req.get("source")
         cfg = self._library_connection(source)
         proto = cfg["protocol"]
+        profile = effective_profile(proto, cfg.get("model") or "")
         if (
-            proto not in ("minimax", "openai")
+            profile.get("cloning") != "cloud"
             or proto != req.get("protocol")
-            or cfg.get("model") == COSYVOICE_MODEL
-            or req.get("confirmed") is not True
+            or not hasattr(codec(proto), "create_voice")
         ):
-            raise ValueError("请核对连接并确认有权使用该声音")
+            raise ValueError("请检查语音服务、协议和模型是否支持云端创建")
         if not isinstance(req.get("name", ""), str) or len(req.get("name", "")) > 80:
             raise ValueError("名称最多 80 字")
         clip = await asyncio.to_thread(self.library.execute, {"action": "read", "id": req.get("id")})
@@ -196,7 +202,7 @@ class VoiceManager:
                 except ValueError:
                     raise
                 except Exception:
-                    return error_response("创建结果未知，请先检查供应商后台，避免重复创建", status_code=502)
+                    return error_response("创建结果未知，请先检查语音服务后台，避免重复创建", status_code=502)
                 finally:
                     self._clone_busy = False
             return json_response(await asyncio.to_thread(self.library.execute, req))

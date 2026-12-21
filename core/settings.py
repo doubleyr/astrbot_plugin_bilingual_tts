@@ -33,7 +33,7 @@ from ..defaults import (
     _rule_values,
     _with_rule,
 )
-from ..providers import codec
+from ..providers import AUDIO_PROFILES, EXTRA_SCHEMAS, audio_options, codec, effective_profile, sanitize_extra
 from .catalog import ProviderCatalog
 from .cleaning import SpeechCleaner
 from .files import AudioFiles
@@ -42,8 +42,8 @@ from .plans import VoicePlans
 from .sessions import SessionDirectory
 from .validation import (
     normalize_custom_tts_models,
+    normalize_proxy_url,
     normalize_qq_id_list,
-    normalize_umo_list,
     snap_tendency,
     voice_fields,
 )
@@ -68,6 +68,7 @@ class Settings:
         self.library = library
         self.plans = plans
         self.sessions = sessions
+        self.diagnostics = None
         self._last_write = None
 
     def _profiles(self):
@@ -105,14 +106,14 @@ class Settings:
             or len(raw_models) != len(models)
             or any(raw.get("id") != m["id"] for raw, m in zip(raw_models, models))
         ):
-            raise ValueError("模型 ID 无效、重复或超过 30 个模型")
+            raise ValueError("语音服务 ID 无效、重复或超过 30 项")
         shared = {}
         selections = payload.get("provider_models", self.config.get("provider_models", []))
         if not isinstance(selections, list):
-            raise ValueError("供应商模型格式无效")
+            raise ValueError("语音服务模型格式无效")
         for row in selections:
             if not isinstance(row, dict):
-                raise ValueError("供应商模型格式无效")
+                raise ValueError("语音服务模型格式无效")
             pid = check_text(row.get("id"), 200, True)
             shared[pid] = check_text(row.get("model"), 120, True).strip()
         voices = payload.get("voice_presets")
@@ -149,14 +150,18 @@ class Settings:
             provider = check_text(v.get("tts_provider_id", ""), 200)
             vid = check_text(v.get("voice_id", ""), 200)
             if ref in ids or (mid and provider) or (vid and not (mid or provider)):
-                raise ValueError(f"请检查声音「{name}」的模型和 ID")
+                raise ValueError(f"请检查声音「{name}」的语音服务和音色 ID")
             if mid and mid not in by_id:
-                raise ValueError(f"声音「{name}」的模型已失效，请重新选择")
+                # The service was removed. Keep the sound without rebinding it.
+                mid = vid = ""
+                v = {}
             ids.add(ref)
             preset = dict(
                 id=ref, name=name, active_custom_tts_id=mid, tts_provider_id=provider, voice_id=vid.strip()
             )
-            # A removed recording is distinct from an explicit default voice.
+            if (mid or provider) and not vid.strip() and not v.get("sample_id") and not v.get("tone_missing"):
+                if v.get("use_default_tone") is True:
+                    preset["use_default_tone"] = True
             if v.get("tone_missing") is True:
                 if vid or v.get("sample_id"):
                     raise ValueError("请检查待选音色的声音")
@@ -178,9 +183,19 @@ class Settings:
                         raise ValueError("请检查音色库是否可用") from None
                 if (not existing and sample not in sample_ids) or vid or not (provider or mid):
                     raise ValueError(f"请为「{name}」重新选择参考音频或音色")
-                adapter = codec(by_id[mid]["protocol"]) if mid else None
-                if adapter and not adapter.supports_sample(by_id[mid]["model"]):
-                    raise ValueError("该连接需要先创建云端音色")
+                proto_for_sample = by_id[mid]["protocol"] if mid else ""
+                model_for_sample = by_id[mid]["model"] if mid else ""
+                if provider:
+                    host = self.catalog.connected_provider(provider)
+                    if host:
+                        proto_for_sample = self.catalog.provider_protocol(host)
+                    model_for_sample = shared.get(provider) or v.get("model_id", "")
+                adapter = codec(proto_for_sample) if proto_for_sample else None
+                sample_profile = effective_profile(proto_for_sample, model_for_sample) if proto_for_sample else {}
+                if adapter and not adapter.supports_sample(model_for_sample):
+                    if sample_profile.get("cloning") == "cloud":
+                        raise ValueError("该语音服务需要先创建云端音色")
+                    raise ValueError("该语音服务或模型不支持克隆参考音频")
                 if v.get("sample_text"):
                     preset["sample_text"] = check_text(v["sample_text"], 2000, True).strip()
                 if adapter and adapter.NEEDS_TRANSCRIPT and not preset.get("sample_text"):
@@ -196,26 +211,41 @@ class Settings:
             if provider and provider not in shared and v.get("model_id"):
                 preset["model_id"] = check_text(v.get("model_id", ""), 120).strip()
             if mid or provider:
-                # beta.2 的空音色继承模型。新版显式留空表示使用接口默认值。
                 legacy = by_id.get(mid, {})
-                if (
-                    "speed" not in v
-                    and "volume" not in v
-                    and not preset["voice_id"]
-                    and not preset.get("sample_id")
-                    and not preset.get("tone_missing")
-                ):
-                    preset["voice_id"] = legacy.get("voice_id", "")
+                protocol = legacy.get("protocol")
+                model_name = legacy.get("model", "")
+                if provider:
+                    host = self.catalog.connected_provider(provider)
+                    if host:
+                        protocol = self.catalog.provider_protocol(host)
+                    model_name = shared.get(provider) or v.get("model_id", "")
+                profile = effective_profile(protocol, model_name) if protocol else None
+                if profile:
+                    preset.update(audio_options(protocol, v, model_name))
+                elif provider:
+                    # Preserve settings for a temporarily offline host without guessing its protocol.
+                    if "format" in v:
+                        preset["format"] = check_text(v["format"], 10, True)
+                    if type(v.get("sample_rate")) is int:
+                        preset["sample_rate"] = v["sample_rate"]
                 for key, label, low, high, default, digits in (
                     ("speed", "语速", 0.25, 2, 1, 2),
                     ("volume", "音量", -20, 20, 0, 1),
                 ):
+                    if profile and not profile.get(key):
+                        continue
                     if not mid and key not in v:
                         continue
                     value = v.get(key, legacy.get(key, default))
                     if type(value) not in (int, float) or not low <= value <= high:
                         raise ValueError(f"声音「{name}」的{label}必须在 {low} 到 {high} 之间")
                     preset[key] = round(value, digits)
+                if "extra" in v:
+                    if not isinstance(v["extra"], dict):
+                        raise ValueError(f"声音「{name}」的高级协议参数格式错误")
+                    cleaned_extra = sanitize_extra(protocol, v["extra"]) if protocol else {}
+                    if cleaned_extra:
+                        preset["extra"] = cleaned_extra
             presets.append(preset)
         for row in plans:
             if not isinstance(row, dict):
@@ -224,9 +254,12 @@ class Settings:
             ps, ss = targets(row.get("personas")), targets(row.get("sessions"))
             if any(type(row.get(k)) is not bool for k in ("enabled", "muted", "all_sessions")):
                 raise ValueError(f"方案「{name}」开关格式错误")
+            mode = row.get("target_mode", "or")
+            if mode not in ("or", "and"):
+                raise ValueError("目标匹配方式无效")
             ref = check_text(row.get("preset_id"), 64)
-            if ref and ref not in ids:
-                raise ValueError(f"请为「{name}」重新选择声音")
+            if ref not in ids:
+                ref = ""
             data = row.get("settings")
             if (
                 not isinstance(data, dict)
@@ -239,8 +272,8 @@ class Settings:
             if "speak_probability" in data:
                 fields["speak_probability"] = data["speak_probability"]
             rid = check_text(row.get("rule_id"), 64)
-            if rid and rid not in library:
-                raise ValueError(f"请为「{name}」重新选择语音规则")
+            if rid not in library:
+                rid = ""
             # 空规则 ID 仅重置展开字段，不绑定规则，运行时不发声。
             fields = _with_rule(fields, library[rid] if rid else RULE_DEFAULTS)
             try:
@@ -255,6 +288,8 @@ class Settings:
                     muted=row["muted"],
                     personas=ps,
                     sessions=ss,
+                    target_mode=mode,
+                    users=normalize_qq_id_list(row.get("users", [])),
                     all_sessions=row["all_sessions"],
                     preset_id=ref,
                     rule_id=rid,
@@ -281,13 +316,18 @@ class Settings:
         if not isinstance(model, dict) or not model.get("has_api_key") or model.get("api_key"):
             return model
         saved = self.plans.get_active_custom_tts_model(str(model.get("id") or ""))
+        cleartext_proxy_changed = bool(saved) and (
+            str(saved.get("base_url") or "").lower().startswith("http://")
+            and normalize_proxy_url(saved.get("proxy")) != normalize_proxy_url(model.get("proxy"))
+        )
         if (
             not saved
             or not model.get("id")
             or not saved.get("api_key")
             or any(saved[k] != model.get(k) for k in ("base_url", "protocol"))
+            or cleartext_proxy_changed
         ):
-            raise ValueError("连接已更改，请重新填写密钥或明确清除原密钥")
+            raise ValueError("语音服务已更改，请重新填写密钥或明确清除原密钥")
         return {**model, "api_key": saved["api_key"]}
 
     def _export_normalized_config(self) -> dict[str, Any]:
@@ -312,10 +352,6 @@ class Settings:
             "custom_tts_models": models,
             "provider_models": self.config.get("provider_models") or [],
             "output_mode": self.plans.get_output_mode(),
-            "enable_whitelist": self.plans.get_enable_whitelist(),
-            "whitelist_users": self.plans.get_whitelist_users(),
-            "enable_blacklist": self.plans.get_enable_blacklist(),
-            "blacklist_users": self.plans.get_blacklist_users(),
             "advanced": {
                 "enable_text_clean": self.plans.get_enable_text_clean(),
                 "custom_clean_rules": self.plans.get_custom_clean_rules(),
@@ -323,15 +359,9 @@ class Settings:
                 "skip_regex_rules": self.plans.get_skip_regex_rules(),
                 "max_voice_length": self.plans.get_max_voice_length(),
                 "group_cooldown": self.plans.get_group_cooldown(),
-                "auto_clean_cache": self.files.get_auto_clean_cache(),
                 "custom_prompt_template": self.plans.get_custom_prompt_template(),
             },
         }
-
-    def legacy_lists(self):
-        if self.config.get("user_lists_reviewed"):
-            return {"black": 0, "white": 0}
-        return {k: len(normalize_umo_list(self.config.get(k + "list_umos"))) for k in ("black", "white")}
 
     @staticmethod
     def _digest(value):
@@ -339,13 +369,7 @@ class Settings:
         return hashlib.sha256(raw.encode()).hexdigest()
 
     def _access_values(self):
-        return dict(
-            enable=bool(self.config.get("enable", True)),
-            enable_whitelist=self.plans.get_enable_whitelist(),
-            enable_blacklist=self.plans.get_enable_blacklist(),
-            whitelist_users=self.plans.get_whitelist_users(),
-            blacklist_users=self.plans.get_blacklist_users(),
-        )
+        return {"enable": bool(self.config.get("enable", True))}
 
     def revision(self):
         # Hash live state, including changes made by chat commands, without adding a counter to user config.
@@ -362,7 +386,7 @@ class Settings:
             self.config.update(previous)
             self.plans.invalidate_runtime_caches()
             return False
-        self.plans.invalidate_runtime_caches()
+        self.plans.invalidate_runtime_caches(previous)
         self._last_write = None
         return True
 
@@ -382,15 +406,14 @@ class Settings:
         return json_response(
             {
                 "version": PLUGIN_VERSION,
+                "diagnostics": self.diagnostics() if self.diagnostics else {},
                 "revision": self.revision(),
-                "legacy_lists": self.legacy_lists(),
-                "legacy_targets": {}
-                if self.config.get("user_lists_reviewed")
-                else {k: normalize_umo_list(self.config.get(k + "list_umos")) for k in ("black", "white")},
                 "library_unavailable": unavailable,
                 "library": library,
                 "personas": personas,
                 "routing": self._export_routes(),
+                "audio_profiles": AUDIO_PROFILES,
+                "extra_schemas": EXTRA_SCHEMAS,
                 "preview_samples": PREVIEW_SAMPLES,
                 "config": self._export_normalized_config(),
                 "tts_providers": self.catalog.list_tts_providers(),
@@ -454,6 +477,12 @@ class Settings:
             enable_advanced_tts = bool(payload.get("enable_advanced_tts", False))
         else:
             enable_advanced_tts = bool(payload.get("enable_tool_calling", True))
+        if "custom_tts_models" in payload and isinstance(payload["custom_tts_models"], list):
+            for item in payload["custom_tts_models"]:
+                if isinstance(item, dict):
+                    raw_proxy = str(item.get("proxy") or "").strip()
+                    if raw_proxy and not normalize_proxy_url(raw_proxy):
+                        raise ValueError("代理地址格式无效，请以 http:// 或 https:// 开头")
         custom_tts_models = normalize_custom_tts_models(
             payload["custom_tts_models"]
             if "custom_tts_models" in payload
@@ -464,11 +493,6 @@ class Settings:
         output_mode = str(payload.get("output_mode", "voice_then_text") or "voice_then_text").strip()
         if output_mode not in VALID_OUTPUT_MODES:
             raise ValueError("不支持的消息输出方式")
-
-        enable_whitelist = bool(payload.get("enable_whitelist", False))
-        whitelist_users = normalize_qq_id_list(payload.get("whitelist_users", []), strict=True)
-        enable_blacklist = bool(payload.get("enable_blacklist", False))
-        blacklist_users = normalize_qq_id_list(payload.get("blacklist_users", []), strict=True)
 
         adv_in = payload.get("advanced")
         if not isinstance(adv_in, dict):
@@ -516,7 +540,6 @@ class Settings:
         if skip_err:
             raise ValueError(skip_err)
 
-        auto_clean_cache = bool(adv_in.get("auto_clean_cache", True))
         custom_prompt_template = str(adv_in.get("custom_prompt_template", "") or "").strip()
         if len(custom_prompt_template) > MAX_TEXT_FIELD_LEN:
             raise ValueError(f"自定义提示词模板长度不能超过 {MAX_TEXT_FIELD_LEN} 字符")
@@ -538,10 +561,6 @@ class Settings:
         parsed["active_custom_tts_id"] = active_custom_tts_id
         parsed["custom_tts_models"] = custom_tts_models
         parsed["output_mode"] = output_mode
-        parsed["enable_whitelist"] = enable_whitelist
-        parsed["whitelist_users"] = whitelist_users
-        parsed["enable_blacklist"] = enable_blacklist
-        parsed["blacklist_users"] = blacklist_users
         parsed["advanced"] = {
             "enable_text_clean": enable_text_clean,
             "custom_clean_rules": custom_clean_rules,
@@ -549,7 +568,6 @@ class Settings:
             "skip_regex_rules": skip_regex_rules,
             "max_voice_length": max_voice_length,
             "group_cooldown": group_cooldown,
-            "auto_clean_cache": auto_clean_cache,
             "custom_prompt_template": custom_prompt_template,
         }
 
@@ -571,18 +589,16 @@ class Settings:
                 return json_response(conflict)
             raw_models = payload.get("custom_tts_models")
             if not isinstance(raw_models, list) or len(raw_models) > 30:
-                raise ValueError("连接列表无效或超过 30 项")
+                raise ValueError("语音服务列表无效或超过 30 项")
             parsed = self.parse_config(
                 {**payload, "custom_tts_models": [self.resolve_saved_key(m) for m in raw_models]}
             )
             if expected.get("access") != current["access"]:
                 # A stale editor may change a voice or plan but never restore stale access settings.
                 proposed = self._digest({k: parsed[k] for k in ACCESS_KEYS})
-                if proposed != expected.get("access") or payload.get("review_lists"):
+                if proposed != expected.get("access"):
                     return json_response(conflict)
                 parsed.update(self._access_values())
-            if payload.get("review_lists") is True:
-                parsed["user_lists_reviewed"] = True
             if payload.get("persona_config_version") != 3:
                 raise ValueError("请刷新设置页后再保存")
             deletion = self.library.deletion_revision
@@ -630,7 +646,6 @@ class Settings:
                 "saved": True,
                 "revision": self.revision(),
                 "access": self._access_values(),
-                "legacy_lists": self.legacy_lists(),
                 "native_tts_enabled": self.catalog.is_native_tts_enabled(),
             }
         )

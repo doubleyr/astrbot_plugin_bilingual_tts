@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import random
 import re
-import time
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
@@ -20,14 +19,13 @@ from ..defaults import (
     SAME_LANG_SPLIT_PROMPT,
     SMART_SELF_SAME_LANG_PROMPT,
     SMART_SELF_SPLIT_TEMPLATE,
-    TEMP_MUTE_DURATION_SEC,
-    TEMP_MUTE_TURNS,
     TOOL_CALLING_PROMPT_TEMPLATE,
     UNCLOSED_TAG_PATTERN,
     VOICE_MARKER_PATTERN,
     VOICE_RUBRIC,
     VOICE_TAG_PATTERN,
 )
+from ..providers import effective_profile
 from .plans import VoicePlans
 from .rhythm import ConversationRhythm
 from .sessions import SessionDirectory
@@ -39,24 +37,20 @@ class PromptBuilder:
         self.rhythm = rhythm
         self.sessions = sessions
 
+    def _bilingual_guidance(self, lang: str) -> str:
+        # Keep formatting instructions in the mode-specific prompt, even for custom rules.
+        template = self.plans.get_custom_prompt_template()
+        if not template:
+            return ""
+        text = re.sub(r"</?(?:voice|jp)\b[^>]*>", "", template, flags=re.I)
+        return "\n双语台词要求（仅影响内容与风格，沿用上述输出格式）：" + text.replace("{lang}", lang)
+
     def _build_split_prompt(self, lang: str, self_decide: bool) -> str:
-        custom_tpl = self.plans.get_custom_prompt_template()
         custom_rule = self.plans.get_custom_judge_rules() if self.plans.get_enable_custom_judge() else ""
         custom_rule_line = f" 附加自定义规则：{custom_rule}" if custom_rule else ""
-        if custom_tpl:
-            try:
-                base = custom_tpl.format(lang=lang)
-            except Exception:
-                base = DEFAULT_PROMPT_TEMPLATE.format(lang=lang)
-            if self_decide:
-                base += (
-                    f"\n5. {VOICE_RUBRIC}达到本轮门槛时"
-                    '附带 `<voice score="1~5">...</voice>` 标签。' + custom_rule_line
-                )
-            return base
-        if self_decide:
-            return SMART_SELF_SPLIT_TEMPLATE.format(lang=lang, custom_rule_line=custom_rule_line)
-        return DEFAULT_PROMPT_TEMPLATE.format(lang=lang)
+        base = (SMART_SELF_SPLIT_TEMPLATE.format(lang=lang, custom_rule_line=custom_rule_line)
+                if self_decide else DEFAULT_PROMPT_TEMPLATE.format(lang=lang))
+        return base + self._bilingual_guidance(lang)
 
     @staticmethod
     def _inject_prompt_to_request(req: ProviderRequest, injected: str, dynamic: bool):
@@ -171,10 +165,9 @@ class PromptBuilder:
         except (AttributeError, KeyError, TypeError, copy.Error) as exc:
             logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 无法设置单轮必填项，保留原工具 ({type(exc).__name__})")
         reply_hint = (
-            "本轮最多调用一次语音工具。只需语音工具时，在同一次调用中提交两个非空字段："
-            "reply_text 是给用户的完整正文，使用正常聊天语言，不含语音标签；"
-            "text 是一句简短的口语台词，表达情绪即可。多人、多项内容都写进正文，语音只说一句。"
-            "不要另写过场白。若还需其他工具，reply_text 填空字符串，按工具结果继续回复。"
+            "每轮最多调用一次，无过场白。只需语音工具时同时填非空 reply_text（完整正文，正常聊天语言，"
+            "无标签）和 text（贴合人设的一句口语）。保留原意、称呼和否定，长回复只说重点，不逐句翻译。"
+            "还需其他工具时 reply_text 填空字符串，等结果再答。"
         )
         if split_mode and lang == "日语":
             reply_hint += (
@@ -191,38 +184,43 @@ class PromptBuilder:
         else:
             decision_hint = "严格遵守末尾 [语音状态] / [语音指令] 提示决定本轮是否调用工具。"
 
-        lang_hint = f"自然{lang}" if split_mode else "与正文相同的"
+        lang_hint = lang if split_mode else "与正文同语种的"
         custom_model = self.plans.get_active_custom_tts_model()
         proto = custom_model.get("protocol") if custom_model else self.plans.voice.get("_protocol")
-        if proto:
-            if proto == "fish_audio":
-                emotion_hint = (
-                    "每次调用请务必结合台词语境主动填写 `emotion`（用简洁英文情绪/语气词，如 "
-                    "happy、excited、gentle、shy、proud、sad、angry、surprised、whispering、sarcastic、calm，不要加括号），"
-                    "并可按情绪微调 `speed`（如兴奋/吐槽 1.05~1.15，温柔/低落 0.85~0.95，常规 1.0）。"
-                )
-            elif proto == "minimax":
-                emotion_hint = (
-                    "每次调用请务必结合台词语境填写 `emotion`（仅限 7 种枚举：happy、sad、angry、fearful、disgusted、surprised、calm），"
-                    "并可按情绪微调 `speed`（0.85~1.15，常规 1.0）。"
-                )
-            else:
-                emotion_hint = (
-                    "每次调用请务必结合台词语境主动填写 `emotion`（用简短自然的听觉化语气描述，侧重音高、停顿、气声与节奏而非抽象标签，"
-                    "如「轻快带笑意、尾音微微上扬」「压低声音、语速放慢带点气声」「略带傲娇吐槽、前半句偏快」），"
-                    "并可按情绪微调 `speed`（0.85~1.15，常规 1.0）。"
-                )
+        model_name = (
+            custom_model.get("model", "")
+            if custom_model
+            else str(self.plans.voice.get("model_id") or "")
+        )
+        profile = effective_profile(proto or "", model_name)
+        style = {
+            "fish_audio": "用简短英文语气词，如 gentle、happy、shy、whispering，不加括号",
+            "minimax": "仅选 happy、sad、angry、fearful、disgusted、surprised、calm 之一",
+            "elevenlabs": "用简短英文音频标签词，如 whispers、excited、sighs、laughs，不加方括号",
+            "azure": "用 Azure SSML 英文风格名，如 cheerful、sad、angry、gentle、whispering、excited、calm",
+            "stepfun": "stepaudio-2.5/3 填简短自然语言语气；step-tts-2/mini 仅选 高兴、生气、悲伤、惊讶、恐惧、厌恶、平静 之一",
+            "volcengine": "简述语气或场景指令，如 温柔地安慰、开心地打招呼",
+            "dashscope": "简述说话情绪或风格，如 开心、温柔轻声、带点调侃",
+            "gemini": "简短描述说话语气，如 Say cheerfully、Whisper softly",
+        }.get(proto, "简述声音变化，如轻声带笑、尾音上扬，避免动作描写")
+        if profile and not profile.get("emotion", True):
+            emotion_hint = "当前语音服务不支持情绪调节，emotion 留空。"
+        elif self.plans.voice.get("emotion"):
+            emotion_hint = "已固定语气，emotion 留空。"
         else:
-            emotion_hint = "可按语境填写 `emotion` 与 `speed` 参数。"
-
-        if self.plans.voice.get("emotion"):
-            emotion_hint = "已固定语气，emotion 留空，可按语境微调 speed（0.85~1.15）。"
+            emotion_hint = f"emotion 随语境填写，{style}。"
+        if profile.get("speed", True):
+            emotion_hint += "speed 是倍率，平常 1，安慰 0.85~0.95，兴奋 1.05~1.15。"
+        else:
+            emotion_hint += "当前语音服务不支持变速，speed 保持 1。"
         static_prompt = TOOL_CALLING_PROMPT_TEMPLATE.format(
             lang_hint=lang_hint,
             decision_hint=decision_hint,
             emotion_hint=emotion_hint,
             reply_hint=reply_hint,
         )
+        if split_mode:
+            static_prompt += self._bilingual_guidance(lang)
         self._inject_prompt_to_request(req, static_prompt, dynamic=False)
 
     def _suppress_voice_turn(
@@ -243,6 +241,9 @@ class PromptBuilder:
         """
         setattr(event, "_btts_trigger", False)
         setattr(event, "_btts_tool_blocked_reason", reason)
+        category = ("cooldown" if "冷却" in reason
+                    else "probability" if reason == "本轮为纯文本轮次" else "invite")
+        self._decision(event, category)
         if not enable_tool:
             self._disable_voice_tool_in_request(req)
             return
@@ -258,6 +259,18 @@ class PromptBuilder:
             f"[语音状态] 本轮禁止发语音（{reason}），请直接输出纯文本回复，不要调用 `send_voice_message`。",
             dynamic=True,
         )
+
+    def _decision(self, event, category):
+        if not getattr(event, "_btts_decision_recorded", False):
+            self.rhythm.decisions[category] += 1
+            self.rhythm.trace("decision", category)
+            event._btts_decision_recorded = True
+
+    @staticmethod
+    def _draw(event, probability):
+        if not hasattr(event, "_btts_draw"):
+            event._btts_draw = random.random()
+        return event._btts_draw < probability / 100.0
 
     async def inject_voice_prompt_scoped(self, event, req):
         self.sessions.record_session_from_event(event)
@@ -275,26 +288,28 @@ class PromptBuilder:
                 done_hint = (
                     "[语音状态] 本轮语音已发送。当前为「仅发语音」模式，请直接结束本轮回复，不要再次调用 `send_voice_message`，也不要输出多余文字。"
                     if self.plans.get_output_mode() == "voice_only"
-                    else "[语音状态] 本轮语音已发送，请直接输出简短的文字回复，不要再次调用 `send_voice_message`。"
+                    else "[语音状态] 本轮语音已安排，请直接输出简短的文字回复，不要再次调用 `send_voice_message`。"
                 )
                 self._inject_prompt_to_request(req, done_hint, dynamic=True)
             return
 
-        # 引用语音还原：若用户引用了近期发出的语音条且未带文字，把原台词以临时上下文喂回
-        if self.rhythm.extract_quoted_voice_flag(event):
-            last_transcript = self.rhythm.get_latest_voice_transcript(event)
-            if last_transcript:
-                self._inject_prompt_to_request(
-                    req,
-                    f"[引用语音上下文] 用户正在回复你刚才发送的语音消息，原台词为：「{last_transcript}」",
-                    dynamic=True,
-                )
-
-        if not self.plans.voice_enabled() or not self.plans.is_event_allowed(event):
+        if not self.plans.voice_enabled() or not self.plans.still_allowed(event):
             setattr(event, "_btts_trigger", False)
+            reason = ("disabled" if not self.plans.config.get("enable", True) else
+                      "muted_plan" if self.plans.voice.get("_muted") else
+                      "unmatched" if self.plans.voice.get("_source") == "未匹配方案" else
+                      "incomplete" if not self.plans.voice_enabled() else "changed")
+            self._decision(event, reason)
             setattr(event, "_btts_tool_blocked_reason", "当前会话未启用语音")
             self._disable_voice_tool_in_request(req)
             return
+
+        transcript = self.rhythm.quoted_transcript(event)
+        if transcript:
+            self._inject_prompt_to_request(
+                req, f"[引用语音上下文] 用户正在回复你发送的语音，原台词为：「{transcript}」",
+                dynamic=True,
+            )
 
         enable_tool = self.plans.get_enable_advanced_tts()
         enable_smart = self.plans.get_enable_smart_judge()
@@ -309,54 +324,9 @@ class PromptBuilder:
 
         rkey = self.rhythm.get_rhythm_key(event)
         state = self.rhythm.get_rhythm_state(rkey)
-        now = time.monotonic()
-        intent = self.rhythm.detect_voice_intent(user_msg)
-        force_speak = False
-        setattr(event, "_btts_force_speak", False)
+        force_speak = self.rhythm.detect_voice_intent(user_msg) == "speak"
+        event._btts_force_speak = force_speak
 
-        if intent == "mute":
-            state["mute_until"] = now + TEMP_MUTE_DURATION_SEC
-            state["mute_turns"] = TEMP_MUTE_TURNS
-            state["boost_until"] = 0.0
-            state["boost_turns"] = 0
-            state["last_updated"] = now
-            self._suppress_voice_turn(
-                event,
-                req,
-                "临时静音中",
-                enable_tool=enable_tool,
-                enable_smart=enable_smart,
-                split_mode=split_mode,
-                lang=lang,
-            )
-            logger.info(f"[{PLUGIN_DISPLAY_NAME}] 检测到静音意图，本会话已进入临时静音。")
-            return
-        if intent == "speak":
-            state["mute_until"] = 0.0
-            state["mute_turns"] = 0
-            force_speak = True
-            setattr(event, "_btts_force_speak", True)
-            logger.info(f"[{PLUGIN_DISPLAY_NAME}] 检测到开口意图，已解除临时静音，仍受群冷却限制。")
-
-        is_muted = int(state.get("mute_turns") or 0) > 0 and now < float(state.get("mute_until") or 0.0)
-        if is_muted:
-            if not getattr(event, "_btts_mute_decremented", False):
-                state["mute_turns"] = max(0, int(state["mute_turns"]) - 1)
-                if state["mute_turns"] == 0:
-                    state["mute_until"] = 0.0
-                setattr(event, "_btts_mute_decremented", True)
-            self._suppress_voice_turn(
-                event,
-                req,
-                "临时静音中",
-                enable_tool=enable_tool,
-                enable_smart=enable_smart,
-                split_mode=split_mode,
-                lang=lang,
-            )
-            return
-
-        # 冷却期仍要处理临时静音、解除及轮次计数，但不放行语音。
         if self.rhythm.is_group_in_cooldown(event):
             self._suppress_voice_turn(
                 event,
@@ -396,9 +366,10 @@ class PromptBuilder:
 
         if enable_tool:
             if not enable_smart:
-                triggered = force_speak or prob >= 100 or (prob > 0 and random.random() < prob / 100.0)
+                triggered = force_speak or prob >= 100 or (prob > 0 and self._draw(event, prob))
                 if not triggered:
-                    self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
+                    if not getattr(event, "_btts_decision_recorded", False):
+                        self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
                     self._suppress_voice_turn(
                         event,
                         req,
@@ -410,6 +381,7 @@ class PromptBuilder:
                     )
                     return
 
+            self._decision(event, "eligible")
             setattr(event, "_btts_trigger", "tool_calling")
             setattr(event, "_btts_tool_blocked_reason", "")
             self._inject_static_tool_prompt(
@@ -429,8 +401,7 @@ class PromptBuilder:
                     "[语音指令] 本轮已触发语音回复，请务必先调用 `send_voice_message` 发送一条语音。"
                 )
             rhythm_line += (
-                " 如决定发声且无需其他工具，只调用一次，同时填好 reply_text（完整正文）"
-                "和 text（一句短台词），两项都不能为空。"
+                " 单独发声时只调用一次，reply_text、text 均非空。"
             )
             self._inject_prompt_to_request(req, rhythm_line, dynamic=True)
             return
@@ -439,6 +410,7 @@ class PromptBuilder:
         self._disable_voice_tool_in_request(req)
 
         if enable_smart:
+            self._decision(event, "eligible")
             setattr(event, "_btts_trigger", "self_smart")
             custom_rule = (
                 self.plans.get_custom_judge_rules() if self.plans.get_enable_custom_judge() else ""
@@ -459,10 +431,13 @@ class PromptBuilder:
             else:
                 self._inject_prompt_to_request(req, rhythm, dynamic=True)
         else:
-            triggered = force_speak or prob >= 100 or (prob > 0 and random.random() < prob / 100.0)
+            triggered = force_speak or prob >= 100 or (prob > 0 and self._draw(event, prob))
+            first = not getattr(event, "_btts_decision_recorded", False)
+            self._decision(event, "eligible" if triggered else "probability")
             setattr(event, "_btts_trigger", triggered)
             if not triggered:
-                self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
+                if first:
+                    self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
                 return
             injected = (
                 self._build_split_prompt(lang, self_decide=False) if split_mode else SAME_LANG_SPLIT_PROMPT

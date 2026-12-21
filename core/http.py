@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+import urllib.request
 
 from ..compat import (
     aiohttp,
@@ -24,8 +25,19 @@ class Transport:
             return None
         if self._http_session is None or getattr(self._http_session, "closed", True):
             connector = aiohttp.TCPConnector(limit=16, ttl_dns_cache=300)
-            self._http_session = aiohttp.ClientSession(connector=connector)
+            # trust_env=True 让宿主机 / Docker 的 HTTP_PROXY / HTTPS_PROXY / NO_PROXY 自动生效；
+            # 单服务配置了 proxy 时，请求级 proxy=... 参数会自动覆盖环境变量。
+            self._http_session = aiohttp.ClientSession(connector=connector, trust_env=True)
         return self._http_session
+
+    @staticmethod
+    def open_urllib(req_obj: Any, *, timeout: float, proxy: str = ""):
+        if proxy:
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+            )
+            return opener.open(req_obj, timeout=timeout)
+        return urllib.request.urlopen(req_obj, timeout=timeout)
 
     @staticmethod
     def read_urllib_bytes_limited(resp: Any, max_bytes: int = MAX_PREVIEW_AUDIO_BYTES) -> bytes:

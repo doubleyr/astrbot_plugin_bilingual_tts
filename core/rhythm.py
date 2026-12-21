@@ -1,19 +1,19 @@
-"""Cooldown reservations, temporary mute and recent transcripts."""
+"""Cooldown reservations, recent transcripts."""
 
 from __future__ import annotations
 
 import time
+from collections import Counter, deque
 from typing import Any
 
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.message_components import Plain, Record
 
 from ..defaults import (
-    INTENT_MUTE_PATTERN,
+    NEGATED_VOICE_REQUEST,
     INTENT_SPEAK_PATTERN,
     MAX_RHYTHM_SESSIONS,
     MAX_SESSION_TRANSCRIPTS,
-    QUOTED_VOICE_TEXT_PATTERN,
     VOICE_BOOST_DURATION_SEC,
     VOICE_BOOST_TURNS,
     VOICE_TRANSCRIPT_TTL_SEC,
@@ -31,12 +31,21 @@ class ConversationRhythm:
         self.sessions = sessions
         self.group_last_voice_ts: dict[str, float] = {}
         self.session_rhythm: dict[str, dict[str, Any]] = {}
-        self.voice_transcripts: dict[str, list[tuple[float, str]]] = {}
+        self.voice_transcripts: dict[tuple[str, str], list[tuple[float, str, str]]] = {}
+        self.delivery_counts = Counter()
+        self.decisions = Counter()
+        self.skips = Counter()
+        self.started = time.time()
+        self.history = deque(maxlen=60)
+
+    def trace(self, stage, status, **metrics):
+        # No message, identity, user-supplied label, response body or credentials.
+        self.history.appendleft(dict(at=round(time.time() * 1000), stage=stage, status=status, **metrics))
 
     def _get_group_key(self, event: AstrMessageEvent) -> str:
         umo, group_id, _, _ = self.sessions.extract_event_identity(event)
         if group_id:
-            return self.get_rhythm_key(event)
+            return self.delivery_key(event)
         if ":GroupMessage:" in umo or ":group:" in umo.lower():
             return umo
         return ""
@@ -89,6 +98,9 @@ class ConversationRhythm:
             self.group_last_voice_ts[gkey] = prev_ts
 
     def get_rhythm_key(self, event: AstrMessageEvent) -> str:
+        return self.delivery_key(event)
+
+    def delivery_key(self, event: AstrMessageEvent) -> str:
         umo, group_id, _, canonical_group_umo = self.sessions.extract_event_identity(event)
         return canonical_group_umo or group_id or umo
 
@@ -97,8 +109,6 @@ class ConversationRhythm:
             return {
                 "consecutive_voice": 0,
                 "consecutive_text": 0,
-                "mute_until": 0.0,
-                "mute_turns": 0,
                 "boost_until": 0.0,
                 "boost_turns": 0,
                 "last_updated": time.monotonic(),
@@ -114,8 +124,6 @@ class ConversationRhythm:
             state = {
                 "consecutive_voice": 0,
                 "consecutive_text": 0,
-                "mute_until": 0.0,
-                "mute_turns": 0,
                 "boost_until": 0.0,
                 "boost_turns": 0,
                 "last_updated": time.monotonic(),
@@ -127,8 +135,8 @@ class ConversationRhythm:
     def detect_voice_intent(user_msg: str) -> str:
         if not user_msg:
             return ""
-        if INTENT_MUTE_PATTERN.search(user_msg):
-            return "mute"
+        if NEGATED_VOICE_REQUEST.search(user_msg):
+            return ""
         if INTENT_SPEAK_PATTERN.search(user_msg):
             return "speak"
         return ""
@@ -148,84 +156,90 @@ class ConversationRhythm:
                     return True
         return False
 
-    @staticmethod
-    def extract_quoted_voice_flag(event: AstrMessageEvent) -> bool:
-        msg_obj = getattr(event, "message_obj", None)
-        chain = getattr(msg_obj, "message", None) if msg_obj is not None else None
-        if not isinstance(chain, (list, tuple)):
-            return False
-        self_id = ""
+    def _transcript_key(self, event):
+        # Keep isolated sessions distinct even though cooldowns are group-wide.
+        umo, _, _, _ = self.sessions.extract_event_identity(event)
         try:
-            if hasattr(event, "get_self_id") and callable(event.get_self_id):
-                self_id = str(event.get_self_id() or "").strip()
+            bot = str(event.get_self_id() or "").strip()
         except Exception:
-            pass
-        if not self_id and msg_obj is not None:
-            self_id = str(getattr(msg_obj, "self_id", "") or "").strip()
+            return None
+        if not umo or not bot or bot == "0":
+            return None
+        return bot, umo
 
-        for comp in chain:
-            ctype = str(getattr(comp, "type", "") or type(comp).__name__).lower()
-            if ctype != "reply":
-                continue
-            reply_sender = str(
-                getattr(comp, "sender_id", "")
-                or getattr(comp, "user_id", "")
-                or getattr(comp, "qq", "")
-                or ""
-            ).strip()
-            if self_id and reply_sender and reply_sender != self_id:
-                continue
-            sub_chain = getattr(comp, "chain", None)
-            if isinstance(sub_chain, (list, tuple)) and sub_chain:
-                has_record = False
-                has_text = False
-                for sc in sub_chain:
-                    sctype = str(getattr(sc, "type", "") or type(sc).__name__).lower()
-                    if sctype == "record" or isinstance(sc, Record):
-                        has_record = True
-                    elif sctype == "plain" or isinstance(sc, Plain):
-                        if str(getattr(sc, "text", "") or "").strip():
-                            has_text = True
-                if has_record and not has_text:
-                    return True
-            else:
-                if getattr(comp, "is_record", False):
-                    return True
-                qtext = str(getattr(comp, "message_str", "") or getattr(comp, "text", "") or "").strip()
-                if qtext and QUOTED_VOICE_TEXT_PATTERN.search(qtext):
-                    return True
-        return False
+    @staticmethod
+    def _message_id(value):
+        if type(value) not in (str, int):
+            return ""
+        mid = str(value).strip()
+        return mid if mid != "0" and len(mid) <= 128 else ""
 
-    def record_voice_transcript(self, event: AstrMessageEvent, speech_text: str):
-        rkey = self.get_rhythm_key(event)
-        text = (speech_text or "").strip()
-        if not rkey or not text:
+    def record_voice_transcript(self, event, speech_text, receipt):
+        # Stock aiocqhttp returns None. Never infer an outgoing ID from the incoming event.
+        mid = self._message_id(
+            receipt.get("message_id") if isinstance(receipt, dict)
+            else getattr(receipt, "message_id", None)
+        )
+        if not mid or self.plans.closing:
+            return
+        key = self._transcript_key(event)
+        if not key or not speech_text:
             return
         now = time.monotonic()
-        if rkey not in self.voice_transcripts and len(self.voice_transcripts) >= MAX_RHYTHM_SESSIONS:
-            oldest = min(self.voice_transcripts, key=lambda k: self.voice_transcripts[k][-1][0])
-            self.voice_transcripts.pop(oldest)
-        buf = self.voice_transcripts.setdefault(rkey, [])
-        buf = [(ts, t) for ts, t in buf if (now - ts) <= VOICE_TRANSCRIPT_TTL_SEC]
-        buf.append((now, text))
-        if len(buf) > MAX_SESSION_TRANSCRIPTS:
-            buf = buf[-MAX_SESSION_TRANSCRIPTS:]
-        self.voice_transcripts[rkey] = buf
+        cache = self.voice_transcripts
+        if key not in cache and len(cache) >= MAX_RHYTHM_SESSIONS:
+            cache.pop(min(cache, key=lambda k: cache[k][-1][0]))
+        rows = [row for row in cache.get(key, ()) if now - row[0] <= VOICE_TRANSCRIPT_TTL_SEC]
+        rows.append((now, mid, speech_text))
+        cache[key] = rows[-MAX_SESSION_TRANSCRIPTS:]
 
-    def get_latest_voice_transcript(self, event: AstrMessageEvent) -> str:
-        rkey = self.get_rhythm_key(event)
-        if not rkey:
+    def quoted_transcript(self, event):
+        key = self._transcript_key(event)
+        if not key or key not in self.voice_transcripts:
             return ""
-        buf = self.voice_transcripts.get(rkey)
-        if not buf:
+        chain = getattr(getattr(event, "message_obj", None), "message", None) or []
+        replies = [c for c in chain if self._component_type(c) == "reply"]
+        if len(replies) != 1:
             return ""
+        reply = replies[0]
+        if str(getattr(reply, "sender_id", "")).strip() != key[0]:
+            return ""
+        mid = self._message_id(getattr(reply, "id", None))
+        if not mid:
+            return ""
+        parts = getattr(reply, "chain", None)
+        if parts:
+            if not any(isinstance(c, Record) or self._component_type(c) == "record" for c in parts):
+                return ""
+            if any(isinstance(c, Plain) and c.text.strip() for c in parts):
+                return ""
         now = time.monotonic()
-        valid = [(ts, t) for ts, t in buf if (now - ts) <= VOICE_TRANSCRIPT_TTL_SEC]
-        if not valid:
-            self.voice_transcripts.pop(rkey, None)
+        rows = [row for row in self.voice_transcripts[key] if now - row[0] <= VOICE_TRANSCRIPT_TTL_SEC]
+        if not rows:
+            self.voice_transcripts.pop(key)
             return ""
-        self.voice_transcripts[rkey] = valid
-        return valid[-1][1]
+        self.voice_transcripts[key] = rows
+        matches = [text for _, message_id, text in rows if message_id == mid]
+        return matches[0] if len(matches) == 1 else ""
+
+    @staticmethod
+    def _component_type(component):
+        kind = getattr(component, "type", None) or type(component).__name__
+        return str(getattr(kind, "value", kind)).lower()
+
+    def skip(self, event, reason):
+        if not getattr(event, "_btts_skip_counted", False):
+            self.skips[reason] += 1
+            self.trace("skip", reason)
+            event._btts_skip_counted = True
+
+    def delivery_summary(self):
+        c = self.delivery_counts
+        return (
+            f"后置语音（本实例）接口正常返回 {c['sent']}，合成失败 {c['synthesis']}，"
+            f"发送异常 {c['send']}，忙碌 {c['busy']}，冷却 {c['cooldown']}，"
+            f"过期 {c['expired']}，拦截 {c['blocked']}，取消 {c['cancelled']}"
+        )
 
     @staticmethod
     def _base_threshold_from_tendency(tendency: int) -> int:
@@ -290,8 +304,6 @@ class ConversationRhythm:
         state["last_updated"] = now
 
         if force_speak:
-            state["mute_until"] = 0.0
-            state["mute_turns"] = 0
             state["boost_until"] = now + VOICE_BOOST_DURATION_SEC
             state["boost_turns"] = VOICE_BOOST_TURNS if self.plans.get_speak_tendency() else 0
             state["consecutive_voice"] = 0
@@ -312,6 +324,10 @@ class ConversationRhythm:
             state["consecutive_text"] = int(state.get("consecutive_text") or 0) + 1
 
     def clear(self):
+        self.history.clear()
+        self.skips.clear()
+        self.decisions.clear()
+        self.delivery_counts.clear()
         self.voice_transcripts.clear()
         self.session_rhythm.clear()
         self.group_last_voice_ts.clear()

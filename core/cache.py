@@ -21,6 +21,7 @@ class AudioCache:
         self._audio_lru_lock = threading.Lock()
         self._audio_lru_cache: OrderedDict[str, tuple[float, str, bytes]] = OrderedDict()
         self._audio_lru_total_bytes: int = 0
+        self.hits = self.misses = 0
 
     @staticmethod
     def make_audio_cache_key(
@@ -45,12 +46,15 @@ class AudioCache:
         with self._audio_lru_lock:
             entry = self._audio_lru_cache.get(cache_key)
             if not entry:
+                self.misses += 1
                 return None
             ts, ext, data = entry
             if now - ts > AUDIO_LRU_CACHE_TTL_SEC:
+                self.misses += 1
                 self._audio_lru_cache.pop(cache_key, None)
                 self._audio_lru_total_bytes = max(0, self._audio_lru_total_bytes - len(data))
                 return None
+            self.hits += 1
             self._audio_lru_cache.move_to_end(cache_key)
             return ext, data
 
@@ -78,6 +82,11 @@ class AudioCache:
             for cache_key in list(self._audio_lru_cache):
                 if f":sample:{key}:" in cache_key:
                     self._audio_lru_total_bytes -= len(self._audio_lru_cache.pop(cache_key)[2])
+
+    def stats(self):
+        with self._audio_lru_lock:
+            return dict(hits=self.hits, misses=self.misses, items=len(self._audio_lru_cache),
+                        bytes=self._audio_lru_total_bytes)
 
     def clear(self):
         with self._audio_lru_lock:

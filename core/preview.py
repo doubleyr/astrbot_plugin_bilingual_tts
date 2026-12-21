@@ -34,7 +34,7 @@ from ..defaults import (
     SAME_LANG_LABEL,
     TTS_TIMEOUT_SEC,
 )
-from ..providers import endpoint, minimax
+from ..providers import audio_options, effective_profile, endpoint, minimax
 from .catalog import ProviderCatalog
 from .cleaning import SpeechCleaner
 from .errors import SpeechQueueFull, preview_error
@@ -46,6 +46,7 @@ from .synthesis import Synthesizer
 from .validation import (
     clamp_int,
     normalize_custom_tts_models,
+    normalize_proxy_url,
 )
 
 
@@ -107,11 +108,12 @@ class Preview:
 
     def _ping_minimax_sync(self, model_cfg: dict[str, Any]) -> dict[str, Any]:
         probe_url, headers, payload = minimax.ping_params(model_cfg)
+        proxy = normalize_proxy_url(model_cfg.get("proxy"))
         req_obj = urllib.request.Request(probe_url, data=payload, method="POST")
         for header, value in headers.items():
             req_obj.add_unredirected_header(header, value)
         try:
-            with urllib.request.urlopen(req_obj, timeout=10.0) as resp:
+            with self.http.open_urllib(req_obj, timeout=10.0, proxy=proxy) as resp:
                 data = json.loads(self.http.read_urllib_bytes_limited(resp).decode("utf-8"))
         except urllib.error.HTTPError as exc:
             err_body = ""
@@ -127,9 +129,10 @@ class Preview:
         if session is None:
             return await asyncio.to_thread(self._ping_minimax_sync, model_cfg)
         probe_url, headers, payload = minimax.ping_params(model_cfg)
+        proxy = normalize_proxy_url(model_cfg.get("proxy")) or None
         timeout = aiohttp.ClientTimeout(total=10.0)
         async with session.post(
-            probe_url, data=payload, headers=headers, timeout=timeout, allow_redirects=False
+            probe_url, data=payload, headers=headers, timeout=timeout, allow_redirects=False, proxy=proxy
         ) as resp:
             if resp.status >= 400:
                 err_body = (await resp.content.read(1024)).decode("utf-8", errors="replace")[:300]
@@ -140,20 +143,34 @@ class Preview:
 
     async def _discover_models(self, cfg):
         """只查询提供兼容模型目录的协议。目录成功不代表具备合成权限。"""
+        proto = cfg.get("protocol")
+        if proto not in ("openai", "mimo", "stepfun", "elevenlabs", "gemini"):
+            return []
         session = self.http.get_http_session()
         if session is None:
             return []
-        address = endpoint(cfg["base_url"], cfg["protocol"])
-        parts = 2 if cfg["protocol"] in ("openai", "mimo") else 1
-        url = address.rsplit("/", parts)[0] + "/models"
+        address = endpoint(cfg["base_url"], proto)
         headers = {"Accept": "application/json"}
         key = cfg.get("api_key")
-        if key:
-            headers["Authorization"] = "Bearer " + key
-            if cfg["protocol"] == "mimo":
-                headers["api-key"] = key
+        if proto == "elevenlabs":
+            url = address.removesuffix("/text-to-speech") + "/models"
+            if key:
+                headers["xi-api-key"] = key
+        elif proto == "gemini":
+            url = address.split(":generateContent")[0]
+            if not url.endswith("/models"):
+                url = url.rstrip("/") + "/v1beta/models"
+            if key:
+                headers["x-goog-api-key"] = key
+        else:
+            url = address.rsplit("/", 2)[0] + "/models"
+            if key:
+                headers["Authorization"] = "Bearer " + key
+                if proto == "mimo":
+                    headers["api-key"] = key
+        proxy = normalize_proxy_url(cfg.get("proxy")) or None
         async with session.get(
-            url, headers=headers, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=5)
+            url, headers=headers, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=5), proxy=proxy
         ) as resp:
             if resp.status != 200:
                 return []
@@ -164,11 +181,18 @@ class Preview:
             return []
         ids = {}
         for row in rows:
-            name = row.get("id") if isinstance(row, dict) else row
-            if isinstance(name, str) and 0 < len(name.strip()) <= 120 and name != key:
-                ids[name.strip()] = None
+            if isinstance(row, dict):
+                name = row.get("id") or row.get("model_id") or row.get("name")
+            else:
+                name = row
+            if isinstance(name, str):
+                name = name.strip().removeprefix("models/")
+                if 0 < len(name) <= 120 and name != key:
+                    if proto == "gemini" and "tts" not in name.lower():
+                        continue
+                    ids[name] = None
         return sorted(
-            ids, key=lambda n: (not re.search(r"tts|speech|voice|cosy|audio", n, re.I), n.lower())
+            ids, key=lambda n: (not re.search(r"tts|speech|voice|cosy|audio|eleven", n, re.I), n.lower())
         )[:500]
 
     async def api_ping_custom_tts(self):
@@ -185,21 +209,26 @@ class Preview:
         if hosted:
             provider = self.catalog.connected_provider(hosted)
             if provider is None:
-                return error_response("供应商不可用", status_code=400)
+                return error_response("语音服务不可用", status_code=400)
             try:
                 model_cfg = self.catalog.connection_request(provider, {"model_id": payload.get("model_id")})
             except ValueError:
-                return error_response("请检查 AstrBot 供应商地址", status_code=400)
+                return error_response("请检查 AstrBot 语音服务地址", status_code=400)
         else:
+            raw_model = payload.get("custom_tts_model")
+            if isinstance(raw_model, dict):
+                raw_proxy = str(raw_model.get("proxy") or "").strip()
+                if raw_proxy and not normalize_proxy_url(raw_proxy):
+                    return error_response("代理地址格式无效，请以 http:// 或 https:// 开头", status_code=400)
             try:
-                model = self.settings.resolve_saved_key(payload.get("custom_tts_model"))
+                model = self.settings.resolve_saved_key(raw_model)
             except ValueError as exc:
                 return error_response(str(exc), status_code=400)
             normalized = normalize_custom_tts_models([model])
             if not normalized:
                 return error_response("缺少连接参数", status_code=400)
             model_cfg = normalized[0]
-        if not model_cfg.get("base_url"):
+        if not model_cfg.get("base_url") and model_cfg.get("protocol") != "edge_tts":
             return error_response("请先填写 API 地址", status_code=400)
 
         t0 = time.monotonic()
@@ -244,8 +273,12 @@ class Preview:
         except SpeechQueueFull:
             return error_response("语音服务繁忙，请稍后再试", status_code=503)
         except asyncio.TimeoutError:
-            return error_response("连通测试超时（>12s），请检查接口地址或网络", status_code=504)
-        except Exception:
+            return error_response("连通测试超时（>12s），请检查接口地址、代理或网络", status_code=504)
+        except ValueError as exc:
+            return error_response(str(exc), status_code=400)
+        except Exception as exc:
+            if model_cfg.get("proxy") or re.search(r"proxy|tunnel connection failed", str(exc), re.I):
+                return error_response("连接测试失败，请检查代理地址、端口、接口地址及密钥", status_code=500)
             return error_response("连接测试失败，请检查地址、密钥及模型 ID", status_code=500)
         finally:
             if audio_path:
@@ -292,7 +325,7 @@ class Preview:
         use_advanced = bool(payload.get("enable_advanced_tts", self.plans.get_enable_advanced_tts()))
         provider_id = str(payload.get("tts_provider_id", "") or "").strip()
         if not use_advanced and not self.catalog.connected_provider(provider_id):
-            return error_response("请先选择可用的语音供应商", status_code=400)
+            return error_response("请先选择可用的语音服务", status_code=400)
         raw_text = str(payload.get("text", "") or "").strip()[:500]
         target_lang = str(payload.get("voice_language", "") or self.plans.get_target_language()).strip()[
             :64
@@ -333,9 +366,17 @@ class Preview:
             normalized = normalize_custom_tts_models([inline_custom])
             if normalized:
                 custom_model = normalized[0]
+                try:
+                    custom_model.update(
+                        audio_options(custom_model["protocol"], inline_custom, custom_model.get("model", ""))
+                    )
+                except ValueError as exc:
+                    return error_response(str(exc), status_code=400)
                 custom_model["sample_id"] = inline_custom.get("sample_id")
                 custom_model["sample_text"] = inline_custom.get("sample_text")
-                if custom_model["protocol"] == "minimax":
+                if isinstance(inline_custom.get("extra"), dict):
+                    custom_model["extra"] = inline_custom["extra"]
+                if effective_profile(custom_model["protocol"], custom_model.get("model", "")).get("pitch"):
                     custom_model["preview_pitch"] = clamp_int(payload.get("pitch"), 0, -12, 12)
 
         if use_advanced and custom_id and not custom_model:
@@ -382,7 +423,7 @@ class Preview:
                 }
             )
         except asyncio.TimeoutError:
-            return error_response("试听合成超时，请检查 TTS 供应商连接", status_code=504)
+            return error_response("试听合成超时，请检查 语音服务", status_code=504)
         except Exception as e:
             opts = custom_model if use_advanced else payload.get("voice_options")
             sample = isinstance(opts, dict) and bool(opts.get("sample_id"))

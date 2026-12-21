@@ -1,15 +1,15 @@
 {
   "enable": {
     "description": "启用语音回复",
-    "hint": "请关闭 AstrBot 自带的语音回复。方案、声音与试听在侧栏「更好的TTS」中设置。",
+    "hint": "请先关闭 AstrBot 原版的语音回复（本插件可完全取代原版功能，防止生成两次语音）。方案、声音与试听在侧栏「更好的TTS」中设置。",
     "obvious_hint": false,
     "type": "bool",
     "default": true,
     "invisible": true
   },
   "tts_provider_id": {
-    "description": "TTS 模型",
-    "hint": "请在侧栏的声音设置中选择供应商。",
+    "description": "语音服务",
+    "hint": "请在侧栏的声音设置中选择语音服务。",
     "obvious_hint": false,
     "type": "string",
     "_special": "select_provider_tts",
@@ -18,7 +18,7 @@
   },
   "enable_advanced_tts": {
     "description": "工具调用",
-    "hint": "默认使用工具。开启简单模式后对话模型不使用工具，无法根据语境自动调节情绪和语速，可以略微节省 token。",
+    "hint": "工具模式下模型通过调用工具按语境自动调整情绪和语速；简单模式不会根据语境自动调整语速、音量和情绪，统一使用声音库已保存的参数。",
     "obvious_hint": false,
     "type": "bool",
     "default": true,
@@ -83,12 +83,6 @@
     "default": 50,
     "invisible": true
   },
-  "user_lists_reviewed": {
-    "description": "已确认旧会话名单的处理方式",
-    "type": "bool",
-    "default": false,
-    "invisible": true
-  },
   "enable_custom_judge": {
     "description": "启用自定义判断规则",
     "hint": "开启智能判断后，可以用自己的话写明什么时候发语音。关闭此项后恢复默认规则。",
@@ -107,65 +101,28 @@
   },
   "output_mode": {
     "description": "消息输出方式",
-    "hint": "可选先发语音、先发文字或仅发语音。选择“仅发语音”时，台词过长或合成失败会改发文字。",
+    "hint": "默认语音在前，可选文字在前、正文不等语音或仅发语音。选择“仅发语音”时，台词过长或合成失败会改发文字。",
     "obvious_hint": false,
     "type": "string",
     "options": [
       "voice_then_text",
       "text_then_voice",
+      "text_async_voice",
       "voice_only"
     ],
     "labels": [
       "语音在前 + 文字",
       "文字在前 + 语音",
+      "正文不等语音",
       "仅发语音"
     ],
     "subtitles": [
-      "先发语音，再发文字",
-      "先发文字，再发语音",
+      "等语音合成后，先发语音再发文字",
+      "等语音合成后，先发文字再发语音",
+      "正文生成好了直接输出，语音可能会延迟数秒",
       "合成失败或台词太长时改发文字"
     ],
     "default": "voice_then_text",
-    "invisible": true
-  },
-  "enable_blacklist": {
-    "description": "启用黑名单",
-    "hint": "名单内的 QQ 用户只回文字（群聊和私聊均生效）。黑名单优先于白名单。",
-    "obvious_hint": false,
-    "type": "bool",
-    "default": false
-  },
-  "blacklist_users": {
-    "description": "黑名单用户 QQ 号",
-    "hint": "填写纯数字 QQ 号。仅「启用黑名单」开启时生效。",
-    "obvious_hint": false,
-    "type": "list",
-    "default": []
-  },
-  "blacklist_umos": {
-    "description": "旧版黑名单会话来源（兼容保留）",
-    "type": "list",
-    "default": [],
-    "invisible": true
-  },
-  "enable_whitelist": {
-    "description": "启用白名单",
-    "hint": "只对名单内的 QQ 用户发语音（群聊和私聊均生效）。白名单为空时全部只回文字。",
-    "obvious_hint": false,
-    "type": "bool",
-    "default": false
-  },
-  "whitelist_users": {
-    "description": "白名单用户 QQ 号",
-    "hint": "填写纯数字 QQ 号。仅「启用白名单」开启时生效。",
-    "obvious_hint": false,
-    "type": "list",
-    "default": []
-  },
-  "whitelist_umos": {
-    "description": "旧版白名单会话来源（兼容保留）",
-    "type": "list",
-    "default": [],
     "invisible": true
   },
   "advanced": {
@@ -217,16 +174,9 @@
         "type": "int",
         "default": 0
       },
-      "auto_clean_cache": {
-        "description": "自动清理语音缓存",
-        "hint": "语音发出 5 秒后删掉临时音频文件。没发出去的文件也会定时清理。",
-        "obvious_hint": false,
-        "type": "bool",
-        "default": true
-      },
       "custom_prompt_template": {
         "description": "自定义提示词模板",
-        "hint": "留空使用默认模板。{lang} 代表语音语言，请保留 <voice>...</voice> 标签，方便插件提取台词。",
+        "hint": "两种模式共用。用 {lang} 代表语音语言，输出格式由插件处理。",
         "obvious_hint": false,
         "type": "text",
         "default": ""
@@ -265,7 +215,7 @@
     "invisible": true
   },
   "provider_models": {
-    "description": "已启用供应商的共享模型选择",
+    "description": "已启用语音服务的共享模型选择",
     "type": "list",
     "default": [],
     "invisible": true

@@ -32,6 +32,14 @@ function describeClip(buffer, protocol) {
     tips.push('MiniMax 需要 10 秒至 5 分钟录音');
   if (protocol === 'openai' && duration > 60) tips.push('OpenAI 录音需在 60 秒内');
   if (protocol === 'fish_audio' && (duration < 10 || duration > 30)) tips.push('Fish 建议 10 至 30 秒');
+  if (protocol === 'elevenlabs' && (duration < 10 || duration > 180))
+    tips.push('ElevenLabs 建议 10 秒至 3 分钟（超过 3 分钟可能降质）');
+  if (protocol === 'dashscope' && (duration < 5 || duration > 60 || sampleRate < 16000))
+    tips.push('阿里云百炼建议 10–20 秒（5–60 秒内）且采样率 ≥16 kHz');
+  if (protocol === 'stepfun' && (duration < 3 || duration > 10))
+    tips.push('阶跃星辰建议 5–10 秒清晰单人录音（2.5 最短 3 秒）');
+  if ((protocol === 'gpt_sovits' || protocol === 'cosy') && (duration < 3 || duration > 10))
+    tips.push('建议 3–10 秒清晰单人干声');
   return (
     duration.toFixed(1) +
     ' 秒 · ' +

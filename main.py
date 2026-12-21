@@ -41,7 +41,7 @@ from .defaults import (
 @register(
     PLUGIN_NAME,
     "Amadeus",
-    "支持双语回复、智能发声和多音色管理，可按人格或会话设置语音方案。",
+    "支持双语回复、音频克隆、智能发声、情绪路由与多音色管理；按人格、会话或 QQ 号分方案发声，内置 13 种 TTS 协议。",
     PLUGIN_VERSION,
 )
 class BetterTTSPlugin(Star):
@@ -127,6 +127,7 @@ class BetterTTSPlugin(Star):
             rhythm=self.rhythm,
             synthesis=self.synthesis,
         )
+        self.settings.diagnostics = self.delivery.diagnostics
         self.migration.migrate_legacy_config()
         # v1.2 有模型但未记录选择时曾使用第一个模型，保留其原有行为。
         if not config.get("persona_config_version"):
@@ -141,8 +142,6 @@ class BetterTTSPlugin(Star):
     @filter.on_astrbot_loaded()
     async def on_astrbot_loaded(self):
         """AstrBot 启动完成后异步清理陈旧临时音频，避免阻塞插件初始化。"""
-        if not self.files.get_auto_clean_cache():
-            return
         self._spawn_bg_task(self.files.cleanup_stale_audio_cache_async())
 
     async def terminate(self):
@@ -150,6 +149,8 @@ class BetterTTSPlugin(Star):
         # Close admission first. An old instance must not speak after a reload.
         self.plans.closing = True
         self.library.closing = True
+        await self.delivery.queue.close()
+        await self.synthesis.shared.close()
         tasks = list(self._bg_tasks)
         for task in tasks:
             task.cancel()
@@ -353,18 +354,4 @@ class BetterTTSPlugin(Star):
     async def btts_adv(self, event: AstrMessageEvent, switch: str = ""):
         """工具调用与简单模式切换：/btts adv <on|off>"""
         async for result in self.commands.btts_adv(event, switch):
-            yield result
-
-    @filter.permission_type(filter.PermissionType.ADMIN)
-    @btts.command("allow")
-    async def btts_allow(self, event: AstrMessageEvent, qq_id: str = ""):
-        """将指定用户 QQ 号加入语音白名单并开启白名单"""
-        async for result in self.commands.btts_allow(event, qq_id):
-            yield result
-
-    @filter.permission_type(filter.PermissionType.ADMIN)
-    @btts.command("ban")
-    async def btts_ban(self, event: AstrMessageEvent, qq_id: str = ""):
-        """将指定用户 QQ 号加入语音黑名单并开启黑名单"""
-        async for result in self.commands.btts_ban(event, qq_id):
             yield result

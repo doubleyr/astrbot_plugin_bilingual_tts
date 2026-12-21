@@ -63,10 +63,10 @@ async def create_voice(post, cfg, req, name, sample, decode_clip):
     if not consent:
         language = req.get("language")
         if language not in ("zh", "en"):
-            raise ValueError("请选择授权录音的语言")
+            raise ValueError("请选择声明录音的语言")
         recording = decode_clip(req.get("recording"))
         if recording[0] == sample[0]:
-            raise ValueError("请分别提供授权录音和参考音频")
+            raise ValueError("请分别提供声明录音和参考音频")
         info = await post(
             cfg,
             "voice_consents",
@@ -74,7 +74,7 @@ async def create_voice(post, cfg, req, name, sample, decode_clip):
         )
         consent = info.get("id")
     if not isinstance(consent, str) or not re.fullmatch(r"[A-Za-z0-9_-]{4,200}", consent):
-        raise ValueError("需要有效的 OpenAI 授权录音 ID")
+        raise ValueError("需要有效的 OpenAI 声明录音 ID")
     result = await post(cfg, "voices", fields={"name": name, "audio_sample": sample, "consent": consent})
     voice = result.get("id")
     if not isinstance(voice, str) or not re.fullmatch(r"voice_[a-zA-Z0-9_-]{1,194}", voice):

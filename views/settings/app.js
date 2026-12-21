@@ -21,16 +21,16 @@ import {
   languages,
   makePlan,
   mergeSessions,
-  modelFor,
   normalizeProb,
+  ruleFor,
+  ruleUsers,
   sharedModel,
   syncModels,
-  voiceDefaults,
 } from './models.js';
 import { loadState, state, syncState, targetIndex, viewState } from './store.js';
-import { access, renderGeneral, settingsChanged, settingsSnapshot, updateSettings } from './access.js';
-import { dirty, flushChanges, restoreSettings, saveSettings, snapshot, updateNotices } from './sync.js';
-import { showPage } from './navigation.js';
+import { dirty, flushChanges, snapshot, updateNotices } from './sync.js';
+import { openLibrary } from './library.js';
+import { jumpToAbout, showPage } from './navigation.js';
 import {
   addPlan,
   chooseTargets,
@@ -38,28 +38,66 @@ import {
   deletePlan,
   move,
   options,
-  probSummary,
+  paintFrequency,
+  snapProb,
   refresh,
   rename,
   render,
-  snapProb,
 } from './plans.js';
-import { displayVoice, guardVoice, inlineStudio, setVoiceEditor, setupStudio } from './studio.js';
+import { displayVoice, guardVoice, inlineStudio, setVoiceDeleter, setVoiceEditor, setupStudio } from './studio.js';
 import { bounded, bridge } from './bridge.js';
 import { drawWave, endSample } from './player.js';
-import { addFromSource, chooseSound } from './voices.js';
+import { addFromSource, chooseSound, deleteVoice } from './voices.js';
 import { editVoice } from './editor.js';
 import { chooseRule, editRule } from './rules.js';
 import { drag, drop } from './drag.js';
+// The track is an inert surface. Only a horizontal drag starting on the thumb
+// changes a range. Native inputs retain keyboard and assistive technology support.
+document.addEventListener('pointerdown', (e) => {
+  const wrap = e.target.closest('.slider-wrap, .prob-track-wrap');
+  if (!wrap || !e.isPrimary || e.button !== 0 || wrap.hasAttribute('data-held')) return;
+  const slider = wrap.querySelector('input.slider');
+  if (slider.disabled) return;
+  const box = slider.getBoundingClientRect();
+  const min = Number(slider.min), span = Number(slider.max) - min;
+  const start = Number(slider.value), travel = box.width - 18;
+  const center = box.left + 9 + travel * (start - min) / span;
+  if (travel <= 0 || Math.abs(e.clientX - center) > (e.pointerType === 'touch' ? 15 : 10)) return;
+  const controller = new AbortController();
+  const options = { signal: controller.signal };
+  let moving = false;
+  wrap.dataset.held = '';
+  wrap.setPointerCapture(e.pointerId);
+  function finishDrag(ev) {
+    if (ev.pointerId !== e.pointerId) return;
+    controller.abort();
+    delete wrap.dataset.held;
+    if (wrap.hasPointerCapture(e.pointerId)) wrap.releasePointerCapture(e.pointerId);
+    if (start !== Number(slider.value)) slider.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  wrap.addEventListener('pointermove', ev => {
+    if (ev.pointerId !== e.pointerId) return;
+    const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
+    if (!moving) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < (e.pointerType === 'touch' ? 6 : 2)) return;
+      if (Math.abs(dx) <= Math.abs(dy)) return finishDrag(ev);
+      moving = true;
+      slider.focus({ preventScroll: true });
+    }
+    const raw = start + dx * span / travel;
+    slider.value = String(slider.hasAttribute('data-prob') ? snapProb(raw) : raw);
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+  }, options);
+  for (const event of ['pointerup','pointercancel','lostpointercapture'])
+    wrap.addEventListener(event, finishDrag, options);
+});
 function loadData(data) {
   if (!data?.revision?.body || !data?.revision?.access) throw Error('请先重载新版插件，再刷新页面');
   syncState.revision = data.revision;
-  syncState.legacyLists = data.legacy_lists || {};
-  syncState.legacyTargets = data.legacy_targets || {};
   $('#libraryWarning').hidden = !data.library_unavailable;
   const cfg = data.config,
     r = data.routing;
-  if (!r?.rule_template || !data.preview_samples?.['日语']) throw Error('请重载插件并刷新页面');
+  if (!r?.rule_template || !data.audio_profiles || !data.preview_samples?.['日语']) throw Error('请重载插件并刷新页面');
   const known = data.personas || ['default'];
   targetIndex.keys = Array.from(new Set([...known, ...r.voice_plans.flatMap((x) => x.personas)]));
   targetIndex.people = targetIndex.keys.length;
@@ -75,15 +113,13 @@ function loadData(data) {
     for (const umo of row.sessions) {
       if (!targetIndex.keys.includes(umo, targetIndex.people + 1)) mergeSessions([{ umo }]);
     }
-  cfg.whitelist_users = Array.isArray(cfg.whitelist_users) ? cfg.whitelist_users : [];
-  cfg.blacklist_users = Array.isArray(cfg.blacklist_users) ? cfg.blacklist_users : [];
   loadState({
+    diagnostics: data.diagnostics,
+    audioProfiles: data.audio_profiles,
+    extraSchemas: data.extra_schemas || {},
     library: data.library || [],
     users: Array.isArray(data.users) ? data.users : [],
     enabled: cfg.enable !== false,
-    white: cfg.enable_whitelist,
-    black: cfg.enable_blacklist,
-    clean: cfg.advanced.auto_clean_cache,
     cfg,
     hostModels: new Map((cfg.provider_models || []).map((o) => [o.id, o.model])),
     providers: data.tts_providers,
@@ -94,14 +130,6 @@ function loadData(data) {
     samples: data.preview_samples,
     test: { voice: r.voice_presets.length ? 0 : -1, words: data.preview_samples['日语'], language: '日语' },
   });
-  // Resolve every inherited value before removing defaults from shared models.
-  for (const v of state.voices) {
-    const m = modelFor(v);
-    if (m && !v.tone_missing && !v.sample_id && v.speed == null && v.volume == null) {
-      const defaults = voiceDefaults(m);
-      Object.assign(v, { ...defaults, voice_id: v.voice_id || defaults.voice_id });
-    }
-  }
   for (const host of state.providers) {
     const ids = new Set(state.voices.filter((v) => v.tts_provider_id === host.id).map(sharedModel));
     if (ids.size === 1 && !state.hostModels.has(host.id)) state.hostModels.set(host.id, [...ids][0]);
@@ -116,9 +144,7 @@ function loadData(data) {
   setupStudio();
   $('#alert').hidden = !data.native_tts_enabled;
   $('#version').textContent = 'v' + data.version;
-  syncState.savedSettings = settingsSnapshot();
   syncState.baseline = snapshot();
-  updateSettings();
   showPage();
   updateNotices();
 }
@@ -152,11 +178,89 @@ dialog.addEventListener('close', () => {
     updateBackTop();
   }
 });
+function showExternalLink(url) {
+  const note = document.createElement('dialog');
+  note.setAttribute('aria-label', '外部链接');
+  note.innerHTML = `<div class="dialog-title"><h3>复制链接到浏览器打开</h3>${action('closeLink', 'x', '关闭')}</div>
+    <div class="dialog-body">
+      <p>AstrBot 插件页运行在安全沙箱中，无法直接跳转到外部网页。</p>
+      <input type="text" readonly aria-label="外部链接地址" value="${esc(url)}">
+      <small class="effect" role="status" style="margin-top:8px"></small>
+    </div>
+    <div class="action">
+      <button type="button" class="btn" data-a="closeLink">关闭</button>
+      <button type="button" class="btn primary" data-a="copyLink">复制链接</button>
+    </div>`;
+  document.body.append(note);
+  const field = note.querySelector('input');
+  const status = note.querySelector('[role=status]');
+  const copyBtn = note.querySelector('[data-a=copyLink]');
+  function copyField() {
+    field.focus({ preventScroll: true });
+    field.select();
+    field.setSelectionRange(0, field.value.length);
+    let copied = false;
+    try {
+      copied = document.execCommand('copy');
+    } catch {
+      copied = false;
+    }
+    if (!copied && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).then(
+        () => {
+          status.textContent = '已复制链接，请粘贴到浏览器打开。';
+          copyBtn.textContent = '再次复制';
+        },
+        () => {}
+      );
+    }
+    return copied;
+  }
+  note.onclose = () => note.remove();
+  note.onclick = (ev) => {
+    ev.stopPropagation();
+    if (ev.target.closest('[data-a=closeLink]') || ev.target === note) {
+      note.close();
+      return;
+    }
+    if (ev.target.closest('[data-a=copyLink]')) {
+      const copied = copyField();
+      status.textContent = copied ? '已复制链接，请粘贴到浏览器打开。' : '请直接复制选中的网址到浏览器打开。';
+      if (copied) copyBtn.textContent = '再次复制';
+    }
+  };
+  note.onkeydown = (ev) => ev.stopPropagation();
+  note.showModal();
+  const initial = copyField();
+  status.textContent = initial
+    ? '已自动复制链接，可直接粘贴到浏览器打开。'
+    : '请点击下方按钮或长按网址复制后在浏览器打开。';
+  if (initial) copyBtn.textContent = '再次复制';
+}
 document.addEventListener('click', (e) => {
   if (e.target === dialog) {
     const box = dialog.getBoundingClientRect();
     if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom)
       dismiss();
+    return;
+  }
+  const link = e.target.closest('a[href^="http://"], a[href^="https://"]');
+  if (link) {
+    if (window.origin === 'null') {
+      e.preventDefault();
+      showExternalLink(link.href);
+    } else if (window.self !== window.top) {
+      e.preventDefault();
+      const opened = window.open(link.href, '_blank');
+      if (opened) opened.opener = null;
+      else showExternalLink(link.href);
+    }
+    return;
+  }
+  const jumpBtn = e.target.closest('[data-jump-about]');
+  if (jumpBtn) {
+    e.preventDefault();
+    jumpToAbout(jumpBtn.dataset.jumpAbout || 'about-no-api');
     return;
   }
   if (e.target.matches('input,select,textarea')) return;
@@ -165,37 +269,6 @@ document.addEventListener('click', (e) => {
   const p = getPlan(btn.closest('article')?.dataset.id),
     a = btn.dataset.a;
   if (a === 'cancel') return dismiss();
-  if (a === 'save') return saveSettings();
-  if (a === 'reviewLists') {
-    const rows = ['black', 'white']
-      .map((k) => {
-        const old = syncState.legacyTargets[k] || [];
-        return old.length
-          ? '<details open><summary>旧' +
-              (k === 'black' ? '黑' : '白') +
-              '名单 · ' +
-              old.length +
-              ' 项</summary><div class="legacy-rows">' +
-              old.map((o) => '<div>' + esc(o) + '</div>').join('') +
-              '</div></details>'
-          : '';
-      })
-      .join('');
-    popup(
-      '切换到 QQ 用户名单？',
-      '<p>先在设置中按 QQ 号配置用户。仍需静音的群聊，请先创建置顶的「仅发文字」方案。</p>' +
-        rows +
-        '<p>保存设置后旧名单停止参与判断，旧记录会保留。保存前可以撤销。</p>',
-      ok('我已核对')
-    );
-    finish(() => {
-      syncState.reviewLists = true;
-      updateSettings();
-      updateNotices();
-      $('#save').scrollIntoView({ block: 'nearest' });
-    });
-    return;
-  }
   if (a === 'retry' && syncState.conflict) {
     // Do not destroy a voice editor's unsaved controls while explaining a conflict.
     viewState.dialogBack = null;
@@ -215,14 +288,7 @@ document.addEventListener('click', (e) => {
     $('#failure').hidden = true;
     $('#sync').textContent = '';
     $('#sync').dataset.state = '';
-    if (
-      syncState.retrySettings &&
-      settingsChanged() &&
-      JSON.stringify(syncState.retrySettings) === JSON.stringify(settingsSnapshot())
-    )
-      saveSettings();
-    else flushChanges();
-    return;
+    return flushChanges();
   }
   if (a === 'startVoice') {
     window.addEventListener(
@@ -248,6 +314,10 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (a === 'new') return addPlan();
+  if (a === 'manageTones') {
+    endSample();
+    return openLibrary();
+  }
   if (a === 'another')
     return guardVoice(() => {
       viewState.studioAdding = true;
@@ -258,38 +328,64 @@ document.addEventListener('click', (e) => {
     });
   if (a === 'hint') {
     const [title, content] = info[btn.dataset.key];
-    popup(title, '<p>' + content + '</p>');
+    // A separate dialog keeps the editor, focus and unsaved controls intact.
+    const note = document.createElement('dialog');
+    note.setAttribute('aria-label', title);
+    note.innerHTML = `<div class="dialog-title"><h3>${esc(title)}</h3>${action('closeHint', 'x', '关闭')}</div>
+      <div class="dialog-body">${content.map(([label, text]) =>
+        '<p>' + (label ? '<strong>' + esc(label) + '</strong><br>' : '') + esc(text) + '</p>').join('')}</div>`;
+    document.body.append(note);
+    note.onclose = () => note.remove();
+    note.onclick = ev => {
+      if (ev.target.closest('[data-a=closeHint]') || ev.target === note) note.close();
+    };
+    note.onkeydown = ev => ev.stopPropagation();
+    note.showModal();
     return;
   }
-  if (a === 'undo') return restoreSettings();
+  if (a === 'match') {
+    const group = btn.closest('.match-control');
+    group.dataset.match = btn.dataset.n;
+    for (const item of group.querySelectorAll('[data-a=match]')) {
+      item.classList.toggle('on', item === btn);
+      item.setAttribute('aria-pressed', String(item === btn));
+    }
+    if (p) {
+      p.targetMode = btn.dataset.n;
+      if (p.muted) refresh(p);
+    }
+    return;
+  }
+  if (a === 'editPlanRule') {
+    const r = ruleFor(p);
+    if (!r) return editRule(null, p);
+    const shared = r.id === 'default' || ruleUsers(r).length > 1;
+    return editRule(shared ? null : r, p, null, shared ? r : null, true);
+  }
   if (a === 'rules') return state.rules.length ? chooseRule(p) : editRule(null, p);
-  if (a === 'whitelist' || a === 'blacklist') return access(a.slice(0, -4));
-  if (a === 'removeAccess') {
-    state.cfg[btn.dataset.k + 'list_users'].splice(Number(btn.dataset.i), 1);
-    renderGeneral();
-    return;
-  }
-  if (a === 'white' || a === 'black') {
-    state[a] = !state[a];
-    renderGeneral();
-    const control = $('#general [data-a=' + a + ']');
-    control.focus({ preventScroll: true });
-    if (state[a]) $('#' + a + '-users .select')?.scrollIntoView({ block: 'nearest' });
-    return;
-  }
-  if (['master', 'clean'].includes(a)) {
-    const k = a === 'master' ? 'enabled' : a;
-    state[k] = !state[k];
-    btn.setAttribute('aria-checked', String(state[k]));
+  if (a === 'master') {
+    state.enabled = !state.enabled;
+    btn.setAttribute('aria-checked', String(state.enabled));
     return;
   }
   if (!p) return;
   if (a === 'fold' || (a === 'rename' && !openSet.has(p.id))) return controlPlan(p, 'fold');
   if (a === 'rename') return rename(p);
   if (a === 'collapse') return controlPlan(p, 'collapse');
-  if (a === 'simple') {
-    p.advanced = !p.advanced;
-    btn.setAttribute('aria-checked', String(!p.advanced));
+  if (a === 'mode') {
+    p.advanced = btn.dataset.n === '1';
+    const group = btn.closest('.switches');
+    group.dataset.tool = String(p.advanced);
+    for (const item of group.querySelectorAll('[data-a=mode]')) {
+      const on = (item.dataset.n === '1') === p.advanced;
+      item.classList.toggle('on', on);
+      item.setAttribute('aria-pressed', String(on));
+    }
+    return;
+  }
+  if (a === 'removeUser') {
+    p.users.splice(Number(btn.dataset.i), 1);
+    refresh(p);
     return;
   }
   if (a === 'enabled') {
@@ -314,39 +410,21 @@ document.addEventListener('click', (e) => {
   if (a === 'deletePlan') return deletePlan(p);
   if (a === 'copy') return addPlan(p);
   if (a === 'options') return options(p);
-  if (a === 'tendency' || a === 'smart' || a === 'prob') {
+  if (a === 'tendency' || a === 'smart') {
     if (a === 'smart') p.smart = btn.dataset.n === '1';
-    else if (a === 'tendency') p.tendency = Number(btn.dataset.n);
-    else p.prob = normalizeProb(btn.dataset.n, p.prob);
-    refresh(p);
-    list
-      .querySelector(`[data-id="${p.id}"] [data-a="${a}"][aria-pressed=true]`)
-      ?.focus({ preventScroll: true });
+    else p.tendency = Number(btn.dataset.n);
+    paintFrequency(btn.closest('.speak-card'), p);
   }
 });
 list.addEventListener('input', (e) => {
-  if (!e.target.matches('[data-prob],[data-exact]')) return;
-  const cardEl = e.target.closest('article'),
-    p = getPlan(cardEl?.dataset.id);
-  if (!p) return;
-  if (e.target.matches('[data-exact]')) return;
-  const snapped = !e.target.matches(':active')
-    ? normalizeProb(e.target.value, p.prob)
-    : snapProb(e.target.value);
-  p.prob = snapped;
-  const slider = cardEl.querySelector('[data-prob]');
-  slider.value = String(snapped);
-  slider.closest('.prob-track-wrap').style.setProperty('--pct', snapped + '%');
-  cardEl.querySelector('[data-exact]').value = String(snapped);
-  const eff = cardEl.querySelector('[data-speak-effect]');
-  if (eff) eff.textContent = probSummary(snapped);
-  cardEl
-    .querySelectorAll('.prob-mark')
-    .forEach((b) => {
-      const selected = Number(b.dataset.n) === snapped;
-      b.classList.toggle('on', selected);
-      b.setAttribute('aria-pressed', String(selected));
-    });
+  if (e.target.matches('[data-exact]')) {
+    e.target.style.setProperty('--digits', Math.max(1, Math.min(3, e.target.value.length)));
+    return;
+  }
+  if (!e.target.matches('[data-prob]')) return;
+  const p = getPlan(e.target.closest('article').dataset.id);
+  p.prob = normalizeProb(e.target.value, p.prob);
+  paintFrequency(e.target.closest('.speak-card'), p);
 });
 list.addEventListener('change', (e) => {
   if (e.target.matches('[data-prob],[data-exact]')) {
@@ -427,8 +505,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
     e.preventDefault();
     document.activeElement.blur();
-    if (viewState.page === 'general') saveSettings();
-    else if (viewState.page === 'studio') $('#saveVoice')?.click();
+    if (viewState.page === 'studio') $('#saveVoice')?.click();
     else flushChanges();
   }
   if (e.target.closest('.handle') && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
@@ -459,7 +536,7 @@ window.addEventListener('resize', () => {
   if (viewState.page === 'studio' || dialog.open) drawWave();
 });
 window.addEventListener('beforeunload', (e) => {
-  if (!syncState.allowReload && (dirty() || $('#cloneManager')?.dataset.busy === 'true')) {
+  if (!syncState.allowReload && (dirty() || viewState.desk?.changed || $('#cloneManager')?.dataset.busy === 'true')) {
     e.preventDefault();
     e.returnValue = '';
   }
@@ -469,4 +546,5 @@ configureDialogs(() => {
   drop(true);
 });
 setVoiceEditor(editVoice);
+setVoiceDeleter(deleteVoice);
 init();

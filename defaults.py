@@ -4,7 +4,7 @@ import re
 
 PLUGIN_NAME = "astrbot_plugin_bilingual_tts"
 PLUGIN_DISPLAY_NAME = "更好的TTS"
-PLUGIN_VERSION = "1.4.0"
+PLUGIN_VERSION = "1.5.0"
 COSYVOICE_MODEL = "FunAudioLLM/CosyVoice2-0.5B"
 
 VOICE_TAG_PATTERN = re.compile(
@@ -14,10 +14,10 @@ VOICE_TAG_PATTERN = re.compile(
 UNCLOSED_TAG_PATTERN = re.compile(r"<(?:voice|jp)(?:\s+[^>]*)?>[\s\S]*$", re.IGNORECASE)
 VOICE_MARKER_PATTERN = re.compile(r"\[voice\]", re.IGNORECASE)
 MEANINGFUL_SPEECH_PATTERN = re.compile(r"[\w\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
-INTENT_MUTE_PATTERN = re.compile(
-    r"(?:别|不要|不用|先别|别再|别老|暂停|关掉|停掉)\s*(?:发|用|回|放)?\s*语音"
-    r"|(?:不方便|没法|听不了|不能)\s*(?:听|放)?\s*语音"
-    r"|打字(?:说|回|聊)|用文字(?:说|回)"
+# A negative request must not count as an invitation to speak.
+NEGATED_VOICE_REQUEST = re.compile(
+    r"(?:别|不要|不用|别再|别老|暂停|关掉|停掉|拒绝)\s*(?:给我)?\s*(?:发|用|回|放|来条|来一段)?\s*语音"
+    r"|(?:别|不要|不用)\s*(?:念|读|说)出来"
 )
 INTENT_SPEAK_PATTERN = re.compile(
     r"(?:用|发|回|来条|来一段|切换成?)\s*语音(?:说|回|念|读|聊聊)?"
@@ -37,19 +37,18 @@ WHITESPACE_PATTERN = re.compile(r"\s+")
 SAME_LANG_LABEL = "跟随正文"
 SAME_LANG_ALIASES = frozenset({"跟随正文", "跟随正文（不翻译）", "不翻译", "原语言", "same", "none"})
 
-VALID_OUTPUT_MODES = ("voice_then_text", "text_then_voice", "voice_only")
+TEXT_FIRST_MODES = ("text_then_voice", "text_async_voice")
+VALID_OUTPUT_MODES = ("voice_then_text", *TEXT_FIRST_MODES, "voice_only")
 
 AUDIO_CACHE_EXTS = frozenset({".wav", ".mp3", ".ogg", ".silk", ".flac", ".aac", ".m4a"})
-QUOTED_VOICE_TEXT_PATTERN = re.compile(r"\[(?:语音|CQ:record\b|record\b)", re.IGNORECASE)
 AFTER_SENT_DELETE_DELAY_SEC = 5.0
 CACHE_DELETE_DELAY_SEC = 180.0
-DEFERRED_CACHE_DELETE_DELAY_SEC = 600.0
 STALE_CACHE_AGE_SEC = 600.0
 SESSIONS_SAVE_DEBOUNCE_SEC = 10.0
 
 TTS_CONCURRENCY_LIMIT = 4
 TTS_QUEUE_SEC = 2.0
-ACCESS_KEYS = ("enable", "enable_whitelist", "enable_blacklist", "whitelist_users", "blacklist_users")
+ACCESS_KEYS = ("enable",)
 SAVE_FAILED = "保存失败，已恢复原设置。请检查配置目录权限和磁盘空间后重试。"
 TTS_TIMEOUT_SEC = 15.0
 TTS_VOICE_ONLY_TIMEOUT_SEC = 30.0
@@ -58,8 +57,22 @@ TTS_VOICE_ONLY_RETRY_COUNT = 2
 TTS_RETRY_BACKOFF_SEC = 0.8
 TTS_TRANSIENT_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
 
-VALID_CUSTOM_PROTOCOLS = ("fish_audio", "openai", "minimax", "mimo")
-VALID_CUSTOM_FORMATS = ("mp3", "wav", "opus", "flac", "pcm16")
+VALID_CUSTOM_PROTOCOLS = (
+    "fish_audio",
+    "openai",
+    "minimax",
+    "mimo",
+    "elevenlabs",
+    "volcengine",
+    "dashscope",
+    "gpt_sovits",
+    "edge_tts",
+    "azure",
+    "gemini",
+    "stepfun",
+    "deepseek",
+)
+VALID_CUSTOM_FORMATS = ("mp3", "wav", "opus", "flac", "pcm16", "ogg", "aac")
 
 AUDIO_LRU_CACHE_MAX_ITEMS = 32
 AUDIO_LRU_CACHE_MAX_BYTES = 2 * 1024 * 1024
@@ -101,8 +114,6 @@ MAX_KNOWN_SESSIONS = 500
 MAX_UMO_LIST_ITEMS = 500
 MAX_TEXT_FIELD_LEN = 5000
 MAX_RHYTHM_SESSIONS = 500
-TEMP_MUTE_DURATION_SEC = 600.0
-TEMP_MUTE_TURNS = 5
 VOICE_BOOST_DURATION_SEC = 300.0
 VOICE_BOOST_TURNS = 3
 VOICE_TRANSCRIPT_TTL_SEC = 1800.0
@@ -163,7 +174,7 @@ SMART_SELF_SPLIT_TEMPLATE = (
 2. """
     + VOICE_RUBRIC
     + """{custom_rule_line}
-3. 达到本轮门槛时，在回复最末尾换行附加 `<voice score="1~5">...</voice>` 标签，用自然、贴合人设口癖的{lang}口语写出语音台词（禁止星号/括号动作描写，不要在标签外重复{lang}，系统会自动隐藏标签并按阈值决定是否合成）。纯代码/纯链接/明确不适合朗读时无需附带标签。
+3. 达到本轮门槛时，在回复最末尾换行附加 `<voice score="1~5">...</voice>` 标签，用符合人设的{lang}口语说一句重点，保留原意与否定，避免逐字翻译（禁止星号/括号动作描写，不要在标签外重复{lang}，系统会自动隐藏标签并按阈值决定是否合成）。纯代码/纯链接/明确不适合朗读时无需附带标签。
 """
 ).strip()
 
@@ -189,7 +200,7 @@ TOOL_CALLING_PROMPT_TEMPLATE = """
 [语音工具调用规则 - 系统自动附加]
 1. 遵守本轮发声指令。需要语音时调用 `send_voice_message`，否则直接回复文字，不要输出 `<voice>` 标签。
 2. 判定规则：{decision_hint}
-3. `text` 参数请填写自然口语化的{lang_hint}台词（禁止星号/括号动作描写、链接或代码）。{emotion_hint}
+3. `text` 参数请填写{lang_hint}口语台词（禁止星号/括号动作描写、链接或代码）。{emotion_hint}
 4. {reply_hint}
 """.strip()
 

@@ -1,4 +1,5 @@
 import { state, targetIndex } from './store.js';
+import { builtinVoiceName } from './presets.js';
 function sharedModel(v) {
   const host = providerFor(v);
   return (
@@ -9,11 +10,11 @@ function sharedModel(v) {
     ''
   );
 }
-const outputs = { 文字在前: 'text_then_voice', 语音在前: 'voice_then_text', 仅发语音: 'voice_only' };
+const outputs = { 语音在前: 'voice_then_text', 文字在前: 'text_then_voice', 正文不等语音: 'text_async_voice', 仅发语音: 'voice_only' };
 const languages = ['跟随正文', '中文', '日语', '英语', '韩语', '粤语'];
 const fresh = () => ({
   voice_language: '中文',
-  output_mode: 'text_then_voice',
+  output_mode: 'voice_then_text',
   speak_tendency: 50,
   speak_probability: 50,
   enable_smart_judge: true,
@@ -36,22 +37,62 @@ const uid = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
 const missingFields = (p) =>
   [
-    !p.targets.length && '目标',
+    !p.targets.length && !p.users.length && '目标',
     !p.muted && !state.voices[p.voice] && '声音',
-    !p.muted && state.voices[p.voice] && !controlsFor(state.voices[p.voice]) && '供应商',
+    !p.muted && state.voices[p.voice] && !controlsFor(state.voices[p.voice]) && '语音服务',
     !p.muted && needsTone(state.voices[p.voice]) && '音色',
     !p.muted && !ruleFor(p) && '规则',
   ].filter(Boolean);
-const defaultId = () => (state.rules.some((r) => r.id === 'default') ? 'default' : '');
 const modelFor = (v) => state.models.find((m) => m.id === v?.active_custom_tts_id);
 const providerFor = (v) =>
   v?.tts_provider_id ? state.providers.find((p) => p.id === v.tts_provider_id) : null;
 const controlsFor = (v) => modelFor(v) || (providerFor(v)?.protocol ? providerFor(v) : null);
-const voiceDefaults = (m) => ({
-  voice_id: m.voice_id || '',
-  speed: Math.max(m.protocol === 'minimax' ? 0.5 : 0.25, m.speed ?? 1),
-  volume: m.volume ?? 0,
-});
+
+function effectiveProfile(v) {
+  const c = controlsFor(v);
+  if (!c) return null;
+  const proto = c.protocol === 'nimo' ? 'mimo' : c.protocol;
+  const base = state.audioProfiles[proto];
+  if (!base) return null;
+  const prof = { ...base };
+  const model = sharedModel(v);
+  const low = String(model || '').trim().toLowerCase();
+  if (proto === 'openai') {
+    if (model === CTTS_PRESETS.siliconflow.model) {
+      prof.cloning = 'instant';
+    } else if (low.startsWith('tts-1')) {
+      prof.emotion = false;
+    }
+  } else if (proto === 'elevenlabs') {
+    if (low.startsWith('eleven_v4')) {
+      prof.speed = false;
+    } else if (low && !low.startsWith('eleven_v3') && !low.startsWith('eleven_v4')) {
+      prof.emotion = false;
+    }
+  } else if (proto === 'dashscope' && low.startsWith('qwen') && !low.startsWith('qwen-audio')) {
+    prof.formats = ['wav'];
+    prof.rates = [0];
+    prof.format_rates = {};
+    prof.fixed = [];
+    prof.speed = false;
+    prof.volume = false;
+    prof.pitch = false;
+    prof.emotion = false;
+    prof.cloning = 'none';
+  }
+  return prof;
+}
+
+const voiceDefaults = (m) => {
+  const base = state.audioProfiles[m?.protocol];
+  const min = base?.speed_min ?? 0.25;
+  const max = base?.speed_max ?? 2;
+  return {
+    voice_id: '',
+    speed: Math.min(max, Math.max(min, m.speed ?? 1)),
+    volume: m.volume ?? 0,
+  };
+};
 function syncModels() {
   for (const m of state.models) {
     if (state.voices.some((v) => v.active_custom_tts_id === m.id)) {
@@ -62,8 +103,8 @@ function syncModels() {
   }
   for (const v of state.voices)
     v.model = v.active_custom_tts_id
-      ? modelFor(v)?.name || '模型已失效'
-      : providerFor(v)?.id || '请选择供应商';
+      ? modelFor(v)?.name || '语音服务已失效'
+      : providerFor(v)?.id || '请选择语音服务';
 }
 function normalizeTendency(value) {
   if (value == null || value === '' || !Number.isFinite(Number(value))) return 50;
@@ -88,10 +129,12 @@ function makePlan(row, id) {
   return {
     id,
     name: row.name,
-    ruleId: row.rule_id ?? defaultId(),
+    ruleId: row.rule_id || '',
     settings: s,
     voice: state.voices.findIndex((v) => v.id === row.preset_id),
     targets,
+    targetMode: row.target_mode === 'and' ? 'and' : 'or',
+    users: [...(row.users || [])],
     enabled: row.enabled,
     muted: row.muted,
     lang: s.voice_language,
@@ -117,7 +160,21 @@ function mergeSessions(rows) {
     targetIndex.details[i] = targetIndex.labels[i] === k ? '' : k;
   }
 }
-const protocols = { fish_audio: 'Fish Audio', openai: 'OpenAI 兼容', minimax: 'MiniMax', mimo: 'MiMo' };
+const protocols = {
+  edge_tts: 'Edge TTS',
+  fish_audio: 'Fish Audio',
+  openai: 'OpenAI 兼容',
+  minimax: 'MiniMax',
+  dashscope: '阿里云百炼',
+  mimo: 'MiMo',
+  deepseek: 'DeepSeek',
+  stepfun: '阶跃星辰',
+  elevenlabs: 'ElevenLabs',
+  gemini: 'Google Gemini',
+  volcengine: '火山引擎豆包',
+  azure: '微软 Azure',
+  gpt_sovits: 'GPT-SoVITS',
+};
 const modelInfo = (m) => [protocols[m.protocol], m.model].filter(Boolean).join(' · ');
 const voiceUsers = (i) => state.plans.filter((p) => p.voice === i);
 const modelUsers = (m) => state.voices.filter((v) => v.active_custom_tts_id === m.id);
@@ -131,47 +188,95 @@ const sourceKey = (v) =>
       ? 'p:' + v.tts_provider_id
       : '';
 const CTTS_PRESETS = {
+  edge_tts: {
+    name: 'Edge TTS (免费)',
+    protocol: 'edge_tts',
+    base_url: 'https://speech.platform.bing.com',
+    model: 'edge-tts',
+  },
   fish: {
     name: 'Fish Audio 官方',
     protocol: 'fish_audio',
     base_url: 'https://api.fish.audio',
     model: 's1',
-    format: 'mp3',
-  },
-  openai: {
-    name: 'OpenAI 官方 TTS',
-    protocol: 'openai',
-    base_url: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini-tts',
-    format: 'mp3',
   },
   siliconflow: {
     name: '硅基流动 CosyVoice2',
     protocol: 'openai',
     base_url: 'https://api.siliconflow.cn/v1',
     model: 'FunAudioLLM/CosyVoice2-0.5B',
-    format: 'mp3',
   },
   minimax: {
     name: 'MiniMax T2A v2',
     protocol: 'minimax',
     base_url: 'https://api.minimaxi.com/v1',
     model: 'speech-2.8-hd',
-    format: 'mp3',
+  },
+  dashscope: {
+    name: '阿里云百炼 DashScope',
+    protocol: 'dashscope',
+    base_url: 'https://dashscope.aliyuncs.com',
+    model: 'cosyvoice-v3-flash',
   },
   mimo: {
     name: '小米 MiMo TTS',
     protocol: 'mimo',
     base_url: 'https://api.xiaomimimo.com/v1',
     model: 'mimo-v2.5-tts',
-    format: 'mp3',
+  },
+  deepseek: {
+    name: 'DeepSeek TTS',
+    protocol: 'deepseek',
+    base_url: 'https://api.deepseek.com/v1',
+    model: 'deepseek-tts',
+  },
+  stepfun: {
+    name: '阶跃星辰 StepFun',
+    protocol: 'stepfun',
+    base_url: 'https://api.stepfun.com/v1',
+    model: 'stepaudio-2.5-tts',
+  },
+  openai: {
+    name: 'OpenAI 官方 TTS',
+    protocol: 'openai',
+    base_url: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini-tts',
+  },
+  elevenlabs: {
+    name: 'ElevenLabs 官方',
+    protocol: 'elevenlabs',
+    base_url: 'https://api.elevenlabs.io/v1',
+    model: 'eleven_multilingual_v2',
+  },
+  gemini: {
+    name: 'Google Gemini TTS',
+    protocol: 'gemini',
+    base_url: 'https://generativelanguage.googleapis.com',
+    model: 'gemini-2.5-flash-preview-tts',
+  },
+  volcengine: {
+    name: '火山引擎豆包 TTS',
+    protocol: 'volcengine',
+    base_url: 'https://openspeech.bytedance.com',
+    model: 'seed-tts-2.0',
+  },
+  azure: {
+    name: '微软 Azure AI Speech',
+    protocol: 'azure',
+    base_url: 'https://eastus.tts.speech.microsoft.com',
+    model: 'azure-neural',
+  },
+  gpt_sovits: {
+    name: 'GPT-SoVITS (api_v2)',
+    protocol: 'gpt_sovits',
+    base_url: 'http://127.0.0.1:9880',
+    model: 'api_v2',
   },
   relay: {
     name: '自定义中转兼容',
     protocol: 'fish_audio',
     base_url: 'https://',
     model: 's1',
-    format: 'mp3',
   },
 };
 function connectionName(m) {
@@ -181,16 +286,21 @@ function connectionName(m) {
     : m.name;
 }
 function needsTone(v) {
-  return (
-    !!v && (v.tone_missing || (!!v.sample_id && !state.library.some((t) => t.mime && t.id === v.sample_id)))
-  );
+  if (!v || !controlsFor(v)) return false;
+  if (v.tone_missing) return true;
+  if (v.sample_id) return !state.library.some((t) => t.mime && t.id === v.sample_id);
+  return !v.voice_id?.trim() && !v.use_default_tone;
 }
 function toneName(v) {
-  if (needsTone(v)) return '参考音频不可用 · 请选择音色';
+  if (needsTone(v)) return v.sample_id ? '参考音频不可用' : '待选音色';
+  if (v.use_default_tone) return '服务默认音色';
   if (v.sample_id)
     return '克隆 · ' + (state.library.find((t) => t.id === v.sample_id)?.name || '参考音频不可用');
   const preset = state.library.find((t) => t.source === sourceKey(v) && t.voice === v.voice_id && t.voice);
-  return preset ? preset.name + ' · ' + preset.voice : v.voice_id;
+  if (preset) return preset.name + ' · ' + preset.voice;
+  const ctrl = controlsFor(v);
+  const official = ctrl ? builtinVoiceName(ctrl.protocol, sharedModel(v), v.voice_id, ctrl.base_url || '') : '';
+  return official ? official + ' · ' + v.voice_id : v.voice_id;
 }
 const isCosy = (v) =>
   controlsFor(v)?.protocol === 'openai' && sharedModel(v) === CTTS_PRESETS.siliconflow.model;
@@ -210,6 +320,7 @@ const ruleUsers = (r) => state.plans.filter((p) => p.ruleId === r.id);
 export {
   sharedModel,
   modelFor,
+  effectiveProfile,
   voiceDefaults,
   syncModels,
   makePlan,

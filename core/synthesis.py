@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 
 from astrbot.api import logger
@@ -26,9 +27,9 @@ from ..defaults import (
     TTS_RETRY_BACKOFF_SEC,
     TTS_TIMEOUT_SEC,
     TTS_TRANSIENT_HTTP_CODES,
-    VALID_CUSTOM_FORMATS,
 )
-from ..providers import SpeechInput, codec, endpoint
+from ..providers import SpeechInput, audio_options, codec, effective_profile, endpoint, sanitize_extra
+from ..providers.common import pcm16_to_wav_bytes
 from .cache import AudioCache
 from .catalog import ProviderCatalog
 from .errors import SpeechQueueFull
@@ -36,9 +37,23 @@ from .files import AudioFiles
 from .http import Transport
 from .library import VoiceLibrary
 from .plans import VoicePlans
+from .runtime import SharedRequests
 from .validation import (
     clamp_int,
+    normalize_proxy_url,
 )
+
+
+@dataclass(frozen=True, repr=False)
+class DeferredSpeech:
+    """Store synthesis inputs or a ready audio path on this event, never a coroutine or API key."""
+    text: str
+    emotion: str = ""
+    speed: float | None = None
+    audio_path: str = ""
+    gkey: str = ""
+    reservation: tuple[float, float | None] | None = None
+    synth_ms: int | None = None
 
 
 class Synthesizer:
@@ -58,26 +73,30 @@ class Synthesizer:
         self.http = http
         self.library = library
         self.plans = plans
+        self.shared = SharedRequests()
         self._tts_semaphore = asyncio.Semaphore(TTS_CONCURRENCY_LIMIT)
 
     @staticmethod
     def _check_audio_result(data: bytes):
         head = data[:128].removeprefix(b"\xef\xbb\xbf").lstrip().lower()
         if not data or head.startswith((b"{", b"[{", b"<!doctype", b"<html", b"<?xml", b"<error")):
-            raise RuntimeError("供应商未返回有效音频")
+            raise RuntimeError("语音服务未返回有效音频")
 
     @asynccontextmanager
-    async def speech_slot(self, budget=TTS_TIMEOUT_SEC, event=None):
+    async def speech_slot(self, budget=TTS_TIMEOUT_SEC, event=None, *, queued=0.0):
         """Bound queuing separately while keeping the end-to-end speech budget."""
-        start = time.monotonic()
+        start = time.monotonic() - queued
+        limit = min(TTS_QUEUE_SEC, budget) - queued
+        if limit <= 0:
+            raise SpeechQueueFull("排队超时")
         try:
-            await asyncio.wait_for(self._tts_semaphore.acquire(), min(TTS_QUEUE_SEC, budget))
+            await asyncio.wait_for(self._tts_semaphore.acquire(), limit)
         except asyncio.TimeoutError:
             logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 合成队列繁忙，放弃本次排队")
             raise SpeechQueueFull("语音服务繁忙") from None
         try:
             elapsed = time.monotonic() - start
-            if elapsed >= budget:
+            if elapsed >= min(TTS_QUEUE_SEC, budget):
                 raise SpeechQueueFull("排队超时")
             if self.plans.closing or (event is not None and not self.plans.still_allowed(event)):
                 raise RuntimeError("语音权限已变更")
@@ -93,7 +112,7 @@ class Synthesizer:
         speed_override: float | None = None,
         *,
         reuse_sample=False,
-    ) -> tuple[str, dict[str, str], bytes, str, str, str, str] | str:
+    ) -> tuple[str, dict[str, str], bytes, str, str, str, str, SpeechInput, tuple[str, ...]] | str:
         """Prepare a request or materialize a cached clip in the same worker thread."""
         protocol = str(model_cfg.get("protocol") or "fish_audio").lower()
         if protocol == "nimo":
@@ -102,16 +121,22 @@ class Synthesizer:
         api_key = str(model_cfg.get("api_key") or "").strip()
         model_name = str(model_cfg.get("model") or "").strip()
         voice_id = str(model_cfg.get("voice_id") or "").strip()
-        fmt = str(model_cfg.get("format") or "mp3").lower()
-        if fmt not in VALID_CUSTOM_FORMATS:
-            fmt = "mp3"
-
+        profile = effective_profile(protocol, model_name)
+        audio = audio_options(protocol, model_cfg, model_name)
+        fmt, sample_rate = audio["format"], audio["sample_rate"]
         speed = float(speed_override) if speed_override is not None else float(model_cfg.get("speed", 1.0))
-        speed = round(max(0.25, min(2.0, speed)), 2)
-        volume = float(model_cfg.get("volume", 0.0))
-        emo = str(emotion or model_cfg.get("emotion") or "").strip().strip("()（）").strip()
+        speed_min = float(profile.get("speed_min", 0.25))
+        speed_max = float(profile.get("speed_max", 2.0))
+        speed = round(max(speed_min, min(speed_max, speed)), 2) if profile.get("speed") else 1.0
+        volume = float(model_cfg.get("volume", 0.0)) if profile.get("volume") else 0.0
+        emo = (
+            str(emotion or model_cfg.get("emotion") or "").strip().strip("()（）").strip()
+            if profile.get("emotion", True)
+            else ""
+        )
 
         provider = codec(protocol)
+        pitch = clamp_int(model_cfg.get("preview_pitch"), 0, -12, 12) if profile.get("pitch") else 0
         sample_id = model_cfg.get("sample_id")
         if sample_id:
             if (
@@ -129,13 +154,22 @@ class Synthesizer:
             protocol, url, model_name, voice_id, speed, volume, fmt, emo, text
         )
 
+        cache_key += f":rate:{sample_rate}"
         if sample_id:
             cache_key += ":sample:" + sample_id + ":" + hashlib.sha256(transcript.encode()).hexdigest()
         # 同一地址的不同账号可能使用相同的私有音色 ID。缓存仅在进程内使用。
         account = json.dumps([model_cfg.get("id"), api_key], ensure_ascii=False)
         cache_key += ":" + hashlib.sha256(account.encode("utf-8")).hexdigest()
-        if provider.SUPPORTS_PITCH and model_cfg.get("preview_pitch"):
-            cache_key += f":pitch:{model_cfg['preview_pitch']}"
+        extra = sanitize_extra(protocol, model_cfg.get("extra"))
+        service_proxy = normalize_proxy_url(model_cfg.get("proxy"))
+        if protocol == "edge_tts" and service_proxy and not extra.get("proxy"):
+            extra = {**extra, "proxy": service_proxy}
+        if pitch:
+            cache_key += f":pitch:{pitch}"
+        if extra:
+            cache_key += ":extra:" + hashlib.sha256(
+                json.dumps(extra, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            ).hexdigest()
 
         if sample_id and reuse_sample:
             cached = self.cache.get_cached_audio_bytes(cache_key)
@@ -162,12 +196,40 @@ class Synthesizer:
             speed,
             volume,
             emo,
-            model_cfg.get("preview_pitch", 0),
+            pitch,
             transcript if sample_id else "",
             read_sample if sample_id else None,
+            sample_rate,
+            url,
+            extra or None,
         )
         encoded = provider.encode(request, headers)
-        return url, headers, encoded.payload, protocol, encoded.extension, encoded.wire_format, cache_key
+        final_url = encoded.url or url
+        return (
+            final_url,
+            headers,
+            encoded.payload,
+            protocol,
+            encoded.extension,
+            encoded.wire_format,
+            cache_key,
+            request,
+            encoded.cleanup_paths,
+        )
+
+    def _cleanup_paths(self, paths: tuple[str, ...]):
+        for p in paths:
+            self.files.safe_remove_file_sync(p)
+
+    @staticmethod
+    def _wrap_pcm_if_needed(audio_bytes: bytes, wire_format: str) -> bytes:
+        inner = wire_format.split("|")[-1]
+        if inner.startswith("pcm:") and not (
+            len(audio_bytes) > 12 and audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE"
+        ):
+            sr = int(inner.split(":", 1)[1])
+            return pcm16_to_wav_bytes(audio_bytes, sr)
+        return audio_bytes
 
     def _parse_custom_tts_response(
         self, protocol: str, raw_resp: bytes, wire_format: str
@@ -190,81 +252,88 @@ class Synthesizer:
         )
         if isinstance(prepared, str):
             return prepared
-        url, headers, payload_bytes, protocol, out_ext, wire_format, cache_key = prepared
-        if not bypass_cache:
-            cached = self.cache.get_cached_audio_bytes(cache_key)
-            if cached is not None:
-                cached_ext, cached_bytes = cached
-                return self.files.write_temp_audio_sync(cached_bytes, cached_ext)
+        url, headers, payload_bytes, protocol, out_ext, wire_format, cache_key, _, cleanup_paths = prepared
+        try:
+            if not bypass_cache and not model_cfg.get("sample_id"):
+                cached = self.cache.get_cached_audio_bytes(cache_key)
+                if cached is not None:
+                    cached_ext, cached_bytes = cached
+                    return self.files.write_temp_audio_sync(cached_bytes, cached_ext)
 
-        retry_limit = max(0, int(max_retries))
-        deadline = time.monotonic() + max(5.0, float(total_timeout))
-        audio_bytes = b""
+            retry_limit = max(0, int(max_retries))
+            deadline = time.monotonic() + max(5.0, float(total_timeout))
+            proxy = normalize_proxy_url(model_cfg.get("proxy"))
+            audio_bytes = b""
 
-        for attempt in range(retry_limit + 1):
-            remaining = deadline - time.monotonic()
-            if remaining < 1.5:
-                raise TimeoutError("自定义 TTS 合成超时")
-            req_timeout = min(TTS_PER_ATTEMPT_TIMEOUT_SEC, remaining)
-            req_obj = urllib.request.Request(url, data=payload_bytes, method="POST")
-            for header, value in headers.items():
-                req_obj.add_unredirected_header(header, value)
-            try:
-                with urllib.request.urlopen(req_obj, timeout=req_timeout) as resp:
-                    raw_resp = self.http.read_urllib_bytes_limited(resp)
-
-                audio_bytes, dl_url, is_filtered = self._parse_custom_tts_response(
-                    protocol, raw_resp, wire_format
-                )
-                if is_filtered:
-                    raise RuntimeError("MiMo 请求被内容过滤拦截")
-                if dl_url:
-                    dl_req = urllib.request.Request(
-                        dl_url,
-                        headers={"User-Agent": f"AstrBot-BetterTTS/{PLUGIN_VERSION}"},
-                    )
-                    dl_timeout = min(TTS_PER_ATTEMPT_TIMEOUT_SEC, max(2.0, deadline - time.monotonic()))
-                    with urllib.request.urlopen(dl_req, timeout=dl_timeout) as dl_resp:
-                        audio_bytes = self.http.read_urllib_bytes_limited(dl_resp)
-                break
-            except urllib.error.HTTPError as exc:
-                err_body = ""
+            for attempt in range(retry_limit + 1):
+                remaining = deadline - time.monotonic()
+                if remaining < 1.5:
+                    raise TimeoutError("自定义 TTS 合成超时")
+                req_timeout = min(TTS_PER_ATTEMPT_TIMEOUT_SEC, remaining)
+                req_obj = urllib.request.Request(url, data=payload_bytes, method="POST")
+                for header, value in headers.items():
+                    req_obj.add_unredirected_header(header, value)
                 try:
-                    err_body = exc.read(1024).decode("utf-8", errors="replace")[:300]
-                except Exception:
-                    pass
+                    with self.http.open_urllib(req_obj, timeout=req_timeout, proxy=proxy) as resp:
+                        raw_resp = self.http.read_urllib_bytes_limited(resp)
 
-                if (
-                    exc.code in TTS_TRANSIENT_HTTP_CODES
-                    and attempt < retry_limit
-                    and (deadline - time.monotonic()) > (TTS_RETRY_BACKOFF_SEC * (attempt + 1)) + 2.5
-                ):
-                    backoff = TTS_RETRY_BACKOFF_SEC * (attempt + 1)
-                    logger.warning(
-                        f"[{PLUGIN_DISPLAY_NAME}] TTS 遇到瞬时错误 HTTP {exc.code}，{backoff:.1f}s 后第 {attempt + 1} 次重试..."
+                    audio_bytes, dl_url, is_filtered = self._parse_custom_tts_response(
+                        protocol, raw_resp, wire_format
                     )
-                    time.sleep(backoff)
-                    continue
+                    if is_filtered:
+                        raise RuntimeError("语音服务请求被内容过滤拦截")
+                    if dl_url:
+                        dl_req = urllib.request.Request(
+                            dl_url,
+                            headers={"User-Agent": f"AstrBot-BetterTTS/{PLUGIN_VERSION}"},
+                        )
+                        dl_timeout = min(TTS_PER_ATTEMPT_TIMEOUT_SEC, max(2.0, deadline - time.monotonic()))
+                        with self.http.open_urllib(dl_req, timeout=dl_timeout, proxy=proxy) as dl_resp:
+                            audio_bytes = self._wrap_pcm_if_needed(
+                                self.http.read_urllib_bytes_limited(dl_resp), wire_format
+                            )
+                    break
+                except urllib.error.HTTPError as exc:
+                    err_body = ""
+                    try:
+                        err_body = exc.read(1024).decode("utf-8", errors="replace")[:300]
+                    except Exception:
+                        pass
 
-                raise RuntimeError(
-                    f"自定义 TTS 接口返回 HTTP {exc.code}: {err_body or exc.reason}"
-                ) from exc
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                if (
-                    attempt < retry_limit
-                    and (deadline - time.monotonic()) > (TTS_RETRY_BACKOFF_SEC * (attempt + 1)) + 2.5
-                ):
-                    backoff = TTS_RETRY_BACKOFF_SEC * (attempt + 1)
-                    logger.warning(
-                        f"[{PLUGIN_DISPLAY_NAME}] TTS 网络异常 ({type(exc).__name__})，{backoff:.1f}s 后第 {attempt + 1} 次重试..."
-                    )
-                    time.sleep(backoff)
-                    continue
-                raise RuntimeError(f"自定义 TTS 网络请求失败: {exc}") from exc
+                    if (
+                        exc.code in TTS_TRANSIENT_HTTP_CODES
+                        and attempt < retry_limit
+                        and (deadline - time.monotonic()) > (TTS_RETRY_BACKOFF_SEC * (attempt + 1)) + 2.5
+                    ):
+                        backoff = TTS_RETRY_BACKOFF_SEC * (attempt + 1)
+                        logger.warning(
+                            f"[{PLUGIN_DISPLAY_NAME}] TTS 遇到瞬时错误 HTTP {exc.code}，{backoff:.1f}s 后第 {attempt + 1} 次重试..."
+                        )
+                        time.sleep(backoff)
+                        continue
 
-        self._check_audio_result(audio_bytes)
-        self.cache.put_cached_audio_bytes(cache_key, out_ext, audio_bytes)
-        return self.files.write_temp_audio_sync(audio_bytes, out_ext)
+                    raise RuntimeError(
+                        f"自定义 TTS 接口返回 HTTP {exc.code}: {err_body or exc.reason}"
+                    ) from exc
+                except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                    if (
+                        attempt < retry_limit
+                        and (deadline - time.monotonic()) > (TTS_RETRY_BACKOFF_SEC * (attempt + 1)) + 2.5
+                    ):
+                        backoff = TTS_RETRY_BACKOFF_SEC * (attempt + 1)
+                        logger.warning(
+                            f"[{PLUGIN_DISPLAY_NAME}] TTS 网络异常 ({type(exc).__name__})，{backoff:.1f}s 后第 {attempt + 1} 次重试..."
+                        )
+                        time.sleep(backoff)
+                        continue
+                    raise RuntimeError(f"自定义 TTS 网络请求失败: {exc}") from exc
+
+            self._check_audio_result(audio_bytes)
+            self.cache.put_cached_audio_bytes(cache_key, out_ext, audio_bytes)
+            return self.files.write_temp_audio_sync(audio_bytes, out_ext)
+        finally:
+            if cleanup_paths:
+                self._cleanup_paths(cleanup_paths)
 
     async def synthesize_with_custom_tts(
         self,
@@ -276,6 +345,36 @@ class Synthesizer:
         max_retries: int = 0,
         total_timeout: float = TTS_TIMEOUT_SEC,
     ) -> str:
+        proto = str(model_cfg.get("protocol") or "fish_audio").lower()
+        provider = codec(proto)
+        if getattr(provider, "LOCAL_ASYNC", False):
+            prepared = self._prepare_custom_tts_request(
+                model_cfg, text, emotion, speed_override, reuse_sample=not bypass_cache
+            )
+            if isinstance(prepared, str):
+                return prepared
+            _, _, _, _, out_ext, _, cache_key, req_input, _ = prepared
+            if not bypass_cache:
+                cached = self.cache.get_cached_audio_bytes(cache_key)
+                if cached is not None:
+                    cached_ext, cached_bytes = cached
+                    return await asyncio.to_thread(self.files.write_temp_audio_sync, cached_bytes, cached_ext)
+
+            async def run_local():
+                audio_bytes, ext = await asyncio.wait_for(
+                    provider.synthesize_local(req_input),
+                    timeout=max(5.0, float(total_timeout)),
+                )
+                self._check_audio_result(audio_bytes)
+                if not self.plans.closing:
+                    self.cache.put_cached_audio_bytes(cache_key, ext, audio_bytes)
+                return audio_bytes
+
+            data = await run_local() if bypass_cache else await self.shared.fetch((cache_key, 0), run_local)
+            if self.plans.closing:
+                raise RuntimeError("插件已卸载")
+            return await asyncio.to_thread(self.files.write_temp_audio_sync, data, out_ext)
+
         session = self.http.get_http_session()
         if session is None:
             return await asyncio.to_thread(
@@ -303,15 +402,36 @@ class Synthesizer:
         )
         if isinstance(prepared, str):
             return prepared
-        url, headers, payload_bytes, protocol, out_ext, wire_format, cache_key = prepared
-        if not bypass_cache:
-            cached = self.cache.get_cached_audio_bytes(cache_key)
-            if cached is not None:
-                cached_ext, cached_bytes = cached
-                return await asyncio.to_thread(self.files.write_temp_audio_sync, cached_bytes, cached_ext)
+        url, headers, payload_bytes, protocol, out_ext, wire_format, cache_key, _, cleanup_paths = prepared
+        try:
+            if not bypass_cache and not model_cfg.get("sample_id"):
+                cached = self.cache.get_cached_audio_bytes(cache_key)
+                if cached is not None:
+                    cached_ext, cached_bytes = cached
+                    return await asyncio.to_thread(self.files.write_temp_audio_sync, cached_bytes, cached_ext)
 
+            proxy = normalize_proxy_url(model_cfg.get("proxy"))
+
+            def request():
+                return self._request_audio(session, prepared, max_retries, total_timeout, proxy=proxy)
+
+            if bypass_cache:
+                data = await request()
+            else:
+                # Distinct retry policies must not share a paid retry.
+                data = await self.shared.fetch((cache_key, max_retries), request)
+            if self.plans.closing:
+                raise RuntimeError("插件已卸载")
+            return await asyncio.to_thread(self.files.write_temp_audio_sync, data, out_ext)
+        finally:
+            if cleanup_paths:
+                await asyncio.to_thread(self._cleanup_paths, cleanup_paths)
+
+    async def _request_audio(self, session, prepared, max_retries, total_timeout, *, proxy: str = ""):
+        url, headers, payload_bytes, protocol, out_ext, wire_format, cache_key, _, _ = prepared
         retry_limit = max(0, int(max_retries))
         deadline = time.monotonic() + max(5.0, float(total_timeout))
+        proxy_arg = proxy or None
         audio_bytes = b""
 
         for attempt in range(retry_limit + 1):
@@ -321,7 +441,12 @@ class Synthesizer:
             req_timeout = aiohttp.ClientTimeout(total=min(TTS_PER_ATTEMPT_TIMEOUT_SEC, remaining))
             try:
                 async with session.post(
-                    url, data=payload_bytes, headers=headers, timeout=req_timeout, allow_redirects=False
+                    url,
+                    data=payload_bytes,
+                    headers=headers,
+                    timeout=req_timeout,
+                    allow_redirects=False,
+                    proxy=proxy_arg,
                 ) as resp:
                     if 300 <= resp.status < 400:
                         raise RuntimeError("请填写最终的 TTS 接口地址")
@@ -348,7 +473,7 @@ class Synthesizer:
                     protocol, raw_resp, wire_format
                 )
                 if is_filtered:
-                    raise RuntimeError("MiMo 请求被内容过滤拦截")
+                    raise RuntimeError("语音服务请求被内容过滤拦截")
                 if dl_url:
                     dl_timeout = aiohttp.ClientTimeout(
                         total=min(TTS_PER_ATTEMPT_TIMEOUT_SEC, max(2.0, deadline - time.monotonic()))
@@ -357,10 +482,13 @@ class Synthesizer:
                         dl_url,
                         headers={"User-Agent": f"AstrBot-BetterTTS/{PLUGIN_VERSION}"},
                         timeout=dl_timeout,
+                        proxy=proxy_arg,
                     ) as dl_resp:
                         if dl_resp.status >= 400:
-                            raise RuntimeError(f"MiniMax 音频下载失败 HTTP {dl_resp.status}")
-                        audio_bytes = await self.http.read_aiohttp_bytes_limited(dl_resp)
+                            raise RuntimeError(f"音频下载失败 HTTP {dl_resp.status}")
+                        audio_bytes = self._wrap_pcm_if_needed(
+                            await self.http.read_aiohttp_bytes_limited(dl_resp), wire_format
+                        )
                 break
             except (aiohttp.ClientError, asyncio.TimeoutError, TimeoutError, OSError) as exc:
                 if (
@@ -376,8 +504,9 @@ class Synthesizer:
                 raise RuntimeError(f"自定义 TTS 网络请求失败: {exc}") from exc
 
         self._check_audio_result(audio_bytes)
-        self.cache.put_cached_audio_bytes(cache_key, out_ext, audio_bytes)
-        return await asyncio.to_thread(self.files.write_temp_audio_sync, audio_bytes, out_ext)
+        if not self.plans.closing:
+            self.cache.put_cached_audio_bytes(cache_key, out_ext, audio_bytes)
+        return audio_bytes
 
     async def provider_audio(
         self,
@@ -398,7 +527,7 @@ class Synthesizer:
             pitch = opts.get("pitch")
         if not emotion:
             emotion = opts.get("emotion", "")
-        if model["protocol"] == "minimax" and pitch is not None:
+        if effective_profile(model["protocol"], model.get("model", "")).get("pitch") and pitch is not None:
             model["preview_pitch"] = clamp_int(pitch, 0, -12, 12)
         try:
             return await self.synthesize_with_custom_tts(
@@ -415,5 +544,5 @@ class Synthesizer:
             if preview:
                 # Only _preview_voice receives the original exception for classification.
                 raise
-            # 供应商错误响应可能包含请求凭据，避免向页面或日志转发。
+            # 语音服务错误响应可能包含请求凭据，避免向页面或日志转发。
             raise RuntimeError("合成失败，请检查 API 连接、模型和音色 ID") from None

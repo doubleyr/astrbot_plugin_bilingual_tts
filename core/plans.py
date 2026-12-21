@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fnmatch
 import math
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -21,13 +20,12 @@ from ..defaults import (
     SPEAK_TENDENCY_TIERS,
     VALID_OUTPUT_MODES,
 )
+from ..providers import effective_profile
 from .catalog import ProviderCatalog
 from .sessions import SessionDirectory
 from .validation import (
     clamp_int,
     normalize_custom_tts_models,
-    normalize_qq_id_list,
-    normalize_umo_list,
     snap_tendency,
     voice_fields,
 )
@@ -44,14 +42,11 @@ class VoicePlans:
     ):
         self.config = config
         self.closing = False
+        self.generation = object()
         self.context = context
         self.catalog = catalog
         self.sessions = sessions
         self.turn_voice = ContextVar("btts_turn_voice", default=None)
-        self._compiled_umo_cache: dict[
-            str,
-            tuple[tuple[str, ...], frozenset[str], frozenset[str], tuple[str, ...]],
-        ] = {}
 
     @property
     def voice(self):
@@ -96,18 +91,28 @@ class VoicePlans:
                 logger.debug(f"[{PLUGIN_DISPLAY_NAME}] 人格解析失败 ({type(exc).__name__})")
         return pid if isinstance(pid, str) and pid and pid != "[%None]" else "default"
 
-    def match_plan(self, pid, event):
-        umo, _, _, group = self.sessions.extract_event_identity(event)
+    def match_plan(self, pid, event: AstrMessageEvent):
+        umo, _, sender, group = self.sessions.extract_event_identity(event)
         for row in self.config.get("voice_plans") or []:
             if not isinstance(row, dict) or row.get("enabled") is not True:
                 continue
-            sessions = row.get("sessions") or []
-            if (
-                row.get("all_sessions") is True
-                or pid in (row.get("personas") or [])
-                or (umo and umo in sessions)
-                or (group and group in sessions)
-            ):
+            # Combine populated categories. Values within each category are alternatives.
+            mode = row.get("target_mode", "or")
+            users = row.get("users", [])
+            personas = row.get("personas", [])
+            sessions = row.get("sessions", [])
+            if mode not in ("or", "and") or not all(isinstance(v, list) for v in (users, personas, sessions)):
+                continue
+            matches = []
+            if personas:
+                matches.append(pid in personas)
+            if row.get("all_sessions") is True or sessions:
+                matches.append(row.get("all_sessions") is True or bool(
+                    (umo and umo in sessions) or (group and group in sessions)
+                ))
+            if users:
+                matches.append(str(sender or "").strip() in users)
+            if matches and (all(matches) if mode == "and" else any(matches)):
                 return row
         return None
 
@@ -142,20 +147,28 @@ class VoicePlans:
             for v in self.config.get("voice_rules") or []
         ):
             return {**off, "_source": name + " · 规则待选择"}
+        if bool(preset.get("active_custom_tts_id")) == bool(preset.get("tts_provider_id")):
+            return {**off, "_source": name + " · 语音服务待选择"}
         if preset.get("active_custom_tts_id") and not any(
             isinstance(v, dict) and v.get("id") == preset["active_custom_tts_id"]
             for v in self.config.get("custom_tts_models") or []
         ):
-            return {**off, "_source": name + " · 供应商待选择"}
-        if preset.get("tone_missing"):
+            return {**off, "_source": name + " · 语音服务待选择"}
+        # A blank voice ID alone never authorizes a service's default voice.
+        selected = sum((
+            bool(str(preset.get("voice_id") or "").strip()),
+            bool(preset.get("sample_id")),
+            preset.get("use_default_tone") is True,
+        ))
+        if preset.get("tone_missing") or selected != 1:
             return {**off, "_source": name + " · 音色待选择"}
         result = voice_fields(settings)
         result.update({key: preset.get(key, "") for key in SOUND_FIELDS})
-        # 旧声音没有独立的语速和音量，仍由旧模型提供。
+        result["_preset_id"] = row["preset_id"]
         result.update(
             {
                 key: preset[key]
-                for key in ("speed", "volume", "emotion", "pitch", "sample_id", "sample_text")
+                for key in ("format", "sample_rate", "speed", "volume", "emotion", "pitch", "sample_id", "sample_text", "extra")
                 if key in preset
             }
         )
@@ -163,7 +176,7 @@ class VoicePlans:
         if not preset.get("active_custom_tts_id"):
             provider = self.catalog.connected_provider(provider_id)
             if provider is None:
-                return {**off, "_source": name + " · 供应商待选择"}
+                return {**off, "_source": name + " · 语音服务待选择"}
             result["_protocol"] = self.catalog.provider_protocol(provider)
             result["model_id"] = next(
                 (
@@ -182,18 +195,23 @@ class VoicePlans:
             self.get_active_custom_tts_id() and (self.voice.get("_plan") or self.get_enable_advanced_tts())
         )
 
-    def still_allowed(self, event):
-        if not self.config.get("enable", True) or not self.is_event_allowed(event):
+    def still_allowed(self, event, *, exact=False):
+        if self.closing or not self.config.get("enable", True):
             return False
         original = getattr(event, "_btts_voice_snapshot", None)
         if not original or not original.get("_plan"):
             return True
         current = self._plan_voice(original["_persona_id"], event)
+        if exact:
+            return current.get("_enabled", False) and current == original
         return bool(
             current.get("_enabled")
             and all(
                 current.get(k) == original.get(k)
                 for k in (
+                    "_preset_id",
+                    "format",
+                    "sample_rate",
                     "sample_id",
                     "voice_id",
                     "active_custom_tts_id",
@@ -215,6 +233,7 @@ class VoicePlans:
         if settings is None:
             settings = await self._resolve_voice(event)
             event._btts_voice_snapshot = settings
+            event._btts_generation = self.generation
         token = self.turn_voice.set(settings)
         try:
             yield
@@ -230,8 +249,10 @@ class VoicePlans:
         adv = self.voice.get("advanced")
         return adv if isinstance(adv, dict) else {}
 
-    def invalidate_runtime_caches(self):
-        self._compiled_umo_cache.clear()
+    def invalidate_runtime_caches(self, previous=None):
+        sensitive = ("enable", "custom_tts_models", "provider_models")
+        if previous is None or any(previous.get(k) != self.config.get(k) for k in sensitive):
+            self.generation = object()
 
     def get_target_language(self) -> str:
         lang = str(self.voice.get("voice_language", "") or "").strip()
@@ -308,17 +329,18 @@ class VoicePlans:
         if not override_id:
             voice = self.voice
             voice_id = str(voice.get("voice_id") or "").strip()
-            if voice_id or (voice.get("_plan") and "speed" in voice):
+            if voice_id or voice.get("_plan"):
                 m["voice_id"] = voice_id
             if voice.get("_plan"):
+                m.pop("format", None)
                 m.update(
                     {
                         key: voice[key]
-                        for key in ("speed", "volume", "emotion", "sample_id", "sample_text")
+                        for key in ("format", "sample_rate", "speed", "volume", "emotion", "sample_id", "sample_text", "extra")
                         if key in voice
                     }
                 )
-                if m["protocol"] == "minimax":
+                if effective_profile(m["protocol"], m.get("model", "")).get("pitch"):
                     m["preview_pitch"] = voice.get("pitch", 0)
         return m
 
@@ -347,18 +369,6 @@ class VoicePlans:
         adv = self._get_advanced()
         return str(adv.get("skip_regex_rules", "") or "").strip()
 
-    def get_enable_whitelist(self) -> bool:
-        return bool(self.config.get("enable_whitelist", False))
-
-    def get_whitelist_users(self) -> list[str]:
-        return normalize_qq_id_list(self.config.get("whitelist_users", []))
-
-    def get_enable_blacklist(self) -> bool:
-        return bool(self.config.get("enable_blacklist", False))
-
-    def get_blacklist_users(self) -> list[str]:
-        return normalize_qq_id_list(self.config.get("blacklist_users", []))
-
     def get_max_voice_length(self) -> int:
         adv = self._get_advanced()
         return clamp_int(adv.get("max_voice_length"), 200, 10, 2000)
@@ -370,79 +380,3 @@ class VoicePlans:
     def get_custom_prompt_template(self) -> str:
         adv = self._get_advanced()
         return str(adv.get("custom_prompt_template", "") or "").strip()
-
-    def _get_compiled_umo_matcher(
-        self, cache_key: str, raw_list: list[str]
-    ) -> tuple[frozenset[str], frozenset[str], tuple[str, ...]]:
-        raw_tuple = tuple(raw_list)
-        cached = self._compiled_umo_cache.get(cache_key)
-        if cached is not None and cached[0] == raw_tuple:
-            return cached[1], cached[2], cached[3]
-
-        exact_umos: set[str] = set()
-        pure_ids: set[str] = set()
-        wildcards: list[str] = []
-        for pat in raw_tuple:
-            if "*" in pat or "?" in pat:
-                wildcards.append(pat)
-            elif ":" not in pat:
-                pure_ids.add(pat)
-            else:
-                exact_umos.add(pat)
-
-        result = (raw_tuple, frozenset(exact_umos), frozenset(pure_ids), tuple(wildcards))
-        self._compiled_umo_cache[cache_key] = result
-        return result[1], result[2], result[3]
-
-    @staticmethod
-    def _matches_compiled_umo(
-        umo: str,
-        group_id: str,
-        sender_id: str,
-        canonical_group_umo: str,
-        exact_umos: frozenset[str],
-        pure_ids: frozenset[str],
-        wildcards: tuple[str, ...],
-    ) -> bool:
-        if umo and umo in exact_umos:
-            return True
-        if canonical_group_umo and canonical_group_umo in exact_umos:
-            return True
-
-        if pure_ids:
-            if group_id and group_id in pure_ids:
-                return True
-            if sender_id and not group_id and sender_id in pure_ids:
-                return True
-            if umo:
-                tail = umo.rsplit(":", 1)[-1]
-                if tail in pure_ids:
-                    return True
-
-        for pat in wildcards:
-            if umo and fnmatch.fnmatch(umo, pat):
-                return True
-            if canonical_group_umo and fnmatch.fnmatch(canonical_group_umo, pat):
-                return True
-        return False
-
-    def is_event_allowed(self, event: AstrMessageEvent) -> bool:
-        if self.closing:
-            return False
-        umo, group, sender_id, canonical = self.sessions.extract_event_identity(event)
-        uid = str(sender_id or "").strip()
-        if self.get_enable_blacklist():
-            users = self.get_blacklist_users()
-            if uid and uid in users:
-                return False
-            if self.config.get("blacklist_umos") and not self.config.get("user_lists_reviewed"):
-                patterns = normalize_umo_list(self.config.get("blacklist_umos"))
-                if self._matches_compiled_umo(
-                    umo, group, uid, canonical, *self._get_compiled_umo_matcher("legacy_black", patterns)
-                ):
-                    return False
-        if self.get_enable_whitelist():
-            wl = set(self.get_whitelist_users())
-            if not uid or uid not in wl:
-                return False
-        return True

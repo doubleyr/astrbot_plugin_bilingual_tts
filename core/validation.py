@@ -51,6 +51,18 @@ def snap_tendency(raw: Any, default: int = 50) -> int:
     return snapped if snapped in VALID_TENDENCY_LEVELS else default
 
 
+_PROXY_URL_RE = re.compile(r"^https?://[^/\s]+(?::\d+)?(?:/[^\s]*)?$", re.IGNORECASE)
+
+
+def normalize_proxy_url(raw: Any) -> str:
+    val = str(raw or "").strip()[:300]
+    if not val:
+        return ""
+    if not _PROXY_URL_RE.fullmatch(val):
+        return ""
+    return val
+
+
 def normalize_custom_tts_models(raw: Any) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         return []
@@ -71,6 +83,7 @@ def normalize_custom_tts_models(raw: Any) -> list[dict[str, Any]]:
         name = str(item.get("name") or "").strip()[:80] or codec(protocol).DISPLAY_NAME
         base_url = str(item.get("base_url") or "").strip()[:500]
         api_key = str(item.get("api_key") or "").strip()[:500]
+        proxy = normalize_proxy_url(item.get("proxy"))
         model = str(item.get("model") or "").strip()[:120]
         voice_id = str(item.get("voice_id") or "").strip()[:200]
         fmt = str(item.get("format") or "mp3").strip().lower()
@@ -99,6 +112,7 @@ def normalize_custom_tts_models(raw: Any) -> list[dict[str, Any]]:
                 "api_key": api_key,
                 "model": model,
                 "format": fmt,
+                **({"proxy": proxy} if proxy else {}),
                 # 仅旧数据和临时合成请求携带这三个字段。
                 **({"voice_id": voice_id} if "voice_id" in item else {}),
                 **({"speed": speed} if "speed" in item else {}),
@@ -110,39 +124,15 @@ def normalize_custom_tts_models(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
-def normalize_umo_list(raw: Any) -> list[str]:
+def normalize_qq_id_list(raw: Any) -> list[str]:
     if not isinstance(raw, list):
-        return []
-    seen: set[str] = set()
-    out: list[str] = []
+        raise ValueError("QQ 号目标格式错误")
+    users = []
     for item in raw:
-        s = str(item or "").strip()
-        if s and s not in seen:
-            seen.add(s)
-            out.append(s)
-            if len(out) >= MAX_UMO_LIST_ITEMS:
-                break
-    return out
-
-
-def normalize_qq_id_list(raw: Any, strict: bool = False) -> list[str]:
-    if not isinstance(raw, list):
-        return []
-    seen: set[str] = set()
-    out: list[str] = []
-    for item in raw:
-        s = str(item if item is not None else "").strip()
-        if not s:
-            continue
-        if not re.fullmatch(r"\d{1,20}", s):
-            if strict:
-                raise ValueError(f"QQ 号必须为纯数字：{s[:32]}")
-            continue
-        if s not in seen:
-            seen.add(s)
-            out.append(s)
-            if len(out) > MAX_UMO_LIST_ITEMS:
-                if strict:
-                    raise ValueError("每份名单最多 500 位用户")
-                return out[:MAX_UMO_LIST_ITEMS]
-    return out
+        if not isinstance(item, str) or not re.fullmatch(r"[0-9]{1,20}", item.strip()):
+            raise ValueError("QQ 号应为 1 至 20 位数字")
+        users.append(item.strip())
+    users = list(dict.fromkeys(users))
+    if len(users) > MAX_UMO_LIST_ITEMS:
+        raise ValueError("每个方案最多选择 500 位用户")
+    return users
