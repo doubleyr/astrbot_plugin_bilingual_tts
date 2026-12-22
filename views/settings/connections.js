@@ -186,15 +186,15 @@ function protocolNotice(proto, url = '', proxy = '') {
   if (proto === 'fish_audio' && !hasProxy && (!lowUrl || lowUrl.includes('api.fish.audio'))) {
     return {
       warn: false,
-      title: '海外官方接口提示（国内支持转发）',
-      body: '直连失败时点「没有 API？」查看海外语音转发教程。Fish Audio 的 Worker 地址末尾加 /fish。',
+      title: '海外官方接口提示（国内支持免费转发）',
+      body: '直连失败时点「没有 API？」查看海外语音免费转发教程。Fish Audio 的 Worker 地址末尾加 /fish。',
     };
   }
   if (proto === 'openai' && !hasProxy && (!lowUrl || lowUrl.includes('api.openai.com'))) {
     return {
       warn: false,
       title: '海外官方接口提示',
-      body: '直连失败时点「没有 API？」查看转发教程。OpenAI 官方的 Worker 地址末尾加 /openai。',
+      body: '直连失败时点「没有 API？」查看免费转发教程。OpenAI 官方的 Worker 地址末尾加 /openai。',
     };
   }
   if (proto === 'elevenlabs' && !hasProxy && (!lowUrl || lowUrl.includes('api.elevenlabs.io'))) {

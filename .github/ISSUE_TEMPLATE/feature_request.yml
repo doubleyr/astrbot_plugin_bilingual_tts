@@ -1,0 +1,20 @@
+name: 功能建议 / 新增语音服务
+description: 希望新增某个 TTS 协议、音色功能或优化使用体验？
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 你的使用场景
+      description: 说说在什么情况下会用到这个功能，或者目前哪里用起来不顺手
+      placeholder: 例如：我希望某个新 TTS 平台也能直接接入……
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的效果（如有官方接口文档链接可一并附上）
+      placeholder: 简单描述一下你理想中的样子即可
+    validations:
+      required: false

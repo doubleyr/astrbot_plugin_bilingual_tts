@@ -1,0 +1,45 @@
+name: Bug 反馈
+description: 遇到插件报错、发不出语音或界面异常？请点这里反馈
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！建议先查看插件内「运行诊断」或 [常见问题](https://github.com/doubleyr/astrbot_plugin_bilingual_tts#常见问题)，并尽量填齐以下信息，方便快速定位问题。
+  - type: input
+    id: plugin_version
+    attributes:
+      label: 插件版本
+      description: 可在 AstrBot 插件管理页或「更好的TTS」设置页顶部查看
+      placeholder: 例如 v1.5.2
+    validations:
+      required: true
+  - type: input
+    id: astrbot_version
+    attributes:
+      label: AstrBot 版本与部署方式
+      placeholder: 例如 AstrBot v4.30.5 / Docker + NapCat
+    validations:
+      required: true
+  - type: input
+    id: tts_provider
+    attributes:
+      label: 使用的语音服务 / 协议
+      placeholder: 例如 Edge TTS / Fish Audio（Cloudflare 转发）/ MiniMax
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      description: 简述你做了什么操作、原本期待什么效果、实际发生了什么
+      placeholder: |
+        1. 在声音库试听正常，但群里聊天不发语音
+        2. 发送 /btts status 返回：...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 运行诊断 / 相关日志（可选）
+      description: 请注意打码 API Key、QQ 号等隐私信息
+      render: text

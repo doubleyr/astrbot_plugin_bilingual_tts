@@ -109,8 +109,8 @@ function matchControl(mode) {
     <div class="control"><span class="lab">匹配方式</span>
     <div class="segments glide" role="group" aria-label="目标匹配方式">${segment('match','or',mode === 'or','或')}${segment('match','and',mode === 'and','与')}</div></div>
     <div class="swap" aria-live="polite">
-      <small class="effect any-match">匹配任意一个目标即可。</small>
-      <small class="effect all-match">每类目标都要匹配，同类满足一项即可。</small>
+      <small class="effect any-match">满足任意一个选中目标即可生效。</small>
+      <small class="effect all-match">选中的不同类条件要同时满足，同类满足一项即可。</small>
     </div>
   </div>`;
 }

@@ -308,7 +308,7 @@ class BetterTTSPlugin(Star):
     @filter.permission_type(filter.PermissionType.ADMIN)
     @btts.command("status")
     async def btts_status(self, event: AstrMessageEvent):
-        """查看当前语音插件状态、说话倾向与会话节奏"""
+        """查看当前人格、命中的语音方案与运行状态"""
         async for result in self.commands.btts_status(event):
             yield result
 
@@ -350,7 +350,7 @@ class BetterTTSPlugin(Star):
     @filter.permission_type(filter.PermissionType.ADMIN)
     @btts.command("tendency")
     async def btts_tendency(self, event: AstrMessageEvent, level: str = ""):
-        """设置当前方案说话倾向档位（0/25/50/75/100）：/btts tendency <档位>"""
+        """调整当前方案发声频率（智能判断填 0/25/50/75/100，按概率填 0–100）：/btts tendency <数值>"""
         async for result in self.commands.btts_tendency(event, level):
             yield result
 
