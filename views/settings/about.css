@@ -365,6 +365,7 @@
 }
 .guide-table td { color: var(--dim); }
 .guide-table td strong { color: var(--ink); }
+.guide-table td:first-child { white-space: nowrap; }
 
 @media (max-width: 680px) {
   #about { gap: 11px; }

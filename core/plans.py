@@ -96,12 +96,13 @@ class VoicePlans:
         for row in self.config.get("voice_plans") or []:
             if not isinstance(row, dict) or row.get("enabled") is not True:
                 continue
-            # Combine populated categories. Values within each category are alternatives.
-            mode = row.get("target_mode", "or")
+            # Three target groups (personas / sessions / users):
+            # empty group means unrestricted; populated groups must all match;
+            # values within the same group are alternatives; all empty never matches.
             users = row.get("users", [])
             personas = row.get("personas", [])
             sessions = row.get("sessions", [])
-            if mode not in ("or", "and") or not all(isinstance(v, list) for v in (users, personas, sessions)):
+            if not all(isinstance(v, list) for v in (users, personas, sessions)):
                 continue
             matches = []
             if personas:
@@ -112,7 +113,7 @@ class VoicePlans:
                 ))
             if users:
                 matches.append(str(sender or "").strip() in users)
-            if matches and (all(matches) if mode == "and" else any(matches)):
+            if matches and all(matches):
                 return row
         return None
 

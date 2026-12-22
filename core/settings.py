@@ -254,9 +254,10 @@ class Settings:
             ps, ss = targets(row.get("personas")), targets(row.get("sessions"))
             if any(type(row.get(k)) is not bool for k in ("enabled", "muted", "all_sessions")):
                 raise ValueError(f"方案「{name}」开关格式错误")
-            mode = row.get("target_mode", "or")
+            mode = row.get("target_mode", "and")
             if mode not in ("or", "and"):
                 raise ValueError("目标匹配方式无效")
+            mode = "and"
             ref = check_text(row.get("preset_id"), 64)
             if ref not in ids:
                 ref = ""

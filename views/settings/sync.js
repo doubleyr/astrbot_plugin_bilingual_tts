@@ -21,7 +21,7 @@ function payload() {
       enabled: p.enabled,
       muted: p.muted,
       preset_id: state.voices[p.voice]?.id || '',
-      target_mode: p.targetMode,
+      target_mode: 'and',
       users: p.users,
       personas: p.targets.filter((i) => i < targetIndex.people).map((i) => targetIndex.keys[i]),
       sessions: p.targets.filter((i) => i > targetIndex.people).map((i) => targetIndex.keys[i]),
@@ -78,12 +78,16 @@ function updateNotices() {
     );
   $('#empty [data-a=startVoice]').hidden = !!state.voices.length;
   $('#empty p').textContent = state.voices.length
-    ? '已保存声音。新建方案后选择人格、会话或 QQ 号，再指定要使用的声音。'
-    : '先在声音库接入语音服务并保存声音，再选择使用它的人格、会话或 QQ 号。';
+    ? '已保存声音。新建方案后选择人格、会话或发言人 QQ 号，再指定要使用的声音。'
+    : '先在声音库接入语音服务并保存声音，再选择使用它的人格、会话或发言人 QQ 号。';
   const box = $('#planCheck'),
     enabled = state.plans.filter((p) => p.enabled);
-  const all = enabled.findIndex((p) => p.targets.includes(targetIndex.people) &&
-    (p.targetMode === 'or' || (!p.users.length && !p.targets.some(i => i < targetIndex.people))));
+  const all = enabled.findIndex(
+    (p) =>
+      p.targets.includes(targetIndex.people) &&
+      !p.users.length &&
+      !p.targets.some((i) => i < targetIndex.people)
+  );
   const blocked = all < 0 ? 0 : enabled.length - all - 1;
   const hints = [];
   if (!state.enabled) hints.push('语音总开关已关闭，当前只发文字。');

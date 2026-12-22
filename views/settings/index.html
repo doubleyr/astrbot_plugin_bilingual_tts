@@ -45,7 +45,7 @@
         <div class="heading">
           <div>
             <div class="gather"><h2 id="plans-title">语音方案</h2><span class="count" id="count"></span></div>
-            <p>拖动排序，只用首个匹配的启用方案。</p>
+            <p>拖动排序，首个命中的启用方案生效（越具体放越上面）。</p>
           </div>
           <button class="btn primary" id="new" data-a="new"></button>
         </div>
@@ -70,7 +70,7 @@
 <ol type="1">
 <li><strong>添加语音服务</strong>：点顶部「声音库」→ 右上角「+ 新建声音」→「+ 添加语音服务」。零门槛体验直接选顶部的 <strong>Edge TTS</strong>（完全免费、无需 API Key）点「确定」即可；使用其他服务则填好 API Key 后点「确定」（没有 API 或需要免费中转海外服务，请看本页末尾「没有 API？」）。</li>
 <li><strong>选音色并试听保存</strong>：点「参考音频或音色 ID」，从「官方内置音色」挑选声音（或上传参考音频克隆），点「播放试听」确认满意后，点右下角「保存声音」。</li>
-<li><strong>建方案绑定人格、群聊或私聊</strong>：切到顶部「语音方案」→「+ 新建方案」，勾选要启用语音的人格、群聊、私聊或 QQ 号后点「创建方案」；展开新方案，在「2 声音」中选中刚保存的声音，修改会自动保存生效（已有方案直接改「2 声音」即可）。</li>
+<li><strong>建方案绑定人格、群聊或私聊</strong>：切到顶部「语音方案」→「+ 新建方案」，在「人格 / 会话 / 发言人」任意分组勾选目标（留空即不限）后点「创建方案」；展开新方案，在「2 声音」中选中刚保存的声音，修改会自动保存生效（已有方案直接改「2 声音」即可）。</li>
 </ol>
 <p>配置完成后，在已绑定的群或私聊里对机器人说「用语音说晚安」，或发 <code>/btts say 你好</code> 即可直接测试。</p>
 </section>
@@ -83,37 +83,47 @@
 </ul>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">语音方案</h2><a href="#/plans">打开语音方案 →</a></div>
-<p>如果你在 AstrBot 里挂了多个 Bot（对应多个 QQ 小号），或想给不同角色、不同群聊分配各自的声音与语言，可以通过多方案分开管理。每个方案支持按<strong>人格</strong>、<strong>会话</strong>（群聊 / 私聊 / 全部）和 <strong>QQ 号</strong>（群内触发仍发到该群）指定生效范围；列表<strong>从上往下匹配，只用第一个命中的方案</strong>，支持拖动调整顺序：</p>
+<p>挂了多个 QQ 小号，或想给不同角色、不同群聊配不同声音与语言？建多个语音方案即可。记住<strong>两条规则</strong>就能配明白：</p>
+<ul>
+<li><strong>三分组定范围</strong>（人格 / 会话 / 发言人）：<strong>留空的分组 = 不限</strong>，填了的分组<strong>必须同时满足</strong>（同组多选命中其一即可；三组全空不生效）。</li>
+<li><strong>从上往下匹配，先中先生效</strong>：条件越细放越上面，通用兜底放下面，列表可随时拖动排序。</li>
+</ul>
 <div class="plan-flow" role="region" aria-label="语音方案匹配流程图">
-  <div class="plan-flow-cap">收到一条消息 → 按列表从上往下检查，只用第一个命中的方案（可拖动排序）</div>
+  <div class="plan-flow-cap">收到一条消息 → 从上往下检查，先命中的方案生效（可拖动排序）</div>
   <div class="plan-step is-muted">
-    <span class="plan-step-cond">方案 1 · 工作群 · 仅发文字</span>
+    <span class="plan-step-cond">方案 1 · 工作群（设为仅发文字）</span>
     <span class="plan-step-arrow">命中 →</span>
-    <span class="plan-step-res">此群只发文字，不再往下看</span>
+    <span class="plan-step-res">工作群只发文字，不再往下看</span>
   </div>
   <div class="plan-flow-next">↓ 未命中，继续往下</div>
   <div class="plan-step">
-    <span class="plan-step-cond">方案 2 · 小号 A 人格「或」好友群</span>
-    <span class="plan-step-arrow">满足任意一项 →</span>
-    <span class="plan-step-res">用小号 A 的专属声音发语音</span>
+    <span class="plan-step-cond">方案 2 · 猫娘人格（群与人留空不限）</span>
+    <span class="plan-step-arrow">命中 →</span>
+    <span class="plan-step-res">猫娘所有聊天用猫娘音色</span>
   </div>
   <div class="plan-flow-next">↓ 未命中，继续往下</div>
   <div class="plan-step">
-    <span class="plan-step-cond">方案 3 · 小号 B 人格「与」A 群</span>
-    <span class="plan-step-arrow">两项同时满足 →</span>
-    <span class="plan-step-res">仅小号 B 在 A 群时用此声音</span>
+    <span class="plan-step-cond">方案 3 · 小助手人格 + 朋友群 + 只对群主</span>
+    <span class="plan-step-arrow">命中 →</span>
+    <span class="plan-step-res">朋友群回复群主用专属音色</span>
+  </div>
+  <div class="plan-flow-next">↓ 未命中，继续往下</div>
+  <div class="plan-step">
+    <span class="plan-step-cond">方案 4 · 小助手人格 + 朋友群（不限人）</span>
+    <span class="plan-step-arrow">命中 →</span>
+    <span class="plan-step-res">朋友群回复其他人用默认音色</span>
   </div>
   <div class="plan-flow-next">↓ 未命中</div>
   <div class="plan-flow-end">都未命中 → 仅发文字</div>
 </div>
 <div class="guide-table-wrap">
   <table class="guide-table">
-    <thead><tr><th>想实现的效果</th><th>怎么设置</th><th>说明</th></tr></thead>
+    <thead><tr><th>需求</th><th>方案怎么填</th><th>实际效果</th></tr></thead>
     <tbody>
-      <tr><td><strong>多 Bot / 多 QQ 小号各用各的声音</strong>（最常用）</td><td>给每个小号建一个方案，目标勾选它对应的「人格」</td><td>每个小号自动绑定专属音色、语种和发声习惯，互不串音，换群或私聊都会跟着人格走</td></tr>
-      <tr><td><strong>多个目标共用同一套声音</strong></td><td>保持默认「或」（满足任意一项就行），例如同时勾「小号 A 人格」和「好友群」</td><td>小号 A 说话或者好友群里有对话，都会用这套声音（同一类里选多个群/多个人格也是满足任意一个即可）</td></tr>
-      <tr><td><strong>限定某小号只在特定群 / 对特定人开口</strong></td><td>切到「与」（必须同时满足），例如同时勾「小号 B 人格」和「A 群」或某 QQ 号</td><td>只有小号 B 在 A 群说话时才触发；去到别的群或换别的小号都不会生效</td></tr>
-      <tr><td><strong>让某个群彻底禁语音</strong></td><td>新建该群的「仅发文字」方案，拖到列表最上面</td><td>该群会先命中这条“仅发文字”，所有小号在这个群里都只发文字</td></tr>
+      <tr><td><strong>角色配音</strong></td><td>只选「人格」猫娘，其余留空（最常用）</td><td>所有用「猫娘」人格的小号，无论群聊还是私聊都用 <strong>猫娘音色</strong></td></tr>
+      <tr><td><strong>特定的人</strong></td><td>「人格」小助手 + 「会话」朋友群 + 「发言人」群主</td><td>只有小助手在朋友群回复群主时，使用 <strong>专属音色</strong></td></tr>
+      <tr><td><strong>其余兜底</strong></td><td>放在上一条下方：「人格」小助手 + 「会话」朋友群（发言人留空）</td><td>群主已被上一条命中，朋友群里其他人自动用 <strong>默认音色</strong></td></tr>
+      <tr><td><strong>单群静音</strong></td><td>只选「会话」工作群，输出选「仅发文字」，拖到最上面</td><td>工作群优先命中并停止往下匹配，所有小号在此群只发文字</td></tr>
     </tbody>
   </table>
 </div>

@@ -133,7 +133,7 @@ function makePlan(row, id) {
     settings: s,
     voice: state.voices.findIndex((v) => v.id === row.preset_id),
     targets,
-    targetMode: row.target_mode === 'and' ? 'and' : 'or',
+    targetMode: 'and',
     users: [...(row.users || [])],
     enabled: row.enabled,
     muted: row.muted,

@@ -104,47 +104,105 @@ function paintFrequency(root, p) {
     if (key) item.setAttribute('aria-pressed', String(on));
   }
 }
-function matchControl(mode) {
-  return `<div class="switches match-control" data-match="${mode}">
-    <div class="control"><span class="lab">匹配方式</span>
-    <div class="segments glide" role="group" aria-label="目标匹配方式">${segment('match','or',mode === 'or','或')}${segment('match','and',mode === 'and','与')}</div></div>
-    <div class="swap" aria-live="polite">
-      <small class="effect any-match">满足任意一个选中目标即可生效。</small>
-      <small class="effect all-match">选中的不同类条件要同时满足，同类满足一项即可。</small>
+function targetGroupsHtml(p) {
+  const personas = p.targets.filter((i) => i < targetIndex.people);
+  const sessions = p.targets.filter((i) => i >= targetIndex.people);
+  const users = p.users;
+  const hasAny = Boolean(personas.length || sessions.length || users.length);
+  const emptyTag = (anyLabel) =>
+    hasAny
+      ? `<span class="any-tag">${anyLabel}（不限）</span>`
+      : '<span class="any-tag is-empty">未指定</span>';
+  const row = (label, tab, chips, anyLabel) => `<div class="target-row">
+    <span class="target-label">${label}</span>
+    <div class="tags">${chips || emptyTag(anyLabel)}
+      <button class="add" data-a="targets" data-tab="${tab}">${icon('plus')}${chips ? '添加' : hasAny ? '限定' : '选择'}</button>
     </div>
+  </div>`;
+  const personaChips = personas
+    .map(
+      (i) =>
+        `<span class="chip">${icon('user')}<span class="cut">${esc(targetIndex.labels[i])}</span>${action('remove', 'x', '移除' + targetIndex.labels[i], '', `data-i="${i}"`)}</span>`
+    )
+    .join('');
+  const sessionChips = sessions
+    .map(
+      (i) =>
+        `<span class="chip chat">${icon('chat')}<span class="cut">${esc(targetIndex.labels[i])}</span>${action('remove', 'x', '移除' + targetIndex.labels[i], '', `data-i="${i}"`)}</span>`
+    )
+    .join('');
+  const userChips =
+    users
+      .slice(0, 4)
+      .map(
+        (uid, i) =>
+          `<span class="chip qq">${icon('user')}<span class="cut">QQ ${esc(uid)}</span>${action('removeUser', 'x', '移除 ' + uid, '', `data-i="${i}"`)}</span>`
+      )
+      .join('') +
+    (users.length > 4
+      ? `<button class="chip qq" data-a="targets" data-tab="2">共 ${users.length} 人</button>`
+      : '');
+  const hint = hasAny
+    ? '留空分组默认不限；已填分组须同时满足，列表越靠上越优先。'
+    : '请至少在一个分组中选择目标（三组全空时本方案不生效）。';
+  return `<small class="effect target-hint">${hint}</small>
+  <div class="target-groups">
+    ${row('人格', 0, personaChips, '全部人格')}
+    ${row('会话', 1, sessionChips, '全部会话')}
+    ${row('发言人', 2, userChips, '全部成员')}
   </div>`;
 }
 function planCaption(p) {
   const open = openSet.has(p.id),
     v = state.voices[p.voice];
-  const t = p.targets;
-  const groups = [t.filter((i) => i < targetIndex.people), t.filter((i) => i >= targetIndex.people)].filter(
-    (a) => a.length
-  );
-  const wide = groups
-    .map(
-      (a) =>
-        icon(targetIcon(a[0])) +
+  const personas = p.targets.filter((i) => i < targetIndex.people);
+  const sessions = p.targets.filter((i) => i >= targetIndex.people);
+  const users = p.users;
+  const wideParts = [];
+  const narrowParts = [];
+  if (personas.length) {
+    wideParts.push(
+      icon('user') +
         '<span class="cut">' +
-        esc(
-          a.length === 1
-            ? targetIndex.labels[a[0]]
-            : a.length + (a[0] < targetIndex.people ? ' 个人格' : ' 个会话')
-        ) +
+        esc(personas.length === 1 ? targetIndex.labels[personas[0]] : personas.length + ' 个人格') +
         '</span>'
-    )
-    .join('<span></span>');
-  const narrow = groups
-    .map(
-      (a) =>
-        icon(targetIcon(a[0])) +
-        esc(t.length === 1 && targetIndex.labels[t[0]].length <= 4 ? targetIndex.labels[t[0]] : a.length)
-    )
-    .join('<span></span>');
-  const who = p.users.length
-    ? icon('user') + '<span class="cut">' + (p.users.length === 1 ? 'QQ ' + esc(p.users[0]) : p.users.length + ' 人') + (t.length ? (p.targetMode === 'and' ? ' · 与其他目标' : ' · 或其他目标') : '') + '</span>'
-    : t.length
-    ? '<span class="wide">' + wide + '</span><span class="compact">' + narrow + '</span>'
+    );
+    narrowParts.push(
+      icon('user') +
+        esc(
+          personas.length === 1 && !sessions.length && !users.length && targetIndex.labels[personas[0]].length <= 4
+            ? targetIndex.labels[personas[0]]
+            : personas.length
+        )
+    );
+  }
+  if (sessions.length) {
+    wideParts.push(
+      icon('chat') +
+        '<span class="cut">' +
+        esc(sessions.length === 1 ? targetIndex.labels[sessions[0]] : sessions.length + ' 个会话') +
+        '</span>'
+    );
+    narrowParts.push(
+      icon('chat') +
+        esc(
+          sessions.length === 1 && !personas.length && !users.length && targetIndex.labels[sessions[0]].length <= 4
+            ? targetIndex.labels[sessions[0]]
+            : sessions.length
+        )
+    );
+  }
+  if (users.length) {
+    wideParts.push(
+      icon('user') +
+        '<span class="cut">' +
+        esc(users.length === 1 ? 'QQ ' + users[0] : users.length + ' 位发言人') +
+        '</span>'
+    );
+    narrowParts.push(icon('user') + esc(users.length + '人'));
+  }
+  const who = wideParts.length
+    ? '<span class="wide">' + wideParts.join('<span></span>') + '</span><span class="compact">' + narrowParts.join('<span></span>') + '</span>'
     : '未选择目标';
   const missing = missingFields(p);
   return missing.length
@@ -169,14 +227,10 @@ function card(p) {
  <div class="slide editor ${open ? 'shown' : ''}" ${open ? '' : 'inert'}><div class="inner">${open ? planBody(p) : ''}</div></div></article>`;
 }
 function planBody(p) {
-  const v = state.voices[p.voice], t = p.targets;
+  const v = state.voices[p.voice];
   return `<div class="body">
  <div class="group"><div class="lab"><span class="step" aria-hidden="true">1</span>目标</div>
- ${matchControl(p.targetMode)}
- <div class="tags">${t.map((i) => `<span class="chip ${i >= targetIndex.people ? 'chat' : ''}">${icon(targetIcon(i))}<span class="cut">${esc(targetIndex.labels[i])}</span>${action('remove', 'x', '移除' + targetIndex.labels[i], '', `data-i="${i}"`)}</span>`).join('')}
- ${p.users.slice(0, 4).map((uid, i) => `<span class="chip qq">${icon('user')}<span class="cut">QQ ${esc(uid)}</span>${action('removeUser','x','移除 '+uid,'',`data-i="${i}"`)}</span>`).join('')}
- ${p.users.length > 4 ? `<button class="chip qq" data-a="targets">共 ${p.users.length} 人</button>` : ''}
- <button class="add" data-a="targets">${icon('plus')}${t.length || p.users.length ? '添加' : '选择人格、会话或 QQ 号'}</button></div>
+ ${targetGroupsHtml(p)}
  </div>
  ${
    p.muted
@@ -260,18 +314,18 @@ function rename(p) {
     refresh(p);
   });
 }
-function chooseTargets(p, create) {
+function chooseTargets(p, create, initialTab) {
   let draft = new Set(p.targets);
   const users = new Set(p.users);
   popup(
     create ? '新建方案 · 选择目标' : '选择目标',
-    `${matchControl(p.targetMode)}<div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button><button id="tab2">QQ 号</button></div>
+    `<small class="effect target-dialog-hint">分组留空默认不限；多个分组都勾选时须同时满足（同组任选其一即命中）。</small><div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button><button id="tab2">发言人</button></div>
  <div id="qqEntry" hidden>
- <textarea rows="2" id="entries" aria-label="添加 QQ 号" placeholder="输入 QQ 号，用空格、逗号或换行分隔"></textarea></div>${errorBox}
+ <textarea rows="2" id="entries" aria-label="添加发言人 QQ 号" placeholder="输入 QQ 号，用空格、逗号或换行分隔"></textarea></div>${errorBox}
  <input type="search" id="search" placeholder="搜索人格"><div id="choices"></div><div class="row" id="manual" hidden><input placeholder="完整会话 UMO" maxlength="1024"><button class="btn">添加</button></div>`,
     '<button id="reloadTargets" class="link">刷新列表</button>' + ok('确定')
   );
-  let tab = p.users.length ? 2 : 0;
+  let tab = Number.isInteger(initialTab) && initialTab >= 0 && initialTab <= 2 ? initialTab : 0;
   function update() {
     $('#manual').hidden = tab !== 1;
     $('#qqEntry').hidden = tab !== 2;
@@ -305,7 +359,7 @@ function chooseTargets(p, create) {
     $('#tab0').textContent = '人格' + (a ? ' · ' + a : '');
     $('#tab1').textContent = '会话' + (draft.size - a ? ' · ' + (draft.size - a) : '');
     const count = new Set([...users, ...typed()]).size;
-    $('#tab2').textContent = 'QQ 号' + (count ? ' · ' + count : '');
+    $('#tab2').textContent = '发言人' + (count ? ' · ' + count : '');
     const size = draft.size + count;
     dialog.querySelector('[data-a=ok]').textContent =
       (create ? (size ? '创建方案' : '稍后选目标') : '确定') + (size ? ' (' + size + ')' : '');
@@ -401,7 +455,7 @@ function chooseTargets(p, create) {
       $('#entries').focus();
       return warn(invalid ? 'QQ 号应为 1 至 20 位数字' : '每个方案最多选择 500 位用户');
     }
-    p.targetMode = dialog.querySelector('.match-control').dataset.match;
+    p.targetMode = 'and';
     p.users = ids;
     p.targets = [...draft].sort((a, b) => a - b);
     if (!create) {

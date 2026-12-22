@@ -343,19 +343,6 @@ document.addEventListener('click', (e) => {
     note.showModal();
     return;
   }
-  if (a === 'match') {
-    const group = btn.closest('.match-control');
-    group.dataset.match = btn.dataset.n;
-    for (const item of group.querySelectorAll('[data-a=match]')) {
-      item.classList.toggle('on', item === btn);
-      item.setAttribute('aria-pressed', String(item === btn));
-    }
-    if (p) {
-      p.targetMode = btn.dataset.n;
-      if (p.muted) refresh(p);
-    }
-    return;
-  }
   if (a === 'editPlanRule') {
     const r = ruleFor(p);
     if (!r) return editRule(null, p);
@@ -399,7 +386,10 @@ document.addEventListener('click', (e) => {
     refresh(p);
     return;
   }
-  if (a === 'targets') return chooseTargets(p);
+  if (a === 'targets') {
+    const tab = btn.dataset.tab != null ? Number(btn.dataset.tab) : undefined;
+    return chooseTargets(p, false, tab);
+  }
   if (a === 'voices') return state.voices.length ? chooseSound(p) : editVoice(p);
   if (a === 'audition') {
     state.test.voice = p.voice;
