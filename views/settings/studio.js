@@ -1,6 +1,7 @@
-import { $, dialog, esc, icon, opt, studio, wave } from './components.js';
+import { matchesVoice, voiceSearch } from './voice-search.js';
+import { $, dialog, esc, icon, message, opt, studio, wave } from './components.js';
 import { state, viewState } from './store.js';
-import { drawWave, endSample, player, sampleUrl, setSample, soundArt, startWaveLoop } from './player.js';
+import { drawWave, endSample, player, sampleUrl, setSample, soundArt, startWaveLoop, waveMedia } from './player.js';
 import {
   cloneProtocol,
   controlsFor,
@@ -10,10 +11,115 @@ import {
   needsTone,
   protocols,
   sharedModel,
+  toneName,
   usesText,
   voiceUsers,
 } from './models.js';
 import { bounded, bridge } from './bridge.js';
+import { mountInlineAudition } from './audition.js';
+const compact = matchMedia('(max-width: 860px)');
+compact.addEventListener('change', () => {
+  $('#studioPicker[open]')?.close();
+  viewState.syncDock?.();
+  requestAnimationFrame(drawWave);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && compact.matches && viewState.dockExpanded &&
+      viewState.page === 'studio' && !document.querySelector('dialog[open]') && !e.isComposing)
+    $('#dockToggle')?.click();
+});
+
+function voiceDetail(v, compactLabel = false) {
+  const c = controlsFor(v);
+  if (!c) return '待选语音服务';
+  const tone = toneName(v) || '';
+  const parts = tone.split(' · ');
+  if (parts.length > 1 && parts[0].toLowerCase() === parts.at(-1).toLowerCase()) parts.pop();
+  return [protocols[c.protocol] || c.protocol, compactLabel ? parts[0] : parts.join(' · ')].filter(Boolean).join(' · ');
+}
+
+// A single modal keeps focus in the list. Close before opening the unsaved-draft dialog.
+function showPicker(title, content, choose, voiceAt = null) {
+  const sheet = $('#studioPicker');
+  sheet.innerHTML = `<div class="dialog-title">
+    <h3 id="studioPickerTitle">${title}</h3>
+    <button type="button" class="icon" aria-label="关闭">${icon('x')}</button>
+  </div>
+  ${voiceAt ? `<div class="voice-tools">${voiceSearch}
+    ${viewState.studioAdding ? '' : '<button type="button" class="btn primary" data-new-voice>' + icon('plus') + '添加声音</button>'}
+  </div>` : ''}
+  <div class="dialog-body">${content}</div>`;
+  const close = sheet.querySelector('.icon');
+  const search = sheet.querySelector('input');
+  if (search) search.oninput = () => {
+    const term = search.value.trim().toLowerCase();
+    const rows = [...sheet.querySelectorAll('[data-pick]')];
+    rows.forEach(row => { row.parentElement.hidden = !matchesVoice(voiceAt(Number(row.dataset.pick)), term); });
+    sheet.querySelector('.empty-library').hidden = rows.some(row => !row.parentElement.hidden);
+  };
+  sheet.onclick = (e) => {
+    if (close.contains(e.target)) return sheet.close();
+    if (e.target === sheet) {
+      const box = sheet.getBoundingClientRect();
+      if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom)
+        sheet.close();
+      return;
+    }
+    const remove = e.target.closest('[data-remove-voice]');
+    if (remove || e.target.closest('[data-new-voice]')) {
+      sheet.close();
+      if (!remove) return $('#another').click();
+      const index = Number(remove.dataset.removeVoice);
+      if (index < 0) return $('#voiceShelf [data-discard-temp]')?.click();
+      return requestVoiceRemoval(index);
+    }
+    const item = e.target.closest('[data-pick]');
+    if (!item) return;
+    sheet.close();
+    choose(item.dataset.pick);
+  };
+  sheet.showModal();
+  const active = sheet.querySelector('[aria-pressed="true"]');
+  if (active) {
+    active.focus({ preventScroll: true });
+    active.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+  }
+}
+
+function showVoices(current, draft) {
+  const row = (v, i) => {
+    const chosen = current === i;
+    const used = i < 0 ? 0 : voiceUsers(i).length;
+    const tag = i < 0 ? '未保存' : used ? used + ' 方案' : '';
+    return `<div class="v-item${chosen ? ' selected' : ''}${!controlsFor(v) || needsTone(v) ? ' warn' : ''}"
+        ><button type="button" class="v-item-main" data-pick="${i}" aria-pressed="${chosen}">
+      ${i < 0 ? '<span class="wave">' + icon('spark') + '</span>' : wave(i)}
+      <span class="v-item-copy">
+        <span class="v-item-top"><strong class="cut">${esc(v.name || (i < 0 ? '新建声音' : '未命名声音'))}</strong>
+          ${tag ? '<span class="v-item-used">' + tag + '</span>' : ''}</span>
+        <small class="cut" title="${esc(voiceDetail(v))}">${esc(voiceDetail(v))}</small>
+      </span>
+    </button>
+    <button type="button" class="icon v-item-del" data-remove-voice="${i}"
+      aria-label="${i < 0 ? '放弃新建声音' : '删除声音 ' + esc(v.name)}">${icon(i < 0 ? 'x' : 'bin')}</button>
+    </div>`;
+  };
+  const list = state.voices.map((v, i) => row(i === current ? draft : v, i));
+  if (current < 0) list.unshift(row(draft, -1));
+  showPicker('切换声音', `<div class="voice-options">${list.join('')}</div>
+    <small class="empty-library" hidden>没有匹配的声音</small>`,
+    key => switchVoice(Number(key)), i => i === current ? draft : state.voices[i]);
+}
+
+function switchVoice(index) {
+  if (!state.voices[index] || (!viewState.studioAdding && viewState.desk?.i === index)) return;
+  guardVoice(() => {
+    viewState.studioAdding = false;
+    state.test.voice = index;
+    displayVoice();
+  });
+}
+
 function guardVoice(next) {
   if (!viewState.desk?.changed) return next();
   const leave = $('#leaveVoice');
@@ -54,13 +160,15 @@ function setupStudio() {
   studio.innerHTML = `<div class="studio-wrap">
    <div class="heading" id="studioHead">
     <div class="gather"><h2>声音库</h2><span class="count" id="voiceCount"></span></div>
-    <div class="gather"><button class="btn" id="manageTones" data-a="manageTones">音色管理</button>
+    <div class="gather">
     <button class="btn primary" id="another" data-a="another">${icon('plus')}新建声音</button></div>
    </div>
-   <div id="firstPlan" class="notice" hidden><div>声音已就绪。选择人格、会话或 QQ 号，决定在哪里使用这个声音。</div><button class="btn" data-a="useVoice">用此声音新建方案</button></div>
+   <div id="firstPlan" class="notice" hidden><div>声音已就绪，去建一个语音方案绑定它吧。</div><button class="btn" data-a="useVoice">用此声音新建方案</button></div>
    <section id="voiceShelf" class="voice-roster" aria-label="已保存的声音" hidden></section>
-   <section id="auditionStage" class="audition-hero"></section>
-   <div id="previewSlot"></div>
+   <div class="studio-split">
+    <section id="auditionStage" class="audition-hero"></section>
+    <div id="previewSlot"></div>
+   </div>
   </div>`;
   displayVoice();
 }
@@ -93,10 +201,15 @@ function voiceCard(v, i) {
   <button type="button" class="icon v-item-del" data-del-voice="${i}" aria-label="删除声音 ${esc(v.name)}" title="删除声音">${icon('bin')}</button>
  </div>`;
 }
+function requestVoiceRemoval(i) {
+  if (!deleteVoiceAction || !state.voices[i]) return;
+  guardVoice(() => deleteVoiceAction(i, () => dialog.close()));
+}
 function renderShelf() {
   const shelf = $('#voiceShelf');
   const total = state.voices.length;
   const hasAny = total > 0 || viewState.studioAdding;
+  $('#quickSave').onclick = () => $('#saveVoice')?.click();
   shelf.hidden = !hasAny;
   if (!hasAny) {
     shelf.replaceChildren();
@@ -112,14 +225,14 @@ function renderShelf() {
       visibleIndices[limit - 1] = state.test.voice;
     }
   }
-  const cards = visibleIndices.map((i) => voiceCard(state.voices[i], i));
+  const cards = state.voices.map(voiceCard);
   if (viewState.studioAdding) {
     cards.unshift(`<div class="v-item temp selected">
    <button type="button" class="v-item-main" aria-pressed="true">
     <span class="wave" style="--accent:#8c83ff">${icon('spark')}</span>
     <span class="v-item-copy">
      <span class="v-item-top"><strong class="cut">临时新声音</strong><span class="v-item-used">未保存</span></span>
-     <small class="cut">在下方选好服务和音色后保存</small>
+
     </span>
    </button>
    <button type="button" class="icon v-item-del" data-discard-temp aria-label="放弃临时新声音" title="放弃临时新声音">${icon('x')}</button>
@@ -127,10 +240,29 @@ function renderShelf() {
   }
   const hiddenCount = total - visibleIndices.length;
   shelf.innerHTML = `<div class="roster-head">
-   <div class="gather"><strong>全部声音</strong><small>点选切换调音，右侧可直接删除</small></div>
+   <div class="gather"><strong>全部声音</strong></div>
+   ${voiceSearch}
    ${collapsible ? `<button type="button" class="link" id="toggleRoster">${expanded ? '收起列表' : `展开全部 ${total} 个（还有 ${hiddenCount} 个）`}</button>` : ''}
   </div>
-  <div class="roster-grid">${cards.join('')}</div>`;
+  <div class="roster-grid">${cards.join('')}</div>
+  <small class="empty-library" hidden>没有匹配的声音</small>`;
+  const search = shelf.querySelector('.voice-search');
+  const visible = new Set(visibleIndices);
+  search.oninput = () => {
+    const term = search.value.trim().toLowerCase();
+    if (collapsible) $('#toggleRoster').hidden = !!term;
+    const temp = shelf.querySelector('.temp');
+    if (temp) temp.hidden = !!term;
+    let found = false;
+    shelf.querySelectorAll('[data-voice]').forEach(btn => {
+      const i = Number(btn.dataset.voice);
+      const show = term ? matchesVoice(state.voices[i], term) : visible.has(i);
+      btn.parentElement.hidden = !show;
+      found ||= show;
+    });
+    shelf.querySelector('.empty-library').hidden = !term || found;
+  };
+  search.oninput();
   if ($('#toggleRoster')) {
     $('#toggleRoster').onclick = () => {
       viewState.rosterExpanded = !viewState.rosterExpanded;
@@ -139,23 +271,13 @@ function renderShelf() {
   }
   shelf.querySelectorAll('[data-voice]').forEach((btn) => {
     const i = Number(btn.dataset.voice);
-    btn.onclick = () => {
-      if (!viewState.studioAdding && viewState.desk?.i === i) return;
-      guardVoice(() => {
-        viewState.studioAdding = false;
-        state.test.voice = i;
-        displayVoice();
-      });
-    };
+    btn.onclick = () => switchVoice(i);
   });
   shelf.querySelectorAll('[data-del-voice]').forEach((btn) => {
     const i = Number(btn.dataset.delVoice);
     btn.onclick = (e) => {
       e.stopPropagation();
-      if (!deleteVoiceAction) return;
-      const run = () => deleteVoiceAction(i, () => dialog.close());
-      if (!viewState.studioAdding && viewState.desk?.i === i) run();
-      else guardVoice(run);
+      requestVoiceRemoval(i);
     };
   });
   const discardBtn = shelf.querySelector('[data-discard-temp]');
@@ -182,22 +304,29 @@ function inlineStudio() {
   if (viewState.page !== 'studio' || dialog.open) return;
   const slot = $('#previewSlot'),
     stage = $('#auditionStage');
+  if (viewState.exprController) {
+    viewState.exprController.dispose();
+    viewState.exprController = null;
+  }
+  viewState.syncDock = null;
   if (!state.voices.length && !viewState.studioAdding) {
     viewState.desk = null;
     slot.hidden = true;
     slot.replaceChildren();
+    stage.className = 'audition-hero is-empty';
     stage.innerHTML = `<div class="monitor"><div class="ribbon" aria-hidden="true">${soundArt()}</div></div>
    <div class="stage-empty">
     <h3>还没有配置声音</h3>
     <p>点「新建声音」，选好语音服务和音色，再点「保存声音」。</p>
     <div class="stage-empty-actions">
      <button type="button" class="btn primary" data-a="another">${icon('plus')}新建声音</button>
-     <button type="button" class="btn soft" data-jump-about="about-no-api">没有 API？查看免费方案</button>
+     
     </div>
    </div>`;
     return;
   }
   slot.hidden = false;
+  stage.className = 'audition-hero';
   editVoice(
     null,
     viewState.studioAdding ? undefined : state.voices[state.test.voice] ? state.test.voice : undefined
@@ -205,47 +334,114 @@ function inlineStudio() {
 }
 function studioPanel(hero = false, voiceInfo = null) {
   if (hero) {
+    const hasExpr = !!state.expressionCatalog?.emotions;
+    const tab = hasExpr ? 'expr' : 'basic';
+    const voiceTitle = esc(voiceInfo?.name || (voiceInfo?.isNew ? '临时新声音' : '未命名声音'));
     const badge = voiceInfo?.isNew
       ? '<span class="stage-badge temp" id="stageBadge">临时 · 未保存</span>'
       : '<span class="stage-badge" id="stageBadge" hidden>未保存</span>';
-    return `<div class="monitor"><div class="ribbon" aria-hidden="true">${soundArt()}</div></div>
-   <div class="stage-bar">
-    <div class="stage-who">
-     <strong class="cut" id="stageVoiceName">${esc(voiceInfo?.name || (voiceInfo?.isNew ? '临时新声音' : '未命名声音'))}</strong>
-     ${badge}
-    </div>
-    <div class="stage-right">
-     <div class="select-wrap"><select id="language" aria-label="试听语言">${languages.map((l) => opt(l, l, l === state.test.language)).join('')}</select>${icon('down')}</div>
+    return `<div class="dock-progress-track" aria-hidden="true"><div class="dock-progress-bar" id="dockProgressBar"></div></div>
+   <div class="dock-mini">
+    <button type="button" class="icon" id="dockToggle" aria-controls="dockDetails" aria-label="展开试听面板" aria-expanded="false">${icon('up')}</button>
+    <button type="button" id="quickVoice" aria-haspopup="dialog" aria-controls="studioPicker">
+      ${voiceInfo?.isNew ? '<span class="wave">' + icon('spark') + '</span>' : wave(state.test.voice)}
+      <span class="v-item-copy"><strong class="cut"></strong><small class="cut"></small></span>${icon('down')}
+    </button>
+    <button type="button" id="dockMiniPlay" class="btn primary" aria-label="立即试听">${icon('play')}试听</button>
+   </div>
+   <dialog id="studioPicker" aria-labelledby="studioPickerTitle"></dialog>
+   <div id="dockDetails" hidden>
+    ${hasExpr ? '<div id="dockTakes"></div>' : '<div id="dockWave"></div><div id="dockDownload"></div>'}
+   </div>
+   <div class="aud-head">
+    <div class="aud-head-row">
+     <div class="stage-who">
+      <strong class="cut" id="stageVoiceName">${voiceTitle}</strong>
+      ${badge}
+     </div>
+     <small>试听台</small>
     </div>
    </div>
-   <div class="stage-script">
-    <textarea id="words" rows="2" placeholder="输入台词，留空使用示例文本" maxlength="300"></textarea>
-    <div class="playback">
-     <button type="button" id="play" class="btn primary">${icon('play')}播放试听</button>
-     <a id="download" class="btn soft" hidden download>${icon('download')}下载</a>
-     <button type="button" class="btn soft no-api-btn" data-jump-about="about-no-api">没有 API？</button>
+   <div class="aud-body">
+    <div id="audBasicPane" ${tab === 'expr' ? 'hidden' : ''}>
+     ${hasExpr ? '' : `<div class="monitor"><div class="ribbon" aria-hidden="true">${soundArt()}</div></div>`}
+     <div class="stage-script">
+      <div class="aud-lang-bar">
+       <span>试听台词</span>
+       <div class="stage-right">
+        <div class="select-wrap"><select id="language" aria-label="试听语言">${languages.map((l) => opt(l, l, l === state.test.language)).join('')}</select>${icon('down')}</div>
+       </div>
+      </div>
+      <textarea id="words" aria-label="试听台词" rows="2" placeholder="${esc(state.samples[state.test.language] || '')}" maxlength="300"></textarea>
+      <div id="basicParamChips" class="basic-param-chips"></div>
+      <div class="playback">
+       <button type="button" id="play" class="btn primary">${icon('play')}播放试听</button>
+       ${hasExpr ? '' : `<a id="download" class="btn soft" hidden download>${icon('download')}下载</a>`}
+       
+      </div>
+      <small id="playerNote" role="status"></small>
+     </div>
     </div>
-    <small id="playerNote" role="status">试听直接读取下方当前参数，可能产生费用。</small>
+    ${hasExpr ? `<div id="audExprPane" ${tab === 'basic' ? 'hidden' : ''}></div>` : ''}
    </div>`;
   }
   return `<section class="audition">
   <div class="monitor"><div class="ribbon" aria-hidden="true">${soundArt()}</div></div>
   <div class="script-title"><label for="words" class="lab">试听文本</label>
    <div class="select-wrap"><select id="language" aria-label="试听语言">${languages.map((l) => opt(l, l, l === state.test.language)).join('')}</select>${icon('down')}</div></div>
-  <textarea id="words" rows="4" placeholder="输入台词，留空使用示例文本" maxlength="300"></textarea>
+  <textarea id="words" rows="4" placeholder="${esc(state.samples[state.test.language] || '')}" maxlength="300"></textarea>
   <div class="playback"><button id="play" class="btn primary">${icon('play')}播放试听</button>
    <a id="download" class="btn soft" hidden download>${icon('download')}下载</a>
-   <button type="button" class="btn soft no-api-btn" data-jump-about="about-no-api">没有 API？</button></div>
-  <small id="playerNote" role="status">切换语言会替换示例文本。</small>
+   </div>
+  <small id="playerNote" role="status"></small>
  </section>`;
 }
-function bindStudio(read, draft) {
+function ordinaryPayload(v, text, language) {
+  const m = modelFor(v);
+  return {
+    text,
+    voice_language: language,
+    advanced: {},
+    tts_provider_id: v.tts_provider_id,
+    enable_advanced_tts: !!m,
+    custom_tts_id: m?.id || '',
+    custom_tts_model: m
+      ? {
+          ...m,
+          format: v.format,
+          sample_rate: v.sample_rate,
+          voice_id: v.voice_id,
+          sample_id: v.sample_id,
+          sample_text: v.sample_text,
+          speed: v.speed,
+          volume: v.volume,
+          extra: v.extra || {},
+        }
+      : null,
+    voice_options: {
+      model_id: sharedModel(v),
+      format: v.format,
+      sample_rate: v.sample_rate,
+      voice_id: v.voice_id,
+      sample_id: v.sample_id,
+      sample_text: v.sample_text,
+      speed: v.speed,
+      volume: v.volume,
+      extra: v.extra || {},
+    },
+    emotion: v.emotion || '',
+    pitch: v.pitch ?? 0,
+  };
+}
+function bindStudio(read, draft, setTuning) {
+  const editor = $('#voice-name');
   const t = state.test,
     words = $('#words'),
     note = $('#playerNote');
   words.value = t.words;
+  const isHero = viewState.page === 'studio' && !dialog.open;
+
   const previewHint = () => {
-    if (viewState.page !== 'studio') return '切换语言会替换示例文本。';
     const v = draft();
     if (needsTone(v)) return '尚未选择有效音色。';
     if (controlsFor(v)?.protocol === 'minimax')
@@ -254,7 +450,7 @@ function bindStudio(read, draft) {
       return (
         '试听会把参考音频' + (usesText(cloneProtocol(v)) ? '和原文' : '') + '发给当前接口，可能产生费用。'
       );
-    return '试听直接读取当前参数，可能产生费用。';
+    return '';
   };
   note.textContent = previewHint();
   const reset = () => {
@@ -266,37 +462,213 @@ function bindStudio(read, draft) {
     if (!note.isConnected) return;
     note.textContent = '试听失败 · ' + reason;
     note.classList.add('preview-failed');
-    note.scrollIntoView({ block: 'nearest' });
+    if (isHero && compact.matches) message(note.textContent);
+    else note.scrollIntoView({ block: 'nearest' });
   };
   const scope = dialog.querySelector('.studio-page') || studio;
   const waveCanvas = scope.querySelector('.wave-canvas');
   if (waveCanvas) {
     drawWave();
     waveCanvas.onclick = (e) => {
-      if (!sampleUrl || !Number.isFinite(player.duration) || player.duration <= 0) return;
+      if (!sampleUrl || !Number.isFinite(waveMedia.duration) || waveMedia.duration <= 0) return;
       const box = waveCanvas.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (e.clientX - box.left - 14) / Math.max(10, box.width - 28)));
-      player.currentTime = ratio * player.duration;
+      waveMedia.currentTime = ratio * waveMedia.duration;
       drawWave();
     };
   }
+
+  const stage = $('#auditionStage');
+  const body = stage?.querySelector('.aud-body');
+  const phone = $('#phonePreview');
+  const monitor = body?.querySelector('.monitor');
+  const download = body?.querySelector('#download');
+  const hasScript = !!$('#audExprPane');
+  const syncLayout = () => {
+    if (!body || !stage.isConnected || !words.isConnected) return;
+    // Keep the script in the editor. Only playback controls follow the dock.
+    const mobile = compact.matches;
+    const target = mobile && phone ? phone : stage;
+    if (body.parentElement !== target) target.append(body);
+    const waveSlot = mobile ? $('#dockWave') : $('#audBasicPane');
+    if (monitor && monitor.parentElement !== waveSlot) {
+      waveSlot.prepend(monitor);
+      requestAnimationFrame(drawWave);
+    }
+    const actions = $('.aud-actions');
+    const actionSlot = mobile ? $('#exAudition') : stage;
+    if (actions && actionSlot && actions.parentNode !== actionSlot) actionSlot.append(actions);
+    const linkSlot = mobile ? $('#dockDownload') :
+      $('#audBasicPane .playback');
+    if (download && linkSlot && download.parentElement !== linkSlot) {
+      if (mobile) linkSlot.append(download);
+      else $('#play').after(download);
+      download.innerHTML = icon('download') + (mobile ? '下载当前' : '下载');
+    }
+    const history = $('#takeHistory');
+    const slot = mobile ? $('#dockTakes') : $('#exAudition');
+    if (history && slot && history.parentNode !== slot) slot.append(history);
+    if (!mobile) {
+      $('#dockDetails').hidden = true;
+      return;
+    }
+    const open = viewState.dockExpanded;
+    $('#dockDetails').hidden = !open;
+    $('#dockToggle').setAttribute('aria-expanded', String(open));
+    $('#dockToggle').setAttribute('aria-label', open ? '收起试听面板' : '展开试听面板');
+    const name = $('#stageVoiceName').textContent;
+    const row = t.script?.rows[t.script.index];
+    const picker = $('#quickVoice');
+    picker.querySelector('strong').textContent = name;
+    const detail = row ? [t.script.rows.length > 1 ? '第 ' + (t.script.index + 1) + ' 段' : '',
+      row.language, state.expressionCatalog.emotions[row.selected] || '原声'].filter(Boolean).join(' · ') : voiceDetail(draft(), true);
+    picker.querySelector('small').textContent = detail;
+    picker.setAttribute('aria-label', '切换声音，' + name + '，' + detail);
+  };
+  const syncDock = () => {
+    if (!isHero || !words.isConnected || !editor?.isConnected) return;
+    const v = draft();
+    const prof = effectiveProfile(v);
+    const controls = controlsFor(v);
+    const chipsEl = $('#basicParamChips');
+    if (chipsEl) {
+      if (!controls) {
+        chipsEl.innerHTML = '<span class="basic-chip">请先选择语音服务</span>';
+      } else {
+        const items = [];
+        if (prof?.speed) items.push(`${Number(v.speed ?? 1).toFixed(2)}× 语速`);
+        if (prof?.volume) {
+          const vol = Number(v.volume ?? 0);
+          items.push(`${vol > 0 ? '+' : ''}${vol.toFixed(1)} dB`);
+        }
+        if (prof?.pitch) {
+          const pt = Number(v.pitch ?? 0);
+          items.push(`音调 ${pt > 0 ? '+' + pt : pt}`);
+        }
+        if (v.emotion?.trim()) items.push('旧版锁定：' + v.emotion.trim());
+        chipsEl.innerHTML = items.map((x) => `<span class="basic-chip">${esc(x)}</span>`).join('');
+      }
+    }
+    syncLayout();
+    const exprPlaying = !!viewState.exprController?.isPlaying();
+    const playingAny = viewState.speaking === true || viewState.speaking === 'pending' || exprPlaying;
+    const miniPlay = $('#dockMiniPlay');
+    if (miniPlay) {
+      const pending = hasScript && viewState.exprController?.isPending();
+      const text = pending ? '合成中' : playingAny ? '停止' : hasScript ? (t.script?.rows.length > 1 ? '生成全段' : '生成试听') : '试听';
+      miniPlay.innerHTML = icon(playingAny ? 'stop' : hasScript ? 'logo' : 'play') + text;
+      miniPlay.disabled = !!pending || (!controls && !playingAny);
+      miniPlay.setAttribute('aria-label', playingAny ? '停止试听' : text);
+    }
+    const save = $('#quickSave');
+    save.disabled = !!$('#saveVoice')?.disabled;
+    save.textContent = save.disabled && !viewState.studioAdding ? '已存' : '保存';
+    save.classList.toggle('soft', save.disabled);
+    save.classList.toggle('primary', !save.disabled);
+  };
+
+  if (isHero) {
+    const picker = $('#quickVoice');
+    const current = viewState.studioAdding ? -1 : t.voice;
+    picker.value = String(current);
+    picker.onclick = () => showVoices(current, draft());
+    const toggle = $('#dockToggle');
+    const expand = (open) => {
+      viewState.dockExpanded = open;
+      syncLayout();
+      if (open) requestAnimationFrame(drawWave);
+      else toggle.focus({ preventScroll: true });
+    };
+    const mini = stage.querySelector('.dock-mini');
+    let startY = null, swiped = false;
+    mini.onpointerdown = (e) => {
+      swiped = false;
+      if (!e.isPrimary || (e.pointerType === 'mouse' && e.target.closest('#quickVoice,#dockMiniPlay'))) return;
+      startY = e.clientY;
+      // Touch already captures the original target. Keep short taps native.
+      if (e.pointerType === 'mouse') (e.target.closest('button') || mini).setPointerCapture(e.pointerId);
+    };
+    mini.onpointerup = (e) => {
+      if (startY == null) return;
+      const delta = e.clientY - startY;
+      startY = null;
+      swiped = Math.abs(delta) >= 20;
+      if (swiped) expand(delta < 0);
+    };
+    mini.onpointercancel = () => { startY = null; };
+    mini.addEventListener('click', (e) => {
+      if (!swiped || !e.detail) return;
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
+    mini.onclick = (e) => {
+      if (e.target.closest('#quickVoice,#dockMiniPlay')) return;
+      expand(!viewState.dockExpanded);
+    };
+    viewState.syncDock = syncDock;
+    const exprPane = $('#audExprPane');
+    if (exprPane && state.expressionCatalog?.emotions) {
+      viewState.exprController = mountInlineAudition(exprPane, draft, {
+        buildVoice: read, ordinaryPayload, previewHint, setTuning,
+        onStateChange: syncDock,
+      });
+    }
+
+    const scene = $('#phoneScene');
+    if (scene) scene.onclick = () => {
+      const ctrl = viewState.exprController;
+      showPicker('情绪', ctrl.choices(), choice => {
+        ctrl.select(choice);
+        syncDock();
+      });
+    };
+
+    $('#dockMiniPlay')?.addEventListener('click', () => {
+      if (viewState.speaking === true || viewState.speaking === 'pending') {
+        $('#play')?.click();
+        return;
+      }
+      if (viewState.exprController?.isPlaying()) {
+        viewState.exprController.stopTakes();
+        return;
+      }
+      if (viewState.exprController) {
+        viewState.exprController.triggerQuickPlay();
+      } else {
+        $('#play')?.click();
+      }
+    });
+  }
+
   const onEdit = (e) => {
-    if (words.isConnected) t.words = words.value;
+    if (e.target.closest('#takeHistory, #audExprPane, #phonePreview, #quickVoice, #studioPicker') || e.target.id === 'exText') return;
+    if (e.target === words) {
+      t.words = words.value;
+    }
     if (e.target.id !== 'voice-name') reset();
+    if (isHero) {
+      syncDock();
+      if (e.target.closest('#previewSlot')) viewState.exprController?.refreshDraft();
+    }
   };
   scope.oninput = scope.onchange = onEdit;
   $('#language').onchange = (e) => {
-    reset();
     t.language = e.target.value;
-    words.value = t.words = state.samples[t.language] || '';
+    reset();
+    words.placeholder = state.samples[t.language] || '';
+    if (isHero) {
+      viewState.exprController?.syncLanguage(t.language);
+      syncDock();
+    }
   };
   words.onkeydown = (e) => {
-    if (e.key === 'Enter' && !e.isComposing && !e.shiftKey) {
+    if (!compact.matches && e.key === 'Enter' && !e.isComposing && !e.shiftKey) {
       e.preventDefault();
       $('#play').click();
     }
   };
   $('#play').onclick = async () => {
+    viewState.exprController?.stopTakes();
     if (viewState.speaking) {
       endSample(false);
       note.textContent = '已停止';
@@ -305,49 +677,16 @@ function bindStudio(read, draft) {
     note.classList.remove('preview-failed');
     const v = read();
     if (!v) return fail($('#error')?.textContent || '请检查声音参数。');
-    const m = modelFor(v),
-      gen = ++viewState.generation;
+    const gen = ++viewState.generation;
     viewState.speaking = 'pending';
+    syncDock();
     if (!sampleUrl) {
       $('#play').innerHTML = icon('stop') + '停止等待';
       note.textContent = '正在生成试听音频…';
       startWaveLoop();
       try {
         const res = await bounded(
-          bridge.apiPost('tts/preview', {
-            text: words.value.trim(),
-            voice_language: t.language,
-            advanced: {},
-            tts_provider_id: v.tts_provider_id,
-            enable_advanced_tts: !!m,
-            custom_tts_id: m?.id || '',
-            custom_tts_model: m
-              ? {
-                  ...m,
-                  format: v.format,
-                  sample_rate: v.sample_rate,
-                  voice_id: v.voice_id,
-                  sample_id: v.sample_id,
-                  sample_text: v.sample_text,
-                  speed: v.speed,
-                  volume: v.volume,
-                  extra: v.extra || {},
-                }
-              : null,
-            voice_options: {
-              model_id: sharedModel(v),
-              format: v.format,
-              sample_rate: v.sample_rate,
-              voice_id: v.voice_id,
-              sample_id: v.sample_id,
-              sample_text: v.sample_text,
-              speed: v.speed,
-              volume: v.volume,
-              extra: v.extra || {},
-            },
-            emotion: v.emotion || '',
-            pitch: v.pitch ?? 0,
-          }),
+          bridge.apiPost('tts/preview', ordinaryPayload(v, words.value.trim() || words.placeholder, '跟随正文')),
           39000
         );
         if (gen !== viewState.generation || !words.isConnected) return;
@@ -356,7 +695,7 @@ function bindStudio(read, draft) {
             res?.error?.message || res?.message || res?.error || '没有收到音频，请检查模型和音色。'
           );
         setSample(res, v);
-        note.textContent = '修改参数后可重新试听。';
+        note.textContent = '';
       } catch (e) {
         if (gen === viewState.generation) {
           endSample();
@@ -386,10 +725,11 @@ function bindStudio(read, draft) {
     } catch {
       if (gen === viewState.generation) {
         endSample(false);
-        fail('浏览器无法播放，请检查格式或下载音频。');
+        fail('浏览器无法播放，请检查格式或下载当前。');
       }
     }
   };
+  if (isHero) syncDock();
 }
 let editVoice;
 let deleteVoiceAction;

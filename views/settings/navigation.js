@@ -8,6 +8,7 @@ function showPage() {
   const id = location.hash.replace(/^#\/?/, '');
   const nextPage = Object.hasOwn(pages, id) ? id : 'plans';
   if (viewState.page === nextPage) return;
+  $('#studioPicker[open]')?.close();
   const overlay = $('#cloneManager');
   if (overlay) {
     location.replace('#/' + viewState.page);
@@ -32,6 +33,10 @@ function showPage() {
   }
   if (viewState.page === 'studio') {
     viewState.studioAdding = false;
+    viewState.dockExpanded = false;
+    viewState.exprController?.dispose();
+    viewState.exprController = null;
+    viewState.syncDock = null;
   }
   cancelAnimationFrame(viewState.studioScrollRaf);
   viewState.studioScrollY = null;

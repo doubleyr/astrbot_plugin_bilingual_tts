@@ -121,19 +121,19 @@ const knownModels = {
   deepseek: ['deepseek-tts'],
 };
 const protocolHints = {
-  fish_audio: '注册即有免费额度，支持社区音色 ID 与 10–30 秒参考音频即时克隆；国内网络可在下方填 HTTP 代理，或将下方地址改为自己的 Worker 地址（末尾加 /fish）。',
-  openai: '支持 OpenAI 官方及兼容接口（如硅基流动 CosyVoice2）。gpt-4o-mini-tts 支持情绪指令；tts-1 系列不支持情绪。',
-  minimax: '填写 MiniMax API Key（国内默认 api.minimaxi.com，国际站改用 api.minimax.io），支持调参与云端复刻。',
-  mimo: '填写小米 MiMo 开放平台 API Key，支持情绪描述与参考音频即时克隆，不支持语速/音量/音调滑杆。',
-  elevenlabs: 'API Key 填 ElevenLabs xi-api-key。v4 系列不支持调语速；v2/flash 不支持音频情绪标签。',
-  volcengine: 'API Key 支持单密钥（X-Api-Key）或「AppID:AccessKey」格式；旧版 v1 请填 .../api/v1/tts。',
-  dashscope: '填写阿里云百炼 API Key。CosyVoice / Qwen-Audio 支持调参和复刻；Qwen3-TTS 仅固定 WAV。',
-  gpt_sovits: '连接 GPT-SoVITS 官方 api_v2.py（默认本机 9880），本地部署通常无需 API Key。',
-  edge_tts: '免费免 Key 接口，无需 API 地址与密钥；国内直连异常时可在下方填代理地址（留空自动跟随宿主机系统代理）。',
-  azure: '将地址中的 eastus 换为你的 Azure 区域（或自定义子域名），API Key 填订阅密钥。',
-  gemini: '填写 Google AI Studio / Gemini API Key，输出固定为 24 kHz WAV，支持高级参数双人对话。',
-  stepfun: '填写阶跃星辰 API Key；Step Plan 用户可将地址改为 https://api.stepfun.com/step_plan/v1。',
-  deepseek: '填写 DeepSeek API Key，官方音色为 stella（女声）/ tide（男声），不支持变速与情绪。',
+  fish_audio: '免费额度高，支持社区音色 ID 与 10–30 秒即时克隆；直连失败可填代理，或改填 Cloudflare 免费转发地址（后缀 /fish）。',
+  openai: '支持 OpenAI 官方及兼容接口（如硅基流动）；gpt-4o-mini-tts 支持情绪指令，tts-1 系列不支持。',
+  minimax: '填国内站 Key（国际站地址改填 api.minimax.io/v1），支持调参与云端复刻。',
+  mimo: '填小米开放平台 Key，支持情绪指令与免原文即时克隆；不支持调语速、音量、音调。',
+  elevenlabs: 'Key 填 xi-api-key；v4 系列不支持调语速，v2 / flash 不支持情绪标签。',
+  volcengine: 'Key 填单密钥或「AppID:AccessKey」；旧版 v1 地址改填 .../api/v1/tts。',
+  dashscope: '填阿里云百炼 Key；CosyVoice / Qwen-Audio 支持调参与复刻，Qwen3-TTS 固定 WAV。',
+  gpt_sovits: '对接 GPT-SoVITS api_v2.py（默认本机 9880），本地部署一般无需 Key。',
+  edge_tts: '免费免 Key，无需填地址；直连异常时可在下方填代理（留空自动跟随系统代理）。',
+  azure: '把地址中的 eastus 改为你的资源区域，Key 填订阅密钥。',
+  gemini: '填 Google AI Studio Key，固定输出 24 kHz WAV，高级参数支持双人对话。',
+  stepfun: '填阶跃星辰 Key；Step Plan 订阅地址改填 https://api.stepfun.com/step_plan/v1。',
+  deepseek: '填 DeepSeek Key，内置 stella（女声）/ tide（男声），不支持变速与情绪。',
 };
 const presetOptionLabels = {
   edge_tts: 'Edge TTS（免费免 Key · 推荐）',
@@ -158,57 +158,57 @@ function protocolNotice(proto, url = '', proxy = '') {
   if (proto === 'gpt_sovits') {
     return {
       warn: true,
-      title: '无法开箱即用 · 需要自建服务',
-      body: '无云端官方接口，须先自行部署并启动 GPT-SoVITS 的 api_v2.py（默认本机 9880）。不支持默认音色；仅本机部署可直接上传参考音频，远程或跨 Docker 容器需在「音色 ID」手填服务端本地音频路径。',
+      title: '需自建服务',
+      body: '无云端官方接口，须先启动 GPT-SoVITS 的 api_v2.py（默认 9880）。仅本机部署可直接上传参考音频，远程或跨容器需在「音色 ID」填服务端音频路径。',
     };
   }
   if (proto === 'azure') {
     return {
       warn: true,
-      title: '无法直接默认使用 · 需配置资源区域',
-      body: '请先在 Azure 门户创建语音资源并获取订阅密钥，并务必把上方 API 地址中的 eastus 替换为你的实际资源区域（否则会鉴权失败）。',
+      title: '需先配置区域',
+      body: '先在 Azure 门户建语音资源拿订阅密钥，并把上方地址里的 eastus 改为实际区域，否则鉴权失败。',
     };
   }
   if (proto === 'volcengine') {
     return {
       warn: true,
-      title: '需先在控制台开通并按格式填密钥',
-      body: '需先在火山引擎语音控制台开通豆包语音合成。API Key 支持单密钥（X-Api-Key）或「AppID:AccessKey」；旧版 v1 需改用 .../api/v1/tts 并填「AppID:AccessKey:Cluster」。克隆音色需先在控制台取得 S_ 开头的 Speaker ID。',
+      title: '需先在控制台开通',
+      body: '先在火山控制台开通豆包语音合成；旧版 v1 地址用 .../api/v1/tts、密钥填 AppID:AccessKey:Cluster；克隆需先拿 S_ 开头 Speaker ID。',
     };
   }
   if (proto === 'edge_tts') {
     return {
       warn: false,
-      title: '免 Key 使用说明',
-      body: '通过 AstrBot 市场或 WebUI 安装插件会自动安装 edge-tts 依赖；若手动解压未装依赖，请在 AstrBot 运行环境执行 pip install edge-tts。国内直连微软异常时，可在上方填写代理地址（留空自动跟随宿主机系统代理）。',
+      title: '免 Key 说明',
+      body: '市场或 WebUI 安装会自动装好 edge-tts；手动解压安装请执行 pip install edge-tts 并重启。',
     };
   }
   if (proto === 'fish_audio' && !hasProxy && (!lowUrl || lowUrl.includes('api.fish.audio'))) {
     return {
       warn: false,
-      title: '海外官方接口提示（国内支持免费转发）',
-      body: '直连失败时点「没有 API？」查看海外语音免费转发教程。Fish Audio 的 Worker 地址末尾加 /fish。',
+      title: '海外接口 · 支持免费转发',
+      body: '直连失败点「没有 API？」看免费转发教程，Worker 地址末尾加 /fish。',
     };
   }
   if (proto === 'openai' && !hasProxy && (!lowUrl || lowUrl.includes('api.openai.com'))) {
     return {
       warn: false,
-      title: '海外官方接口提示',
-      body: '直连失败时点「没有 API？」查看免费转发教程。OpenAI 官方的 Worker 地址末尾加 /openai。',
+      title: '海外接口 · 支持免费转发',
+      body: '直连失败点「没有 API？」看免费转发教程，Worker 地址末尾加 /openai。',
     };
   }
   if (proto === 'elevenlabs' && !hasProxy && (!lowUrl || lowUrl.includes('api.elevenlabs.io'))) {
     return {
       warn: false,
-      title: '海外官方接口提示',
-      body: '按「没有 API？」教程转发时，地址末尾加 /elevenlabs。云端声音克隆需 Starter 及以上订阅。',
+      title: '海外接口 · 支持免费转发',
+      body: '直连失败点「没有 API？」看免费转发教程，末尾加 /elevenlabs；云端复刻需 Starter 及以上订阅。',
     };
   }
   if (proto === 'gemini' && !hasProxy && (!lowUrl || lowUrl.includes('generativelanguage.googleapis.com'))) {
     return {
       warn: false,
-      title: '海外官方接口提示',
-      body: '按「没有 API？」教程转发时，地址末尾加 /gemini。输出固定为 24 kHz WAV。',
+      title: '海外接口 · 支持免费转发',
+      body: '直连失败点「没有 API？」看免费转发教程，末尾加 /gemini。',
     };
   }
   return null;

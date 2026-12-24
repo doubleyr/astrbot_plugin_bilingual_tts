@@ -38,6 +38,7 @@ from .catalog import ProviderCatalog
 from .cleaning import SpeechCleaner
 from .files import AudioFiles
 from .library import VoiceLibrary
+from . import expression
 from .plans import VoicePlans
 from .sessions import SessionDirectory
 from .validation import (
@@ -80,8 +81,17 @@ class Settings:
         rules = list(self.config.get("voice_rules") or [])
         if self.config.get("persona_config_version") != 3:
             rules.insert(0, dict(id="default", name="默认规则", **RULE_DEFAULTS))
+        plans = []
+        for row in self.config.get("voice_plans") or []:
+            plan = dict(row)
+            try:
+                plan["expression"] = expression.for_plan(row, self.config.get("expression_presets"))
+            except ValueError:
+                plan["expression"] = None
+            plan.pop("expression_preset_id", None)
+            plans.append(plan)
         return dict(
-            voice_plans=self.config.get("voice_plans") or [],
+            voice_plans=plans,
             voice_presets=self.config.get("voice_presets") or [],
             voice_rules=rules,
             rule_template=RULE_DEFAULTS,
@@ -120,6 +130,9 @@ class Settings:
         plans = payload.get("voice_plans")
         if not isinstance(voices, list) or not isinstance(plans, list):
             raise ValueError("请刷新设置页，重新载入方案和声音")
+        if any("expression" in row and row["expression"] is not None
+               for row in self.config.get("voice_plans") or []) and payload.get("expression_version") != 2:
+            raise ValueError("请刷新设置页，以保留智能演绎参数")
         raw_rules = payload.get("voice_rules")
         if not isinstance(raw_rules, list):
             raise ValueError("语音规则格式错误")
@@ -201,6 +214,9 @@ class Settings:
                 if adapter and adapter.NEEDS_TRANSCRIPT and not preset.get("sample_text"):
                     raise ValueError("需要参考音频原文")
                 preset["sample_id"] = sample
+            tuning = expression.emotion_tuning(v.get("emotion_tuning", {}))
+            if tuning:
+                preset["emotion_tuning"] = tuning
             if v.get("emotion"):
                 preset["emotion"] = check_text(v["emotion"], 120).strip()
             if "pitch" in v:
@@ -261,6 +277,7 @@ class Settings:
             ref = check_text(row.get("preset_id"), 64)
             if ref not in ids:
                 ref = ""
+            delivery = expression.for_plan(row, self.config.get("expression_presets"))
             data = row.get("settings")
             if (
                 not isinstance(data, dict)
@@ -293,6 +310,7 @@ class Settings:
                     users=normalize_qq_id_list(row.get("users", [])),
                     all_sessions=row["all_sessions"],
                     preset_id=ref,
+                    expression=delivery,
                     rule_id=rid,
                     settings={k: settings[k] for k in PLAN_FIELDS},
                 )
@@ -413,6 +431,7 @@ class Settings:
                 "library": library,
                 "personas": personas,
                 "routing": self._export_routes(),
+                "expression_catalog": expression.CATALOG,
                 "audio_profiles": AUDIO_PROFILES,
                 "extra_schemas": EXTRA_SCHEMAS,
                 "preview_samples": PREVIEW_SAMPLES,
@@ -616,6 +635,7 @@ class Settings:
         previous = dict(self.config)
         self.config.update(parsed)
         for legacy_key in (
+            "audition_presets",
             "session_overrides",
             "custom_language",
             "dual_output",

@@ -30,6 +30,7 @@ class ConversationRhythm:
         self.plans = plans
         self.sessions = sessions
         self.group_last_voice_ts: dict[str, float] = {}
+        self._last_cooldown_prune_ts: float = 0.0
         self.session_rhythm: dict[str, dict[str, Any]] = {}
         self.voice_transcripts: dict[tuple[str, str], list[tuple[float, str, str]]] = {}
         self.delivery_counts = Counter()
@@ -51,8 +52,9 @@ class ConversationRhythm:
         return ""
 
     def _prune_expired_cooldowns(self, now: float):
-        if len(self.group_last_voice_ts) < 256:
+        if len(self.group_last_voice_ts) < 256 or (now - self._last_cooldown_prune_ts) < 60.0:
             return
+        self._last_cooldown_prune_ts = now
         expired = [k for k, ts in self.group_last_voice_ts.items() if (now - ts) >= 3600]
         for k in expired:
             self.group_last_voice_ts.pop(k, None)

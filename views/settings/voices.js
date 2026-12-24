@@ -1,3 +1,4 @@
+import { matchesVoice, voiceSearch } from './voice-search.js';
 import { state, viewState } from './store.js';
 import {
   connectionName,
@@ -101,9 +102,20 @@ function chooseSound(p) {
   });
   popup(
     '选择声音',
-    rows.join('') || '<small class="empty-library">还没有声音，添加后即可选用。</small>',
+    rows.length ? voiceSearch + rows.join('') + '<small class="empty-library" hidden>没有匹配的声音</small>' : '<small class="empty-library">还没有声音，添加后即可选用。</small>',
     `<button class="btn primary" id="create">${icon('plus')}添加声音</button>`
   );
+  const search = dialog.querySelector('.voice-search');
+  if (search) search.oninput = () => {
+    const term = search.value.trim().toLowerCase();
+    dialog.querySelectorAll('[data-voice]').forEach(btn => {
+      btn.parentElement.hidden = !matchesVoice(state.voices[Number(btn.dataset.voice)], term);
+    });
+    dialog.querySelectorAll('.voice-group').forEach(group => {
+      group.hidden = !group.querySelector('.option-row:not([hidden])');
+    });
+    dialog.querySelector('.empty-library').hidden = !!dialog.querySelector('.voice-group:not([hidden])');
+  };
   $('#create').onclick = () => editVoice(p, undefined, null, back);
   dialog.querySelectorAll('[data-voice]').forEach((btn) => {
     const n = Number(btn.dataset.voice),

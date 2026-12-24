@@ -50,6 +50,8 @@ def preview_error(exc, sample=False):
         and re.search(r"克隆|参考音频|clon|reference|custom.voice", reason)
     ):
         return "当前模型或接口不支持此克隆方式，请更换模型或使用可用的音色 ID。"
+    if code in (400, 422):
+        return f"语音服务拒绝了合成参数（HTTP {code}），请检查模型、音色 ID、语速和输出格式。"
     if code == 404:
         return "找不到接口或模型，请检查地址和模型名称。"
     if code and code >= 500:

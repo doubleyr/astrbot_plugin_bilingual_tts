@@ -31,6 +31,7 @@ from ..defaults import (
 from ..providers import SpeechInput, audio_options, codec, effective_profile, endpoint, sanitize_extra
 from ..providers.common import pcm16_to_wav_bytes
 from .cache import AudioCache
+from .expression import resolve as resolve_expression
 from .catalog import ProviderCatalog
 from .errors import SpeechQueueFull
 from .files import AudioFiles
@@ -54,6 +55,8 @@ class DeferredSpeech:
     gkey: str = ""
     reservation: tuple[float, float | None] | None = None
     synth_ms: int | None = None
+    style: str = ""
+    intensity: float | None = None
 
 
 class Synthesizer:
@@ -124,11 +127,17 @@ class Synthesizer:
         profile = effective_profile(protocol, model_name)
         audio = audio_options(protocol, model_cfg, model_name)
         fmt, sample_rate = audio["format"], audio["sample_rate"]
-        speed = float(speed_override) if speed_override is not None else float(model_cfg.get("speed", 1.0))
+        raw_speed = model_cfg.get("speed")
+        speed = (
+            float(speed_override)
+            if speed_override is not None
+            else (float(raw_speed) if raw_speed is not None else 1.0)
+        )
         speed_min = float(profile.get("speed_min", 0.25))
         speed_max = float(profile.get("speed_max", 2.0))
         speed = round(max(speed_min, min(speed_max, speed)), 2) if profile.get("speed") else 1.0
-        volume = float(model_cfg.get("volume", 0.0)) if profile.get("volume") else 0.0
+        raw_volume = model_cfg.get("volume")
+        volume = float(raw_volume) if (profile.get("volume") and raw_volume is not None) else 0.0
         emo = (
             str(emotion or model_cfg.get("emotion") or "").strip().strip("()（）").strip()
             if profile.get("emotion", True)
@@ -329,6 +338,8 @@ class Synthesizer:
                         )
                         time.sleep(backoff)
                         continue
+                    if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
+                        raise TimeoutError("自定义 TTS 合成超时") from exc
                     raise RuntimeError(f"自定义 TTS 网络请求失败: {exc}") from exc
 
             self._check_audio_result(audio_bytes)
@@ -347,7 +358,14 @@ class Synthesizer:
         bypass_cache: bool = False,
         max_retries: int = 0,
         total_timeout: float = TTS_TIMEOUT_SEC,
+        *,
+        style: str = "",
+        intensity: float | None = None,
     ) -> str:
+        if role := model_cfg.get("_expression"):
+            delivery = resolve_expression(model_cfg, role, emotion, speed_override, style, intensity)
+            emotion, speed_override = delivery["emotion"], delivery["speed"]
+            model_cfg = {**model_cfg, "emotion": emotion, "extra": delivery["extra"]}
         proto = str(model_cfg.get("protocol") or "fish_audio").lower()
         provider = codec(proto)
         if getattr(provider, "LOCAL_ASYNC", False):
@@ -445,6 +463,7 @@ class Synthesizer:
                 raise TimeoutError("自定义 TTS 合成超时")
             req_timeout = aiohttp.ClientTimeout(total=min(TTS_PER_ATTEMPT_TIMEOUT_SEC, remaining))
             try:
+                retry_backoff: float | None = None
                 if not dl_url:
                     async with session.post(
                         url,
@@ -464,16 +483,20 @@ class Synthesizer:
                                 and (deadline - time.monotonic())
                                 > (TTS_RETRY_BACKOFF_SEC * (attempt + 1)) + 2.5
                             ):
-                                backoff = TTS_RETRY_BACKOFF_SEC * (attempt + 1)
+                                retry_backoff = TTS_RETRY_BACKOFF_SEC * (attempt + 1)
                                 logger.warning(
-                                    f"[{PLUGIN_DISPLAY_NAME}] TTS 遇到瞬时错误 HTTP {resp.status}，{backoff:.1f}s 后第 {attempt + 1} 次重试..."
+                                    f"[{PLUGIN_DISPLAY_NAME}] TTS 遇到瞬时错误 HTTP {resp.status}，{retry_backoff:.1f}s 后第 {attempt + 1} 次重试..."
                                 )
-                                await asyncio.sleep(backoff)
-                                continue
-                            raise RuntimeError(
-                                f"自定义 TTS 接口返回 HTTP {resp.status}: {err_body or resp.reason}"
-                            )
-                        raw_resp = await self.http.read_aiohttp_bytes_limited(resp)
+                            else:
+                                raise RuntimeError(
+                                    f"自定义 TTS 接口返回 HTTP {resp.status}: {err_body or resp.reason}"
+                                )
+                        else:
+                            raw_resp = await self.http.read_aiohttp_bytes_limited(resp)
+
+                    if retry_backoff is not None:
+                        await asyncio.sleep(retry_backoff)
+                        continue
 
                     audio_bytes, dl_url, is_filtered = self._parse_custom_tts_response(
                         protocol, raw_resp, wire_format
@@ -493,14 +516,16 @@ class Synthesizer:
                         if (dl_resp.status in TTS_TRANSIENT_HTTP_CODES
                                 and attempt < retry_limit
                                 and deadline - time.monotonic() > TTS_RETRY_BACKOFF_SEC * (attempt + 1) + 2.5):
-                            dl_resp.release()
-                            await asyncio.sleep(TTS_RETRY_BACKOFF_SEC * (attempt + 1))
-                            continue
-                        if dl_resp.status >= 400:
+                            retry_backoff = TTS_RETRY_BACKOFF_SEC * (attempt + 1)
+                        elif dl_resp.status >= 400:
                             raise RuntimeError(f"音频下载失败 HTTP {dl_resp.status}")
-                        audio_bytes = self._wrap_pcm_if_needed(
-                            await self.http.read_aiohttp_bytes_limited(dl_resp), wire_format
-                        )
+                        else:
+                            audio_bytes = self._wrap_pcm_if_needed(
+                                await self.http.read_aiohttp_bytes_limited(dl_resp), wire_format
+                            )
+                    if retry_backoff is not None:
+                        await asyncio.sleep(retry_backoff)
+                        continue
                 break
             except (aiohttp.ClientError, asyncio.TimeoutError, TimeoutError, OSError) as exc:
                 if (
@@ -513,6 +538,8 @@ class Synthesizer:
                     )
                     await asyncio.sleep(backoff)
                     continue
+                if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+                    raise TimeoutError("自定义 TTS 合成超时") from exc
                 raise RuntimeError(f"自定义 TTS 网络请求失败: {exc}") from exc
 
         self._check_audio_result(audio_bytes)
@@ -532,9 +559,12 @@ class Synthesizer:
         max_retries=0,
         total_timeout=TTS_TIMEOUT_SEC,
         preview=False,
+        style="", intensity=None, bypass_cache=False,
     ):
         opts = self.plans.voice if options is None else options
         model = self.catalog.connection_request(provider, opts)
+        if options is None and opts.get("_expression"):
+            model.update(_expression=opts["_expression"], emotion=opts.get("emotion", ""))
         if pitch is None:
             pitch = opts.get("pitch")
         if not emotion:
@@ -547,6 +577,7 @@ class Synthesizer:
                 text,
                 emotion=str(emotion or "")[:120],
                 speed_override=speed,
+                style=style, intensity=intensity, bypass_cache=bypass_cache,
                 max_retries=max_retries,
                 total_timeout=total_timeout,
             )

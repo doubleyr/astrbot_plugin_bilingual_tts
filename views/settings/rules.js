@@ -123,10 +123,10 @@ function editRule(existing, p, back, copy, local = false) {
   popup(
     local ? '编辑当前方案的规则' : existing ? '编辑语音规则' : copy ? '复制语音规则' : '新建语音规则',
     `<div class="rule-editor">${info}${summary}<div class="rule-grid">
-  ${section('chat', '自定义判断', '智能判断开启时，让模型参考你写的条件决定是否发语音。', custom, 'enable_custom_judge')}
-  ${section('spark', '文本清洗', '朗读前移除网址、格式符号和动作描写。每行一条，只写原词即可删除。', optional('自定义替换', 'custom_clean_rules', clean), 'enable_text_clean')}
-  ${section('shield', '跳过代码和链接', '待朗读内容含代码块或网址时跳过语音。额外条件单独生效。', optional('额外跳过条件', 'skip_regex_rules', skip), 'skip_code_and_url')}
-  ${section('rule', '双语提示词', '工具模式和简单模式共用。指定语音语言后生效，{lang} 代表该语言。输出标签由插件处理。', optional('自定义台词要求', 'custom_prompt_template', prompt))}
+  ${section('chat', '自定义判断', '智能判断开启时，模型会参考这些条件给发声场景打分。', custom, 'enable_custom_judge')}
+  ${section('spark', '文本清洗', '朗读前自动去掉网址、格式符号和动作描写；自定义替换每行一条（原词 => 替换词，只写原词则删除）。', optional('自定义替换', 'custom_clean_rules', clean), 'enable_text_clean')}
+  ${section('shield', '跳过代码和链接', '待朗读内容含代码块或网址时跳过语音，额外条件单独生效。', optional('额外跳过条件', 'skip_regex_rules', skip), 'skip_code_and_url')}
+  ${section('rule', '双语提示词', '两种模式共用，指定语音语言后生效；{lang} 代表目标语种，格式标签由插件自动处理。', optional('自定义台词要求', 'custom_prompt_template', prompt))}
   </div>${errorBox}</div>`,
     ok(local ? '保存规则' : p ? '创建并选用' : existing ? '确定' : '创建规则'),
     back

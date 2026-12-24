@@ -8,7 +8,7 @@ const decisions = {
   cooldown: '群聊冷却', invite: '仅应邀', probability: '未抽中',
 };
 const skips = {
-  no_tool: '未调用语音工具', no_tag: '未给语音标记', score: '评分低于门槛',
+  no_tool: '未调用语音工具', no_tag: '未给语音标记', score: '评分未通过',
   cooldown: '群聊冷却', rule: '命中跳过规则', short: '有效字符不足', long: '超过字数上限',
 };
 const results = {
@@ -43,7 +43,7 @@ const advice = {
   probability: '本轮未按概率触发语音。',
   no_tool: '工具模式需要模型调用语音工具，本轮未调用。',
   no_tag: '简单模式需要模型生成语音标签，本轮未生成。',
-  score: '模型评分低于本轮触发门槛。',
+  score: '模型评分缺失、无效或低于本轮门槛。',
   rule: '台词命中了代码、链接或额外跳过条件。',
   short: '清洗后的台词太短。',
   long: '台词超过方案字数上限。',

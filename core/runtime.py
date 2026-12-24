@@ -138,7 +138,8 @@ class SharedRequests:
             self.users[task] -= 1
             if not self.users[task]:
                 del self.users[task]
-                self.running.pop(key, None)
+                if self.running.get(key) is task:
+                    self.running.pop(key, None)
                 if not task.done():
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)

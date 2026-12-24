@@ -74,10 +74,10 @@ function cloneManager(box, d, choices, visit, show) {
     stepfun: '官方要求 5–10 秒清晰单人 MP3/WAV 录音（stepaudio-2.5-tts 最短支持 3 秒）；原文选填（留空由官方自动识别）。',
     gpt_sovits: '推荐 3–10 秒清晰单人干声（超过 10 秒易截断），原文选填；api_v2 要求音频在服务端本地，仅本机部署可直接选用，远程服务请把服务端路径填到「音色 ID」。',
     volcengine: '火山豆包声音复刻需先在火山引擎控制台获取 S_ 开头的 Speaker ID，再填入「音色 ID」并选用 seed-icl-2.0 模型（录音要求 10–30 秒清晰干声）。',
-    edge_tts: '免费 Edge TTS 接口不支持声音克隆，请切换至「音色 ID」选用官方音色（如 zh-CN-XiaoxiaoNeural）。',
-    azure: '微软 Azure 个人订阅不支持自助声音克隆（Custom Neural Voice 需企业申请），请切换至「音色 ID」选用官方音色。',
-    gemini: 'Google Gemini TTS 当前仅支持预置音色（如 Kore、Puck、Leda、Aoede），不支持声音克隆。',
-    deepseek: 'DeepSeek TTS 当前仅提供官方音色（stella 女声 / tide 男声），不支持声音克隆。',
+    edge_tts: 'Edge TTS 不支持克隆，请切到「音色 ID」选官方内置音色。',
+    azure: 'Azure 不支持自助克隆，请切到「音色 ID」选官方内置音色。',
+    gemini: 'Gemini 不支持克隆，请切到「音色 ID」选预置音色。',
+    deepseek: 'DeepSeek 不支持克隆，请切到「音色 ID」选 stella 或 tide。',
   };
   const guideHint =
     protocol === 'dashscope' && unsupported
@@ -667,6 +667,8 @@ function cloneManager(box, d, choices, visit, show) {
         url = URL.createObjectURL(file);
       const end = (ok) => {
         clearTimeout(timer);
+        a.removeAttribute('src');
+        a.load();
         URL.revokeObjectURL(url);
         ok ? resolve() : reject(Error('录音时长不符合当前模型要求或无法读取，请检查文件'));
       };
@@ -729,6 +731,7 @@ function cloneManager(box, d, choices, visit, show) {
       },
       async () => {
         const ref = await bounded(bridge.apiPost('library', { action: 'read', id: selected }));
+        if (!ref?.audio) throw Error(ref?.error || '无法读取参考音频，请刷新后重试');
         const bin = Uint8Array.from(atob(ref.audio), (c) => c.charCodeAt(0));
         await checkLength(new Blob([bin], { type: ref.mime }));
         if (protocol === 'openai' && !body.consent) {

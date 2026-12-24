@@ -135,14 +135,14 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
     box-shadow: var(--shadow);
   }
   .back-top svg { width: 18px; height: 18px; }
-  main:has(#studio:not([hidden]) #tunerTop) ~ .back-top { display: none; }
-  #tunerTop { display: inline-flex; flex: none; width: 36px; height: 36px; background: var(--field); }
-  #previewSlot .voice-actions { gap: 6px; }
-  #previewSlot .voice-actions #saveVoice { margin-left: 0; }
-  #continueVoice { margin-right: 0; padding: 0; }
+  main:has(#studio:not([hidden]) .audition-hero:not(.is-empty)) ~ .back-top { display: none; }
+  main:has(#studio:not([hidden])) ~ .toast { bottom: 90px; }
+  #previewSlot .voice-actions { gap: 8px; }
+  #previewSlot .voice-actions #saveVoice { margin-left: auto; }
+  #continueVoice { margin-right: auto; padding: 0; }
   @media (max-width: 359px) {
-    #previewSlot .voice-actions { padding-inline: 9px; }
-    #previewSlot .voice-actions .btn { padding-inline: 9px; }
+    #previewSlot .voice-actions { padding-inline: 10px; }
+    #previewSlot .voice-actions .btn { padding-inline: 10px; }
     #continueVoice { font-size: 12px; }
   }
 }

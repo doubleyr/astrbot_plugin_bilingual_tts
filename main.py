@@ -41,7 +41,7 @@ from .defaults import (
 @register(
     PLUGIN_NAME,
     "Amadeus",
-    "支持双语回复、音频克隆、智能发声、情绪路由与多音色管理；按人格、会话或 QQ 号分方案发声，内置 13 种 TTS 协议。",
+    "支持双语回复、音频克隆、智能发声、智能演绎与多音色管理；按人格、会话或 QQ 号分方案发声，内置 13 种 TTS 协议。",
     PLUGIN_VERSION,
 )
 class BetterTTSPlugin(Star):
@@ -276,6 +276,9 @@ class BetterTTSPlugin(Star):
         emotion: str = "",
         speed: float = 1.0,
         reply_text: str = "",
+        style: str = "",
+        intensity: float | None = None,
+        score: float | None = None,
     ) -> str | None:
         """遵守本轮发声指令，向当前会话发送一条口语语音，同时填写完整正文。
 
@@ -283,7 +286,10 @@ class BetterTTSPlugin(Star):
             text(string): 要朗读的纯口语台词内容，不要包含星号动作描写、代码块或链接。
             language(string): 语音语言名称（可选，如 日语、英语、中文），留空则沿用插件配置。
             emotion(string): 当前台词对应的情绪/语调标签（已指定固定情绪时留空，否则按语境填写；如 happy、excited、gentle、shy、proud、sad、angry、surprised、whispering、sarcastic、calm）。
-            speed(number): 相对所选声音的语速倍率（默认 1.0，范围 0.85~1.15）。
+            speed(number): 相对所选声音的语速倍率（默认 1.0，按本轮允许范围调整）。
+            style(string): 可选演绎风格。
+            score(number): 智能判断时提交本轮发声评分，整数 1 至 5。
+            intensity(number): 可选情绪强度，0 到 1。
             reply_text(string): 完整文字回复，不含语音标签；还需其他工具时填空字符串。
         """
         if not self.config.get("enable", True) or self.plans.closing:
@@ -295,7 +301,7 @@ class BetterTTSPlugin(Star):
         try:
             async with self.plans.voice_scope(event):
                 return await self.tools.send_voice_message_tool_scoped(
-                    event, text, language, emotion, speed, reply_text
+                    event, text, language, emotion, speed, reply_text, style, intensity, score
                 )
         finally:
             event._btts_tool_running = False
@@ -343,7 +349,7 @@ class BetterTTSPlugin(Star):
     @filter.permission_type(filter.PermissionType.ADMIN)
     @btts.command("smart")
     async def btts_smart(self, event: AstrMessageEvent, switch: str = ""):
-        """开关智能判断模式：/btts smart <on|off>"""
+        """切换智能判断 / 按概率触发：/btts smart <on|off>"""
         async for result in self.commands.btts_smart(event, switch):
             yield result
 
@@ -357,6 +363,6 @@ class BetterTTSPlugin(Star):
     @filter.permission_type(filter.PermissionType.ADMIN)
     @btts.command("adv")
     async def btts_adv(self, event: AstrMessageEvent, switch: str = ""):
-        """工具调用与简单模式切换：/btts adv <on|off>"""
+        """切换工具模式 / 简单模式：/btts adv <on|off>"""
         async for result in self.commands.btts_adv(event, switch):
             yield result

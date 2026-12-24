@@ -325,10 +325,10 @@ EXTRA_SCHEMAS: dict[str, list[dict]] = {
         dict(key="parallel_infer", label="并行推理 (parallel_infer)", type="bool"),
     ],
     "edge_tts": [
-        dict(key="proxy", label="代理地址 (proxy)", type="text", max_len=256, placeholder="如 http://127.0.0.1:7890（留空沿用环境变量）"),
+        dict(key="proxy", label="代理地址 (proxy)", type="text", max_len=256, placeholder="如 http://127.0.0.1:7890（留空沿用服务代理或系统代理）"),
     ],
     "azure": [
-        dict(key="styledegree", label="情绪强度 (styledegree)", type="float", min=0.01, max=2.0, step=0.05, placeholder="1.0", hint="填写上方情绪风格时生效"),
+        dict(key="styledegree", label="情绪强度 (styledegree)", type="float", min=0.01, max=2.0, step=0.05, placeholder="1.0", hint="触发情绪时生效，留空由智能演绎控制"),
         dict(key="role", label="角色扮演 (role)", type="select", options=[["", "默认"], ["Girl", "Girl（女孩）"], ["Boy", "Boy（男孩）"], ["YoungAdultFemale", "YoungAdultFemale（青年女性）"], ["YoungAdultMale", "YoungAdultMale（青年男性）"], ["OlderAdultFemale", "OlderAdultFemale（中年女性）"], ["OlderAdultMale", "OlderAdultMale（中年男性）"], ["SeniorFemale", "SeniorFemale（老年女性）"], ["SeniorMale", "SeniorMale（老年男性）"]]),
         dict(key="raw_ssml", label="允许内层自定义 SSML 标签", type="bool", hint="开启后文本中的 <break>/<phoneme> 不再转义"),
     ],

@@ -97,7 +97,7 @@ if (copyBtn && codeEl) {
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
-        done('已复制 ✓');
+        done('已复制');
         return;
       }
     } catch {}
@@ -111,6 +111,6 @@ if (copyBtn && codeEl) {
       ok = document.execCommand('copy');
     } catch {}
     ta.remove();
-    done(ok ? '已复制 ✓' : '请手动选中代码复制');
+    done(ok ? '已复制' : '请手动选中代码复制');
   };
 }

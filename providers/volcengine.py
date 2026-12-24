@@ -20,6 +20,17 @@ USES_V1_PREFIX = False
 _V1_RESOURCES = frozenset({"seed-tts-1.0", "seed-tts-1.0-concurr", "volc.seedicl.default"})
 
 
+def resource_for(model: str, speaker: str) -> str:
+    resource = model or "seed-tts-2.0"
+    if speaker.startswith("S_") and resource in ("seed-tts-2.0", "seed-tts-1.0", "seed-tts-1.0-concurr"):
+        return "seed-icl-2.0"
+    return resource
+
+
+def uses_emotion_scale(model: str, speaker: str, url: str) -> bool:
+    return url.rstrip("/").endswith("/api/v1/tts") or resource_for(model, speaker) in _V1_RESOURCES
+
+
 def supports_sample(model: str) -> bool:
     return False
 
@@ -85,9 +96,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         headers["X-Api-Key"] = raw_key
 
     speaker = req.voice or "zh_female_vv_uranus_bigtts"
-    resource_id = req.model or "seed-tts-2.0"
-    if speaker.startswith("S_") and resource_id in ("seed-tts-2.0", "seed-tts-1.0", "seed-tts-1.0-concurr"):
-        resource_id = "seed-icl-2.0"
+    resource_id = resource_for(req.model, speaker)
     headers["X-Api-Resource-Id"] = resource_id
     headers["X-Api-Request-Id"] = uuid.uuid4().hex
 

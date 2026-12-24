@@ -82,7 +82,7 @@ class Commands:
         mode_text = (
             f"智能判断开启（{tendency} · {tier_label}）"
             if smart_on
-            else (f"纯概率触发（{prob}%）" if prob > 0 else "纯概率触发（0% · 应邀）")
+            else (f"按概率触发（{prob}%）" if prob > 0 else "按概率触发（0% · 应邀）")
         )
         pid = self.plans.voice.get("tts_provider_id", "") or "未选择语音服务"
         if self.plans.uses_direct_model():
@@ -112,7 +112,7 @@ class Commands:
             f"【{PLUGIN_DISPLAY_NAME} v{PLUGIN_VERSION}】\n"
             f"人格：{self.plans.voice['_persona_id']}（{self.plans.voice['_source']}）\n"
             f"状态：{status}（{out_text}）\n"
-            f"触发策略：{mode_text}\n"
+            f"发声策略：{mode_text}\n"
             f"会话节奏：{rhythm_str}\n"
             f"{self.rhythm.delivery_summary()}\n"
             f"语音模式：{'工具模式' if adv_on else '简单模式'}\n"
@@ -217,7 +217,7 @@ class Commands:
                 yield event.plain_result(SAVE_FAILED)
                 return
             prob_val = settings.get("speak_probability", settings.get("speak_tendency", 50))
-            yield event.plain_result(f"{label}已关闭智能判断，当前按纯概率触发（{prob_val}%）。")
+            yield event.plain_result(f"{label}已关闭智能判断，当前按概率触发（{prob_val}%）。")
             return
         if v in ("on", "true", "1", "smart", "decision", "ai", "开", "开启", "智能", "判断"):
             if not self.settings.command_update(settings, enable_smart_judge=True):
@@ -228,7 +228,7 @@ class Commands:
             yield event.plain_result(f"{label}已开启智能判断（当前说话倾向：{t} · {tier_label}）。")
             return
         yield event.plain_result(
-            "请指定开关：/btts smart on（开启智能判断）或 /btts smart off（关闭，改走纯概率）"
+            "用法：/btts smart on（智能判断）或 /btts smart off（按概率触发）"
         )
 
     async def btts_tendency(self, event: AstrMessageEvent, level: str = ""):
@@ -272,7 +272,7 @@ class Commands:
             if not self.settings.command_update(settings, speak_probability=val):
                 yield event.plain_result(SAVE_FAILED)
                 return
-            yield event.plain_result(f"{label}触发概率已更新为：{val}%（纯概率触发）")
+            yield event.plain_result(f"{label}触发概率已更新为：{val}%（按概率触发）")
 
     async def btts_adv(self, event: AstrMessageEvent, switch: str = ""):
         """工具调用与简单模式切换：/btts adv <on|off>"""

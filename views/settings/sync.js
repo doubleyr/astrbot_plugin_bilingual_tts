@@ -7,6 +7,7 @@ function payload() {
     ...state.cfg,
     enable: state.enabled,
     voice_rules: state.rules,
+    expression_version: 2,
     persona_config_version: 3,
     persona_voices: [],
     custom_tts_models: state.models,
@@ -18,6 +19,7 @@ function payload() {
     voice_plans: state.plans.map((p) => ({
       name: p.name,
       rule_id: ruleFor(p)?.id || '',
+      expression: p.expression ?? null,
       enabled: p.enabled,
       muted: p.muted,
       preset_id: state.voices[p.voice]?.id || '',
@@ -59,7 +61,7 @@ function showConflict() {
   $('#sync').textContent = '保存暂停';
   $('#sync').dataset.state = 'error';
   $('#failure').hidden = false;
-  $('#failure span').textContent = '设置已在其他地方更改。本页修改仍保留，自动保存已暂停，未覆盖新设置。';
+  $('#failure span').textContent = '设置已在别处更新，自动保存已暂停（本页改动仍保留）。';
   $('#failure button').textContent = '查看处理方式';
   if (!dialog.open) $('#failure').scrollIntoView({ block: 'nearest' });
 }
@@ -78,8 +80,8 @@ function updateNotices() {
     );
   $('#empty [data-a=startVoice]').hidden = !!state.voices.length;
   $('#empty p').textContent = state.voices.length
-    ? '已保存声音。新建方案后选择人格、会话或发言人 QQ 号，再指定要使用的声音。'
-    : '先在声音库接入语音服务并保存声音，再选择使用它的人格、会话或发言人 QQ 号。';
+    ? '点「新建方案」选好目标并绑定声音即可生效，修改自动保存。'
+    : '点「新建方案」选好目标，再在方案内添加声音即可生效，其余默认已是推荐配置。';
   const box = $('#planCheck'),
     enabled = state.plans.filter((p) => p.enabled);
   const all = enabled.findIndex(
@@ -103,12 +105,14 @@ function updateNotices() {
   const content = hints.join(' ');
   if (box.textContent !== content) box.textContent = content;
   box.hidden = !content;
+  if ($('#masterOff')) $('#masterOff').hidden = state.enabled;
 }
 function adoptAccess(sent, access) {
   if (sent.enable === access.enable) return true;
   if (state.enabled !== sent.enable) return false;
   state.enabled = sent.enable = access.enable;
   $('#top [data-a=master]').setAttribute('aria-checked', String(state.enabled));
+  if ($('#masterOff')) $('#masterOff').hidden = state.enabled;
   message('已保留其他管理员更新的语音开关');
   return true;
 }

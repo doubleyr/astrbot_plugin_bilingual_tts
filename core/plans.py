@@ -22,6 +22,7 @@ from ..defaults import (
 )
 from ..providers import effective_profile
 from .catalog import ProviderCatalog
+from .expression import emotion_tuning, for_plan as plan_expression, playback_role
 from .sessions import SessionDirectory
 from .validation import (
     clamp_int,
@@ -187,6 +188,15 @@ class VoicePlans:
                 ),
                 preset.get("model_id", ""),
             )
+        try:
+            delivery = plan_expression(row, self.config.get("expression_presets"))
+            if delivery:
+                delivery = playback_role(delivery, result["enable_advanced_tts"])
+                result["_expression"] = delivery
+                if delivery["mode"] != "fixed" and preset.get("emotion_tuning"):
+                    delivery["_tuning"] = emotion_tuning(preset["emotion_tuning"])
+        except ValueError:
+            logger.warning("演绎配置无效，已沿用原有语音路由")
         result.update(_persona_id=pid, _enabled=True, _plan=True, _source=name)
         return result
 
@@ -211,6 +221,7 @@ class VoicePlans:
                 current.get(k) == original.get(k)
                 for k in (
                     "_preset_id",
+                    "_expression",
                     "format",
                     "sample_rate",
                     "sample_id",
@@ -333,17 +344,21 @@ class VoicePlans:
             if voice_id or voice.get("_plan"):
                 m["voice_id"] = voice_id
             if voice.get("_plan"):
-                m.pop("format", None)
-                m.update(
-                    {
-                        key: voice[key]
-                        for key in ("format", "sample_rate", "speed", "volume", "emotion", "sample_id", "sample_text", "extra")
-                        if key in voice
-                    }
-                )
-                if effective_profile(m["protocol"], m.get("model", "")).get("pitch"):
-                    m["preview_pitch"] = voice.get("pitch", 0)
+                return self.apply_voice(m, voice)
         return m
+
+    @staticmethod
+    def apply_voice(model, voice):
+        """Overlay a saved voice on a service for both plan delivery and audition."""
+        model = dict(model)
+        model.pop("format", None)
+        for key in ("voice_id", "format", "sample_rate", "speed", "volume", "emotion",
+                    "sample_id", "sample_text", "extra", "_expression"):
+            if key in voice:
+                model[key] = voice[key]
+        if effective_profile(model["protocol"], model.get("model", "")).get("pitch"):
+            model["preview_pitch"] = voice.get("pitch", 0)
+        return model
 
     def get_output_mode(self) -> str:
         mode = str(self.voice.get("output_mode", "voice_then_text") or "voice_then_text").strip()

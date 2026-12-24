@@ -1,7 +1,7 @@
 {
   "enable": {
     "description": "启用语音回复",
-    "hint": "请先关闭 AstrBot 原版的语音回复（本插件可完全取代原版功能，防止生成两次语音）。方案、声音与试听在侧栏「更好的TTS」中设置。",
+    "hint": "请先关闭 AstrBot 原版语音回复，避免同一条消息发出两条语音。请在侧栏「更好的TTS」中配置。",
     "obvious_hint": false,
     "type": "bool",
     "default": true,
@@ -18,7 +18,7 @@
   },
   "enable_advanced_tts": {
     "description": "工具调用",
-    "hint": "工具模式下模型通过调用工具按语境自动调整情绪和语速；简单模式不会根据语境自动调整语速、音量和情绪，统一使用声音库已保存的参数。",
+    "hint": "工具模式由模型调用工具输出台词，支持动态演绎；简单模式用隐藏标签输出，演绎锁定固定档。",
     "obvious_hint": false,
     "type": "bool",
     "default": true,
@@ -216,6 +216,12 @@
   },
   "provider_models": {
     "description": "已启用语音服务的共享模型选择",
+    "type": "list",
+    "default": [],
+    "invisible": true
+  },
+  "expression_presets": {
+    "description": "旧版角色预设（仅用于兼容 beta.1）",
     "type": "list",
     "default": [],
     "invisible": true

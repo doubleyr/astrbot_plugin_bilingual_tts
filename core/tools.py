@@ -188,7 +188,7 @@ class SpeechTool:
         return turn, output, history
 
     @staticmethod
-    def _tool_speed(base, factor):
+    def _tool_speed(base, factor, *, smart=False):
         try:
             factor = float(factor)
         except (ValueError, TypeError, OverflowError):
@@ -201,9 +201,12 @@ class SpeechTool:
             return None
         if not math.isfinite(base):
             return None
-        return base * max(0.85, min(1.15, factor))
+        # Enabled plans clamp to their own range in expression.resolve (up to ±20%).
+        return base * (factor if smart else max(0.85, min(1.15, factor)))
 
-    async def send_voice_message_tool_scoped(self, event, text, language, emotion, speed, reply_text):
+    async def send_voice_message_tool_scoped(
+        self, event, text, language, emotion, speed, reply_text, style="", intensity=None, score=None
+    ):
         if not self.plans.voice_enabled() or not self.plans.get_enable_advanced_tts():
             return "语音工具未启用，请直接输出文字回复。"
         if not self.plans.still_allowed(event):
@@ -211,6 +214,8 @@ class SpeechTool:
         if getattr(event, "_btts_send_unknown", False):
             return "语音发送超时，状态未知，请勿重发，请直接用文字回复。"
         blocked_reason = str(getattr(event, "_btts_tool_blocked_reason", "") or "")
+        if getattr(event, "_btts_score_rejected", False):
+            return "本轮只回复文字，请勿再次调用语音工具。"
         if blocked_reason or getattr(event, "_btts_trigger", None) is False:
             reason_tip = f"（{blocked_reason}）" if blocked_reason else ""
             return f"本轮禁止发送语音{reason_tip}，未调用语音合成，请直接输出纯文本回复。"
@@ -241,6 +246,13 @@ class SpeechTool:
 
         event._btts_tool_attempted = True
         output_mode = self.plans.get_output_mode()
+        if self.plans.get_enable_smart_judge() and not getattr(event, "_btts_force_speak", False):
+            threshold = getattr(event, "_btts_threshold", 3)
+            # AstrBot number may arrive as 3 or 3.0. Reject bool, fractions and non-finite values.
+            if type(score) not in (int, float) or score not in (1, 2, 3, 4, 5) or score < threshold:
+                event._btts_score_rejected = True
+                self.rhythm.skip(event, "score")
+                return finish("本轮评分无效或未达门槛，请仅输出文字回复，不再调用语音工具。")
         speech_text = str(text or "").strip()
         skip_reason = self.cleaning.check_skip_before_tts(speech_text, speech_text, from_tag=True)
         if skip_reason:
@@ -260,14 +272,16 @@ class SpeechTool:
         custom_model = self.plans.get_active_custom_tts_model()
         emotion = self.plans.voice.get("emotion") or emotion
         base_speed = (custom_model or self.plans.voice).get("speed") or 1.0
-        speed_override = self._tool_speed(base_speed, speed)
+        speed_override = self._tool_speed(base_speed, speed, smart=bool(self.plans.voice.get("_expression")))
         if output_mode == "text_async_voice":
             if self.rhythm.is_group_in_cooldown(event):
                 self.rhythm.skip(event, "cooldown")
                 return finish("群聊语音仍在冷却中，本轮请只发文字回复。")
             if not self.plans.still_allowed(event):
                 return finish("语音权限已变更，请直接用文字回复。")
-            event._btts_deferred = DeferredSpeech(speech_text, str(emotion or "").strip(), speed_override)
+            event._btts_deferred = DeferredSpeech(
+                speech_text, str(emotion or "").strip(), speed_override, style=style, intensity=intensity
+            )
             # This flag gates duplicate tools. Delivery is counted only after event.send returns.
             event._btts_tool_sent = True
             return finish("已安排在正文后尝试发送语音，请继续输出简短的文字回复。", spoke=False)
@@ -297,6 +311,7 @@ class SpeechTool:
                             speech_text,
                             emotion=str(emotion or "").strip(),
                             speed_override=speed_override,
+                            style=style, intensity=intensity,
                             max_retries=synth_retries,
                             total_timeout=remaining,
                         ),
@@ -317,6 +332,7 @@ class SpeechTool:
                             speech_text,
                             emotion=emotion,
                             speed=speed_override,
+                            style=style, intensity=intensity,
                             max_retries=synth_retries,
                             total_timeout=remaining,
                         ),
@@ -338,6 +354,7 @@ class SpeechTool:
                     speech_text,
                     str(emotion or "").strip(),
                     speed_override,
+                    style=style, intensity=intensity,
                     audio_path=audio_path,
                     gkey=gkey,
                     reservation=reservation,

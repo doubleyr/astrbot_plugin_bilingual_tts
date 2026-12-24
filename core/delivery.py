@@ -229,6 +229,16 @@ class ReplyDelivery:
                 elif chain_modified and new_chain:
                     result.chain = new_chain
                 return
+            # A fallback voice tag must not bypass a rejected tool call or the score gate.
+            if getattr(event, "_btts_score_rejected", False) or (
+                found_tag and self.plans.get_enable_smart_judge() and not force_speak and voice_score < threshold
+            ):
+                if not getattr(event, "_btts_score_rejected", False):
+                    self.rhythm.skip(event, "score")
+                self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
+                if chain_modified and new_chain:
+                    result.chain = new_chain
+                return
             if not found_tag:
                 if not getattr(event, "_btts_tool_attempted", False):
                     self.rhythm.skip(event, "no_tool")
@@ -505,6 +515,7 @@ class ReplyDelivery:
                     if model:
                         work = self.synthesis.synthesize_with_custom_tts(
                             model, speech.text, emotion=speech.emotion, speed_override=speech.speed,
+                            style=speech.style, intensity=speech.intensity,
                             max_retries=0, total_timeout=remaining,
                         )
                     else:
@@ -513,6 +524,7 @@ class ReplyDelivery:
                             return
                         work = self.synthesis.provider_audio(
                             provider, speech.text, emotion=speech.emotion, speed=speech.speed,
+                            style=speech.style, intensity=speech.intensity,
                             max_retries=0, total_timeout=remaining,
                         )
                     path = await asyncio.wait_for(work, timeout=remaining)

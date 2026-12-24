@@ -5,10 +5,9 @@ from __future__ import annotations
 import base64
 import json
 import re
-import struct
 from typing import Any
 
-from .common import Encoded, SpeechInput, encode_json
+from .common import Encoded, SpeechInput, encode_json, pcm16_to_wav_bytes
 
 BASE_URL = "https://api.xiaomimimo.com/v1"
 PATH = "/chat/completions"
@@ -26,30 +25,6 @@ MIMO_CONTENT_FILTER_PATTERN = re.compile(
     r"considered high risk|content[_\s-]?filter|内容安全|安全审核|敏感内容|违规内容",
     re.IGNORECASE,
 )
-
-
-def _pcm16_to_wav_bytes(pcm_bytes: bytes, sample_rate: int = 24000, channels: int = 1) -> bytes:
-    bits_per_sample = 16
-    byte_rate = sample_rate * channels * (bits_per_sample // 8)
-    block_align = channels * (bits_per_sample // 8)
-    data_size = len(pcm_bytes)
-    header = struct.pack(
-        "<4sI4s4sIHHIIHH4sI",
-        b"RIFF",
-        36 + data_size,
-        b"WAVE",
-        b"fmt ",
-        16,
-        1,
-        channels,
-        sample_rate,
-        byte_rate,
-        block_align,
-        bits_per_sample,
-        b"data",
-        data_size,
-    )
-    return header + pcm_bytes
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
@@ -105,5 +80,5 @@ def decode(raw_resp: bytes, wire_format: str):
         raise RuntimeError("MiMo 返回中未找到音频数据")
     decoded = base64.b64decode(b64_audio)
     if wire_format == "pcm16":
-        return _pcm16_to_wav_bytes(decoded, 24000), "", False
+        return pcm16_to_wav_bytes(decoded, 24000), "", False
     return decoded, "", False

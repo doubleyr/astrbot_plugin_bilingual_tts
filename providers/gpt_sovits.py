@@ -41,7 +41,8 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
                 "GPT-SoVITS api_v2 要求参考音频在服务端本地，远程地址无法直接上传样本，请在音色 ID 填写服务端文件路径"
             )
         raw = req.sample(raw_audio=True)
-        suffix = ".mp3" if raw[:3] == b"ID3" or raw[:2] == b"\xff\xfb" else ".wav"
+        is_mp3 = raw[:3] == b"ID3" or (len(raw) >= 2 and raw[0] == 0xFF and (raw[1] & 0xE6) == 0xE2)
+        suffix = ".mp3" if is_mp3 else ".wav"
         fd, tmp_path = tempfile.mkstemp(prefix="btts_gsv_", suffix=suffix)
         try:
             with os.fdopen(fd, "wb") as fp:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import re
 
 from astrbot.api import logger
@@ -25,12 +26,12 @@ from .plans import VoicePlans
 
 
 class SpeechCleaner:
+    _MAX_RULE_CACHE = 32
+
     def __init__(self, *, plans: VoicePlans):
         self.plans = plans
-        self._compiled_clean_rules_src: str | None = None
-        self._compiled_clean_rules: tuple[tuple[re.Pattern[str] | None, str, str], ...] = ()
-        self._compiled_skip_rules_src: str | None = None
-        self._compiled_skip_rules: tuple[tuple[re.Pattern[str] | None, str], ...] = ()
+        self._compiled_clean_cache: OrderedDict[str, tuple[tuple[re.Pattern[str] | None, str, str], ...]] = OrderedDict()
+        self._compiled_skip_cache: OrderedDict[str, tuple[tuple[re.Pattern[str] | None, str], ...]] = OrderedDict()
 
     @staticmethod
     def _detect_dangerous_regex(pat: str) -> tuple[bool, list[tuple[str, str]]]:
@@ -83,8 +84,10 @@ class SpeechCleaner:
         self,
     ) -> tuple[tuple[re.Pattern[str] | None, str, str], ...]:
         raw_rules = self.plans.get_custom_clean_rules()
-        if raw_rules == self._compiled_clean_rules_src:
-            return self._compiled_clean_rules
+        cached = self._compiled_clean_cache.get(raw_rules)
+        if cached is not None:
+            self._compiled_clean_cache.move_to_end(raw_rules)
+            return cached
 
         compiled: list[tuple[re.Pattern[str] | None, str, str]] = []
         for idx, line in enumerate(raw_rules.splitlines(), 1):
@@ -117,9 +120,11 @@ class SpeechCleaner:
             except re.error:
                 compiled.append((None, pat, repl))
 
-        self._compiled_clean_rules_src = raw_rules
-        self._compiled_clean_rules = tuple(compiled)
-        return self._compiled_clean_rules
+        result = tuple(compiled)
+        self._compiled_clean_cache[raw_rules] = result
+        while len(self._compiled_clean_cache) > self._MAX_RULE_CACHE:
+            self._compiled_clean_cache.popitem(last=False)
+        return result
 
     def clean_speech_text(self, text: str) -> str:
         if not text:
@@ -146,8 +151,10 @@ class SpeechCleaner:
 
     def _get_compiled_skip_rules(self) -> tuple[tuple[re.Pattern[str] | None, str], ...]:
         raw_rules = self.plans.get_skip_regex_rules()
-        if raw_rules == self._compiled_skip_rules_src:
-            return self._compiled_skip_rules
+        cached = self._compiled_skip_cache.get(raw_rules)
+        if cached is not None:
+            self._compiled_skip_cache.move_to_end(raw_rules)
+            return cached
         compiled: list[tuple[re.Pattern[str] | None, str]] = []
         for idx, line in enumerate(raw_rules.splitlines(), 1):
             rule = line.strip()
@@ -170,9 +177,11 @@ class SpeechCleaner:
                 compiled.append((re.compile(rule), rule))
             except re.error:
                 compiled.append((None, rule))
-        self._compiled_skip_rules_src = raw_rules
-        self._compiled_skip_rules = tuple(compiled)
-        return self._compiled_skip_rules
+        result = tuple(compiled)
+        self._compiled_skip_cache[raw_rules] = result
+        while len(self._compiled_skip_cache) > self._MAX_RULE_CACHE:
+            self._compiled_skip_cache.popitem(last=False)
+        return result
 
     def check_skip_before_tts(self, raw_speech_text: str, reply_plain: str, from_tag: bool) -> str | None:
         """在清洗与合成前检查是否应整条跳过语音（防代码块、纯链接或命中跳过正则）。"""

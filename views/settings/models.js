@@ -129,6 +129,7 @@ function makePlan(row, id) {
   return {
     id,
     name: row.name,
+    expression: row.expression ?? null,
     ruleId: row.rule_id || '',
     settings: s,
     voice: state.voices.findIndex((v) => v.id === row.preset_id),

@@ -1,14 +1,5 @@
 import { icon, opt } from './components.js';
 
-const details = {
-  mp3: 'MP3 有损压缩，文件较小，兼容性好。',
-  wav: 'WAV 保留原始音频细节，文件较大。',
-  opus: 'Opus 针对语音压缩，低码率下也能保持清晰。',
-  flac: 'FLAC 无损压缩，通常比 WAV 小。',
-  pcm16: 'PCM16 为未压缩采样，插件封装成 WAV 播放。',
-  ogg: 'OGG 有损压缩，体积较小，适合网络传输。',
-  aac: 'AAC 压缩率高，音质均衡。',
-};
 const ratesFor = (profile, format) =>
   profile.format_rates?.[format] ?? (profile.fixed?.includes(format) ? [0] : profile.rates);
 export function audioValues(profile, v) {
@@ -28,7 +19,6 @@ export function audioFields(profile, v) {
       <select id="audioFormat" ${fmtFixed ? 'disabled' : ''}>${formats}</select>${icon('down')}</div></label>
     <label class="field" id="sampleRateField"><span>采样率 <small id="rateFixedTag" hidden>固定</small></span><div class="select-wrap">
       <select id="sampleRate"></select>${icon('down')}</div></label>
-    <small id="audioHint" aria-live="polite"></small>
   </div>`;
 }
 export function bindAudio(root, profile, v) {
@@ -48,12 +38,6 @@ export function bindAudio(root, profile, v) {
     rate.disabled = rates.length === 1;
     if (rateField) rateField.setAttribute('aria-disabled', String(rate.disabled));
     if (rateTag) rateTag.hidden = !rate.disabled;
-    const note = rate.disabled
-      ? format.value === 'pcm16'
-        ? '固定为 24 kHz。'
-        : '采样率由服务决定。'
-      : '采样率越高，可保留的高频越多，未压缩文件越大。';
-    root.querySelector('#audioHint').textContent = (details[format.value] || '') + note;
   }
   format.oninput = update;
   rate.oninput = () => {

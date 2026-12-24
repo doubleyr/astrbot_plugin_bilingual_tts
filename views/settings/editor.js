@@ -64,7 +64,6 @@ function editVoice(p, i, draft, back) {
   const min = profile?.speed_min ?? 0.25;
   const max = profile?.speed_max ?? 2;
   const volumeSupported = !!profile?.volume;
-  const emotionSupported = profile?.emotion !== false;
   const current = sourceKey(v);
   const missing = current && !controls;
   const connections = [
@@ -78,12 +77,11 @@ function editVoice(p, i, draft, back) {
     ? (v.tts_provider_id || '原服务') + '（未找到）'
     : currentObj?.name || '请选择语音服务';
   const source = `<div class="field connection">
-  <div class="source-label"><label>语音服务</label><button type="button" id="addModel" class="link">${icon('plus')}添加语音服务</button></div>
+  <div class="source-label"><label>语音服务</label></div>
   <div class="sound">
    <button type="button" class="select fill ${!current ? 'unfilled' : ''}" id="model" aria-haspopup="dialog">
     <span class="miniwave">${icon(m ? 'server' : 'layers')}</span>
     <span class="cut">${esc(currentLabel)}</span>
-    ${current && !missing ? `<small>${esc(sharedModel(v) || '')}</small>` : ''}
     ${icon('down')}
    </button>
    ${m ? action('modify', 'pen', '编辑语音服务') : host ? action('modify', 'pen', '设置语音服务模型') : ''}
@@ -120,6 +118,12 @@ function editVoice(p, i, draft, back) {
     const disabled = !profile[id];
     const raw = disabled ? def : v[id];
     const cur = raw === '' || raw == null || !Number.isFinite(Number(raw)) ? def : Number(raw);
+    const display = cur === def ? '' : cur;
+    if (!inline) return `<label class="field plan-num" aria-disabled="${disabled}">${label}
+      <span class="numeric"><input id="${id}" type="number" inputmode="decimal"
+        ${disabled ? 'disabled' : ''} min="${lo}" max="${hi}" step="${step}"
+        placeholder="${def}" value="${esc(display)}"><small>${unit}</small></span>
+    </label>`;
     const sMin = cfg.sym ? -100 : lo,
       sMax = cfg.sym ? 100 : hi,
       sStep = cfg.sym ? 0.5 : step;
@@ -130,9 +134,9 @@ function editVoice(p, i, draft, back) {
     return `<div class="field parameter" aria-disabled="${disabled}">
    <div class="param-head">
     <div class="gather"><label for="${id}">${label}</label>${disabled ? '<small>不支持</small>' : ''}
-     <button type="button" class="snap-reset" title="恢复默认" aria-label="恢复${label}默认值" ${disabled ? 'disabled' : ''} data-reset="${id}"  data-def="${def}" ${atDef ? 'hidden' : ''}>恢复默认</button>
+     <button type="button" class="snap-reset" title="恢复默认" aria-label="恢复${label}默认值" ${disabled ? 'disabled' : ''} data-reset="${id}"  data-def="${def}" ${atDef ? 'hidden' : ''}>${icon('reset')}</button>
     </div>
-    <span class="numeric"><input id="${id}" ${disabled ? 'disabled' : ''} type="number"  ${m && !disabled ? 'required' : ''} step="${step}" min="${lo}" max="${hi}" placeholder="${def}" value="${esc(!m && (raw === '' || raw == null) ? '' : cur)}"><small>${unit}</small></span>
+    <span class="numeric"><input id="${id}" ${disabled ? 'disabled' : ''} type="number"  inputmode="decimal" step="${step}" min="${lo}" max="${hi}" placeholder="${def}" value="${esc(display)}"><small>${unit}</small></span>
    </div>
    <div class="slider-wrap ${atDef ? 'at-default' : ''}" style="--def:${pct}%;--val:${valPct}%">
     <span class="snap-tick" aria-hidden="true" title="默认值 ${def}${unit}"></span>
@@ -140,18 +144,11 @@ function editVoice(p, i, draft, back) {
    </div>
   </div>`;
   };
-  const isStepLegacy =
-    controls?.protocol === 'stepfun' && !String(sharedModel(v) || '').toLowerCase().startsWith('stepaudio-');
-  const emotionField = !emotionSupported
-    ? `<div class="field parameter" aria-disabled="true">
-   <div class="param-head"><div class="gather"><label for="emotion">情绪或风格</label><small>不支持</small></div></div>
-   <input id="emotion" disabled placeholder="当前语音服务或模型不支持" value="">
-  </div>`
-    : controls?.protocol === 'minimax'
-      ? `<label class="field">情绪<div class="select-wrap"><select id="emotion">${['', 'happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised', 'calm'].map((val, n) => opt(val, ['自动', '开心', '悲伤', '生气', '害怕', '厌恶', '惊讶', '平静'][n], v.emotion === val)).join('')}</select>${icon('down')}</div></label>`
-      : isStepLegacy
-        ? `<label class="field">情绪<div class="select-wrap"><select id="emotion">${['', '高兴', '生气', '悲伤', '惊讶', '恐惧', '厌恶', '平静'].map((val, n) => opt(val, ['自动', '高兴', '生气', '悲伤', '惊讶', '恐惧', '厌恶', '平静'][n], v.emotion === val)).join('')}</select>${icon('down')}</div></label>`
-        : field('情绪或风格', 'emotion', v.emotion, 120);
+  // Preserve legacy overrides until an explicit release is saved.
+  let legacyEmotion = String(v.emotion || '').trim();
+  const legacyNotice = legacyEmotion
+    ? `<div class="legacy-emotion"><small>已锁定旧版情绪「${esc(legacyEmotion)}」，解除并保存后恢复动态演绎。</small>
+        <button type="button" class="link" id="releaseEmotion">解除锁定</button></div>` : '';
   const extraSchema = controls ? state.extraSchemas?.[controls.protocol] || [] : [];
   const activeModelLow = String(sharedModel(v) || '').trim().toLowerCase();
   const activeFmt = audioValues(profile, v)?.format || '';
@@ -207,24 +204,34 @@ function editVoice(p, i, draft, back) {
    ${numeric('音量', 'volume', -20, 20, '.1', 'dB')}
    ${numeric('音调', 'pitch', -12, 12, 1, '')}
   </div>
-  ${emotionField}
+  ${legacyNotice}
+  ${inline ? '<div id="phonePreview"></div>' : ''}
   ${audioFields(profile, v)}
   ${extraSection}
  </div>`
     : '';
   const fields = `<section class="voice-fields">
- <div class="tuner-group">${source}
- <div class="voice-identity">${field('声音名称', 'voice-name', v.name, 255)}
+ <div class="tuner-group">
+ ${inline ? `<div class="field voice-switch"><label for="switchVoice">切换声音</label>
+   <div class="sound">
+    <button type="button" id="switchVoice" class="select fill" aria-haspopup="dialog" aria-controls="studioPicker"><span class="cut"></span>${icon('down')}</button>
+    <input id="voice-name" aria-label="声音名称" maxlength="255" value="${esc(v.name || '')}" hidden>
+    <button type="button" id="renameVoice" class="icon" aria-label="修改声音名称" title="修改声音名称">${icon('pen')}</button>
+   </div></div>` : field('声音名称', 'voice-name', v.name, 255)}
+ ${source}
+ <div class="voice-identity">
  <div class="field"><div class="gather"><label for="toneSelect">参考音频或音色 ID</label>${help('tone')}</div>
     <button class="select" type="button" id="toneSelect" aria-haspopup="dialog" ${controls ? '' : 'disabled'}><span class="cut"></span>${icon('down')}</button></div></div></div>
  ${
    controls
-     ? `<div class="tuner-divider"></div><div class="tuner-group">${params}
- ${profile.speed ? '<small class="tune-note">工具模式可在保存的语速上微调 ±15%。手动指定的情绪保持固定。</small>' : ''}</div>`
+     ? `<div class="tuner-divider"></div><div class="tuner-group">${params}</div>`
      : ''
  }
- ${used ? '<small class="usage">保存后会同步到 ' + used + ' 个方案</small>' : ''}</section>`;
+ ${used ? '<small class="usage">同步更新 ' + used + ' 个方案</small>' : ''}</section>`;
   if (inline) {
+    viewState.exprController?.dispose();
+    viewState.exprController = null;
+    viewState.syncDock = null;
     $('#auditionStage').innerHTML = studioPanel(true, { name: v.name, isNew: i == null });
     root.innerHTML = `<div class="tuner-head">
     <strong class="tuner-title cut">${i == null ? '新建临时声音' : '调音参数'}</strong>
@@ -287,6 +294,12 @@ function editVoice(p, i, draft, back) {
     if (fmtEl) fmtEl.addEventListener('input', syncFormatExtras);
     syncFormatExtras();
   }
+  for (const [id, { def }] of Object.entries(snapMap)) {
+    const input = root.querySelector('#' + id);
+    if (input) input.onblur = () => {
+      if (input.valueAsNumber === def) input.value = '';
+    };
+  }
   root.querySelectorAll('[data-range]').forEach((slider) => {
     if (slider.disabled) return;
     const id = slider.dataset.range,
@@ -313,7 +326,7 @@ function editVoice(p, i, draft, back) {
           slider.value = '0';
         }
         const val = posToSpeed(pos);
-        input.value = String(val);
+        input.value = Number(val) === cfg.def ? '' : String(val);
         syncSnap(val);
       } else {
         let val = Number(slider.value);
@@ -321,7 +334,7 @@ function editVoice(p, i, draft, back) {
           val = cfg.def;
           slider.value = String(val);
         }
-        input.value = String(val);
+        input.value = Number(val) === cfg.def ? '' : String(val);
         syncSnap(val);
       }
     };
@@ -333,19 +346,17 @@ function editVoice(p, i, draft, back) {
     if (resetBtn)
       resetBtn.onclick = () => {
         slider.value = String(cfg.sym ? 0 : cfg.def);
-        input.value = String(cfg.def);
+        input.value = '';
         syncSnap(cfg.def);
         input.dispatchEvent(new Event('input', { bubbles: true }));
       };
   });
-  if ($('#emotion')?.tagName === 'INPUT' && emotionSupported) {
-    const emoPlaceholders = {
-      elevenlabs: '留空由模型决定，如 whispers、excited',
-      azure: '留空由模型决定，如 cheerful、gentle、whispering',
-      gemini: '留空由模型决定，如 Say cheerfully、Whisper softly',
-    };
-    $('#emotion').placeholder = emoPlaceholders[controls?.protocol] || '留空由模型决定';
-  }
+  const release = root.querySelector('#releaseEmotion');
+  if (release) release.onclick = () => {
+    legacyEmotion = '';
+    release.parentNode.hidden = true;
+    release.dispatchEvent(new Event('input', { bubbles: true }));
+  };
   $('#voice-name').placeholder = '留空使用' + numbered('声音', state.voices, state.voices[i]);
   let useDefault = !!v.use_default_tone,
     missingTone = !!v.tone_missing,
@@ -382,6 +393,38 @@ function editVoice(p, i, draft, back) {
     paintTone();
     toneButton.dispatchEvent(new Event('input', { bubbles: true }));
   });
+  if (inline) {
+    const name = $('#voice-name'), pick = $('#switchVoice'), pen = $('#renameVoice');
+    let before;
+    function finishName() {
+      name.hidden = true;
+      pick.hidden = false;
+      pen.setAttribute('aria-pressed', 'false');
+    }
+    pick.onclick = () => $('#quickVoice').click();
+    pen.onmousedown = e => e.preventDefault();
+    pen.onclick = () => {
+      if (!name.hidden) return name.blur();
+      before = name.value;
+      pick.hidden = true;
+      name.hidden = false;
+      pen.setAttribute('aria-pressed', 'true');
+      name.focus({ preventScroll: true });
+      name.select();
+    };
+    name.onblur = finishName;
+    name.onkeydown = e => {
+      if (e.isComposing || !['Enter', 'Escape'].includes(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        name.value = before;
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      name.blur();
+      pick.focus({ preventScroll: true });
+    };
+  }
   const readExtra = () => {
     const out = {};
     root.querySelectorAll('[data-extra]').forEach((el) => {
@@ -403,20 +446,22 @@ function editVoice(p, i, draft, back) {
     });
     return out;
   };
+  let tuning = { ...v.emotion_tuning };
   const read = () => ({
     ...v,
+    emotion_tuning: tuning,
     name: $('#voice-name').value,
     ...(controls
       ? {
-          emotion: emotionSupported ? $('#emotion')?.value || '' : '',
+          emotion: legacyEmotion,
           pitch: profile.pitch ? $('#pitch')?.value : undefined,
           tone_missing: missingTone,
           use_default_tone: useDefault,
           voice_id: toneId,
           sample_id: sampleId,
           sample_text: sampleText,
-          speed: profile.speed ? $('#speed').value : undefined,
-          volume: profile.volume ? $('#volume').value : undefined,
+          speed: profile.speed ? ($('#speed').value || '1') : undefined,
+          volume: profile.volume ? ($('#volume').value || '0') : undefined,
           format: $('#audioFormat').value,
           sample_rate: Number($('#sampleRate').value),
           extra: readExtra(),
@@ -451,8 +496,10 @@ function editVoice(p, i, draft, back) {
       caps?.speed ? normNum(o.speed, 1) : '',
       caps?.volume ? normNum(o.volume, 0) : '',
       caps?.pitch ? normNum(o.pitch, 0) : '',
-      caps && caps.emotion !== false ? String(o.emotion ?? '').trim() : '',
+      String(o.emotion ?? '').trim(),
       normExtra(o.extra),
+      Object.entries(o.emotion_tuning || {}).sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, fields]) => [key, normExtra(fields)]),
     ]);
   };
   // 在同一份编辑草稿中，切换模型再返回时恢复该模型的音色参数。
@@ -534,14 +581,6 @@ function editVoice(p, i, draft, back) {
         if (!mobile.matches) $('#voice-name').focus({ preventScroll: true });
       })
   );
-  $('#addModel').onclick = () => {
-    const d = read();
-    editModel(
-      null,
-      (model) => choose(d, 'm:' + model.id, model),
-      () => resume(d)
-    );
-  };
   if (host) {
     root.querySelector('[data-a=modify]').onclick = () => {
       const d = read();
@@ -585,6 +624,7 @@ function editVoice(p, i, draft, back) {
     $('#error').textContent = '';
     return {
       id: d.id,
+      emotion_tuning: d.emotion_tuning,
       name: d.name.trim() || numbered('声音', state.voices, state.voices[i]),
       active_custom_tts_id: m ? m.id : '',
       tts_provider_id: m ? '' : d.tts_provider_id,
@@ -594,7 +634,7 @@ function editVoice(p, i, draft, back) {
         ? { sample_id: d.sample_id, ...(d.sample_text ? { sample_text: d.sample_text } : {}) }
         : {}),
       ...(!m && d.model_id && !state.hostModels.has(d.tts_provider_id) ? { model_id: d.model_id } : {}),
-      ...(emotionSupported && d.emotion.trim() ? { emotion: d.emotion.trim() } : {}),
+      ...(d.emotion.trim() ? { emotion: d.emotion.trim() } : {}),
       ...(profile.pitch && d.pitch ? { pitch: Number(d.pitch) } : {}),
       format: d.format,
       sample_rate: d.sample_rate,
@@ -603,7 +643,12 @@ function editVoice(p, i, draft, back) {
       ...(d.extra && Object.keys(d.extra).length ? { extra: d.extra } : {}),
     };
   };
-  bindStudio(buildVoice, read);
+  bindStudio(buildVoice, read, (key, fields) => {
+    tuning = { ...tuning };
+    if (Object.keys(fields).length) tuning[key] = fields;
+    else delete tuning[key];
+    viewState.desk?.update?.();
+  });
   $('#play').disabled = !controls;
   if (!controls) $('#playerNote').textContent = '选择语音服务后即可试听。';
   const commit = () => {
@@ -646,6 +691,7 @@ function editVoice(p, i, draft, back) {
       if ($('#stageVoiceName'))
         $('#stageVoiceName').textContent =
           $('#voice-name').value.trim() || (i == null ? '临时新声音' : '未命名声音');
+      $('#switchVoice .cut').textContent = $('#stageVoiceName').textContent;
       if ($('#stageBadge')) {
         $('#stageBadge').hidden = i != null && !viewState.desk.changed;
         $('#stageBadge').textContent = i == null ? '临时 · 未保存' : '已修改 · 未保存';
@@ -658,9 +704,13 @@ function editVoice(p, i, draft, back) {
         const cnt = Object.keys(readExtra()).length;
         badge.textContent = cnt ? '已设 ' + cnt + ' 项' : '全部默认';
       }
+      viewState.syncDock?.();
     };
+    viewState.desk.update = update;
     const vf = root.querySelector('.voice-fields');
-    vf.oninput = vf.onchange = update;
+    vf.oninput = vf.onchange = (e) => {
+      if (!e.target.closest('#phonePreview')) update();
+    };
     $('#saveVoice').onclick = commit;
     update();
   } else finish(commit);
@@ -669,13 +719,14 @@ function editVoice(p, i, draft, back) {
       if (commit() === false) return;
       const added = state.voices[state.test.voice];
       viewState.studioAdding = true;
+      renderShelf();
       addFromSource(null, added, back);
       const note = document.createElement('small');
       note.className = 'added-note';
       note.setAttribute('role', 'status');
       note.textContent = '已添加「' + added.name + '」，可继续添加同一语音服务的声音。';
       $('#previewSlot .connection').after(note);
-      $('#voice-name').focus({ preventScroll: true });
+      $('#renameVoice').click();
     };
 }
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..defaults import MAX_PREVIEW_AUDIO_BYTES
 from .common import Encoded, SpeechInput, raw_audio
 
 BASE_URL = "https://speech.platform.bing.com"
@@ -58,6 +59,8 @@ async def synthesize_local(req: SpeechInput) -> tuple[bytes, str]:
         if isinstance(chunk, dict) and chunk.get("type") == "audio":
             data = chunk.get("data")
             if data:
+                if len(buf) + len(data) > MAX_PREVIEW_AUDIO_BYTES:
+                    raise RuntimeError("Edge TTS 返回音频体积超过上限")
                 buf.extend(data)
     if not buf:
         raise RuntimeError("Edge TTS 未返回有效音频数据")

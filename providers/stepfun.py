@@ -46,12 +46,12 @@ def supports_sample(model: str) -> bool:
     return False
 
 
-def _uses_instruction(model: str) -> bool:
+def uses_instruction(model: str) -> bool:
     low = (model or "").strip().lower()
     return low.startswith(("stepaudio-2.5", "stepaudio-3"))
 
 
-def _map_legacy_emotion(emotion: str) -> str:
+def map_legacy_emotion(emotion: str) -> str:
     raw = (emotion or "").strip()
     if not raw:
         return ""
@@ -84,14 +84,14 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     if req.sample_rate:
         body["sample_rate"] = req.sample_rate
 
-    if _uses_instruction(model):
+    if uses_instruction(model):
         # Official StepFun docs warn voice_label causes errors on stepaudio-2.5/3; use instruction.
         if req.emotion:
             limit = 500 if "stepaudio-3" in model.lower() else 200
             body["instruction"] = req.emotion[:limit]
     else:
         # Official docs: voice_label.language / emotion / style are mutually exclusive (at most 1).
-        mapped = _map_legacy_emotion(req.emotion)
+        mapped = map_legacy_emotion(req.emotion)
         if mapped:
             body["voice_label"] = {"emotion": mapped}
         elif extra.get("voice_label_language"):

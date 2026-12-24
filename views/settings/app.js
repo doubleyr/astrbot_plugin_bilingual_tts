@@ -29,7 +29,8 @@ import {
 } from './models.js';
 import { loadState, state, syncState, targetIndex, viewState } from './store.js';
 import { dirty, flushChanges, snapshot, updateNotices } from './sync.js';
-import { openLibrary } from './library.js';
+import { adjustExpression } from './expression.js';
+import { auditionExpression } from './audition.js';
 import { jumpToAbout, showPage } from './navigation.js';
 import {
   addPlan,
@@ -54,9 +55,9 @@ import { drag, drop } from './drag.js';
 // The track is an inert surface. Only a horizontal drag starting on the thumb
 // changes a range. Native inputs retain keyboard and assistive technology support.
 document.addEventListener('pointerdown', (e) => {
-  const wrap = e.target.closest('.slider-wrap, .prob-track-wrap');
+  const wrap = e.target.closest('.slider-wrap, .prob-track-wrap, .aud-single-wrap, .pause-track');
   if (!wrap || !e.isPrimary || e.button !== 0 || wrap.hasAttribute('data-held')) return;
-  const slider = wrap.querySelector('input.slider');
+  const slider = wrap.querySelector('input[type=range]');
   if (slider.disabled) return;
   const box = slider.getBoundingClientRect();
   const min = Number(slider.min), span = Number(slider.max) - min;
@@ -126,9 +127,10 @@ function loadData(data) {
     models: cfg.custom_tts_models,
     voices: r.voice_presets,
     rules: r.voice_rules,
+    expressionCatalog: data.expression_catalog,
     template: r.rule_template,
     samples: data.preview_samples,
-    test: { voice: r.voice_presets.length ? 0 : -1, words: data.preview_samples['日语'], language: '日语' },
+    test: { voice: r.voice_presets.length ? 0 : -1, words: '', language: '日语' },
   });
   for (const host of state.providers) {
     const ids = new Set(state.voices.filter((v) => v.tts_provider_id === host.id).map(sharedModel));
@@ -143,6 +145,7 @@ function loadData(data) {
   render();
   setupStudio();
   $('#alert').hidden = !data.native_tts_enabled;
+  if ($('#masterOff')) $('#masterOff').hidden = state.enabled;
   $('#version').textContent = 'v' + data.version;
   syncState.baseline = snapshot();
   showPage();
@@ -314,10 +317,6 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (a === 'new') return addPlan();
-  if (a === 'manageTones') {
-    endSample();
-    return openLibrary();
-  }
   if (a === 'another')
     return guardVoice(() => {
       viewState.studioAdding = true;
@@ -343,6 +342,11 @@ document.addEventListener('click', (e) => {
     note.showModal();
     return;
   }
+  if (a === 'tryExpression') {
+    return auditionExpression();
+  }
+  if (p && ['exLevel', 'exAdvanced'].includes(a))
+    return adjustExpression(p, a, btn.dataset.level, refresh);
   if (a === 'editPlanRule') {
     const r = ruleFor(p);
     if (!r) return editRule(null, p);
@@ -352,7 +356,9 @@ document.addEventListener('click', (e) => {
   if (a === 'rules') return state.rules.length ? chooseRule(p) : editRule(null, p);
   if (a === 'master') {
     state.enabled = !state.enabled;
-    btn.setAttribute('aria-checked', String(state.enabled));
+    const sw = $('#top .switch[data-a="master"]');
+    if (sw) sw.setAttribute('aria-checked', String(state.enabled));
+    if ($('#masterOff')) $('#masterOff').hidden = state.enabled;
     return;
   }
   if (!p) return;
@@ -361,13 +367,7 @@ document.addEventListener('click', (e) => {
   if (a === 'collapse') return controlPlan(p, 'collapse');
   if (a === 'mode') {
     p.advanced = btn.dataset.n === '1';
-    const group = btn.closest('.switches');
-    group.dataset.tool = String(p.advanced);
-    for (const item of group.querySelectorAll('[data-a=mode]')) {
-      const on = (item.dataset.n === '1') === p.advanced;
-      item.classList.toggle('on', on);
-      item.setAttribute('aria-pressed', String(on));
-    }
+    refresh(p);
     return;
   }
   if (a === 'removeUser') {
@@ -434,7 +434,10 @@ list.addEventListener('change', (e) => {
   if (!k) return;
   const p = getPlan(e.target.closest('article').dataset.id);
   if (e.target.type === 'number') {
-    p[k] = Math.max(Number(e.target.min), Math.min(Number(e.target.max), Math.round(Number(e.target.value))));
+    const parsed = Number(e.target.value);
+    if (e.target.value !== '' && Number.isFinite(parsed)) {
+      p[k] = Math.max(Number(e.target.min), Math.min(Number(e.target.max), Math.round(parsed)));
+    }
     e.target.value = p[k];
   } else if (k === 'out') {
     p.muted = e.target.value === '仅发文字';
@@ -532,6 +535,12 @@ window.addEventListener('beforeunload', (e) => {
   }
 });
 configureDialogs(() => {
+  // popup() removes the editor before the dialog opens. Detach all readers first.
+  if (viewState.page === 'studio') {
+    viewState.syncDock = null;
+    viewState.exprController?.dispose();
+    viewState.exprController = null;
+  }
   endSample();
   drop(true);
 });

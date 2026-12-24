@@ -37,12 +37,13 @@ import { pages, state, targetIndex } from './store.js';
 import { mountDiagnostics } from './diagnostics.js';
 import { bounded, bridge } from './bridge.js';
 import { displayVoice } from './studio.js';
+import { expressionPanel } from './expression.js';
 const tendencies = [
   ['应邀', '仅在明确请求语音时触发。'],
-  ['偶尔', '模型判断很适合语音时才触发。'],
-  ['日常', '模型根据对话内容决定是否发语音。'],
-  ['主动', '降低触发门槛，增加发声频率。'],
-  ['总是', '每轮都尝试生成语音。'],
+  ['偶尔', '模型评 1–5 分，基础门槛 4 分，随对话节奏调整。'],
+  ['日常', '模型评 1–5 分，基础门槛 3 分，随对话节奏调整。'],
+  ['主动', '模型评 1–5 分，基础门槛 2 分，随对话节奏调整。'],
+  ['总是', '评分达到 1 分即可发声，纯代码等内容除外。'],
 ];
 const probSnaps = [0, 25, 50, 75, 100];
 function snapProb(val) {
@@ -205,13 +206,24 @@ function planCaption(p) {
     ? '<span class="wide">' + wideParts.join('<span></span>') + '</span><span class="compact">' + narrowParts.join('<span></span>') + '</span>'
     : '未选择目标';
   const missing = missingFields(p);
+  const ex = p.expression;
+  const exLabel = state.expressionCatalog?.levels
+    ? !p.advanced
+      ? '简单模式 · 固定'
+      : ex?.mode === 'fixed'
+          ? '固定演绎'
+          : ex && state.expressionCatalog.levels[ex.level]
+            ? state.expressionCatalog.levels[ex.level].name + '演绎'
+            : ''
+    : '';
+  const exTail = exLabel ? `<span class="output-summary ex-cap-tag"><span class="sep"></span>${esc(exLabel)}</span>` : '';
   return missing.length
     ? `<span class="pending" title="缺少${missing.join('、')}，暂不发声"><span class="cut">待选${missing.join('、')}</span></span>`
     : p.muted
       ? `${who}<span class="sep"></span>仅发文字`
       : open
-        ? `${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')}</span><span class="sep"></span><span class="cut">${esc(p.lang)}</span><span class="output-summary"><span class="sep"></span>${p.out}</span>`
-        : `${who}<span class="sep"></span>${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')} · ${esc(p.lang)}</span>`;
+        ? `${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')}</span><span class="sep"></span><span class="cut">${esc(p.lang)}</span><span class="output-summary"><span class="sep"></span>${p.out}</span>${exTail}`
+        : `${who}<span class="sep"></span>${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')} · ${esc(p.lang)}</span>${exTail}`;
 }
 function card(p) {
   const open = openSet.has(p.id);
@@ -237,8 +249,9 @@ function planBody(p) {
      ? ''
      : `<div class="group"><div class="lab"><span class="step" aria-hidden="true">2</span>声音</div><div class="sound">
  <button class="select fill ${!v && !p.muted ? 'unfilled' : ''}" data-a="voices"><span class="miniwave">${icon('wave')}</span><span class="cut">${esc(v?.name || '选择声音')}</span><small>${esc(v?.model || '')}</small>${icon('down')}</button>
- ${v ? action('audition', 'headphones', '试听与调音', 'btn listen') : ''}
- </div></div>
+ ${v ? action('audition', 'headphones', '前往声音库试听与调音', 'btn listen') : ''}
+ </div>
+ </div>
  <div class="group"><div class="lab"><span class="step" aria-hidden="true">3</span>规则</div><div class="sound">
  <button class="select fill ${!ruleFor(p) && !p.muted ? 'unfilled' : ''}" data-a="rules" aria-haspopup="dialog"><span class="miniwave">${icon('rule')}</span><span class="cut">${esc(ruleFor(p)?.name || '选择规则')}</span>${icon('down')}</button>
  ${action('editPlanRule', 'pen', ruleFor(p) ? '编辑当前方案的规则' : '为当前方案新建规则', 'btn listen')}
@@ -250,19 +263,20 @@ function planBody(p) {
  <div class="control"><span class="lab">输出方式${help('output')}</span>${select('输出方式', 'out', [...Object.keys(outputs), '仅发文字'], p.muted ? '仅发文字' : p.out)}</div></div>
  <div class="more">${
    p.muted
-     ? '<small class="effect">匹配此方案后只发送文字，不再继续匹配其他方案。</small>'
+     ? '<small class="effect">命中后只发文字，不再往下匹配。</small>'
      : `
  ${frequency(p)}
- <div class="two pair"><label class="control"><span class="lab">台词字数上限</span><input type="number" min="10" max="2000" data-key="limit" value="${esc(p.limit)}"></label>
- <label class="control"><span class="lab">群冷却（秒）</span><input type="number" min="0" max="3600" data-key="cooldown" value="${esc(p.cooldown)}"></label></div>
  <div class="switches" data-tool="${p.advanced}">
    <div class="control"><span class="lab">语音模式</span>
    <div class="segments glide">${segment('mode',1,p.advanced,'工具模式')}${segment('mode',0,!p.advanced,'简单模式')}</div></div>
    <div class="swap">
-     <small class="effect tool-side">模型通过调用语音工具按语境自动调整情绪和语速（具体支持项由语音服务决定）。</small>
-     <small class="effect simple-side">模型不会根据语境自动调整语速、音量和情绪，统一按声音库参数朗读。</small>
+     <small class="effect tool-side">模型调用工具提交正文与台词，可选固定或动态演绎。</small>
+     <small class="effect simple-side">模型用隐藏标签提交台词，固定语气，无需调用工具。</small>
    </div>
- </div>`
+ </div>
+ ${expressionPanel(p, v)}
+ <div class="limits-card"><div class="two pair"><label class="control"><span class="lab">台词字数上限</span><input type="number" min="10" max="2000" data-key="limit" value="${esc(p.limit)}"></label>
+ <label class="control"><span class="lab">群冷却（秒 · 0 不限）</span><input type="number" min="0" max="3600" data-key="cooldown" value="${esc(p.cooldown)}"></label></div></div>`
  }</div>
  <div class="foot"><button data-a="collapse">${icon('up')}收起方案</button>
  <div class="gather">${action('copy', 'copy', '复制方案')}${action('options', 'more', '更多操作')}</div></div>
@@ -271,6 +285,9 @@ function planBody(p) {
 function render() {
   $('#top').innerHTML =
     `<div class="row"><span class="brand">${icon('logo')}</span><h1>更好的 TTS</h1><small id="version"></small></div>
+ <div id="voiceBar">
+  <button type="button" class="btn primary" id="quickSave" disabled>保存</button>
+ </div>
  <div class="top-right"><small id="sync" role="status"></small>
  <div class="gather master">语音${toggle('master', state.enabled, '语音总开关')}</div></div>`;
   $('nav').innerHTML = Object.entries(pages)
@@ -283,8 +300,8 @@ function render() {
   $('#new').innerHTML = icon('plus') + '新建方案';
   $('#empty').innerHTML =
     `<div class="steps">${icon('chat')}${icon('right')}${icon('wave')}${icon('right')}${icon('check')}</div>
- <h3>创建第一个语音方案</h3><p>选择目标、声音和规则，修改会自动保存。</p>
- <div class="start-actions"><button class="btn soft" data-a="startVoice">${icon('wave')}先建声音</button>
+ <h3>创建第一个语音方案</h3><p>选好目标和声音即可生效，修改自动保存。</p>
+ <div class="start-actions"><button class="btn soft" data-a="startVoice">${icon('wave')}打开声音库</button>
  <button class="btn primary" data-a="new">${icon('plus')}新建方案</button></div>`;
   list.innerHTML = state.plans.map(card).join('');
   mountDiagnostics($('#general'));
@@ -319,7 +336,7 @@ function chooseTargets(p, create, initialTab) {
   const users = new Set(p.users);
   popup(
     create ? '新建方案 · 选择目标' : '选择目标',
-    `<small class="effect target-dialog-hint">分组留空默认不限；多个分组都勾选时须同时满足（同组任选其一即命中）。</small><div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button><button id="tab2">发言人</button></div>
+    `<small class="effect target-dialog-hint">分组留空即不限；多组都填须同时满足，同组任一命中即可。</small><div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button><button id="tab2">发言人</button></div>
  <div id="qqEntry" hidden>
  <textarea rows="2" id="entries" aria-label="添加发言人 QQ 号" placeholder="输入 QQ 号，用空格、逗号或换行分隔"></textarea></div>${errorBox}
  <input type="search" id="search" placeholder="搜索人格"><div id="choices"></div><div class="row" id="manual" hidden><input placeholder="完整会话 UMO" maxlength="1024"><button class="btn">添加</button></div>`,
@@ -585,6 +602,7 @@ function addPlan(copy, voiceIndex) {
         },
         targetIndex.next++
       );
+  if (!copy) p.expression = structuredClone(state.expressionCatalog?.defaults ?? null);
   if (Number.isInteger(voiceIndex)) p.voice = voiceIndex;
   if (!copy) return chooseTargets(p, true);
   insertPlan(p, copy);

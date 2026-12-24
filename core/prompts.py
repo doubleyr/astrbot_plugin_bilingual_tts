@@ -26,6 +26,7 @@ from ..defaults import (
     VOICE_TAG_PATTERN,
 )
 from ..providers import effective_profile
+from .expression import EMOTIONS, LEVELS, capabilities, dynamic_fields
 from .plans import VoicePlans
 from .rhythm import ConversationRhythm
 from .sessions import SessionDirectory
@@ -52,6 +53,14 @@ class PromptBuilder:
             return ""
         text = re.sub(r"</?(?:voice|jp)\b[^>]*>", "", template, flags=re.I)
         return "\n双语台词要求（仅影响内容与风格，沿用上述输出格式）：" + text.replace("{lang}", lang)
+
+    def _fixed_guidance(self):
+        role = self.plans.voice.get("_expression")
+        if not role or role["mode"] != "fixed":
+            return ""
+        mood = self.plans.voice.get("emotion") or EMOTIONS[role["emotion"]]
+        hint = "。" + role["hint"] if role["hint"] else ""
+        return f"\n仅在需要语音时，台词用词体现{mood}语气{hint}。不要写出情绪标签或更改评分和输出格式。"
 
     def _build_split_prompt(self, lang: str, self_decide: bool) -> str:
         custom_rule = self.plans.get_custom_judge_rules() if self.plans.get_enable_custom_judge() else ""
@@ -144,7 +153,7 @@ class PromptBuilder:
                 pass
 
     @staticmethod
-    def _require_single_round_fields(req: ProviderRequest):
+    def _require_single_round_fields(req: ProviderRequest, fields=None, *, smart=False):
         """只替换当前请求的语音工具副本。工具集、工具和参数都可能跨请求共享。"""
         tool_set = getattr(req, "func_tool", None)
         tools = getattr(tool_set, "tools", None)
@@ -156,6 +165,16 @@ class PromptBuilder:
             # v4.30.5 的装饰器只生成 properties，Python 默认值不决定必填项。
             params = copy.deepcopy(tool.parameters)
             props = params["properties"]
+            dynamic = ("emotion", "style", "intensity", "speed")
+            for field in dynamic if fields is not None else ("style", "intensity"):
+                props.pop(field, None)
+            props.update(fields or {})
+            params["required"] = [k for k in params.get("required", []) if k not in dynamic and k != "score"]
+            props.pop("score", None)
+            if smart:
+                props["score"] = dict(type="number", minimum=1, maximum=5,
+                                      description="根据完整回复评估发声场景，填 1 至 5 的整数。")
+                params["required"].append("score")
             props["reply_text"]["description"] = (
                 "必填。直接发给用户的完整正文，使用正常聊天语言，不含语音标签。"
                 "仅在还需要其他工具时填写空字符串。"
@@ -186,19 +205,16 @@ class PromptBuilder:
         lang: str,
     ) -> None:
         """正常、临时禁发和重入使用同一份静态工具定义与系统提示。"""
-        try:
-            self._require_single_round_fields(req)
-        except (AttributeError, KeyError, TypeError, copy.Error) as exc:
-            logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 无法设置单轮必填项，保留原工具 ({type(exc).__name__})")
         reply_hint = (
             "每轮最多调用一次，无过场白。只需语音工具时同时填非空 reply_text（完整正文，正常聊天语言，"
             "无标签）和 text（贴合人设的一句口语）。保留原意、称呼和否定，长回复只说重点，不逐句翻译。"
             "还需其他工具时 reply_text 填空字符串，等结果再答。"
         )
         if split_mode and lang == "日语":
+            example_score = ',"score":4' if enable_smart else ""
             reply_hint += (
                 ' 参数示例（中文聊天时）：{"reply_text":"今天辛苦啦，快去休息吧！",'
-                '"text":"お疲れさま！","language":"日语","speed":1.0}。'
+                '"text":"お疲れさま！","language":"日语"' + example_score + '}。'
             )
         if enable_smart:
             custom_rule = (
@@ -206,7 +222,7 @@ class PromptBuilder:
                 if self.plans.get_enable_custom_judge() and self.plans.get_custom_judge_rules()
                 else ""
             )
-            decision_hint = f"{VOICE_RUBRIC}遵守末尾的语音状态、节奏或指令。{custom_rule}"
+            decision_hint = f"{VOICE_RUBRIC}调用时如实填写 score（1 至 5 的整数），插件会核对门槛。遵守末尾的语音状态、节奏或指令。{custom_rule}"
         else:
             decision_hint = "严格遵守末尾 [语音状态] / [语音指令] 提示决定本轮是否调用工具。"
 
@@ -218,6 +234,17 @@ class PromptBuilder:
             if custom_model
             else str(self.plans.voice.get("model_id") or "")
         )
+        role = self.plans.voice.get("_expression")
+        source = custom_model or {}
+        if role and not custom_model:
+            # Use the same model default and resource version as the hosted codec.
+            provider = self.plans.catalog.connected_provider(self.plans.voice.get("tts_provider_id"))
+            if provider:
+                try:
+                    source = self.plans.catalog.connection_request(provider, self.plans.voice)
+                    model_name = source["model"]
+                except (KeyError, ValueError, TypeError):
+                    pass
         profile = effective_profile(proto or "", model_name)
         style = {
             "fish_audio": "用简短英文语气词，如 gentle、happy、shy、whispering，不加括号",
@@ -229,16 +256,36 @@ class PromptBuilder:
             "dashscope": "简述说话情绪或风格，如 开心、温柔轻声、带点调侃",
             "gemini": "简短描述说话语气，如 Say cheerfully、Whisper softly",
         }.get(proto, "简述声音变化，如轻声带笑、尾音上扬，避免动作描写")
-        if profile and not profile.get("emotion", True):
-            emotion_hint = "当前语音服务不支持情绪调节，emotion 留空。"
-        elif self.plans.voice.get("emotion"):
-            emotion_hint = "已固定语气，emotion 留空。"
+        locked = bool(self.plans.voice.get("emotion"))
+        kind = capabilities(proto, model_name, url=source.get("base_url") or "",
+                            voice=source.get("voice_id") or "") if role else ""
+        fields = None
+        if role:
+            fields = dynamic_fields(role, kind, locked, profile.get("speed", False),
+                                    self.plans.voice.get("extra") or {})
+        try:
+            self._require_single_round_fields(req, fields, smart=enable_smart)
+        except (AttributeError, KeyError, TypeError, copy.Error) as exc:
+            logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 无法设置单轮必填项，保留原工具 ({type(exc).__name__})")
+        if role:
+            emotion_hint = "台词不要插入演绎标签。"
+            if role["mode"] == "fixed":
+                emotion_hint += self._fixed_guidance()
+            elif fields:
+                emotion_hint += "结合人设和对话自然演绎，" + LEVELS[role["level"]]["hint"] + "。"
+                if role["hint"]:
+                    emotion_hint += "仅用于语音表现的要求：" + role["hint"]
         else:
-            emotion_hint = f"emotion 随语境填写，{style}。"
-        if profile.get("speed", True):
-            emotion_hint += "speed 是倍率，平常 1，安慰 0.85~0.95，兴奋 1.05~1.15。"
-        else:
-            emotion_hint += "当前语音服务不支持变速，speed 保持 1。"
+            if profile and not profile.get("emotion", True):
+                emotion_hint = "当前语音服务不支持情绪调节，emotion 留空。"
+            elif locked:
+                emotion_hint = "已固定语气，emotion 留空。"
+            else:
+                emotion_hint = f"emotion 随语境填写，{style}。"
+            if profile.get("speed", True):
+                emotion_hint += "speed 是倍率，平常 1，安慰 0.85~0.95，兴奋 1.05~1.15。"
+            else:
+                emotion_hint += "当前语音服务不支持变速，speed 保持 1。"
         static_prompt = TOOL_CALLING_PROMPT_TEMPLATE.format(
             lang_hint=lang_hint,
             decision_hint=decision_hint,
@@ -306,6 +353,10 @@ class PromptBuilder:
 
     async def inject_voice_prompt_scoped(self, event, req):
         self.sessions.record_session_from_event(event)
+        if getattr(event, "_btts_score_rejected", False):
+            self._disable_voice_tool_in_request(req)
+            self._inject_prompt_to_request(req, "本轮已决定仅回复文字，不要附带语音标签。", dynamic=True)
+            return
 
         # 工具调用重入保护：本轮已通过工具发送过语音，保持静态 system_prompt 不破坏 KV-Cache，
         # 且绝不覆写 _btts_trigger、不再复查冷却或重抽概率。
@@ -450,7 +501,7 @@ class PromptBuilder:
                 if split_mode
                 else SMART_SELF_SAME_LANG_PROMPT.format(custom_rule_line=custom_rule_line)
             )
-            self._inject_prompt_to_request(req, injected, dynamic=cooldown_active)
+            self._inject_prompt_to_request(req, injected + self._fixed_guidance(), dynamic=cooldown_active)
             if force_speak:
                 self._inject_prompt_to_request(
                     req,
@@ -472,4 +523,4 @@ class PromptBuilder:
                 self._build_split_prompt(lang, self_decide=False) if split_mode else SAME_LANG_SPLIT_PROMPT
             )
             is_dynamic = cooldown_active or prob < 100 or force_speak
-            self._inject_prompt_to_request(req, injected, dynamic=is_dynamic)
+            self._inject_prompt_to_request(req, injected + self._fixed_guidance(), dynamic=is_dynamic)

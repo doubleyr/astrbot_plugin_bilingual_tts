@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>更好的TTS · 语音方案</title>
 <link rel="stylesheet" href="./style.css">
 <link rel="stylesheet" href="./plans.css">
@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="./library.css">
 <link rel="stylesheet" href="./dialogs.css">
 <link rel="stylesheet" href="./layout.css">
+<link rel="stylesheet" href="./expression.css">
 <link rel="modulepreload" href="./diagnostics.js">
 <link rel="modulepreload" href="./analysis.js">
 <link rel="modulepreload" href="./app.js">
@@ -29,6 +30,8 @@
 <link rel="modulepreload" href="./studio.js">
 <link rel="modulepreload" href="./sync.js">
 <link rel="modulepreload" href="./audio.js">
+<link rel="modulepreload" href="./audition.js">
+<link rel="modulepreload" href="./expression.js">
 <link rel="modulepreload" href="./voices.js">
 <link rel="stylesheet" href="./about.css">
 </head>
@@ -37,8 +40,9 @@
 <main hidden>
   <header><div id="top" class="container"></div><nav class="container" aria-label="功能页面"></nav></header>
   <div class="container">
-    <p class="danger" id="alert" role="alert" hidden>请先关闭 AstrBot 原版的语音回复（本插件可完全取代原版功能），防止生成两次语音。</p>
-    <div id="libraryWarning" class="notice" role="alert" hidden>音色库暂时无法读取。请检查数据目录后刷新，原录音仍可能在库中。</div>
+    <div id="masterOff" role="status" hidden><span>全局语音已关闭，当前所有方案仅发文字</span><button type="button" class="btn" data-a="master">立即开启</button></div>
+    <p class="danger" id="alert" role="alert" hidden>请先关闭 AstrBot 原版语音回复，避免同一条消息发出两条语音。</p>
+    <div id="libraryWarning" class="notice" role="alert" hidden>音色库暂时无法读取，请检查数据目录后刷新（原录音不会丢失）。</div>
     <div id="failure" role="alert" hidden><span></span><button class="btn" data-a="retry">重试</button></div>
     <div class="workspace">
       <section id="plans" aria-labelledby="plans-title">
@@ -58,38 +62,39 @@
       <section id="about" aria-label="关于" hidden>
         <div class="guide-intro">
           <a class="repo" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts" target="_blank" rel="noopener noreferrer"><strong>GitHub ↗</strong><span>doubleyr/<wbr>astrbot_plugin_bilingual_tts</span></a>
-<p>面向 AstrBot 的全能语音插件 —— 支持双语回复、音频克隆、智能发声、情绪路由与多 Bot / 多方案管理，内置 13 种 TTS 协议（Fish Audio、OpenAI 兼容、MiniMax、小米 MiMo、ElevenLabs、火山豆包、阿里云百炼、GPT-SoVITS、Edge TTS、微软 Azure、Google Gemini、阶跃星辰、DeepSeek）。</p>
-<p><strong>同一聊天模型一次回复同时生成正文与不同语言的语音台词，无需额外翻译模型。</strong> 例如文字回复「晚安，明天见」，语音说出「おやすみ、また明日」。</p>
+<p>面向 AstrBot 的语音插件，支持<strong>双语直出</strong>、<strong>智能演绎</strong>、<strong>音频克隆</strong>与<strong>多方案管理</strong>，内置 13 种 TTS 协议。</p>
+<p>同一聊天模型单轮同时输出正文和语音台词，无需翻译模型。例如文字回「晚安，明天见」，语音说「おやすみ、また明日」。</p>
         </div>
         <nav class="guide-toc" aria-label="使用指南目录">
           <div id="chapters" class="guide-pills"></div>
         </nav>
         <div class="guide-body">
-<section class="chapter"><div><h2 tabindex="-1">快速开始</h2><a href="#/studio">打开声音库 →</a></div>
-<p class="guide-important"><strong>重点：开始前请先去 AstrBot「配置 → AI → 语音回复」关闭原版语音回复，避免同一条消息发出两条语音。</strong>本插件可完全替代原版语音功能。</p>
+<section class="chapter"><div><h2 tabindex="-1">快速开始</h2><a href="#/plans">打开语音方案 →</a></div>
+<p class="guide-important"><strong>使用前先去 AstrBot「配置 → AI → 语音回复」关掉原版语音回复</strong>，避免一条消息发两条语音。</p>
+<p>大多数选项默认已是推荐配置，在<strong>「语音方案」</strong>页按下面三步即可完成首次配置：</p>
 <ol type="1">
-<li><strong>添加语音服务</strong>：点顶部「声音库」→ 右上角「+ 新建声音」→「+ 添加语音服务」。零门槛体验直接选顶部的 <strong>Edge TTS</strong>（完全免费、无需 API Key）点「确定」即可；使用其他服务则填好 API Key 后点「确定」（没有 API 或需要免费中转海外服务，请看本页末尾「没有 API？」）。</li>
-<li><strong>选音色并试听保存</strong>：点「参考音频或音色 ID」，从「官方内置音色」挑选声音（或上传参考音频克隆），点「播放试听」确认满意后，点右下角「保存声音」。</li>
-<li><strong>建方案绑定人格、群聊或私聊</strong>：切到顶部「语音方案」→「+ 新建方案」，在「人格 / 会话 / 发言人」任意分组勾选目标（留空即不限）后点「创建方案」；展开新方案，在「2 声音」中选中刚保存的声音，修改会自动保存生效（已有方案直接改「2 声音」即可）。</li>
+<li><strong>新建方案，添加目标</strong>：点<strong>「+ 新建方案」</strong>，勾选要生效的<strong>人格、会话或发言人 QQ 号</strong>（留空即不限），点<strong>「创建方案」</strong>。</li>
+<li><strong>添加声音</strong>：展开方案，点<strong>「2 声音」</strong>添加声音。先选<strong>语音服务</strong>（新手可直接选免费的 <strong>Edge TTS</strong>；<a href="#about-no-api" data-jump-about="about-no-api">没有 API？</a>），再选<strong>官方内置音色</strong>或上传参考音频，点<strong>「添加并选用」</strong>。</li>
+<li><strong>选择语言和输出方式</strong>：按需选<strong>「语音语言」</strong>（默认中文，选「跟随正文」则同语种，也可自定义方言）和<strong>「输出方式」</strong>（默认「语音在前」），<strong>修改自动保存</strong>。</li>
 </ol>
-<p>配置完成后，在已绑定的群或私聊里对机器人说「用语音说晚安」，或发 <code>/btts say 你好</code> 即可直接测试。</p>
+<p><strong>其他设置</strong>：发声策略、智能演绎、默认规则、字数上限等保持默认即可，有需要再调整；精细调音、情绪微调和 A/B 对比试听可去<a href="#/studio">声音库</a>。</p>
+<p>配好后，在已绑定的会话里对机器人说「用语音说晚安」，或发 <code>/btts say 你好</code> 即可测试。</p>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">双语回复</h2><a href="#/plans">打开语音方案 →</a></div>
-<p>在「语音方案 → 语音语言」里选目标语言（或自定义方言），即可让文字与语音分语种输出；选「跟随正文」则与文字同语种。</p>
-<p><strong>单轮直出</strong>：聊天模型在同一轮回复内直接输出正文与语音台词（工具模式由参数一并提交，简单模式用隐藏标签带出），省去额外翻译模型和二次请求，响应更快、更省 Token、语气更连贯。</p>
+<p>在「语音方案 → 语音语言」选目标语种或自定义方言，即可文字与语音分语种输出；选「跟随正文」则同语种。聊天模型单轮同时生成正文和台词，无需额外翻译模型。</p>
 <ul>
-<li><strong>工具模式</strong>：模型通过语音工具按当前语境自动调整情绪和语速（具体支持项取决于所选服务），并优先单轮直出。</li>
-<li><strong>简单模式</strong>：适合不支持工具调用的模型，同样支持双语与单轮直出，固定按声音库参数朗读。</li>
+<li><strong>工具模式（默认）</strong>：模型通过语音工具提交正文、台词和演绎参数；智能判断时附带 1–5 分，由插件按门槛决定是否发声。</li>
+<li><strong>简单模式</strong>：模型通过隐藏标签输出台词，无需工具调用，适合不支持工具的模型；演绎锁定为固定档。</li>
 </ul>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">语音方案</h2><a href="#/plans">打开语音方案 →</a></div>
-<p>挂了多个 QQ 小号，或想给不同角色、不同群聊配不同声音与语言？建多个语音方案即可。记住<strong>两条规则</strong>就能配明白：</p>
+<p>多 QQ 小号、多角色或不同群聊想用不同声音和语言，建多个方案即可。按<strong>两条规则</strong>匹配：</p>
 <ul>
-<li><strong>三分组定范围</strong>（人格 / 会话 / 发言人）：<strong>留空的分组 = 不限</strong>，填了的分组<strong>必须同时满足</strong>（同组多选命中其一即可；三组全空不生效）。</li>
-<li><strong>从上往下匹配，先中先生效</strong>：条件越细放越上面，通用兜底放下面，列表可随时拖动排序。</li>
+<li><strong>三分组定范围</strong>（人格 / 会话 / 发言人）：<strong>留空 = 不限</strong>，已填分组<strong>须同时满足</strong>（同组多选命中其一即可；三组全空不生效）。</li>
+<li><strong>从上往下匹配，先中先生效</strong>：条件越细放越上面，通用兜底放下面，可拖动排序。</li>
 </ul>
 <div class="plan-flow" role="region" aria-label="语音方案匹配流程图">
-  <div class="plan-flow-cap">收到一条消息 → 从上往下检查，先命中的方案生效（可拖动排序）</div>
+  <div class="plan-flow-cap">收到消息 → 从上往下检查，首个命中的启用方案生效（可拖动排序）</div>
   <div class="plan-step is-muted">
     <span class="plan-step-cond">方案 1 · 工作群（设为仅发文字）</span>
     <span class="plan-step-arrow">命中 →</span>
@@ -103,13 +108,13 @@
   </div>
   <div class="plan-flow-next">↓ 未命中，继续往下</div>
   <div class="plan-step">
-    <span class="plan-step-cond">方案 3 · 小助手人格 + 朋友群 + 只对群主</span>
+    <span class="plan-step-cond">方案 3 · 助手人格 + 朋友群 + 只对群主</span>
     <span class="plan-step-arrow">命中 →</span>
     <span class="plan-step-res">朋友群回复群主用专属音色</span>
   </div>
   <div class="plan-flow-next">↓ 未命中，继续往下</div>
   <div class="plan-step">
-    <span class="plan-step-cond">方案 4 · 小助手人格 + 朋友群（不限人）</span>
+    <span class="plan-step-cond">方案 4 · 助手人格 + 朋友群（不限人）</span>
     <span class="plan-step-arrow">命中 →</span>
     <span class="plan-step-res">朋友群回复其他人用默认音色</span>
   </div>
@@ -120,24 +125,29 @@
   <table class="guide-table">
     <thead><tr><th>需求</th><th>方案怎么填</th><th>实际效果</th></tr></thead>
     <tbody>
-      <tr><td><strong>角色配音</strong></td><td>只选「人格」猫娘，其余留空（最常用）</td><td>所有用「猫娘」人格的小号，无论群聊还是私聊都用 <strong>猫娘音色</strong></td></tr>
-      <tr><td><strong>特定的人</strong></td><td>「人格」小助手 + 「会话」朋友群 + 「发言人」群主</td><td>只有小助手在朋友群回复群主时，使用 <strong>专属音色</strong></td></tr>
-      <tr><td><strong>其余兜底</strong></td><td>放在上一条下方：「人格」小助手 + 「会话」朋友群（发言人留空）</td><td>群主已被上一条命中，朋友群里其他人自动用 <strong>默认音色</strong></td></tr>
-      <tr><td><strong>单群静音</strong></td><td>只选「会话」工作群，输出选「仅发文字」，拖到最上面</td><td>工作群优先命中并停止往下匹配，所有小号在此群只发文字</td></tr>
+      <tr><td><strong>角色配音</strong></td><td>只选「人格」猫娘，其余留空（最常用）</td><td>所有用「猫娘」人格的小号，群聊私聊都用 <strong>猫娘音色</strong></td></tr>
+      <tr><td><strong>特定的人</strong></td><td>「人格」助手 + 「会话」朋友群 + 「发言人」群主</td><td>只有助手在朋友群回复群主时，用 <strong>专属音色</strong></td></tr>
+      <tr><td><strong>其余兜底</strong></td><td>放在上一条下方：「人格」助手 + 「会话」朋友群（发言人留空）</td><td>朋友群里除群主外的其他人自动用 <strong>默认音色</strong></td></tr>
+      <tr><td><strong>单群静音</strong></td><td>只选「会话」工作群，输出选「仅发文字」，拖到最上面</td><td>工作群优先命中，所有小号在此群只发文字</td></tr>
     </tbody>
   </table>
 </div>
-<p>每个方案均可独立配置：</p>
+<p>每个方案独立配置：</p>
 <ul>
-<li><strong>智能发声</strong>：支持「智能判断」（应邀 / 偶尔 / 日常 / 主动 / 总是五档，「应邀」仅在明确要求语音时开口）或「按概率」（0–100%，0% 仍响应明确请求）；群冷却期间仅发文字。</li>
-<li><strong>情绪路由</strong>：工具模式下由模型自动决定情绪与语速，插件自动映射为当前服务参数；声音库若已锁定固定情绪则保持不变。</li>
-<li><strong>输出方式</strong>：默认「语音在前」（合成后先语音再文字）；「文字在前」为等语音合成后先发文字再发语音；「正文不等语音」为正文秒发、语音随后送达；另可选「仅发语音」或「仅发文字」。</li>
-<li><strong>语音规则</strong>：点规则旁的笔仅改当前方案，批量修改请去规则列表，可配置判断条件、文本清洗和跳过正则。</li>
+<li><strong>发声策略</strong>：「智能判断」分应邀 / 偶尔 / 日常 / 主动 / 总是五档（「应邀」仅在明确要求时开口）；「按概率」填 0–100%（0% 仍响应明确请求）。群冷却期间只发文字。</li>
+<li><strong>智能演绎</strong>：工具模式默认「自然」，可选固定、克制、自然、生动、丰富；模型随语境决定情绪、风格、强度与语速，点「高级演绎设置」可限定范围或写额外要求。简单模式锁定「固定」档，仅设基础情绪和演绎要求。</li>
+<li><strong>输出方式</strong>：默认「语音在前」；另可选「文字在前」（合成后先发文字再发语音）、「正文不等语音」（先发文字、语音随后补发）、「仅发语音」与「仅发文字」。</li>
+<li><strong>语音规则</strong>：点规则旁的笔图标只改当前方案；点规则选择框可管理共用规则（自定义判断、文本清洗、跳过正则与提示词）。</li>
 </ul>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">声音库</h2><a href="#/studio">打开声音库 →</a></div>
-<p>同一服务下可保存多个声音；常用音色 ID 可存为本地预设，内置固定音色的服务可直接从「官方内置音色」点选。调好语速、音量、音调、情绪、格式及展开的「高级协议参数」后点「播放试听」验证，再保存声音。<strong>灰色选项表示当前服务或模型不支持。</strong></p>
-<p>方案和规则自动保存；修改声音会同步生效到关联方案；删除本地预设不影响云端音色。</p>
+<p>同一语音服务下可保存多个声音，支持按名称、音色 ID 或服务搜索。改完后点「保存声音」才会生效，并同步更新所有关联方案；灰色选项表示当前服务或模型不支持。</p>
+<ul>
+<li><strong>基础调音</strong>：语速、音量、音调留空分别按默认值 <code>1×</code>、<code>0 dB</code>、<code>0</code> 处理；点声音名旁的笔图标可改名。旧声音若带情绪锁定，点「解除锁定」并保存可恢复动态演绎。</li>
+<li><strong>情绪参数</strong>：选定情绪后展开「情绪参数」可微调风格、强度和语速倍率；带 <code>*</code> 的项保存后会覆盖该情绪的默认动态值，点「还原此情绪」可清除。</li>
+<li><strong>分段与 A/B 对比试听</strong>：未保存的调音也能直接试听，按输入台词原文朗读（不翻译），最多编排 4 段并设 0–2 秒段间停顿。最近两条试听会以统一刻度展示在「A/B 对比」中，可固定一条作基准，分别回放或下载（合成可能计费）。</li>
+<li><strong>手机端操作</strong>：底栏可切换声音与一键试听，点左侧箭头或上滑展开「A/B 对比」与下载，顶部按钮保存。</li>
+</ul>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">音频克隆</h2><a href="#/studio">打开声音库 →</a></div>
 <p>编辑声音时点「参考音频或音色 ID → 参考音频 → 上传音频」，选清晰无配乐的单人 MP3/WAV（最大 4 MiB），可点「检查录音」排查时长与音量问题：</p>
@@ -161,6 +171,7 @@
 </div>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">管理员指令</h2></div>
+<p>仅管理员可用；调整方案的指令会对共用该方案的会话同步生效。</p>
 <div class="guide-table-wrap">
   <table class="guide-table">
     <thead><tr><th>指令</th><th>说明</th></tr></thead>
@@ -169,8 +180,8 @@
       <tr><td><code>/btts say 你好</code></td><td>跳过聊天模型，直接用当前方案合成测试语音</td></tr>
       <tr><td><code>/btts on</code> / <code>/btts off</code></td><td>开启或关闭全局语音回复</td></tr>
       <tr><td><code>/btts lang 日语</code></td><td>切换当前方案语音语言（填「跟随正文」恢复同语种）</td></tr>
-      <tr><td><code>/btts adv on</code> / <code>off</code></td><td>切换工具模式 / 简单模式（共用会话同步生效）</td></tr>
-      <tr><td><code>/btts smart on</code> / <code>off</code></td><td>切换智能判断 / 按概率触发（共用会话同步生效）</td></tr>
+      <tr><td><code>/btts adv on</code> / <code>off</code></td><td>切换工具模式 / 简单模式</td></tr>
+      <tr><td><code>/btts smart on</code> / <code>off</code></td><td>切换智能判断 / 按概率触发</td></tr>
       <tr><td><code>/btts tendency 50</code></td><td>调整发声频率（智能判断填 <code>0/25/50/75/100</code>，按概率填 <code>0–100</code>）</td></tr>
     </tbody>
   </table>
@@ -178,24 +189,24 @@
 </section>
 <section class="chapter"><div><h2 tabindex="-1">常见问题</h2><a href="#/general">打开运行诊断 →</a></div>
 <ul>
-<li><strong>试听正常，但聊天时不发语音？</strong> 用 <code>/btts status</code> 查开关和命中方案；方案缺少目标、声音、服务、音色或规则时只发文字，不再继续往下匹配。</li>
-<li><strong>正文发出来了，语音一直没来？</strong> 打开「运行诊断」点「刷新」看跳过原因和合成状态；开流式回复时可先关闭测试。插件直接发送语音最多等 15 秒，超时后平台仍可能送达，插件不会自动重发该条语音。</li>
+<li><strong>试听正常，但聊天时不发语音？</strong> 发 <code>/btts status</code> 检查开关和命中方案；方案缺少目标、声音、服务、音色或规则时只发文字，不再往下匹配。</li>
+<li><strong>正文发出来了，语音一直没来？</strong> 打开「运行诊断」点「刷新」看跳过原因和合成状态；开了流式回复可先关闭测试。单条语音发送最多等 15 秒，超时后不重发。</li>
 <li><strong>新建方案时找不到想选的群？</strong> 先在群里和机器人说一句话，再回「选择目标 → 会话」点「刷新列表」。</li>
-<li><strong>Edge TTS 提示缺依赖？</strong> 市场或 WebUI 安装本插件会自动安装 <code>requirements.txt</code> 中的 <code>edge-tts</code>；若手动解压覆盖，请在 AstrBot 运行环境执行 <code>pip install edge-tts</code> 并重启。</li>
+<li><strong>Edge TTS 提示缺依赖？</strong> 通过市场或 WebUI 安装会自动装好 <code>edge-tts</code>；手动覆盖安装请在运行环境执行 <code>pip install edge-tts</code> 并重启。</li>
 </ul>
-<p>适用于 QQ 群聊与私聊（NapCat / OneBot v11，<code>aiocqhttp</code>）。<a rel="noopener noreferrer" target="_blank" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/issues">反馈问题</a>请附插件版本、AstrBot 版本与复现步骤。</p>
+<p>适用平台：QQ 群聊与私聊（NapCat / OneBot v11，<code>aiocqhttp</code>）。<a rel="noopener noreferrer" target="_blank" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/issues">反馈问题</a>请附插件版本、AstrBot 版本与复现步骤。</p>
 </section>
-<section class="chapter" id="about-no-api"><div><h2 tabindex="-1">没有 API？</h2><a href="#/studio">去添加语音服务 →</a></div>
-<p>不知道选哪个语音服务？下面按上手难度整理了本插件内置的全部 13 种协议（含硅基流动预设）的用法与官网入口，点击链接可查看或复制地址。</p>
+<section class="chapter" id="about-no-api"><div><h2 tabindex="-1">没有 API？</h2><a href="#/plans">去配置语音方案 →</a></div>
+<p>按上手门槛整理了全部 13 种内置协议（含硅基流动预设），新手推荐先用免费免 Key 的 <strong>Edge TTS</strong> 或免费额度高的 <strong>Fish Audio</strong>。点击链接可查看或复制地址。</p>
 <details class="cf-worker">
   <summary><span>海外语音免费转发 · 用 Cloudflare Workers 免费中转 6 家服务</span></summary>
   <div class="cf-worker-body">
-    <p>如果你在国内服务器连不上 Fish Audio、OpenAI、ElevenLabs、Gemini、MiniMax 国际站或 Azure，可以用 Cloudflare Workers <strong>完全免费</strong>搭一个中转地址。不懂操作也没关系，直接把下方代码发给 AI，对它说「帮我免费部署到 Cloudflare Workers，并告诉我各家服务在插件里要填的地址」即可。</p>
-    <ol><li>免费注册并登录 <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener noreferrer">Cloudflare</a>，进入「Workers 和 Pages」→「创建应用程序」→「从 Hello World 开始」，随便起个名字后点「部署」。</li><li>点「编辑代码」，把下方代码整段粘贴替换原内容，再点「部署」。打开系统分配的 <code>workers.dev</code> 地址，看到 <code>TTS Worker OK</code> 就部署好了。</li><li>回到插件「声音库」添加对应服务，把 Worker 地址加上下表后缀，填到「API 地址 / 转发反代地址」；API Key 照常填在插件里，「代理地址」留空，点「测试连接」并试听即可。</li></ol>
-    <p>例如你的 Worker 地址是 <code>https://tts.demo.workers.dev</code>，使用 Fish Audio 就填 <code>https://tts.demo.workers.dev/fish</code>。</p>
+    <p>国内服务器连不上 Fish Audio、OpenAI、ElevenLabs、Gemini、MiniMax 国际站或 Azure 时，可用 Cloudflare Workers <strong>免费</strong>搭中转。不会操作可直接把下方代码发给 AI，让它帮你部署到 Cloudflare Workers 并给出对应地址。</p>
+    <ol><li>注册登录 <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener noreferrer">Cloudflare</a>，进入「Workers 和 Pages」→「创建应用程序」→「从 Hello World 开始」，起个名字点「部署」。</li><li>点「编辑代码」，把下方代码整段粘贴替换后点「部署」。打开分配的 <code>workers.dev</code> 地址，看到 <code>TTS Worker OK</code> 即成功。</li><li>回到插件添加对应语音服务，把 Worker 地址加下表后缀填到「API 地址 / 转发反代地址」；API Key 照常填，「代理地址」留空，点「测试连接」即可。</li></ol>
+    <p>例如 Worker 地址是 <code>https://tts.demo.workers.dev</code>，Fish Audio 就填 <code>https://tts.demo.workers.dev/fish</code>。</p>
     <table><thead><tr><th>服务</th><th>地址后缀</th></tr></thead><tbody><tr><td>Fish Audio</td><td><code>/fish</code></td></tr><tr><td>OpenAI 官方</td><td><code>/openai</code></td></tr><tr><td>ElevenLabs</td><td><code>/elevenlabs</code></td></tr><tr><td>Google Gemini</td><td><code>/gemini</code></td></tr><tr><td>MiniMax 国际站</td><td><code>/minimax</code></td></tr><tr><td>微软 Azure</td><td><code>/azure/eastus</code></td></tr></tbody></table>
-    <p>Azure 请把 <code>eastus</code> 换成语音资源的区域代码。Edge TTS 无需填 API 地址，连不上时在「代理地址」填 HTTP 代理即可。</p>
-    <p>如果服务器所在网络仍无法访问默认的 <code>workers.dev</code>，再在 Cloudflare 后台绑定自定义域名，后缀不变。</p>
+    <p>Azure 请把 <code>eastus</code> 换成资源区域代码。Edge TTS 无需填地址，连不上时在「代理地址」填 HTTP 代理即可。</p>
+    <p>若服务器仍无法访问默认的 <code>workers.dev</code>，在 Cloudflare 后台绑定自定义域名，后缀不变。</p>
     <div class="cf-code-wrap">
       <button type="button" class="btn soft cf-copy-btn" id="copyCfWorker">复制 Worker 代码</button>
       <pre id="cfWorkerCode"><code>const routes = [
@@ -256,12 +267,12 @@ export default {
 <div class="api-grid">
   <article class="api-card is-featured">
     <div class="api-card-head"><strong>Fish Audio</strong><span class="guide-tag is-good">免费额度高 · 支持免费转发</span></div>
-    <p>注册即有免费额度，社区自带海量热门角色音色 ID，也支持上传 10–30 秒参考音频即时克隆。直连失败时可用上方的免费转发教程，地址后缀为 <code>/fish</code>。</p>
+    <p>注册即有免费额度，社区有海量角色音色 ID，也支持 10–30 秒参考音频即时克隆。直连失败可用上方免费转发，后缀 <code>/fish</code>。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://fish.audio">https://fish.audio ↗</a>
   </article>
   <article class="api-card is-featured">
     <div class="api-card-head"><strong>Edge TTS</strong><span class="guide-tag is-good">免费免 Key · 内置音色</span></div>
-    <p>无需注册与 API Key，安装插件自动安装 <code>edge-tts</code> 依赖（手动解压请先 <code>pip install edge-tts</code>），已内置 21 个常用官方音色点选即用；国内直连异常时可在服务「代理地址」填代理（留空自动跟随系统代理）。</p>
+    <p>免注册免 Key，内置 21 个官方音色点选即用；直连异常时在服务「代理地址」填代理（留空自动跟随系统代理）。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://github.com/rany2/edge-tts">https://github.com/rany2/edge-tts ↗</a>
   </article>
 </div>
@@ -270,68 +281,68 @@ export default {
 <div class="api-grid">
   <article class="api-card">
     <div class="api-card-head"><strong>硅基流动 CosyVoice2</strong><span class="guide-tag">OpenAI 兼容 · 8 个内置音色</span></div>
-    <p>国内直连、注册简单，预设选「硅基流动 CosyVoice2」填 Key 即可；内置 8 个官方音色，也支持上传 3–10 秒音频即时克隆。</p>
+    <p>国内直连，预设选「硅基流动 CosyVoice2」填 Key 即用；内置 8 个官方音色，支持 3–10 秒音频即时克隆。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://cloud.siliconflow.cn">https://cloud.siliconflow.cn ↗</a>
   </article>
   <article class="api-card">
     <div class="api-card-head"><strong>MiniMax</strong><span class="guide-tag">国内直连 · 内置系统音色</span></div>
-    <p>填 API Key 即可（国际站改填 <code>https://api.minimax.io/v1</code>）；支持语速/音量/音调、情绪映射、12 个内置系统音色与云端复刻。</p>
+    <p>填 API Key 即用（国际站改填 <code>https://api.minimax.io/v1</code>）；支持调参、情绪映射、12 个内置音色与云端复刻。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://platform.minimaxi.com">https://platform.minimaxi.com ↗</a>
   </article>
   <article class="api-card">
     <div class="api-card-head"><strong>小米 MiMo</strong><span class="guide-tag">小米账号登录</span></div>
-    <p>用小米账号登录开放平台创建 API Key，选「小米 MiMo TTS」预设填入即可；内置 5 个官方音色，支持原生情绪提示与参考音频即时克隆。</p>
+    <p>小米账号登录创建 Key，选「小米 MiMo TTS」预设填入即可；内置 5 个官方音色，支持情绪提示与免原文即时克隆。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://platform.xiaomimimo.com">https://platform.xiaomimimo.com ↗</a>
   </article>
   <article class="api-card">
     <div class="api-card-head"><strong>阿里云百炼 DashScope</strong><span class="guide-tag">多模型可选</span></div>
-    <p>登录百炼控制台开通并创建 API Key；<code>CosyVoice</code> / <code>Qwen-Audio-TTS</code> 支持完整调参与云端复刻，<code>Qwen3-TTS</code> 固定输出 WAV 且不支持克隆，均已内置常用官方音色。</p>
+    <p>百炼控制台开通并创建 Key；<code>CosyVoice</code> / <code>Qwen-Audio-TTS</code> 支持调参与云端复刻，<code>Qwen3-TTS</code> 固定 WAV 且不支持克隆。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://bailian.console.aliyun.com">https://bailian.console.aliyun.com ↗</a>
   </article>
   <article class="api-card">
     <div class="api-card-head"><strong>阶跃星辰 StepFun</strong><span class="guide-tag">国内直连</span></div>
-    <p>创建 API Key 填入即可（Step Plan 订阅改填 <code>https://api.stepfun.com/step_plan/v1</code>）；内置 8 个官方音色，支持多情绪与云端复刻。</p>
+    <p>填 Key 即用（Step Plan 订阅改填 <code>https://api.stepfun.com/step_plan/v1</code>）；内置 8 个官方音色，支持多情绪与云端复刻。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://platform.stepfun.com">https://platform.stepfun.com ↗</a>
   </article>
   <article class="api-card">
     <div class="api-card-head"><strong>DeepSeek TTS</strong><span class="guide-tag">2 个固定音色</span></div>
-    <p>国内直连，填 DeepSeek API Key 即可；已内置官方仅有的 <code>stella</code>（海星女声）/ <code>tide</code>（暗潮男声），不支持变速与情绪。</p>
+    <p>国内直连，填 Key 即用；内置 <code>stella</code>（女声）/ <code>tide</code>（男声），不支持变速与情绪。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://platform.deepseek.com">https://platform.deepseek.com ↗</a>
   </article>
 </div>
-<h3>海外官方接口（直连失败可用上方免费转发教程）</h3>
+<h3>海外官方接口（直连失败可用上方免费转发）</h3>
 <div class="api-grid">
   <article class="api-card">
     <div class="api-card-head"><strong>OpenAI 官方 TTS</strong><span class="guide-tag">13 个固定音色</span></div>
-    <p>获取 OpenAI API Key 后选「OpenAI 官方 TTS」；已内置全部官方音色，<code>gpt-4o-mini-tts</code> 支持语气指令。</p>
+    <p>选「OpenAI 官方 TTS」填 Key；内置全部官方音色，<code>gpt-4o-mini-tts</code> 支持语气指令。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://platform.openai.com">https://platform.openai.com ↗</a>
   </article>
   <article class="api-card">
     <div class="api-card-head"><strong>ElevenLabs</strong><span class="guide-tag">拟真高音质</span></div>
-    <p>有免费体验额度，填 <code>xi-api-key</code> 即可；音色 ID 从官方 Voice Library 复制，云端复刻需 Starter 及以上订阅。</p>
+    <p>有免费体验额度，填 <code>xi-api-key</code>；音色 ID 从官方 Voice Library 复制，云端复刻需 Starter 及以上订阅。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://elevenlabs.io">https://elevenlabs.io ↗</a>
   </article>
   <article class="api-card">
     <div class="api-card-head"><strong>Google Gemini TTS</strong><span class="guide-tag">12 个预置音色</span></div>
-    <p>在 Google AI Studio 创建 API Key，输出固定 24 kHz WAV；已内置常用预置音色，支持高级参数双人对话。</p>
+    <p>在 Google AI Studio 创建 Key，固定输出 24 kHz WAV；内置 12 个预置音色，高级参数支持双人对话。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://aistudio.google.com">https://aistudio.google.com ↗</a>
   </article>
 </div>
-<h3>配置较复杂 / 需自建服务（无法开箱即用）</h3>
+<h3>配置较复杂 / 需自建服务</h3>
 <div class="api-grid">
   <article class="api-card is-warn">
     <div class="api-card-head"><strong>火山引擎豆包</strong><span class="guide-tag is-warn">需控制台配置</span></div>
-    <p>需先在火山引擎语音控制台开通豆包语音合成；密钥填单 Key 或 <code>AppID:AccessKey</code>（旧版 v1 改填 <code>.../api/v1/tts</code> 与 <code>AppID:AccessKey:Cluster</code>）；复刻需先在控制台获取 <code>S_</code> 开头 Speaker ID。</p>
+    <p>先在火山控制台开通豆包语音合成；密钥填单 Key 或 <code>AppID:AccessKey</code>（旧版 v1 改填 <code>.../api/v1/tts</code> 与 <code>AppID:AccessKey:Cluster</code>）；复刻需先拿 <code>S_</code> 开头 Speaker ID。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://console.volcengine.com/speech/app">https://console.volcengine.com/speech/app ↗</a>
   </article>
   <article class="api-card is-warn">
     <div class="api-card-head"><strong>微软 Azure AI Speech</strong><span class="guide-tag is-warn">需建资源并改区域</span></div>
-    <p>有 F0 免费月额度，已内置 14 个多情绪官方音色；但需先在 Azure 门户创建语音资源获取订阅密钥，并务必将 API 地址中的 <code>eastus</code> 改为你的实际区域。</p>
+    <p>有 F0 免费月额度，内置 14 个多情绪音色；须先在 Azure 门户建语音资源拿订阅密钥，并把地址里的 <code>eastus</code> 改为实际区域。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://portal.azure.com">https://portal.azure.com ↗</a>
   </article>
   <article class="api-card is-warn">
-    <div class="api-card-head"><strong>GPT-SoVITS (<code>api_v2</code>)</strong><span class="guide-tag is-warn">需自建服务 · 较麻烦</span></div>
-    <p>无云端官方 API，须自行准备显卡/运行环境并启动官方 <code>api_v2.py</code>（默认本机 <code>http://127.0.0.1:9880</code>），不支持默认音色；远程或跨容器需在「音色 ID」手填服务端本地音频路径。</p>
+    <div class="api-card-head"><strong>GPT-SoVITS (<code>api_v2</code>)</strong><span class="guide-tag is-warn">需自建服务</span></div>
+    <p>无云端官方 API，须自备显卡部署并启动官方 <code>api_v2.py</code>（默认 <code>http://127.0.0.1:9880</code>），无默认音色；远程或跨容器需在「音色 ID」手填服务端音频路径。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://github.com/RVC-Boss/GPT-SoVITS">https://github.com/RVC-Boss/GPT-SoVITS ↗</a>
   </article>
 </div>
@@ -346,6 +357,7 @@ export default {
   <div class="dialog-title"><h3 id="leave-title">声音有未保存的修改</h3></div>
   <div class="dialog-body"><p>要先保存这次调音吗？</p></div>
   <div class="action">
+   <button class="link" value="cancel">取消</button>
    <button class="btn" value="discard">放弃</button>
    <button class="btn primary" value="save">保存声音</button>
   </div>
