@@ -49,7 +49,7 @@
         <div class="heading">
           <div>
             <div class="gather"><h2 id="plans-title">语音方案</h2><span class="count" id="count"></span></div>
-            <p>拖动排序，首个命中的启用方案生效（越具体放越上面）。</p>
+            <p>拖动排序，越上面优先级越高，首个命中的启用方案生效。</p>
           </div>
           <button class="btn primary" id="new" data-a="new"></button>
         </div>
@@ -62,7 +62,7 @@
       <section id="about" aria-label="关于" hidden>
         <div class="guide-intro">
           <a class="repo" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts" target="_blank" rel="noopener noreferrer"><strong>GitHub ↗</strong><span>doubleyr/<wbr>astrbot_plugin_bilingual_tts</span></a>
-<p>面向 AstrBot 的语音插件，支持<strong>双语直出</strong>、<strong>智能演绎</strong>、<strong>音频克隆</strong>与<strong>多方案管理</strong>，内置 13 种 TTS 协议。</p>
+<p>支持<strong>单轮双语直出</strong>、<strong>智能发声</strong>、<strong>情绪演绎</strong>、<strong>KV 缓存保护</strong>、<strong>音频克隆</strong>与<strong>多方案管理</strong>，内置 13 种 TTS 协议。</p>
 <p>同一聊天模型单轮同时输出正文和语音台词，无需翻译模型。例如文字回「晚安，明天见」，语音说「おやすみ、また明日」。</p>
         </div>
         <nav class="guide-toc" aria-label="使用指南目录">
@@ -77,7 +77,7 @@
 <li><strong>添加声音</strong>：展开方案，点<strong>「2 声音」</strong>添加声音。先选<strong>语音服务</strong>（新手可直接选免费的 <strong>Edge TTS</strong>；<a href="#about-no-api" data-jump-about="about-no-api">没有 API？</a>），再选<strong>官方内置音色</strong>或上传参考音频，点<strong>「添加并选用」</strong>。</li>
 <li><strong>选择语言和输出方式</strong>：按需选<strong>「语音语言」</strong>（默认中文，选「跟随正文」则同语种，也可自定义方言）和<strong>「输出方式」</strong>（默认「语音在前」），<strong>修改自动保存</strong>。</li>
 </ol>
-<p><strong>其他设置</strong>：发声策略、智能演绎、默认规则、字数上限等保持默认即可，有需要再调整；精细调音、情绪微调和 A/B 对比试听可去<a href="#/studio">声音库</a>。</p>
+<p><strong>其他设置</strong>：发声策略、情绪演绎、默认规则、字数上限等保持默认即可，有需要再调整；精细调音、情绪微调和 A/B 对比试听可去<a href="#/studio">声音库</a>。</p>
 <p>配好后，在已绑定的会话里对机器人说「用语音说晚安」，或发 <code>/btts say 你好</code> 即可测试。</p>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">双语回复</h2><a href="#/plans">打开语音方案 →</a></div>
@@ -85,16 +85,17 @@
 <ul>
 <li><strong>工具模式（默认）</strong>：模型通过语音工具提交正文、台词和演绎参数；智能判断时附带 1–5 分，由插件按门槛决定是否发声。</li>
 <li><strong>简单模式</strong>：模型通过隐藏标签输出台词，无需工具调用，适合不支持工具的模型；演绎锁定为固定档。</li>
+<li><strong>KV 缓存保护</strong>：固定系统提示词与工具定义不变，每轮变化的节奏、冷却和状态走临时上下文（不写入历史），简单模式也会在落盘前剥离语音标签，避免破坏服务端提示词缓存，省 Token、降延迟。</li>
 </ul>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">语音方案</h2><a href="#/plans">打开语音方案 →</a></div>
 <p>多 QQ 小号、多角色或不同群聊想用不同声音和语言，建多个方案即可。按<strong>两条规则</strong>匹配：</p>
 <ul>
 <li><strong>三分组定范围</strong>（人格 / 会话 / 发言人）：<strong>留空 = 不限</strong>，已填分组<strong>须同时满足</strong>（同组多选命中其一即可；三组全空不生效）。</li>
-<li><strong>从上往下匹配，先中先生效</strong>：条件越细放越上面，通用兜底放下面，可拖动排序。</li>
+<li><strong>越上面优先级越高，先中先生效</strong>：从上往下依次匹配，条件越细放越上面，通用兜底放下面，可拖动排序。</li>
 </ul>
 <div class="plan-flow" role="region" aria-label="语音方案匹配流程图">
-  <div class="plan-flow-cap">收到消息 → 从上往下检查，首个命中的启用方案生效（可拖动排序）</div>
+  <div class="plan-flow-cap">收到消息 → 越上面优先级越高，首个命中的启用方案生效（可拖动排序）</div>
   <div class="plan-step is-muted">
     <span class="plan-step-cond">方案 1 · 工作群（设为仅发文字）</span>
     <span class="plan-step-arrow">命中 →</span>
@@ -135,7 +136,7 @@
 <p>每个方案独立配置：</p>
 <ul>
 <li><strong>发声策略</strong>：「智能判断」分应邀 / 偶尔 / 日常 / 主动 / 总是五档（「应邀」仅在明确要求时开口）；「按概率」填 0–100%（0% 仍响应明确请求）。群冷却期间只发文字。</li>
-<li><strong>智能演绎</strong>：工具模式默认「自然」，可选固定、克制、自然、生动、丰富；模型随语境决定情绪、风格、强度与语速，点「高级演绎设置」可限定范围或写额外要求。简单模式锁定「固定」档，仅设基础情绪和演绎要求。</li>
+<li><strong>情绪演绎</strong>：工具模式默认「自然」，可选固定、克制、自然、生动、丰富；模型随语境决定情绪、风格、强度与语速，点「高级演绎设置」可限定范围或写额外要求。简单模式锁定「固定」档，仅设基础情绪和演绎要求。</li>
 <li><strong>输出方式</strong>：默认「语音在前」；另可选「文字在前」（合成后先发文字再发语音）、「正文不等语音」（先发文字、语音随后补发）、「仅发语音」与「仅发文字」。</li>
 <li><strong>语音规则</strong>：点规则旁的笔图标只改当前方案；点规则选择框可管理共用规则（自定义判断、文本清洗、跳过正则与提示词）。</li>
 </ul>

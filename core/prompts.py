@@ -354,8 +354,21 @@ class PromptBuilder:
     async def inject_voice_prompt_scoped(self, event, req):
         self.sessions.record_session_from_event(event)
         if getattr(event, "_btts_score_rejected", False):
-            self._disable_voice_tool_in_request(req)
-            self._inject_prompt_to_request(req, "本轮已决定仅回复文字，不要附带语音标签。", dynamic=True)
+            if self.plans.get_enable_advanced_tts():
+                self._inject_static_tool_prompt(
+                    req,
+                    enable_smart=self.plans.get_enable_smart_judge(),
+                    split_mode=self.plans.is_split_language_mode(),
+                    lang=self.plans.get_target_language(),
+                )
+                self._inject_prompt_to_request(
+                    req,
+                    "[语音状态] 本轮评分未达门槛，请直接输出纯文本回复，不要再次调用 `send_voice_message`。",
+                    dynamic=True,
+                )
+            else:
+                self._disable_voice_tool_in_request(req)
+                self._inject_prompt_to_request(req, "本轮已决定仅回复文字，不要附带语音标签。", dynamic=True)
             return
 
         # 工具调用重入保护：本轮已通过工具发送过语音，保持静态 system_prompt 不破坏 KV-Cache，
@@ -501,7 +514,9 @@ class PromptBuilder:
                 if split_mode
                 else SMART_SELF_SAME_LANG_PROMPT.format(custom_rule_line=custom_rule_line)
             )
-            self._inject_prompt_to_request(req, injected + self._fixed_guidance(), dynamic=cooldown_active)
+            self._inject_prompt_to_request(
+                req, injected + self._fixed_guidance(), dynamic=cooldown_active or tendency <= 0
+            )
             if force_speak:
                 self._inject_prompt_to_request(
                     req,
@@ -522,5 +537,5 @@ class PromptBuilder:
             injected = (
                 self._build_split_prompt(lang, self_decide=False) if split_mode else SAME_LANG_SPLIT_PROMPT
             )
-            is_dynamic = cooldown_active or prob < 100 or force_speak
+            is_dynamic = cooldown_active or prob < 100
             self._inject_prompt_to_request(req, injected + self._fixed_guidance(), dynamic=is_dynamic)

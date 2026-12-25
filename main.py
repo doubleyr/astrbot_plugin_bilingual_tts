@@ -41,7 +41,7 @@ from .defaults import (
 @register(
     PLUGIN_NAME,
     "Amadeus",
-    "支持双语回复、音频克隆、智能发声、智能演绎与多音色管理；按人格、会话或 QQ 号分方案发声，内置 13 种 TTS 协议。",
+    "单轮双语直出、智能发声、情绪演绎、音频克隆与多音色管理；按人格、会话或 QQ 号分方案发声，内置 13 种 TTS 协议。",
     PLUGIN_VERSION,
 )
 class BetterTTSPlugin(Star):

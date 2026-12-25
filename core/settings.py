@@ -132,7 +132,7 @@ class Settings:
             raise ValueError("请刷新设置页，重新载入方案和声音")
         if any("expression" in row and row["expression"] is not None
                for row in self.config.get("voice_plans") or []) and payload.get("expression_version") != 2:
-            raise ValueError("请刷新设置页，以保留智能演绎参数")
+            raise ValueError("请刷新设置页，以保留情绪演绎参数")
         raw_rules = payload.get("voice_rules")
         if not isinstance(raw_rules, list):
             raise ValueError("语音规则格式错误")

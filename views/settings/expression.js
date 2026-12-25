@@ -72,7 +72,7 @@ export function expressionPanel(p, voice) {
 
   return `<section class="ex-plan">
     <div class="ex-line">
-      <div class="ex-title"><span class="lab">智能演绎</span><span class="ex-pill">${esc(pillText)}</span></div>
+      <div class="ex-title"><span class="lab">情绪演绎</span><span class="ex-pill">${esc(pillText)}</span></div>
     </div>
     <div class="segments ex-levels" aria-label="演绎档位">
       <button type="button" data-a="exLevel" data-level="fixed" class="${fixed ? 'on' : ''}" aria-pressed="${fixed}" ${!p.advanced ? 'disabled' : ''}>固定</button>
