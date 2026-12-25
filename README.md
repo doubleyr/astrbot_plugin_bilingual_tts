@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./logo.png" alt="更好的TTS" width="88" />
+<img src="https://raw.githubusercontent.com/doubleyr/astrbot_plugin_bilingual_tts/main/logo.png" alt="更好的TTS" width="88" />
 
 # 更好的TTS
 
@@ -11,7 +11,7 @@
 [![Version](https://img.shields.io/github/v/release/doubleyr/astrbot_plugin_bilingual_tts?label=version&color=6366f1&style=flat-square)](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases)
 [![AstrBot](https://img.shields.io/badge/AstrBot-Plugin-8b5cf6?style=flat-square)](https://github.com/Soulter/AstrBot)
 [![Protocols](https://img.shields.io/badge/TTS%20%E5%8D%8F%E8%AE%AE-13%20%E7%A7%8D-0ea5e9?style=flat-square)](#没有-api语音服务选型)
-[![License](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/LICENSE)
 
 [核心特性](#核心特性) · [快速开始](#快速开始) · [没有 API？](#没有-api语音服务选型) · [功能详解](#功能详解) · [音频克隆](#音频克隆) · [管理员指令](#管理员指令) · [常见问题](#常见问题)
 
@@ -32,21 +32,9 @@
 | **智能演绎** | 固定档与 4 个动态档，工具模式随语境调节情绪、风格、强度与语速 |
 | **音频克隆** | 界面直接上传参考音频完成即时克隆或云端复刻，内置录音质检 |
 
-```mermaid
-flowchart TB
-    A(["收到消息"]) --> B["匹配语音方案"]
-    B -- "命中" --> C["模型单轮直出（正文 + 台词）"]
-    B -- "未命中 / 仅发文字" --> N(["普通文字回复（不发语音）"])
-    subgraph Proc["程序处理"]
-        direction TB
-        E["语音线：提取台词并清洗"] --> F["TTS 语音合成"]
-        D["文字线：正文剥离隐藏标签"]
-    end
-    C --> E
-    C --> D
-    F --> G(["按方案顺序发送文字与语音"])
-    D --> G
-```
+<div align="center">
+  <img src="https://raw.githubusercontent.com/doubleyr/astrbot_plugin_bilingual_tts/main/docs/workflow.svg" alt="双语单轮直出流程图" width="600" />
+</div>
 
 ---
 
@@ -202,28 +190,9 @@ export default {
 1. **三分组定范围**（**人格** / **会话** / **发言人**）：**留空 = 不限**，已填分组 **须同时满足**（同组多选命中其一即可；三组全空不生效）。
 2. **从上往下匹配，先中先生效**：条件越细放越上面，通用兜底放下面，可拖动排序。
 
-```mermaid
-flowchart TB
-    S(["收到消息"]) --> P1["方案 1：工作群
-（设为仅发文字）"]
-    P1 -- "未命中" --> P2["方案 2：猫娘人格
-（群与人留空不限）"]
-    P2 -- "未命中" --> P3["方案 3：助手人格
-朋友群 + 只对群主"]
-    P3 -- "未命中" --> P4["方案 4：助手人格
-朋友群（不限人）"]
-    P4 -- "命中" --> R4["朋友群回复其他人
-用默认音色"]
-    P4 -- "未命中" ---> N(["都未命中：仅发文字"])
-    P1 -- "命中" --> R1["工作群只发文字"]
-    P2 -- "命中" --> R2["猫娘所有聊天
-用猫娘音色"]
-    P3 -- "命中" --> R3["朋友群回复群主
-用专属音色"]
-    R1 ~~~ R2
-    R2 ~~~ R3
-    R4 ~~~ N
-```
+<div align="center">
+  <img src="https://raw.githubusercontent.com/doubleyr/astrbot_plugin_bilingual_tts/main/docs/plan-matching.svg" alt="语音方案从上往下匹配流程图" width="624" />
+</div>
 
 **常见配法速查：**
 
@@ -323,9 +292,9 @@ flowchart TB
 ## 其他信息
 
 - **适用平台**：QQ 群聊与私聊（NapCat / OneBot v11，`aiocqhttp`）
-- **更新日志**：查看 [CHANGELOG.md](CHANGELOG.md)
+- **更新日志**：查看 [CHANGELOG.md](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/CHANGELOG.md)
 - **问题反馈**：前往 [GitHub Issues](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/issues) 提交，请附插件版本、AstrBot 版本与复现步骤
-- **开源协议**：[MIT License](LICENSE)
+- **开源协议**：[MIT License](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/LICENSE)
 
 <div align="center">
 

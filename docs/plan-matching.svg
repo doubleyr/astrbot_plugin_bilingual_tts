@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="624" height="594" viewBox="0 0 624 594" role="img" aria-label="语音方案从上往下匹配流程图">
+  <defs>
+    <linearGradient id="cardBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#141927" />
+      <stop offset="100%" stop-color="#192033" />
+    </linearGradient>
+    <linearGradient id="accentIndigo" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#222a4d" />
+      <stop offset="100%" stop-color="#1c2340" />
+    </linearGradient>
+    <linearGradient id="accentViolet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#251d42" />
+      <stop offset="100%" stop-color="#1d1a36" />
+    </linearGradient>
+    <linearGradient id="accentSky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#13293d" />
+      <stop offset="100%" stop-color="#162336" />
+    </linearGradient>
+    <linearGradient id="accentEmerald" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#112e2a" />
+      <stop offset="100%" stop-color="#132528" />
+    </linearGradient>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#7c8db5" />
+    </marker>
+    <marker id="arrowIndigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#818cf8" />
+    </marker>
+    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#34d399" />
+    </marker>
+  </defs>
+
+  <style>
+    text {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
+    }
+    .title { font-size: 14.5px; font-weight: 600; fill: #f1f5f9; }
+    .sub { font-size: 12.5px; font-weight: 400; fill: #94a3b8; }
+    .sub-violet { font-size: 12.5px; font-weight: 400; fill: #c4b5fd; }
+    .sub-sky { font-size: 12.5px; font-weight: 400; fill: #7dd3fc; }
+    .sub-emerald { font-size: 12.5px; font-weight: 400; fill: #6ee7b7; }
+    .badge-hit { font-size: 11.5px; font-weight: 600; fill: #6ee7b7; }
+    .badge-miss { font-size: 11.5px; font-weight: 500; fill: #94a3b8; }
+  </style>
+
+  <!-- Card frame -->
+  <rect x="4" y="4" width="616" height="586" rx="18" fill="url(#cardBg)" stroke="#2b3550" stroke-width="1.5" />
+
+  <!-- Node S: 收到消息 -->
+  <rect x="90" y="26" width="156" height="42" rx="21" fill="url(#accentIndigo)" stroke="#6366f1" stroke-width="1.5" />
+  <text x="168" y="52" text-anchor="middle" class="title">收到消息</text>
+
+  <!-- Edge S -> P1 -->
+  <path d="M 168 68 L 168 96" fill="none" stroke="#818cf8" stroke-width="1.75" marker-end="url(#arrowIndigo)" />
+
+  <!-- Row 1: P1 -> R1 -->
+  <rect x="34" y="100" width="268" height="60" rx="12" fill="#1b2236" stroke="#6366f1" stroke-width="1.5" />
+  <text x="168" y="125" text-anchor="middle" class="title">方案 1：工作群</text>
+  <text x="168" y="146" text-anchor="middle" class="sub">设为仅发文字</text>
+
+  <path d="M 302 130 L 382 130" fill="none" stroke="#34d399" stroke-width="1.75" marker-end="url(#arrowEmerald)" />
+  <rect x="319" y="119" width="42" height="22" rx="11" fill="#102d28" stroke="#10b981" stroke-width="1" />
+  <text x="340" y="134" text-anchor="middle" class="badge-hit">命中</text>
+
+  <rect x="386" y="104" width="204" height="52" rx="12" fill="#1a2133" stroke="#64748b" stroke-width="1.5" />
+  <text x="488" y="135" text-anchor="middle" class="title" fill="#e2e8f0">工作群只发文字</text>
+
+  <!-- Edge P1 -> P2 (未命中) -->
+  <path d="M 168 160 L 168 196" fill="none" stroke="#7c8db5" stroke-width="1.75" marker-end="url(#arrowSlate)" />
+  <text x="180" y="183" text-anchor="start" class="badge-miss">未命中</text>
+
+  <!-- Row 2: P2 -> R2 -->
+  <rect x="34" y="200" width="268" height="60" rx="12" fill="#1b2236" stroke="#8b5cf6" stroke-width="1.5" />
+  <text x="168" y="225" text-anchor="middle" class="title">方案 2：猫娘人格</text>
+  <text x="168" y="246" text-anchor="middle" class="sub">群与人留空不限</text>
+
+  <path d="M 302 230 L 382 230" fill="none" stroke="#34d399" stroke-width="1.75" marker-end="url(#arrowEmerald)" />
+  <rect x="319" y="219" width="42" height="22" rx="11" fill="#102d28" stroke="#10b981" stroke-width="1" />
+  <text x="340" y="234" text-anchor="middle" class="badge-hit">命中</text>
+
+  <rect x="386" y="200" width="204" height="60" rx="12" fill="url(#accentViolet)" stroke="#8b5cf6" stroke-width="1.5" />
+  <text x="488" y="225" text-anchor="middle" class="title">猫娘所有聊天</text>
+  <text x="488" y="246" text-anchor="middle" class="sub-violet">用猫娘音色</text>
+
+  <!-- Edge P2 -> P3 (未命中) -->
+  <path d="M 168 260 L 168 296" fill="none" stroke="#7c8db5" stroke-width="1.75" marker-end="url(#arrowSlate)" />
+  <text x="180" y="283" text-anchor="start" class="badge-miss">未命中</text>
+
+  <!-- Row 3: P3 -> R3 -->
+  <rect x="34" y="300" width="268" height="60" rx="12" fill="#1b2236" stroke="#0ea5e9" stroke-width="1.5" />
+  <text x="168" y="325" text-anchor="middle" class="title">方案 3：助手人格</text>
+  <text x="168" y="346" text-anchor="middle" class="sub">朋友群 + 只对群主</text>
+
+  <path d="M 302 330 L 382 330" fill="none" stroke="#34d399" stroke-width="1.75" marker-end="url(#arrowEmerald)" />
+  <rect x="319" y="319" width="42" height="22" rx="11" fill="#102d28" stroke="#10b981" stroke-width="1" />
+  <text x="340" y="334" text-anchor="middle" class="badge-hit">命中</text>
+
+  <rect x="386" y="300" width="204" height="60" rx="12" fill="url(#accentSky)" stroke="#0ea5e9" stroke-width="1.5" />
+  <text x="488" y="325" text-anchor="middle" class="title">朋友群回复群主</text>
+  <text x="488" y="346" text-anchor="middle" class="sub-sky">用专属音色</text>
+
+  <!-- Edge P3 -> P4 (未命中) -->
+  <path d="M 168 360 L 168 396" fill="none" stroke="#7c8db5" stroke-width="1.75" marker-end="url(#arrowSlate)" />
+  <text x="180" y="383" text-anchor="start" class="badge-miss">未命中</text>
+
+  <!-- Row 4: P4 -> R4 -->
+  <rect x="34" y="400" width="268" height="60" rx="12" fill="#1b2236" stroke="#10b981" stroke-width="1.5" />
+  <text x="168" y="425" text-anchor="middle" class="title">方案 4：助手人格</text>
+  <text x="168" y="446" text-anchor="middle" class="sub">朋友群（不限人）</text>
+
+  <path d="M 302 430 L 382 430" fill="none" stroke="#34d399" stroke-width="1.75" marker-end="url(#arrowEmerald)" />
+  <rect x="319" y="419" width="42" height="22" rx="11" fill="#102d28" stroke="#10b981" stroke-width="1" />
+  <text x="340" y="434" text-anchor="middle" class="badge-hit">命中</text>
+
+  <rect x="386" y="400" width="204" height="60" rx="12" fill="url(#accentEmerald)" stroke="#10b981" stroke-width="1.5" />
+  <text x="488" y="425" text-anchor="middle" class="title">朋友群回复其他人</text>
+  <text x="488" y="446" text-anchor="middle" class="sub-emerald">用默认音色</text>
+
+  <!-- Edge P4 -> N (未命中) -->
+  <path d="M 168 460 L 168 510" fill="none" stroke="#7c8db5" stroke-width="1.75" marker-end="url(#arrowSlate)" />
+  <text x="180" y="490" text-anchor="start" class="badge-miss">未命中</text>
+
+  <!-- Node N: 都未命中：仅发文字 -->
+  <rect x="58" y="514" width="220" height="46" rx="23" fill="#1a2133" stroke="#475569" stroke-width="1.5" />
+  <text x="168" y="542" text-anchor="middle" class="title" fill="#cbd5e1">都未命中：仅发文字</text>
+</svg>
