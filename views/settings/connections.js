@@ -116,8 +116,14 @@ const knownModels = {
   gpt_sovits: ['api_v2'],
   edge_tts: ['edge-tts'],
   azure: ['azure-neural'],
-  gemini: ['gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts', 'gemini-3.1-flash-tts-preview'],
-  stepfun: ['stepaudio-2.5-tts', 'stepaudio-3-tts', 'step-tts-2', 'step-tts-mini'],
+  gemini: [
+    'gemini-3.8-flash-tts',
+    'gemini-3.8-flash-lite-tts',
+    'gemini-2.5-flash-preview-tts',
+    'gemini-2.5-pro-preview-tts',
+    'gemini-3.1-flash-tts-preview',
+  ],
+  stepfun: ['stepaudio-3-tts', 'stepaudio-2.5-tts', 'step-tts-2', 'step-tts-mini'],
   deepseek: ['deepseek-tts'],
 };
 const protocolHints = {

@@ -91,10 +91,6 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
   #previewSlot .voice-actions .btn { padding: 0 14px; font-size: 13.5px; }
   #previewSlot .voice-actions .danger-ghost { padding: 0 8px; }
 
-  /* Cloning & General mobile */
-  .clone-card > .dialog-body { padding: 14px; gap: 12px; }
-  .tone-msg:not(:empty) { padding: 6px 14px 12px; }
-
   /* Modal Studio full-screen on mobile */
   #dialog:has(.studio-page) {
     margin: 0;

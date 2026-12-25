@@ -67,7 +67,7 @@ def map_legacy_emotion(emotion: str) -> str:
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
-    model = req.model or "stepaudio-2.5-tts"
+    model = req.model or "stepaudio-3-tts"
     fmt = req.format if req.format in ("mp3", "wav", "flac", "opus", "pcm16") else "mp3"
     sf_fmt = "pcm" if fmt == "pcm16" else fmt
     out_ext = "wav" if sf_fmt == "pcm" else ("ogg" if sf_fmt == "opus" else sf_fmt)
@@ -142,7 +142,7 @@ def decode(raw_resp: bytes, wire_format: str):
 
 
 async def create_voice(post, cfg, req, name, sample, decode_clip):
-    model = cfg.get("model") or "stepaudio-2.5-tts"
+    model = cfg.get("model") or "stepaudio-3-tts"
     upload = await post(cfg, "files", fields={"purpose": "storage", "file": sample})
     file_id = upload.get("id")
     if not isinstance(file_id, str) or not file_id.strip():

@@ -112,10 +112,10 @@
 
 ```js
 const routes = [
-  ['fish', 'api.fish.audio', /^POST \/v1\/tts$/, 'authorization', 'model'],
+  ['fish', 'api.fish.audio', /^(GET \/model(\/[\w-]+)?|POST \/v1\/tts)$/, 'authorization', 'model'],
   ['openai', 'api.openai.com', /^(GET \/v1\/models|POST \/v1\/audio\/(speech|voices|voice_consents))$/, 'authorization'],
-  ['elevenlabs', 'api.elevenlabs.io', /^(GET \/v1\/models|POST \/v1\/(voices\/add|text-to-speech\/[\w.-]+))$/, 'xi-api-key'],
-  ['gemini', 'generativelanguage.googleapis.com', /^(GET \/v1beta\/models|POST \/v1beta\/models\/[\w.-]+:generateContent)$/, 'x-goog-api-key'],
+  ['elevenlabs', 'api.elevenlabs.io', /^(GET \/v1\/(models|shared-voices)|GET \/v2\/voices|POST \/v1\/(voices\/add(\/[\w-]+\/[\w-]+)?|text-to-speech\/[\w.-]+))$/, 'xi-api-key'],
+  ['gemini', 'generativelanguage.googleapis.com', /^(GET \/v1beta\/(models|voices)|POST \/v1beta\/models\/[\w.-]+:generateContent)$/, 'x-goog-api-key'],
   ['minimax', 'api.minimax.io', /^POST \/v1\/(t2a_v2|get_voice|files\/upload|voice_clone)$/, 'authorization'],
   ['azure', 'tts.speech.microsoft.com', /^POST \/cognitiveservices\/v1$/, 'ocp-apim-subscription-key', 'x-microsoft-outputformat']
 ];
@@ -149,7 +149,9 @@ export default {
     }
     if (!headers.get(key)) return new Response('Missing API key', { status: 401 });
     const target = new URL('https://' + host + path);
-    if (service === 'elevenlabs' && url.searchParams.has('output_format')) {
+    if (method === 'GET' && /\/(model|shared-voices|voices)$/.test(path)) {
+      target.search = url.search;
+    } else if (service === 'elevenlabs' && url.searchParams.has('output_format')) {
       target.searchParams.set('output_format', url.searchParams.get('output_format'));
     }
     const response = await fetch(target, {

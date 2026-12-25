@@ -54,7 +54,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     if api_key:
         headers["x-goog-api-key"] = api_key
 
-    model = (req.model or "gemini-2.5-flash-preview-tts").strip().removeprefix("models/")
+    model = (req.model or "gemini-3.8-flash-tts").strip().removeprefix("models/")
     base = (req.base_url or BASE_URL).strip().rstrip("/")
     if ":generateContent" in base:
         url = base

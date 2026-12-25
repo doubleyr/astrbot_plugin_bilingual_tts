@@ -95,7 +95,12 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     elif raw_key:
         headers["X-Api-Key"] = raw_key
 
-    speaker = req.voice or "zh_female_vv_uranus_bigtts"
+    default_speaker = (
+        "zh_female_shuangkuaisisi_moon_bigtts"
+        if (req.model or "").strip().lower().startswith("seed-tts-1.0")
+        else "zh_female_vv_uranus_bigtts"
+    )
+    speaker = req.voice or default_speaker
     resource_id = resource_for(req.model, speaker)
     headers["X-Api-Resource-Id"] = resource_id
     headers["X-Api-Request-Id"] = uuid.uuid4().hex

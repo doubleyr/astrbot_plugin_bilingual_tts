@@ -94,9 +94,17 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     vol = max(0, min(100, int(round(50.0 * (10.0 ** (req.volume / 20.0))))))
     pitch = round(max(0.5, min(2.0, 2.0 ** (req.pitch / 12.0))), 2)
 
+    low_model = model.lower()
+    default_voice = (
+        "longxiaochun_v2"
+        if low_model.startswith("cosyvoice-v2")
+        else "longanhuan_v3.1"
+        if low_model.startswith("qwen-audio")
+        else "longanyang"
+    )
     inp: dict[str, Any] = {
         "text": req.text,
-        "voice": req.voice or "longanyang",
+        "voice": req.voice or default_voice,
         "format": ds_fmt,
         "sample_rate": sr,
         "rate": rate,

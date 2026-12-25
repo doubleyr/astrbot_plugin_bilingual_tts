@@ -235,7 +235,7 @@ const CTTS_PRESETS = {
     name: '阶跃星辰 StepFun',
     protocol: 'stepfun',
     base_url: 'https://api.stepfun.com/v1',
-    model: 'stepaudio-2.5-tts',
+    model: 'stepaudio-3-tts',
   },
   openai: {
     name: 'OpenAI 官方 TTS',
@@ -253,7 +253,7 @@ const CTTS_PRESETS = {
     name: 'Google Gemini TTS',
     protocol: 'gemini',
     base_url: 'https://generativelanguage.googleapis.com',
-    model: 'gemini-2.5-flash-preview-tts',
+    model: 'gemini-3.8-flash-tts',
   },
   volcengine: {
     name: '火山引擎豆包 TTS',

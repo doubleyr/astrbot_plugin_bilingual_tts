@@ -27,6 +27,7 @@ from .library import VoiceLibrary
 from .plans import VoicePlans
 from .settings import Settings
 from .validation import normalize_proxy_url
+from .voice_discovery import VoiceDiscovery
 
 
 class VoiceManager:
@@ -48,6 +49,7 @@ class VoiceManager:
         self.library = library
         self.plans = plans
         self.settings = settings
+        self.discovery = VoiceDiscovery(http=http)
         self._clone_busy = False
 
     def _library_connection(self, source):
@@ -183,14 +185,48 @@ class VoiceManager:
             self.library.deleting_samples.discard(key)
             self.library.deletion_revision += 1
 
+    async def _add_shared_voice(self, req):
+        source = req.get("source")
+        cfg = self._library_connection(source)
+        name = str(req.get("name") or "").strip()[:80]
+        voice = await asyncio.wait_for(
+            self.discovery.add_elevenlabs_shared(
+                cfg,
+                public_owner_id=str(req.get("public_owner_id") or ""),
+                voice_id=str(req.get("voice") or ""),
+                new_name=name,
+            ),
+            25,
+        )
+        try:
+            saved = await asyncio.to_thread(
+                self.library.execute, dict(action="preset", source=source, name=name or voice, voice=voice)
+            )
+        except (OSError, sqlite3.Error, ValueError):
+            return {"voice": voice, "unsaved": True}
+        return {**saved, "voice": voice}
+
     async def api_library(self):
         req = await web_request.json(default=None)
         if not isinstance(req, dict):
             return error_response("无效请求", status_code=400)
+        action = req.get("action")
         try:
-            if req.get("action") == "delete":
+            if action == "discover":
+                cfg = self._library_connection(req.get("source"))
+                return json_response(await asyncio.wait_for(self.discovery.discover(cfg, req), 25))
+            if action == "add_shared":
+                return json_response(await self._add_shared_voice(req))
+            if action == "preview_sample":
+                cfg = self._library_connection(req.get("source"))
+                return json_response(
+                    await asyncio.wait_for(
+                        self.discovery.fetch_preview_audio(cfg, str(req.get("url") or "")), 20
+                    )
+                )
+            if action == "delete":
                 return await self._delete_library_item(req)
-            if req.get("action") == "clone":
+            if action == "clone":
                 if req.get("revision") != self.settings.revision():
                     return json_response({"conflict": True})
                 if self._clone_busy:
@@ -206,6 +242,8 @@ class VoiceManager:
                 finally:
                     self._clone_busy = False
             return json_response(await asyncio.to_thread(self.library.execute, req))
+        except asyncio.TimeoutError:
+            return error_response("在线请求超时，请检查网络连接或代理设置", status_code=504)
         except ValueError as exc:
             return error_response(str(exc), status_code=400)
         except (OSError, sqlite3.Error):

@@ -4,6 +4,35 @@
 
 ---
 
+## [v1.6.2] - 2026-12-25
+
+### 新增
+
+- **10 家 TTS 官方预置音色全量补齐与模型强分流**：
+  - **火山引擎豆包**：全量核对收录豆包 2.0（`seed-tts-2.0`，473 条）、豆包 1.0（`seed-tts-1.0` / `seed-tts-1.0-concurr`，103 条）、旧版 v1（17 条），声音复刻模型（`seed-icl-2.0` / `volc.seedicl.default`）引导填 `S_` 开头 Speaker ID。
+  - **阿里云百炼 DashScope**：严格按模型分流，`cosyvoice-v3-plus`（2 条）、`cosyvoice-v3-flash`（88 条）、`cosyvoice-v2`（106 条）、`qwen3-tts-*`（48 条）、`qwen-audio-*`（1 条），`cosyvoice-v3.5-*` 留空引导复刻/设计。
+  - **MiniMax T2A v2**：扩充至 189 条精选官方音色（中/粤/日/英/韩，保留 ID 空格与括号，自动适配国内/国际站拼写差异）。
+  - **阶跃星辰 StepFun**：扩充至全量 73 条官方音色（中文/上海话 52 + 英语 21），按 `stepaudio-3-tts` / `stepaudio-2.5-tts` / `step-tts-2` / `step-tts-mini` / `step-tts-vivid` 作用域自动过滤。
+  - **其他服务商同步补齐**：Edge TTS（39 条，含 6 个免费多语种）、Google Gemini（全量 30 条预置 Studio 音色）、OpenAI 官方（全量 13 条并修正 `tts-1*` 9 条 / `gpt-realtime-*` 10 条分流）、小米 MiMo（全量 9 条）、硅基流动 CosyVoice2（全量 8 条并兼容 `fishaudio/fish-speech-1.5` 前缀）、DeepSeek（全量 2 条）。
+- **音色管理弹窗内置 5 家在线搜索 / 全量拉取与安全试听**：
+  - **Fish Audio**：支持按关键词、语种、范围（公开社区 / 官方授权 / 我的音色）与排序检索，支持粘贴 32 位 ID 精确反查、后端代理试听与一键存预设。
+  - **ElevenLabs**：支持公共语音库检索与「我的账号库」查询，支持后端代理试听，并支持一键将社区音色加入你的 ElevenLabs 账号并写入本地预设。
+  - **Google Gemini TTS**：支持拉取 `/v1beta/voices` 2,000+ 扩展音色库与自定义音色（按语种、性别、关键词筛选与游标翻页）。
+  - **MiniMax & Edge TTS**：支持零计费拉取 MiniMax 当前站点全量系统音色（含小语种）与云端克隆/设计音色，以及免费拉取微软 Edge 实时全量 309 音色 / 142 语种并本地即时筛选。
+  - 在线样本试听经插件后端安全代理（仅放行 HTTPS、官方 CDN 域名、公网 IP 与 ≤ 4 MiB 有效音频），复用连接代理，不向前端暴露 API Key。
+
+### 调整
+
+- **音色管理弹窗交互与手机端空间重构**：内置音色较多时自动展示规范排序的分类筛选芯片，含精选时默认定位「精选」且搜索始终跨全量匹配；桌面端新增右侧已选音色摘要卡片（含备注提示与试听播放器）；手机端（≤ 740px）改为弹性全高列表、横滑筛选芯片与紧凑底栏输入区，大幅提升可视条数。
+- **新建连接默认推荐模型更新**：阶跃星辰 StepFun 默认升级至 `stepaudio-3-tts`，Google Gemini 默认升级至 `gemini-3.8-flash-tts`（下拉候选补充 `gemini-3.8-flash-lite-tts`），不影响已有连接配置。
+- **Cloudflare Worker 免费转发模板同步升级**：`README.md` 与插件内「关于 → 没有 API？」中的 Worker 代码同步放行 Fish Audio / ElevenLabs / Gemini 在线搜音色与收藏路由并转发 GET 查询参数（已部署旧版 Worker 的用户可重新复制粘贴部署）。
+
+### 修复
+
+- 修复火山引擎豆包 `seed-tts-1.0*` 模型与阿里云百炼 `cosyvoice-v2` / `qwen-audio-*` 模型在选用「服务默认音色」（音色 ID 留空）时回退至不兼容版本音色导致报错的问题。
+
+---
+
 ## [v1.6.1] - 2026-12-25
 
 ### 调整
