@@ -28,12 +28,13 @@ function distribution(title, labels, counts = {}) {
     ).join('') : '<small>暂无记录</small>'}</div>`;
 }
 const stages = {
-  body: ['正文', { pending: '等待发送回调' }],
+  body: ['正文', { pending: '等待发送回调', unconfirmed: '正文未全部确认' }],
   direct: ['直接处理', { ...results, handoff: '已交给宿主' }],
   decision: ['判断', decisions], skip: ['跳过', skips], delivery: ['后置语音', results],
 };
 const advice = {
   pending: '等待正文发送回调以发出语音。如果一直没有后续记录，请检查流式响应或正文拦截。',
+  unconfirmed: '部分正文缺少发送成功记录，已取消后置语音。请检查分段发送错误或正文是否被转换为图片。',
   handoff: '合成成功，语音已交给 AstrBot 随回复发送，插件无法确认平台端到达情况。',
   disabled: '语音总开关已关闭。',
   unmatched: '没有启用的方案匹配本次消息。',

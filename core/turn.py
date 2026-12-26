@@ -1,13 +1,13 @@
 """Coordinate one native voice decision with AstrBot's independent presenter."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
 from astrbot.api.message_components import Plain
 
 from ..compat import ResultContentType
-from ..defaults import MAX_TEXT_FIELD_LEN
 from .prompts import PromptBuilder
 
 
@@ -16,7 +16,7 @@ def normalized(text: str) -> str:
 
 
 def body_text(text: str) -> str:
-    if not isinstance(text, str) or len(text) > MAX_TEXT_FIELD_LEN:
+    if not isinstance(text, str):
         return ""
     return PromptBuilder.extract_tags_from_text(text.strip(), empty_fallback=False)[3].strip()
 
@@ -30,10 +30,24 @@ def narration_of(decision) -> str:
     )
 
 
+def _field(value, key):
+    return value.get(key) if isinstance(value, dict) else getattr(value, key, None)
+
+
 def _voice_call(call) -> bool:
-    fn = call.get("function") if isinstance(call, dict) else getattr(call, "function", None)
-    name = fn.get("name") if isinstance(fn, dict) else getattr(fn, "name", None)
-    return name == "send_voice_message"
+    return _field(_field(call, "function"), "name") == "send_voice_message"
+
+
+def _argument_key(call):
+    args = _field(_field(call, "function"), "arguments")
+    try:
+        if isinstance(args, str):
+            args = json.loads(args)
+        if isinstance(args, dict) and args:
+            return json.dumps(args, sort_keys=True, ensure_ascii=False)
+    except (TypeError, ValueError, RecursionError):
+        pass
+    return None
 
 
 def voice_decision(run):
@@ -43,9 +57,15 @@ def voice_decision(run):
         return None
     decision = messages[-1]
     calls = getattr(decision, "tool_calls", None) or ()
-    if getattr(decision, "role", None) != "assistant" or len(calls) != 1:
+    if getattr(decision, "role", None) != "assistant" or not calls or not all(map(_voice_call, calls)):
         return None
-    return decision if _voice_call(calls[0]) else None
+    # Keep every call ID and tool result in the runner. Only identical requests
+    # constitute one decision. Unknown or different arguments need the runner.
+    if len(calls) > 1:
+        first = _argument_key(calls[0])
+        if first is None or any(_argument_key(call) != first for call in calls[1:]):
+            return None
+    return decision
 
 
 def plain_text(result) -> str:
@@ -78,13 +98,41 @@ class VoiceTurn:
     extra: list = field(default_factory=list)
     sent: set[str] = field(default_factory=set)
     sent_result: Any = None
-    completed: bool = False
+    presenting: Any = None
+    notice: Any = None
     spoke: bool = False
+    hide_body: bool = False
 
     def pending_call(self) -> bool:
         messages = self.run.messages
         calls = getattr(messages[-1], "tool_calls", None) if messages else None
         return any(_voice_call(call) for call in calls or ())
+
+    def remember_notice(self, result):
+        # The presenter can replace a pending general result before tool entry.
+        if (
+            getattr(result, "chain", None)
+            and ResultContentType is not None
+            and getattr(result, "result_content_type", None) == ResultContentType.GENERAL_RESULT
+            and result is not self.sent_result and result is not self.presenting
+            and voice_decision(self.run) is not None
+        ):
+            self.notice = result
+
+    def prepare_result(self, event):
+        # None lets ToolExecutor send a pending result. Keep this independent
+        # of the final body and never replay a sent or in-flight chain.
+        current = event.get_result()
+        if getattr(current, "chain", None):
+            if current is self.sent_result or current is self.presenting:
+                event.clear_result()
+            else:
+                self.capture(current)
+        if (
+            self.notice is not None and self.notice is not self.sent_result
+            and self.notice is not self.presenting and not getattr(event.get_result(), "chain", None)
+        ):
+            event.set_result(self.notice)
 
     def capture(self, result) -> bool:
         # The presenter may run before tool entry, during synthesis, or after tool
@@ -104,12 +152,29 @@ class VoiceTurn:
         result.chain = []
         return True
 
-    def already_sent(self, result=None) -> bool:
-        if result is not None:
-            return result is self.sent_result and any(
-                _same_text(plain_text(result), s) for s in (self.body, self.narration) if s
-            )
-        return any(normalized(s) in self.sent for s in (self.body, self.narration, body_text(self.narration)) if s)
+    def already_sent(self) -> bool:
+        return bool(self.body) and normalized(self.body) in self.sent
+
+    def record_sent(self, result):
+        self.sent_result = result
+        if not _is_llm(result):
+            return
+        # Without a component receipt, sent_any identifies the body only
+        # when this result cannot contain a second, independent send.
+        if result is not None and result is self.held_result:
+            text = self.narration if not self.extra else ""
+        elif len(getattr(result, "chain", ()) or ()) == 1:
+            text = plain_text(result)
+        else:
+            return
+        if clean := normalized(body_text(text)):
+            self.sent.add(clean)
+
+    def queued_narration(self) -> bool:
+        return bool(
+            self.narration.strip() and self.held_result is None
+            and normalized(body_text(self.narration)) not in self.sent
+        )
 
 
 @dataclass
@@ -121,8 +186,7 @@ class FinalBody:
     extra: list = field(default_factory=list)
 
     def matches_stream(self, result) -> bool:
-        text = plain_text(result)
-        return _same_text(text, self.expected) or _same_text(text, self.body)
+        return _same_text(plain_text(result), self.body)
 
     def apply(self, result) -> bool:
         if not _is_llm(result) or not getattr(result, "chain", None):

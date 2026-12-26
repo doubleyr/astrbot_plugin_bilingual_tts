@@ -14,6 +14,12 @@ except ImportError:
     Message = MessageCompleted = PlainOutput = None
 
 try:
+    from astrbot.api.event import MessageChain
+    from astrbot.core.agent_output_content import content_from_chain
+except ImportError:
+    MessageChain = content_from_chain = None
+
+try:
     from astrbot.api.event import ResultContentType
 except ImportError:
     try:

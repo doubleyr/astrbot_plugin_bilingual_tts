@@ -44,6 +44,7 @@ def load_services():
         rhythm = importlib.import_module("tts_test.core.rhythm")
         prompts = importlib.import_module("tts_test.core.prompts")
         turn = importlib.import_module("tts_test.core.turn")
+        outbound = importlib.import_module("tts_test.core.outbound")
         tools = importlib.import_module("tts_test.core.tools")
         delivery = importlib.import_module("tts_test.core.delivery")
 
@@ -51,8 +52,10 @@ def load_services():
         def __init__(self, text):
             super().__init__(text=text)
 
-    turn.Plain = delivery.Plain = Plain
-    turn.ResultContentType = delivery.ResultContentType = NS(LLM_RESULT="llm", STREAMING_FINISH="finish")
+    turn.Plain = delivery.Plain = outbound.Plain = Plain
+    turn.ResultContentType = delivery.ResultContentType = NS(
+        LLM_RESULT="llm", STREAMING_FINISH="finish", GENERAL_RESULT="general"
+    )
     caps = NS(platform="aiocqhttp", send_timeout_sec=1, allow_background_async=False)
     delivery.check_delivery_allowed = lambda *_: (True, "", caps)
     delivery.inspect_event_platform = lambda _: caps
@@ -80,6 +83,7 @@ def load_services():
         delivery,
         tools,
         prompts,
+        outbound,
     )
 
 
@@ -92,6 +96,7 @@ def load_services():
     delivery_module,
     tool_module,
     prompts_module,
+    outbound_module,
 ) = load_services()
 
 
@@ -120,6 +125,8 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.event = e = NS(_btts_trigger="tool_calling", is_stopped=lambda: False, result=None)
         e.get_result = lambda: e.result
+        e.set_result = lambda result: setattr(e, "result", result)
+        e.send = AsyncMock(return_value=None)
         e.clear_result = lambda: setattr(e, "result", None)
         self.turn = NS(input=NS(event=e, streaming=False), cancellation_requested=False, emit=MagicMock())
         self.decision = NS(
@@ -195,6 +202,99 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.turn.emit.assert_called_once()
         self.assertEqual(len(self.run.messages), 3)
 
+    async def test_long_answer_replaces_preamble_even_when_synthesis_fails(self):
+        answer = "完整答案" * 1500
+        self.decision.content = "稍等。"
+        self.tool.synthesis.provider_audio.side_effect = TimeoutError()
+        self.assertIsNone(await self.call(answer + "[voice]"))
+        await self.done()
+        self.event.result = NS(chain=[Plain("稍等。")], result_content_type="llm")
+        await self.delivery.handle_bilingual_tts(self.event)
+        self.assertEqual(self.event.result.chain, [Plain(answer)])
+        self.assertEqual(self.decision.content, answer)
+        self.turn.emit.assert_not_called()
+
+    async def test_same_voice_calls_end_loop_once_without_losing_ids(self):
+        self.decision.tool_calls = [
+            NS(id="first", function=NS(name="send_voice_message", arguments='{"text":"你好","reply_text":"正文"}')),
+            NS(id="second", function=NS(name="send_voice_message", arguments='{"reply_text":"正文", "text":"你好"}')),
+        ]
+        self.assertIsNone(await self.call())
+        await self.call()
+        await self.done()
+        self.assertEqual([c.id for c in self.decision.tool_calls], ["first", "second"])
+        self.tool.synthesis.provider_audio.assert_awaited_once()
+        self.assertEqual(self.event._btts_final_body.body, "正文")
+
+    async def test_distinct_voice_calls_do_not_count_as_a_single_decision(self):
+        self.decision.tool_calls = [
+            {"function": {"name": "send_voice_message", "arguments": {"text": t}}}
+            for t in ("你好", "再见")
+        ]
+        self.assertIsInstance(await self.call(), str)
+        self.tool.synthesis.provider_audio.assert_not_awaited()
+
+    async def test_mixed_tool_waits_for_answer_and_allows_later_voice(self):
+        self.decision.content = "检索中<jp>等等</jp>"
+        self.decision.tool_calls.append({"function": {"name": "lookup"}})
+        self.assertIsInstance(await self.call("", "等等"), str)
+        self.tool.synthesis.provider_audio.assert_not_awaited()
+        self.assertEqual(self.decision.content, "检索中")
+        self.run.messages.extend([NS(role="tool"), NS(
+            role="assistant", content=None, tool_calls=[{"function": {"name": "send_voice_message"}}]
+        )])
+        self.assertIsNone(await self.call("查到了。"))
+        await self.done()
+        self.event.result = NS(chain=[Plain("检索中<jp>等等</jp>"), Plain("查到了。")], result_content_type="llm")
+        await self.delivery.handle_bilingual_tts(self.event)
+        self.assertEqual(self.event.result.chain, [Plain("检索中"), Plain("查到了。")])
+        self.tool.synthesis.provider_audio.assert_awaited_once()
+
+    async def test_empty_reply_with_only_preamble_leaves_work_to_agent(self):
+        self.decision.content = "稍等，我查查。"
+        self.assertIsInstance(await self.call(""), str)
+        self.tool.synthesis.provider_audio.assert_not_awaited()
+
+    async def test_pending_notice_survives_early_narration_without_unlocking_audio(self):
+        notice = NS(chain=[Plain("独立通知")], result_content_type="general")
+        self.event._btts_turn.remember_notice(notice)
+        self.event.result = NS(chain=[Plain("正文")], result_content_type="llm")
+        await self.delivery.handle_bilingual_tts(self.event)
+        self.event.clear_result()
+        self.assertIsNone(await self.call())
+        self.assertIs(self.event.result, notice)
+        await self.event.send(notice)
+        self.event.clear_result()
+        await self.done()
+        self.turn.emit.assert_called_once()
+        self.delivery._flush_deferred.assert_not_awaited()
+        self.assertEqual(self.turn.emit.call_args.args[0].content[0].text, "正文")
+
+    async def test_stale_notice_with_identical_text_cannot_confirm_the_answer(self):
+        self.event.result = NS(chain=[Plain("正文")], result_content_type="general")
+        await self.delivery.on_after_message_sent(self.event)
+        self.decision.content = None
+        self.assertIsNone(await self.call())
+        await self.done()
+        self.delivery._flush_deferred.assert_not_awaited()
+        self.turn.emit.assert_called_once()
+
+    async def test_voice_only_keeps_early_attachment_and_readable_history(self):
+        self.plans.get_output_mode.return_value = "voice_only"
+        image = object()
+        self.event.result = NS(chain=[Plain("正文"), image], result_content_type="llm")
+        await self.delivery.handle_bilingual_tts(self.event)
+        with (
+            patch.object(tool_module, "send_record", AsyncMock()),
+            patch.object(tool_module, "MessageChain", NS),
+            patch.object(tool_module, "content_from_chain", lambda chain: tuple(chain.chain)),
+        ):
+            self.assertIsNone(await self.call())
+            await self.done()
+        self.assertEqual(self.decision.content, "正文")
+        self.turn.emit.assert_called_once()
+        self.assertEqual(self.turn.emit.call_args.args[0].content, (image,))
+
     async def test_completed_earlier_tool_with_buffered_output(self):
         self.run.messages.insert(-1, NS(role="tool"))
         self.decision.content = "等一下"
@@ -205,6 +305,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.event.result = NS(chain=[Plain("检索中"), image, Plain("等一下")], result_content_type="llm")
         await self.delivery.handle_bilingual_tts(self.event)
         self.assertEqual(self.event.result.chain, [Plain("检索中"), image, Plain("查到了。")])
+        await self.event.send(self.event.result)
         await self.delivery.on_after_message_sent(self.event)
         self.delivery._flush_deferred.assert_awaited_once()
 
@@ -291,11 +392,14 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.turn.emit.assert_not_called()
         self.delivery._flush_deferred.assert_awaited_once()
 
-    async def test_unrelated_message(self):
+    async def test_sent_notice_does_not_force_a_rewrite_or_direct_resend(self):
         self.event.result = NS(chain=[Plain(text="插件通知")])
         await self.delivery.on_after_message_sent(self.event)
-        self.assertIsInstance(await self.call(), str)
-        self.assertIsNotNone(self.event.result)
+        self.assertIsNone(await self.call())
+        self.assertIsNone(self.event.result)
+        await self.done()
+        self.delivery._flush_deferred.assert_not_awaited()
+        self.assertEqual(self.event._btts_final_body.body, "正文")
 
     async def test_unrelated_notice_then_cleared_does_not_block_real_narration(self):
         self.event.result = NS(chain=[Plain(text="插件通知")])
@@ -308,14 +412,17 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.delivery._flush_deferred.assert_awaited_once()
         self.turn.emit.assert_not_called()
 
-    async def test_decision_text_parts(self):
+    async def test_sent_preamble_is_not_the_answer(self):
         self.decision.content = [NS(type="think"), NS(type="text", text="先发的回复")]
         self.event.result = NS(chain=[Plain(text="先发的回复")])
         await self.delivery.on_after_message_sent(self.event)
         self.assertIsNone(await self.call())
         await self.done()
-        self.delivery._flush_deferred.assert_awaited_once()
-        self.turn.emit.assert_not_called()
+        self.delivery._flush_deferred.assert_not_awaited()
+        self.turn.emit.assert_called_once()
+        self.assertEqual(self.turn.emit.call_args.args[0].content[0].text, "正文")
+        self.assertEqual(self.decision.content[0].type, "think")
+        self.assertEqual(self.decision.content[1].text, "正文")
 
     async def test_cancelled_turn(self):
         await self.sent()
@@ -420,6 +527,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
             self.event.result = NS(chain=[Plain("正文")])
             await self.delivery.handle_bilingual_tts(self.event)
             send.assert_not_awaited()
+            await self.event.send(self.event.result)
             await self.delivery.on_after_message_sent(self.event)
             await self.delivery.on_after_message_sent(self.event)
             send.assert_awaited_once()
@@ -490,6 +598,7 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
         )
         event = NS(_btts_trigger="tool_calling", is_stopped=lambda: False, result=None)
         event.get_result = lambda: event.result
+        event.send = AsyncMock(return_value=None)
         event.set_result = lambda res: setattr(event, "result", res)
         event.clear_result = lambda: setattr(event, "result", None)
         event._btts_generation = plans.generation
@@ -587,6 +696,7 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
                 return
             text = "".join(c.text or "" for c in result.chain if isinstance(c, Plain))
             if text.strip():
+                await event.send(result)
                 timeline.append("text")
                 sent_texts.append(text)
             await delivery.on_after_message_sent(event)
@@ -848,6 +958,7 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
                     with patch.object(delivery_module, "send_record", send), patch.object(asyncio, "to_thread", inline):
                         await delivery.handle_bilingual_tts(event)
                         if event.result.chain:
+                            await event.send(event.result)
                             timeline.extend(p.text for p in event.result.chain)
                             await delivery.on_after_message_sent(event)
                             await delivery.on_after_message_sent(event)
@@ -858,6 +969,65 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
                         order.remove("voice")
                     self.assertEqual(timeline, order)
                     self.assertEqual(bool(rhythm.group_last_voice_ts), not failure)
+
+    async def test_sent_any_requires_every_final_plain_segment(self):
+        for mode in ("text_then_voice", "text_async_voice"):
+            for failure in ("none", "second", "both", "unconfirmed", "copied", "no_text", "image"):
+                with self.subTest(mode=mode, failure=failure):
+                    _, rhythm, _, tool, delivery, event, _ = self._build_stack(output_mode=mode)
+                    event._btts_trigger = "self_smart"
+                    event.result = NS(chain=[Plain("正文<jp>你好</jp>")], result_content_type="llm")
+                    sender = event.send
+                    delivery._flush_deferred = AsyncMock()
+                    await delivery.handle_bilingual_tts(event)
+                    # ResultDecorateStage splits after the plugin returns. An
+                    # image succeeds even when every attempt to send text fails.
+                    parts = [Plain("前缀 正"), Plain("文")] if failure != "no_text" else []
+                    event.result.chain = [*parts, object()]
+                    if failure == "image":
+                        sender.return_value = False
+                        await event.send(NS(chain=event.result.chain[-1:]))
+                    for i, part in enumerate(parts):
+                        sender.side_effect = RuntimeError() if failure == "both" or (i and failure == "second") else None
+                        sender.return_value = False if failure == "unconfirmed" else None
+                        try:
+                            await event.send(NS(chain=[Plain(part.text) if failure == "copied" else part]))
+                        except RuntimeError:
+                            pass
+                    sender.side_effect = None
+                    sender.return_value = None
+                    if failure != "image":
+                        await event.send(NS(chain=event.result.chain[-1:]))
+                    await delivery.on_after_message_sent(event)
+                    await delivery.on_after_message_sent(event)
+                    self.assertIs(event.send, sender)
+                    self.assertEqual(delivery._flush_deferred.await_count, int(failure in ("none", "image")))
+                    self.assertEqual(tool.synthesis.provider_audio.await_count, int(mode == "text_then_voice"))
+                    self.assertFalse(rhythm.group_last_voice_ts)
+
+    async def test_text_stream_keeps_code_and_attachment_across_split_tags(self):
+        image = object()
+
+        def chain(*parts):
+            return NS(chain=parts, derive=lambda remaining: chain(*remaining))
+
+        async def source():
+            yield chain(Plain("正文。"))
+            yield chain(Plain("示例 `<vo"))
+            yield chain(Plain("ice>代码</voice>`<v"))
+            yield chain(Plain("oice>台词</voice>[vo"))
+            yield chain(Plain("ice]"), image)
+
+        class Event:
+            async def send_streaming(self, generator, fallback):
+                return [part async for chunk in generator for part in chunk.chain], fallback
+
+        event = Event()
+        outbound_module.protect_text_stream(event)
+        parts, fallback = await event.send_streaming(source(), True)
+        self.assertTrue(fallback)
+        self.assertEqual(parts, [Plain("正文。"), Plain("示例 `<voice>代码</voice>`"), image])
+        self.assertNotIn("send_streaming", vars(event))
 
     async def test_delivery_timeline(self):
         for mode, expected in {

@@ -12,9 +12,11 @@ from astrbot.api.event import AstrMessageEvent
 
 from ..compat import (
     Message,
+    MessageChain,
     MessageCompleted,
     PlainOutput,
     TextPart,
+    content_from_chain,
 )
 from ..defaults import (
     AFTER_SENT_DELETE_DELAY_SEC,
@@ -78,7 +80,7 @@ class SpeechTool:
             event._btts_turn = VoiceTurn(run_context, turn)
 
     @staticmethod
-    def _prepare_single_round(event, reply_text) -> VoiceTurn | None:
+    def _prepare_single_round(event, reply_text, speech_text) -> VoiceTurn | None:
         state = getattr(event, "_btts_turn", None)
         if state is None or state.turn.cancellation_requested or event.is_stopped():
             return None
@@ -89,8 +91,16 @@ class SpeechTool:
         state.narration = narration_of(decision)
         # reply_text is the complete answer. Narration can be a preamble, a
         # translation or even just [voice]. Never promote a marker to an answer.
-        state.body = body_text(reply_text) or body_text(state.narration)
-        if not state.body and not state.already_sent():
+        state.body = body_text(reply_text)
+        if not state.body:
+            # A legacy inline pair or the spoken text itself can supply the
+            # missing answer. Unrelated narration alone is not sufficient.
+            segments, _, _, clean, _ = PromptBuilder.extract_tags_from_text(
+                state.narration, empty_fallback=False
+            )
+            if segments or clean.strip() == str(speech_text or "").strip():
+                state.body = clean.strip()
+        if not state.body:
             return None
         return state
 
@@ -100,9 +110,11 @@ class SpeechTool:
             if text and not state.already_sent():
                 state.run.messages.append(Message(role="assistant", content=[TextPart(text=text)]))
             return
-        # The runner already saved a tool decision. Keep tool IDs and reasoning,
-        # but let the next request see the same body as the user, exactly once.
-        decision = state.decision
+        SpeechTool._replace_text(state.decision, text)
+
+    @staticmethod
+    def _replace_text(decision, text):
+        # Preserve reasoning, tool IDs and arguments, including in mixed turns.
         if isinstance(decision.content, str):
             decision.content = text or None
         else:
@@ -116,12 +128,24 @@ class SpeechTool:
                     text = ""
             decision.content = parts or None
 
+    @staticmethod
+    def _emit(state, event, body):
+        try:
+            content = (PlainOutput(text=body),) if body else content_from_chain(MessageChain(chain=state.extra))
+            state.turn.emit(MessageCompleted(message_id=uuid.uuid4().hex, content=content))
+        except Exception:
+            from astrbot.api.event import ResultContentType
+
+            result = event.plain_result(body) if body else event.chain_result(state.extra)
+            event.set_result(result.set_result_content_type(ResultContentType.LLM_RESULT))
+            logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 单轮回复已回退到事件结果。")
+
     async def finish_voice_turn(self, event: AstrMessageEvent, run_context, response, delivery):
         state = getattr(event, "_btts_turn", None)
         if state is None or state.run is not run_context:
             return
         event._btts_turn = None
-        if not state.completed:
+        if not getattr(event, "_btts_native_completed", False):
             return
         speech = getattr(event, "_btts_deferred", None)
         if (
@@ -133,18 +157,17 @@ class SpeechTool:
             event._btts_deferred = event._btts_target_result = None
             if speech is not None:
                 delivery._abort_deferred(speech)
-            if state.narration.strip() and state.held_result is None and not state.already_sent():
+            if state.queued_narration() and not state.already_sent():
                 event._btts_final_body = FinalBody(state.narration, "")
             return
 
+        self._save_body(state, state.body)
         if state.already_sent():
-            self._save_body(state, body_text(state.narration) or state.body)
             await delivery.finish_after_sent_body(event, state.spoke)
             return
 
-        body = state.body
-        self._save_body(state, body)
-        queued = bool(state.narration.strip() and state.held_result is None)
+        body = "" if state.hide_body else state.body
+        queued = state.queued_narration()
         event._btts_deferred = None
         if queued or body:
             # Buffered presenters still own the original MessageCompleted. Rewrite
@@ -152,16 +175,8 @@ class SpeechTool:
             event._btts_final_body = FinalBody(
                 state.narration if queued else body, body, speech, state.extra
             )
-        if body and not queued:
-            output = MessageCompleted(message_id=uuid.uuid4().hex, content=(PlainOutput(text=body),))
-            try:
-                state.turn.emit(output)
-            except Exception:
-                from astrbot.api.event import ResultContentType
-
-                result = event.plain_result(body)
-                event.set_result(result.set_result_content_type(ResultContentType.LLM_RESULT))
-                logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 单轮正文已回退到事件结果。")
+        if not queued and (body or state.extra):
+            self._emit(state, event, body)
         if not body:
             self.rhythm.update_rhythm_after_turn(
                 event, spoke_voice=state.spoke, force_speak=bool(getattr(event, "_btts_force_speak", False))
@@ -197,27 +212,38 @@ class SpeechTool:
         if getattr(event, "_btts_tool_attempted", False):
             return "本轮已尝试处理语音，请勿重复调用。"
         try:
-            plan = self._prepare_single_round(event, reply_text)
+            plan = self._prepare_single_round(event, reply_text, text)
         except Exception as exc:
             logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 单轮能力检查失败，沿用原流程 ({type(exc).__name__})")
             plan = None
 
+        state = getattr(event, "_btts_turn", None)
+        if state is not None and plan is None:
+            # The same decision still has work to do, or supplied no answer.
+            # Do not spend the voice attempt or hide the later, actual reply.
+            event._btts_skip_tag_fallback = True
+            for message in reversed(state.run.messages):
+                if getattr(message, "role", None) == "tool":
+                    continue
+                if getattr(message, "role", None) == "assistant" and getattr(message, "tool_calls", None):
+                    self._replace_text(message, body_text(narration_of(message)))
+                break
+            if state.extra and not state.turn.cancellation_requested and not event.is_stopped():
+                self._emit(state, event, "")
+            state.decision = None
+            state.held_result = None
+            state.extra = []
+            state.notice = None
+            return "当前任务尚未完成，未发送语音。"
+
         def finish(status_text: str, *, spoke: bool = False) -> str | None:
             if plan is None:
-                # Mixed tools or an unsupported host still need a normal tool
-                # result. Do not ask for a rewrite of a complete answer.
+                # Hosts without native turn coordination need a tool result.
                 return status_text
-            current = event.get_result()
-            if getattr(current, "chain", None):
-                if plan.already_sent(current):
-                    event.clear_result()
-                elif not plan.capture(current):
-                    # ToolExecutor would resend an unrelated chain on None.
-                    return status_text
-            if spoke and output_mode == "voice_only":
-                plan.body = ""
+            plan.prepare_result(event)
+            plan.hide_body = spoke and output_mode == "voice_only"
             plan.spoke = spoke
-            plan.completed = True
+            event._btts_native_completed = True
             return None
 
         event._btts_tool_attempted = True
@@ -344,8 +370,7 @@ class SpeechTool:
                 return finish("语音权限已变更。")
             if output_mode == "text_then_voice":
                 self.files.schedule_cache_cleanup(audio_path, delay=DEFERRED_CACHE_DELETE_DELAY_SEC)
-                # The host does not call after_message_sent on a failed body.
-                # Do not hold a group reservation while waiting for that callback.
+                # No reservation while waiting for confirmation of the full body.
                 self.rhythm.rollback_group_cooldown(gkey, reservation)
                 synth_ms = round((time.monotonic() - started) * 1000)
                 event._btts_deferred = DeferredSpeech(

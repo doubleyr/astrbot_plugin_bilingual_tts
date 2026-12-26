@@ -28,6 +28,7 @@ from .catalog import ProviderCatalog
 from .cleaning import SpeechCleaner
 from .errors import SpeechQueueFull, preview_error
 from .files import AudioFiles
+from .outbound import BodyReceipt
 from .plans import VoicePlans
 from .platforms import (
     send_record,
@@ -41,7 +42,6 @@ from .rhythm import ConversationRhythm
 from .sessions import SessionDirectory
 from .runtime import DeliveryQueue
 from .synthesis import DeferredSpeech, Synthesizer
-from .turn import normalized, plain_text
 
 
 class ReplyDelivery:
@@ -147,6 +147,14 @@ class ReplyDelivery:
                 body.append(Plain(" ".join(speech)))
             result.chain = body
 
+    def _bind_body(self, event, result):
+        previous = getattr(event, "_btts_receipt", None)
+        if previous is not None:
+            previous.restore(event)
+        event._btts_target_result = result
+        event._btts_receipt = BodyReceipt(event, result)
+        self.rhythm.trace("body", "pending")
+
     async def handle_bilingual_tts(self, event):
         self.sessions.record_session_from_event(event)
         # Capture before any await. A pending assistant message is not delivery
@@ -156,8 +164,10 @@ class ReplyDelivery:
         tool_turn = getattr(event, "_btts_trigger", None) == "tool_calling" or getattr(
             event, "_btts_tool_blocked_reason", None
         )
-        if tool_turn and state is not None and state.capture(result):
-            return
+        if tool_turn and state is not None:
+            if state.capture(result):
+                return
+            state.presenting = result
         final = getattr(event, "_btts_final_body", None)
         if final is not None:
             # Some runners ignore the non-streaming request. A matching finish
@@ -168,19 +178,31 @@ class ReplyDelivery:
                     event._btts_deferred = final.speech
                     await self.finish_after_sent_body(event, bool(getattr(event, "_btts_tool_sent", False)))
                 return
-            if not final.apply(result):
+            matched = final.apply(result)
+            # A buffered chain can also include tagged output of earlier tools.
+            if getattr(result, "chain", None) and getattr(event, "_btts_skip_tag_fallback", False):
+                self._clean_text_only(result)
+            if not matched:
                 return
             event._btts_final_body = None
             if final.speech is not None:
                 # No reservation is held before the host confirms delivery.
                 event._btts_deferred = final.speech
-                event._btts_target_result = result
-                self.rhythm.trace("body", "pending")
+                self._bind_body(event, result)
             elif not self.plans.closing:
                 self.rhythm.update_rhythm_after_turn(
                     event, spoke_voice=bool(getattr(event, "_btts_tool_sent", False)),
                     force_speak=bool(getattr(event, "_btts_force_speak", False)),
                 )
+            return
+        if getattr(event, "_btts_native_completed", False):
+            # Only FinalBody may hide text or bind a receipt in a completed
+            # native turn. Notices and earlier tool output remain independent.
+            if (
+                getattr(result, "chain", None) and ResultContentType is not None
+                and getattr(result, "result_content_type", None) == ResultContentType.LLM_RESULT
+            ):
+                self._clean_text_only(result)
             return
         if not getattr(event, "_btts_trigger", False):
             if deferred := getattr(event, "_btts_deferred", None):
@@ -312,15 +334,8 @@ class ReplyDelivery:
                         event._btts_deferred = event._btts_target_result = None
                         await self._flush_deferred(event, deferred, caps)
                         return
-                    if deferred and new_chain:
-                        event._btts_target_result = result
-                        self.rhythm.trace("body", "pending")
-                    elif deferred:
-                        event._btts_delivery_consumed = True
-                        event._btts_deferred = event._btts_target_result = None
-                        if await self._flush_deferred(event, deferred, caps) is True:
-                            result.chain = []
-                        return
+                    if deferred and reply_plain and getattr(event, "_btts_target_result", None) is None:
+                        self._bind_body(event, result)
                 else:
                     self.rhythm.update_rhythm_after_turn(event, spoke_voice=True, force_speak=force_speak)
                 if output_mode == "voice_only":
@@ -333,7 +348,10 @@ class ReplyDelivery:
             # leftover speech tags to retry a failed tool.
             state = getattr(event, "_btts_turn", None)
             active = getattr(event, "_btts_tool_running", False) or (state is not None and state.pending_call())
-            if active or getattr(event, "_btts_tool_attempted", False):
+            if (
+                active or getattr(event, "_btts_tool_attempted", False)
+                or getattr(event, "_btts_skip_tag_fallback", False)
+            ):
                 self._clean_text_only(result)
                 if not active:
                     self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
@@ -411,8 +429,7 @@ class ReplyDelivery:
                     await self._flush_deferred(event, DeferredSpeech(speech_text), caps)
                     return
                 event._btts_deferred = DeferredSpeech(speech_text)
-                event._btts_target_result = result
-                self.rhythm.trace("body", "pending")
+                self._bind_body(event, result)
                 return
             reserved, gkey, reservation = self.rhythm.try_reserve_group_cooldown(event)
             if not reserved:
@@ -523,8 +540,7 @@ class ReplyDelivery:
             event._btts_deferred = DeferredSpeech(
                 speech_text, audio_path=audio_path, synth_ms=round((time.monotonic() - started) * 1000)
             )
-            event._btts_target_result = result
-            self.rhythm.trace("body", "pending")
+            self._bind_body(event, result)
             return
 
         # Voice-first, voice-only and tag-only replies share the same adapter
@@ -711,29 +727,21 @@ class ReplyDelivery:
         current = event.get_result()
         state = getattr(event, "_btts_turn", None)
         if state is not None:
-            text = normalized(plain_text(current))
-            if current is not None and current is state.held_result:
-                # A downstream sender may already have taken a copy of this chain.
-                text = normalized(state.narration)
-            if text:
-                state.sent.add(text)
-                state.sent_result = current
+            state.record_sent(current)
 
         speech = getattr(event, "_btts_deferred", None)
         target = getattr(event, "_btts_target_result", None)
         if speech is None or target is None or current is not target:
             return
-        # Consume before yielding. A missing hook must never trigger a send or hold a cooldown.
-        event._btts_delivery_consumed = True
-        event._btts_deferred = event._btts_target_result = None
-        if self.plans.closing:
+        receipt = getattr(event, "_btts_receipt", None)
+        if receipt is not None:
+            receipt.restore(event)
+        if self.plans.closing or receipt is None or receipt.result is not current or not receipt.complete():
+            event._btts_delivery_consumed = True
+            event._btts_deferred = event._btts_target_result = None
             self._abort_deferred(speech)
-            return
-        async with self.plans.voice_scope(event):
-            if not self._can_deliver(event):
-                self._abort_deferred(speech)
-                self.rhythm.delivery_counts["blocked"] += 1
-                self.rhythm.trace("delivery", "blocked")
+            if not self.plans.closing:
+                self.rhythm.trace("body", "unconfirmed")
                 self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
-                return
-            await self._flush_deferred(event, speech)
+            return
+        await self.finish_after_sent_body(event, spoke=False)

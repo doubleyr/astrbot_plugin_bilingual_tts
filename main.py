@@ -23,6 +23,7 @@ from .core.files import AudioFiles
 from .core.http import Transport
 from .core.library import VoiceLibrary
 from .core.migration import LegacyMigration
+from .core.outbound import protect_text_stream
 from .core.plans import VoicePlans
 from .core.platforms import check_delivery_allowed
 from .core.preview import Preview
@@ -242,15 +243,15 @@ class BetterTTSPlugin(Star):
                 return
             voice = await self.plans._resolve_voice(event)
             if not voice.get("_enabled"):
+                if voice.get("_muted"):
+                    protect_text_stream(event)
                 return
             token = self.plans.turn_voice.set(voice)
             try:
-                output_mode = self.plans.get_output_mode()
-                # A streamed delta is visible before the tool can decide the output order.
-                # Even async voice needs one complete body for the after-send hook.
-                if not check_delivery_allowed(event, output_mode)[0]:
-                    return
-                if self.rhythm.is_group_in_cooldown(event):
+                # The tool schema stays available even on a temporary ban. Only
+                # the tool arguments may contain the answer, after a preamble.
+                if self.plans.get_enable_advanced_tts():
+                    event.set_extra("enable_streaming", False)
                     return
                 active_rate = (
                     self.plans.get_speak_tendency()
@@ -258,7 +259,12 @@ class BetterTTSPlugin(Star):
                     else self.plans.get_speak_probability()
                 )
                 user_msg = (getattr(event, "message_str", "") or "").strip()
-                if active_rate <= 0 and self.rhythm.detect_voice_intent(user_msg) != "speak":
+                if (
+                    not check_delivery_allowed(event, self.plans.get_output_mode())[0]
+                    or self.rhythm.is_group_in_cooldown(event)
+                    or (active_rate <= 0 and self.rhythm.detect_voice_intent(user_msg) != "speak")
+                ):
+                    protect_text_stream(event)
                     return
                 event.set_extra("enable_streaming", False)
             finally:
@@ -293,6 +299,13 @@ class BetterTTSPlugin(Star):
         @filter.on_agent_begin()
         async def begin_voice_turn(self, event: AstrMessageEvent, run_context):
             return await self.tools.begin_voice_turn(event, run_context)
+
+        if hasattr(filter, "on_using_llm_tool"):
+            @filter.on_using_llm_tool()
+            async def remember_pending_notice(self, event: AstrMessageEvent, tool, tool_args):
+                state = getattr(event, "_btts_turn", None)
+                if state is not None and tool.name == "send_voice_message":
+                    state.remember_notice(event.get_result())
 
         @filter.on_agent_done(priority=10)
         async def finish_voice_turn(self, event: AstrMessageEvent, run_context, response):
