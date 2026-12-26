@@ -84,7 +84,7 @@ function environmentHtml(env) {
   const warnHtml = warnings.length
     ? `<div class="notice"><div><b>平台转码环境提醒</b>${warnings.map((w) => `<p>${esc(w)}</p>`).join('')}</div></div>`
     : '';
-  return `<div class="runtimeValues">
+  return `<div class="runtimeValues runtimeEnv">
     <div><small>已启用平台</small><strong>${esc(platText)}</strong></div>
     <div><small>FFmpeg 转码</small><strong>${env.ffmpeg ? '已就绪' : '未检测到'}</strong></div>
     <div><small>SILK 编码（QQ 官方）</small><strong>${env.silk ? '已就绪' : '未安装'}</strong></div>

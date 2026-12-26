@@ -3,7 +3,7 @@ display_name: 更好的TTS
 short_desc: 单轮双语直出、智能发声、情绪演绎与音频克隆，支持多平台发声、多方案管理与 13 种 TTS 协议。
 desc: 单轮双语直出、智能发声、情绪演绎、音频克隆与多方案管理，内置可视化面板、A/B 试听与 13 种 TTS 协议，支持 QQ OneBot、QQ 官方机器人及多平台按人格、会话或发言人分方案发声。
 help: 使用前请先去 AstrBot「配置 → AI → 语音回复」关闭原版语音回复，避免发两条语音。在「语音方案」点「+ 新建方案」选好目标，展开后在「2 声音」添加语音服务与音色，按需选语言和输出方式即可（其余默认已是推荐配置）。
-version: "1.7.0-beta.2"
+version: "1.7.0"
 author: Amadeus
 repo: https://github.com/doubleyr/astrbot_plugin_bilingual_tts
 social_link: https://github.com/doubleyr

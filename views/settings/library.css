@@ -501,6 +501,8 @@
 .runtime h3 { font-size: 17px; }
 .runtime .btn { min-height: 34px; padding: 5px 13px; color: var(--strong); }
 .runtimeValues, .distributions { display: grid; gap: 10px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.runtimeValues + .runtimeValues { margin-top: 10px; }
+.runtimeEnv > div:first-child { grid-column: span 2; }
 .runtimeValues > div { padding: 12px; background: var(--field); border-radius: var(--r-md); }
 .runtimeValues strong { display: block; font-size: 19px; margin-top: 4px; overflow-wrap: anywhere; }
 .runtimeValues > div:first-child { background: var(--tint); color: var(--strong); }
