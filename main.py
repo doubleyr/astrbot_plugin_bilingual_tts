@@ -296,7 +296,7 @@ class BetterTTSPlugin(Star):
 
         @filter.on_agent_done(priority=10)
         async def finish_voice_turn(self, event: AstrMessageEvent, run_context, response):
-            return await self.tools.finish_voice_turn(event, run_context, response)
+            return await self.tools.finish_voice_turn(event, run_context, response, self.delivery)
 
     @filter.llm_tool(name="send_voice_message")
     async def send_voice_message_tool(
@@ -324,7 +324,7 @@ class BetterTTSPlugin(Star):
             reply_text(string): 完整文字回复，不含语音标签；还需其他工具时填空字符串。
         """
         if not self.config.get("enable", True) or self.plans.closing:
-            return "语音工具未启用，请直接输出文字回复。"
+            return "语音工具未启用。"
         # 在首次 await 前占用本事件，避免并行工具调用同时通过已发送检查。
         if getattr(event, "_btts_tool_running", False):
             return "本轮正在处理语音，请勿重复调用。"

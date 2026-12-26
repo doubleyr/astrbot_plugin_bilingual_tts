@@ -92,8 +92,6 @@ class ReplyDelivery:
 
     async def strip_voice_tags_from_llm_response(self, event: AstrMessageEvent, resp: LLMResponse):
         """在响应落盘进多轮历史前剥离 <voice> 标签，避免上下文污染与重复 Token 消耗。"""
-        if not getattr(event, "_btts_trigger", False):
-            return
         completion = getattr(resp, "completion_text", None)
         if not isinstance(completion, str) or not completion:
             return
@@ -123,14 +121,45 @@ class ReplyDelivery:
             except Exception:
                 pass
 
+    def _clean_text_only(self, result):
+        # 保留引用、图片和代码示例。仅有台词时仍保留可读文字。
+        body, speech = [], []
+        changed = False
+        for part in result.chain:
+            if not isinstance(part, Plain):
+                body.append(part)
+                continue
+            segments, tag, marker, cleaned, _ = self.prompts.extract_tags_from_text(part.text or "")
+            if not tag and not marker:
+                body.append(part)
+                continue
+            changed = True
+            speech.extend(segments)
+            if cleaned:
+                body.append(Plain(cleaned))
+        if changed:
+            if speech and not any(isinstance(c, Plain) and (c.text or "").strip() for c in body):
+                body.append(Plain(" ".join(speech)))
+            result.chain = body
+
     async def handle_bilingual_tts(self, event):
         self.sessions.record_session_from_event(event)
-        # Only replies from a voice turn belong to this plugin. A mid-turn
-        # disable still needs cleanup of tags already requested from the model.
-        if not getattr(event, "_btts_trigger", False) and not getattr(event, "_btts_llm_extract", None):
+        if not getattr(event, "_btts_trigger", False):
             if deferred := getattr(event, "_btts_deferred", None):
                 event._btts_deferred = event._btts_target_result = None
                 self._abort_deferred(deferred)
+            # 纯文字轮次不解析语音方案，也不改写命令或其他插件的普通消息。
+            result = event.get_result()
+            extracted = getattr(event, "_btts_llm_extract", None)
+            event._btts_llm_extract = None
+            if not result or not result.chain:
+                return
+            if not extracted and not (
+                ResultContentType is not None
+                and getattr(result, "result_content_type", None) == ResultContentType.LLM_RESULT
+            ):
+                return
+            self._clean_text_only(result)
             return
         async with self.plans.voice_scope(event):
             await self.handle_bilingual_tts_scoped(event)
@@ -276,19 +305,16 @@ class ReplyDelivery:
                 elif chain_modified and new_chain:
                     result.chain = new_chain
                 return
-            # A fallback voice tag must not bypass a rejected tool call or the score gate.
-            if getattr(event, "_btts_score_rejected", False) or (
-                found_tag and self.plans.get_enable_smart_judge() and not force_speak and voice_score < threshold
-            ):
-                if not getattr(event, "_btts_score_rejected", False):
-                    self.rhythm.skip(event, "score")
-                self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
-                if chain_modified and new_chain:
-                    result.chain = new_chain
+            # 工具执行中或已失败时，残留标签只参与清洗，不能再启动一次合成。
+            if getattr(event, "_btts_tool_running", False) or getattr(event, "_btts_tool_attempted", False):
+                self._clean_text_only(result)
+                if not getattr(event, "_btts_tool_running", False):
+                    self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
                 return
-            if not found_tag:
-                if not getattr(event, "_btts_tool_attempted", False):
-                    self.rhythm.skip(event, "no_tool")
+            if not found_tag or getattr(event, "_btts_score_rejected", False) or (
+                self.plans.get_enable_smart_judge() and not force_speak and voice_score < threshold
+            ):
+                self.rhythm.skip(event, "score" if found_tag else "no_tool")
                 self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
                 if chain_modified and new_chain:
                     result.chain = new_chain
@@ -438,11 +464,12 @@ class ReplyDelivery:
                 self.rhythm.rollback_group_cooldown(gkey, reservation)
                 logger.error(f"[{PLUGIN_DISPLAY_NAME}] TTS 合成超时（>{synth_timeout:.0f}s）。")
             except Exception as exc:
-                detail = preview_error(exc).replace("试听", "合成")
                 self.rhythm.rollback_group_cooldown(gkey, reservation)
-                logger.error(
-                    f"[{PLUGIN_DISPLAY_NAME}] TTS 合成失败 ({type(exc).__name__}) {preview_error(exc).replace('试听', '合成')}"
-                )
+                if self.plans.closing or not self.plans.still_allowed(event):
+                    failure = "blocked"
+                else:
+                    detail = preview_error(exc).replace("试听", "合成")
+                    logger.error(f"[{PLUGIN_DISPLAY_NAME}] TTS 合成失败 ({type(exc).__name__}) {detail}")
             if not audio_record:
                 self.rhythm.trace("direct", failure, ms=round((time.monotonic() - started) * 1000), detail=detail)
         elif speech_text and len(speech_text) > max_len:
@@ -515,21 +542,16 @@ class ReplyDelivery:
                         logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 前置语音发送超时，保留正文。")
                         result.chain = new_chain
                         return
-                    except Exception:
-                        if checked_send:
-                            self.rhythm.rollback_group_cooldown(gkey, reservation)
-                            if audio_path:
-                                self.files.schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
-                            self.rhythm.trace("direct", "send", detail="发送失败，保留正文")
-                            self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
-                            result.chain = new_chain
-                            return
-                        logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 独立发送前置语音失败，回退至同链发送。")
-                        new_chain.insert(0, audio_record)
+                    except Exception as exc:
+                        # 适配器可能已提交语音才抛错，不能再把 Record 拼回正文重发。
+                        self.rhythm.rollback_group_cooldown(gkey, reservation)
                         if audio_path:
-                            paths = list(getattr(event, "_btts_cleanup_paths", []) or [])
-                            paths.append(audio_path)
-                            setattr(event, "_btts_cleanup_paths", paths)
+                            self.files.schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
+                        self.rhythm.trace("direct", "send", detail="发送失败，保留正文")
+                        self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
+                        logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 前置语音发送异常 ({type(exc).__name__})，保留正文。")
+                        result.chain = new_chain
+                        return
                 else:
                     new_chain = [audio_record]
                     if audio_path:
@@ -673,8 +695,12 @@ class ReplyDelivery:
             if outcome == "synthesis" and (self.plans.closing or self.plans.generation is not getattr(event, "_btts_generation", None)
                                            or not self.plans.still_allowed(event)):
                 outcome = "blocked"
+                return False
             if outcome == "synthesis":
                 detail = preview_error(exc, bool(self.plans.voice.get("sample_id"))).replace("试听", "合成")
+            if outcome == "send" and isinstance(exc, asyncio.TimeoutError):
+                event._btts_send_unknown = True
+                detail = "发送超时，结果未知"
             logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 后置语音异常 ({outcome}/{type(exc).__name__})")
             return False
         finally:
@@ -701,7 +727,33 @@ class ReplyDelivery:
                 else:
                     self.files.schedule_cache_cleanup(path, delay=AFTER_SENT_DELETE_DELAY_SEC)
 
+    async def finish_after_sent_body(self, event, spoke):
+        speech = getattr(event, "_btts_deferred", None)
+        if speech is None:
+            if not getattr(event, "_btts_delivery_consumed", False):
+                self.rhythm.update_rhythm_after_turn(
+                    event, spoke_voice=spoke, force_speak=bool(getattr(event, "_btts_force_speak", False))
+                )
+            return
+        event._btts_delivery_consumed = True
+        event._btts_deferred = event._btts_target_result = None
+        async with self.plans.voice_scope(event):
+            if not self._can_deliver(event):
+                self._abort_deferred(speech)
+                return
+            await self._flush_deferred(event, speech)
+
     async def on_after_message_sent(self, event: AstrMessageEvent):
+        sent = getattr(event, "_btts_body_sent", None)
+        if sent is not None and not sent.is_set():
+            result = event.get_result()
+            chain = getattr(result, "chain", None) or ()
+            text = "".join(c.text or "" for c in chain if isinstance(c, Plain))
+            if text.strip():
+                event._btts_sent_text = text
+                event._btts_sent_result = result
+                sent.set()
+
         paths = getattr(event, "_btts_cleanup_paths", None) or []
         event._btts_cleanup_paths = []
         for path in paths:

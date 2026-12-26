@@ -367,7 +367,7 @@ class PromptBuilder:
                 )
                 self._inject_prompt_to_request(
                     req,
-                    "[语音状态] 本轮评分未达门槛，请直接输出纯文本回复，不要再次调用 `send_voice_message`。",
+                    "[语音状态] 本轮评分未达门槛，不要重复已发送的正文，不要再次调用 `send_voice_message`。",
                     dynamic=True,
                 )
             else:
@@ -388,7 +388,7 @@ class PromptBuilder:
                 done_hint = (
                     "[语音状态] 本轮语音已发送。当前为「仅发语音」模式，请直接结束本轮回复，不要再次调用 `send_voice_message`，也不要输出多余文字。"
                     if self.plans.get_output_mode() == "voice_only"
-                    else "[语音状态] 本轮语音已安排，请直接输出简短的文字回复，不要再次调用 `send_voice_message`。"
+                    else "[语音状态] 本轮语音已安排，不要重复已发送的正文，不要再次调用 `send_voice_message`。"
                 )
                 self._inject_prompt_to_request(req, done_hint, dynamic=True)
             return
