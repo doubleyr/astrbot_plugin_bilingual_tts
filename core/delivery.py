@@ -92,6 +92,11 @@ class ReplyDelivery:
 
     async def strip_voice_tags_from_llm_response(self, event: AstrMessageEvent, resp: LLMResponse):
         """在响应落盘进多轮历史前剥离 <voice> 标签，避免上下文污染与重复 Token 消耗。"""
+        if (
+            self.plans.closing
+            or (not self.plans.config.get("enable", True) and not getattr(event, "_btts_trigger", False))
+        ):
+            return
         completion = getattr(resp, "completion_text", None)
         if not isinstance(completion, str) or not completion:
             return
@@ -120,6 +125,46 @@ class ReplyDelivery:
                 resp.completion_text = cleaned
             except Exception:
                 pass
+
+    @staticmethod
+    def _pending_voice_tool_call(event) -> tuple[bool, str]:
+        run = getattr(event, "_btts_run", None)
+        messages = getattr(run, "messages", None)
+        if not isinstance(messages, list) or not messages:
+            return False, ""
+        decision = messages[-1]
+        if getattr(decision, "role", None) != "assistant":
+            return False, ""
+        calls = getattr(decision, "tool_calls", None) or ()
+        has_voice_call = False
+        for call in calls:
+            fn = call.get("function") if isinstance(call, dict) else getattr(call, "function", None)
+            name = fn.get("name") if isinstance(fn, dict) else getattr(fn, "name", None)
+            if name == "send_voice_message":
+                has_voice_call = True
+                break
+        if not has_voice_call:
+            return False, ""
+        content = getattr(decision, "content", None)
+        narration = content if isinstance(content, str) else "".join(
+            getattr(part, "text", "") or ""
+            for part in content or ()
+            if getattr(part, "type", None) == "text"
+        )
+        return True, narration
+
+    def _matches_narration(self, raw_text: str, cleaned_text: str, narration: str) -> bool:
+        if not narration.strip():
+            return False
+        candidates = [narration]
+        segs, found_tag, found_marker, cleaned, _ = self.prompts.extract_tags_from_text(narration.strip())
+        if found_tag or found_marker:
+            if cleaned:
+                candidates.append(cleaned)
+            if segs:
+                candidates.append(" ".join(segs))
+        norm_targets = {"".join(item.split()) for item in candidates if item.strip()}
+        return any("".join(text.split()) in norm_targets for text in (raw_text, cleaned_text) if text.strip())
 
     def _clean_text_only(self, result):
         # 保留引用、图片和代码示例。仅有台词时仍保留可读文字。
@@ -152,6 +197,8 @@ class ReplyDelivery:
             result = event.get_result()
             extracted = getattr(event, "_btts_llm_extract", None)
             event._btts_llm_extract = None
+            if (self.plans.closing or not self.plans.config.get("enable", True)) and not extracted:
+                return
             if not result or not result.chain:
                 return
             if not extracted and not (
@@ -305,10 +352,24 @@ class ReplyDelivery:
                 elif chain_modified and new_chain:
                     result.chain = new_chain
                 return
-            # 工具执行中或已失败时，残留标签只参与清洗，不能再启动一次合成。
-            if getattr(event, "_btts_tool_running", False) or getattr(event, "_btts_tool_attempted", False):
+            pending_tool, decision_narration = self._pending_voice_tool_call(event)
+            tool_active = getattr(event, "_btts_tool_running", False) or (
+                pending_tool and not getattr(event, "_btts_tool_attempted", False)
+            )
+            # 工具即将执行、执行中或已失败时，残留标签只参与清洗，不能再启动一次合成。
+            if tool_active or getattr(event, "_btts_tool_attempted", False):
+                raw_text = "".join(c.text or "" for c in result.chain if isinstance(c, Plain))
                 self._clean_text_only(result)
-                if not getattr(event, "_btts_tool_running", False):
+                cleaned_text = "".join(c.text or "" for c in result.chain if isinstance(c, Plain))
+                if (
+                    tool_active
+                    and decision_narration.strip()
+                    and getattr(event, "_btts_narration_result", None) is None
+                    and self._matches_narration(raw_text, cleaned_text, decision_narration)
+                ):
+                    event._btts_narration_result = result
+                    event._btts_narration_inflight = True
+                if not tool_active:
                     self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
                 return
             if not found_tag or getattr(event, "_btts_score_rejected", False) or (
@@ -547,7 +608,10 @@ class ReplyDelivery:
                         self.rhythm.rollback_group_cooldown(gkey, reservation)
                         if audio_path:
                             self.files.schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
-                        self.rhythm.trace("direct", "send", detail="发送失败，保留正文")
+                        self.rhythm.trace(
+                            "direct", "send", ms=round((time.monotonic() - started) * 1000),
+                            detail="发送失败，保留正文",
+                        )
                         self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
                         logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 前置语音发送异常 ({type(exc).__name__})，保留正文。")
                         result.chain = new_chain
@@ -706,6 +770,8 @@ class ReplyDelivery:
         finally:
             if outcome != "sent":
                 self.rhythm.rollback_group_cooldown(gkey, reservation)
+                if not self.plans.closing:
+                    self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
             if not self.plans.closing:
                 self.rhythm.delivery_counts[outcome] += 1
                 elapsed = round((time.monotonic() - submitted) * 1000)
@@ -734,24 +800,44 @@ class ReplyDelivery:
                 self.rhythm.update_rhythm_after_turn(
                     event, spoke_voice=spoke, force_speak=bool(getattr(event, "_btts_force_speak", False))
                 )
-            return
+            return bool(spoke)
         event._btts_delivery_consumed = True
         event._btts_deferred = event._btts_target_result = None
         async with self.plans.voice_scope(event):
             if not self._can_deliver(event):
                 self._abort_deferred(speech)
-                return
-            await self._flush_deferred(event, speech)
+                self.rhythm.delivery_counts["blocked"] += 1
+                self.rhythm.trace("delivery", "blocked")
+                self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
+                return False
+            return await self._flush_deferred(event, speech)
 
     async def on_after_message_sent(self, event: AstrMessageEvent):
+        current = event.get_result()
         sent = getattr(event, "_btts_body_sent", None)
-        if sent is not None and not sent.is_set():
-            result = event.get_result()
-            chain = getattr(result, "chain", None) or ()
+        narration_result = getattr(event, "_btts_narration_result", None)
+        narration_inflight = bool(getattr(event, "_btts_narration_inflight", False))
+        narration_matched = False
+
+        if narration_result is not None:
+            if current is narration_result or (current is None and narration_inflight):
+                narration_matched = True
+                event._btts_narration_inflight = False
+                event._btts_narration_sent = True
+                event._btts_sent_result = narration_result
+                if sent is not None:
+                    sent.set()
+        elif sent is not None and current is not None:
+            chain = getattr(current, "chain", None) or ()
             text = "".join(c.text or "" for c in chain if isinstance(c, Plain))
             if text.strip():
                 event._btts_sent_text = text
-                event._btts_sent_result = result
+                event._btts_sent_result = current
+                texts = getattr(event, "_btts_sent_texts", None)
+                if not isinstance(texts, set):
+                    texts = set()
+                    event._btts_sent_texts = texts
+                texts.add("".join(text.split()))
                 sent.set()
 
         paths = getattr(event, "_btts_cleanup_paths", None) or []
@@ -769,15 +855,18 @@ class ReplyDelivery:
         if self.plans.closing:
             self._abort_deferred(speech)
             return
-        if target is not event.get_result():
+        target_matched = current is target or (narration_matched and target is narration_result)
+        if not target_matched:
             self._abort_deferred(speech)
             self.rhythm.delivery_counts["blocked"] += 1
             self.rhythm.trace("delivery", "blocked")
+            self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
             return
         async with self.plans.voice_scope(event):
             if not self._can_deliver(event):
                 self._abort_deferred(speech)
                 self.rhythm.delivery_counts["blocked"] += 1
                 self.rhythm.trace("delivery", "blocked")
+                self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
                 return
             await self._flush_deferred(event, speech)

@@ -313,9 +313,12 @@ class ConversationRhythm:
     def update_rhythm_after_turn(
         self, event: AstrMessageEvent, spoke_voice: bool, force_speak: bool = False
     ):
+        if getattr(event, "_btts_rhythm_updated", False):
+            return
         rkey = self.get_rhythm_key(event)
         if not rkey:
             return
+        event._btts_rhythm_updated = True
         state = self.get_rhythm_state(rkey)
         now = time.monotonic()
         state["last_updated"] = now

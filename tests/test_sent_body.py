@@ -1,8 +1,9 @@
-"""Offline regression tests for AstrBot's concurrent RespondStage and tool loop."""
+"""Offline regression tests for AstrBot v4.30.5 concurrent RespondStage and tool loop."""
 import asyncio
 import importlib
 import sys
 import unittest
+from collections import Counter
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -11,20 +12,43 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 def load_services():
     root = Path(__file__).resolve().parents[1]
-    modules = {"tts_test": NS(__path__=[str(root)], __spec__=importlib.machinery.ModuleSpec("tts_test", None, is_package=True))}
-    for name in ("astrbot", "astrbot.api", "astrbot.api.event", "astrbot.api.provider",
-                 "astrbot.api.message_components", "tts_test.compat"):
+    modules = {
+        "tts_test": NS(
+            __path__=[str(root)],
+            __spec__=importlib.machinery.ModuleSpec("tts_test", None, is_package=True),
+        )
+    }
+    for name in (
+        "astrbot",
+        "astrbot.api",
+        "astrbot.api.event",
+        "astrbot.api.provider",
+        "astrbot.api.message_components",
+        "tts_test.compat",
+    ):
         modules[name] = MagicMock()
-    for name in ("catalog", "cleaning", "errors", "files", "plans", "platforms", "expression",
-                 "rhythm", "sessions", "runtime", "synthesis"):
+    for name in (
+        "catalog",
+        "cleaning",
+        "errors",
+        "files",
+        "plans",
+        "platforms",
+        "expression",
+        "sessions",
+        "runtime",
+        "synthesis",
+    ):
         modules["tts_test.core." + name] = MagicMock()
     modules["tts_test.providers"] = MagicMock()
     modules["tts_test.core.errors"].SpeechQueueFull = type("SpeechQueueFull", (Exception,), {})
     modules["tts_test.core.errors"].preview_error = str
     with patch.dict(sys.modules, modules):
+        rhythm = importlib.import_module("tts_test.core.rhythm")
         prompts = importlib.import_module("tts_test.core.prompts")
         tools = importlib.import_module("tts_test.core.tools")
         delivery = importlib.import_module("tts_test.core.delivery")
+
     class Plain(NS):
         def __init__(self, text):
             super().__init__(text=text)
@@ -37,11 +61,62 @@ def load_services():
     delivery.needs_silk = lambda _: False
     tools.Message = tools.TextPart = tools.PlainOutput = tools.MessageCompleted = NS
     tools.check_delivery_allowed = delivery.check_delivery_allowed
-    tools.DeferredSpeech = lambda text, *args, **kw: NS(text=text, **kw)
-    return tools.SpeechTool, delivery.ReplyDelivery, prompts.PromptBuilder, Plain, delivery, tools
+    tools.DeferredSpeech = lambda text, *args, **kw: NS(
+        text=text,
+        audio_path=kw.get("audio_path"),
+        gkey=kw.get("gkey", ""),
+        reservation=kw.get("reservation"),
+        synth_ms=kw.get("synth_ms"),
+        emotion=args[0] if len(args) > 0 else kw.get("emotion", ""),
+        speed=args[1] if len(args) > 1 else kw.get("speed"),
+        style=kw.get("style", ""),
+        intensity=kw.get("intensity"),
+    )
+    prompts.TextPart = NS
+    prompts.check_delivery_allowed = delivery.check_delivery_allowed
+    return (
+        tools.SpeechTool,
+        delivery.ReplyDelivery,
+        prompts.PromptBuilder,
+        rhythm.ConversationRhythm,
+        Plain,
+        delivery,
+        tools,
+        prompts,
+    )
 
 
-SpeechTool, ReplyDelivery, PromptBuilder, Plain, delivery_module, tool_module = load_services()
+(
+    SpeechTool,
+    ReplyDelivery,
+    PromptBuilder,
+    ConversationRhythm,
+    Plain,
+    delivery_module,
+    tool_module,
+    prompts_module,
+) = load_services()
+
+
+def make_plans():
+    plans = MagicMock(voice={}, closing=False, config={"enable": True})
+    plans.generation = object()
+    plans.voice_enabled.return_value = True
+    plans.still_allowed.return_value = True
+    plans.get_enable_advanced_tts.return_value = True
+    plans.get_enable_smart_judge.return_value = False
+    plans.get_enable_text_clean.return_value = False
+    plans.get_max_voice_length.return_value = 100
+    plans.get_output_mode.return_value = "text_then_voice"
+    plans.get_active_custom_tts_model.return_value = None
+    plans.get_group_cooldown.return_value = 0
+    plans.get_speak_tendency.return_value = 50
+    plans.get_speak_probability.return_value = 100
+    plans.is_split_language_mode.return_value = False
+    plans.get_target_language.return_value = "日语"
+    plans.uses_direct_model.return_value = False
+    plans.voice_scope.return_value = nullcontext()
+    return plans
 
 
 class SentBodyTests(unittest.IsolatedAsyncioTestCase):
@@ -50,18 +125,20 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         e.get_result = lambda: e.result
         e.clear_result = lambda: setattr(e, "result", None)
         self.turn = NS(input=NS(event=e, streaming=False), cancellation_requested=False, emit=MagicMock())
-        self.decision = NS(role="assistant", content="正文",
-                           tool_calls=[{"function": {"name": "send_voice_message"}}])
-        self.run = NS(context=NS(_output_turn=self.turn, send_to_user=True),
-                      run_end_reason="completed", messages=[NS(role="user"), self.decision])
-        plans = MagicMock(voice={}, closing=False)
-        plans.get_enable_smart_judge.return_value = plans.get_enable_text_clean.return_value = False
-        plans.get_max_voice_length.return_value = 100
-        plans.get_output_mode.return_value = "text_then_voice"
-        plans.get_active_custom_tts_model.return_value = None
-        plans.voice_scope.return_value = nullcontext()
+        self.decision = NS(
+            role="assistant",
+            content="正文",
+            tool_calls=[{"function": {"name": "send_voice_message"}}],
+        )
+        self.run = NS(
+            context=NS(_output_turn=self.turn, send_to_user=True),
+            run_end_reason="completed",
+            messages=[NS(role="user"), self.decision],
+        )
+        self.plans = plans = make_plans()
         e._btts_generation = plans.generation
         services = {k: MagicMock() for k in ("catalog", "cleaning", "files", "prompts", "rhythm", "synthesis")}
+        services["rhythm"].delivery_counts = Counter()
         self.tool = SpeechTool(plans=plans, **services)
         self.tool.prompts.extract_tags_from_text = PromptBuilder.extract_tags_from_text
         self.tool.cleaning.check_skip_before_tts.return_value = None
@@ -73,18 +150,18 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.delivery._flush_deferred = AsyncMock()
         await self.tool.begin_voice_turn(e, self.run)
 
-    async def call(self):
-        return await self.tool.send_voice_message_tool_scoped(self.event, "你好", "", "", 1, "正文")
+    async def call(self, reply_text="正文", text="你好"):
+        return await self.tool.send_voice_message_tool_scoped(self.event, text, "", "", 1, reply_text)
 
     async def done(self):
         await self.tool.finish_voice_turn(self.event, self.run, None, self.delivery)
 
-    async def sent(self):
-        self.event.result = NS(chain=[Plain(text="正文")])
+    async def sent(self, text="正文"):
+        self.event.result = NS(chain=[Plain(text=text)], result_content_type="llm")
         await self.delivery.on_after_message_sent(self.event)
 
     async def test_concurrent_send(self):
-        self.event.result = NS(chain=[Plain(text="正文")])
+        self.event.result = NS(chain=[Plain(text="正文")], result_content_type="llm")
         task = asyncio.create_task(self.call())
         await asyncio.sleep(0)
         await self.delivery.on_after_message_sent(self.event)
@@ -124,11 +201,13 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
     async def test_multiple_calls_keep_loop(self):
         self.decision.tool_calls.append({"function": {"name": "other"}})
         await self.sent()
-        self.assertIsInstance(await self.call(), str)
+        res = await self.call()
+        self.assertIsInstance(res, str)
+        self.assertNotIn("请继续输出", res)
 
-    async def test_failure_emits_clean_body_and_history_once(self):
+    async def test_failure_without_narration_emits_clean_body_and_history_once(self):
         self.tool.synthesis.provider_audio.side_effect = RuntimeError("offline")
-        self.decision.content = "前置文字"
+        self.decision.content = None
         result = await self.tool.send_voice_message_tool_scoped(
             self.event, "你好", "", "", 1, "[voice]正文<voice score='4'>你好</voice><jp>こんにちは</jp>"
         )
@@ -139,15 +218,36 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.run.messages[-1].content[0].text, "正文")
         self.delivery._flush_deferred.assert_not_awaited()
 
-    async def test_voice_only_failure_uses_visible_text(self):
+    async def test_failure_with_pending_narration_does_not_duplicate_body_or_history(self):
+        self.tool.synthesis.provider_audio.side_effect = RuntimeError("offline")
+        self.decision.content = "前置文字<jp>こんにちは</jp>"
+        self.assertIsNone(await self.call(reply_text="正文"))
+        await self.done()
+        self.turn.emit.assert_not_called()
+        self.assertEqual(len(self.run.messages), 2)
+        self.assertEqual(self.decision.content, "前置文字")
+        self.delivery._flush_deferred.assert_not_awaited()
+
+    async def test_voice_only_failure_with_narration_cleans_history_without_reemit(self):
         self.tool.plans.get_output_mode.return_value = "voice_only"
         self.tool.synthesis.provider_audio.return_value = ""
         self.decision.content = [NS(type="think", text="隐藏"), NS(type="text", text="正文<jp>你好</jp>")]
         self.assertIsNone(await self.tool.send_voice_message_tool_scoped(self.event, "你好", "", "", 1, ""))
         await self.done()
-        self.assertEqual(self.turn.emit.call_args.args[0].content[0].text, "正文")
+        self.turn.emit.assert_not_called()
+        self.assertEqual(len(self.run.messages), 2)
+        self.assertEqual(self.decision.content[1].text, "正文")
 
-    async def test_skip_reuses_body(self):
+    async def test_voice_only_failure_without_narration_or_reply_guides_round2_text(self):
+        self.tool.plans.get_output_mode.return_value = "voice_only"
+        self.tool.synthesis.provider_audio.return_value = ""
+        self.decision.content = [NS(type="think", text="隐藏")]
+        res = await self.tool.send_voice_message_tool_scoped(self.event, "你好", "", "", 1, "")
+        self.assertIsInstance(res, str)
+        self.assertIn("文字回复", res)
+
+    async def test_skip_without_narration_reuses_body(self):
+        self.decision.content = None
         self.tool.plans.still_allowed.return_value = False
         self.assertIsNone(await self.call())
         await self.done()
@@ -157,9 +257,9 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
     async def test_already_cleaned(self):
         self.decision.content = None
         await self.sent()
-        self.assertIsNone(await self.tool.send_voice_message_tool_scoped(
-            self.event, "你好", "", "", 1, "正文<jp>你好</jp>"
-        ))
+        self.assertIsNone(
+            await self.tool.send_voice_message_tool_scoped(self.event, "你好", "", "", 1, "正文<jp>你好</jp>")
+        )
         await self.done()
         self.turn.emit.assert_not_called()
         self.delivery._flush_deferred.assert_awaited_once()
@@ -169,6 +269,17 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         await self.delivery.on_after_message_sent(self.event)
         self.assertIsInstance(await self.call(), str)
         self.assertIsNotNone(self.event.result)
+
+    async def test_unrelated_notice_then_cleared_does_not_block_real_narration(self):
+        self.event.result = NS(chain=[Plain(text="插件通知")])
+        await self.delivery.on_after_message_sent(self.event)
+        self.event.clear_result()
+        await self.sent("正文")
+        self.event.clear_result()
+        self.assertIsNone(await self.call())
+        await self.done()
+        self.delivery._flush_deferred.assert_awaited_once()
+        self.turn.emit.assert_not_called()
 
     async def test_decision_text_parts(self):
         self.decision.content = [NS(type="think"), NS(type="text", text="先发的回复")]
@@ -200,6 +311,17 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.tool.plans.voice_scope.assert_not_called()
         self.tool.synthesis.provider_audio.assert_not_awaited()
 
+    async def test_disabled_plugin_does_not_strip_unrelated_llm_tags(self):
+        self.plans.config["enable"] = False
+        del self.event._btts_trigger
+        raw = "讨论标签 <voice>示例</voice> 和 [voice]"
+        response = NS(completion_text=raw)
+        await self.delivery.strip_voice_tags_from_llm_response(self.event, response)
+        self.assertEqual(response.completion_text, raw)
+        self.event.result = NS(result_content_type="llm", chain=[Plain(raw)])
+        await self.delivery.handle_bilingual_tts(self.event)
+        self.assertEqual(self.event.result.chain, [Plain(raw)])
+
     async def test_no_trigger_keeps_code_and_voice_only_text(self):
         del self.event._btts_trigger
         self.event.result = NS(result_content_type="llm", chain=[Plain("<jp>你好</jp>")])
@@ -218,6 +340,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.event.result.chain, [Plain(raw)])
 
     async def test_tool_available_but_not_called(self):
+        self.decision.tool_calls = []
         self.event.result = NS(result_content_type="llm", chain=[Plain("[voice]正文")])
         await self.delivery.handle_bilingual_tts(self.event)
         self.assertEqual(self.event.result.chain, [Plain("正文")])
@@ -243,6 +366,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.tool.rhythm.rollback_group_cooldown.assert_called_once()
 
     async def test_tool_timeout_no_retry(self):
+        self.decision.content = None
         self.tool.plans.get_output_mode.return_value = "voice_only"
         with patch.object(tool_module, "send_record", AsyncMock(side_effect=TimeoutError)) as send:
             self.assertIsNone(await self.call())
@@ -255,6 +379,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
     async def test_deferred_delivery_once(self):
         del self.delivery._flush_deferred
         self.tool.synthesis.provider_audio.return_value = __file__
+
         async def inline(fn, *args):
             return fn(*args)
 
@@ -275,6 +400,8 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.event._btts_deferred)
 
     async def test_blocked_during_synthesis(self):
+        self.decision.content = None
+
         def revoke(*args, **kwargs):
             self.tool.plans.still_allowed.return_value = False
             raise RuntimeError("permission changed")
@@ -286,3 +413,361 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
             log.error.assert_not_called()
             log.warning.assert_not_called()
         self.turn.emit.assert_called_once()
+
+    async def test_finish_after_sent_body_blocked_updates_counts_and_rhythm(self):
+        del self.delivery._flush_deferred
+        self.plans.still_allowed.return_value = False
+        self.event._btts_deferred = tool_module.DeferredSpeech("你好", audio_path="a.wav", gkey="g", reservation=(1, None))
+        await self.delivery.finish_after_sent_body(self.event, spoke=False)
+        self.assertEqual(self.delivery.rhythm.delivery_counts["blocked"], 1)
+        self.delivery.rhythm.rollback_group_cooldown.assert_called_once()
+        self.delivery.rhythm.update_rhythm_after_turn.assert_called_once_with(self.event, spoke_voice=False)
+
+
+class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
+    """Simulate AstrBot v4.30.5 native runner + present_turn + ResultDecorateStage + RespondStage."""
+
+    def _build_stack(self, *, streaming=False, output_mode="text_then_voice", smart=False):
+        plans = make_plans()
+        plans.get_output_mode.return_value = output_mode
+        plans.get_enable_smart_judge.return_value = smart
+        sessions = MagicMock()
+        sessions.extract_event_identity.return_value = ("aiocqhttp:GroupMessage:100", "100", "u1", "aiocqhttp:GroupMessage:100")
+        rhythm = ConversationRhythm(plans=plans, sessions=sessions)
+        prompts = PromptBuilder(plans=plans, rhythm=rhythm, sessions=sessions)
+        cleaning = MagicMock()
+        cleaning.check_skip_before_tts.return_value = None
+        files = MagicMock()
+        catalog = MagicMock()
+        synthesis = MagicMock()
+        synthesis.speech_slot.return_value = nullcontext(5)
+        synthesis.provider_audio = AsyncMock(return_value=__file__)
+        tool = SpeechTool(
+            catalog=catalog,
+            cleaning=cleaning,
+            files=files,
+            plans=plans,
+            prompts=prompts,
+            rhythm=rhythm,
+            synthesis=synthesis,
+        )
+        delivery = ReplyDelivery(
+            catalog=catalog,
+            cleaning=cleaning,
+            files=files,
+            plans=plans,
+            prompts=prompts,
+            rhythm=rhythm,
+            sessions=sessions,
+            synthesis=synthesis,
+        )
+        event = NS(_btts_trigger="tool_calling", is_stopped=lambda: False, result=None)
+        event.get_result = lambda: event.result
+        event.set_result = lambda res: setattr(event, "result", res)
+        event.clear_result = lambda: setattr(event, "result", None)
+        event._btts_generation = plans.generation
+        return plans, rhythm, prompts, tool, delivery, event, streaming
+
+    async def _run_simulated_turn(
+        self,
+        *,
+        narration,
+        reply_text="正文",
+        speech_text="こんにちは",
+        output_mode="text_then_voice",
+        buffer_intermediate=False,
+        reply_prefix="",
+        strip_punctuation=False,
+        narration_before_tool=False,
+        respond_delay=0.0,
+        synth_delay=0.0,
+        synth_result=__file__,
+        synth_error=None,
+        wait_timeout_override=None,
+    ):
+        plans, rhythm, prompts, tool, delivery, event, _ = self._build_stack(
+            streaming=False, output_mode=output_mode
+        )
+        sent_texts = []
+        sent_records = []
+        tool_direct_resends = []
+
+        async def fake_provider_audio(*args, **kwargs):
+            if synth_delay:
+                await asyncio.sleep(synth_delay)
+            if synth_error is not None:
+                raise synth_error
+            return synth_result
+
+        tool.synthesis.provider_audio = AsyncMock(side_effect=fake_provider_audio)
+
+        queue: asyncio.Queue = asyncio.Queue()
+        turn = NS(input=NS(event=event, streaming=False), cancellation_requested=False)
+        turn.emit = lambda payload: queue.put_nowait(payload)
+
+        decision = NS(
+            role="assistant",
+            content=narration,
+            tool_calls=[{"function": {"name": "send_voice_message"}}],
+        )
+        run = NS(
+            context=NS(_output_turn=turn, send_to_user=True),
+            run_end_reason="completed",
+            messages=[NS(role="user"), decision],
+        )
+        await tool.begin_voice_turn(event, run)
+
+        async def deliver_chain(chain):
+            result = NS(chain=list(chain), result_content_type="llm")
+            event.set_result(result)
+            # ResultDecorateStage: on_decorating_result first, then host reply_prefix / segmented_reply
+            await delivery.handle_bilingual_tts(event)
+            result = event.get_result()
+            if result is None or not result.chain:
+                event.clear_result()
+                return
+            if reply_prefix:
+                for comp in result.chain:
+                    if isinstance(comp, Plain):
+                        comp.text = reply_prefix + comp.text
+                        break
+            if strip_punctuation:
+                new_chain = []
+                for comp in result.chain:
+                    if isinstance(comp, Plain):
+                        cleaned = comp.text.rstrip("。？！~…")
+                        if cleaned:
+                            new_chain.append(Plain(cleaned))
+                    else:
+                        new_chain.append(comp)
+                result.chain = new_chain
+            # RespondStage holds local reference `result` across await event.send(...)
+            if respond_delay:
+                await asyncio.sleep(respond_delay)
+            text = "".join(c.text or "" for c in result.chain if isinstance(c, Plain))
+            if text.strip():
+                sent_texts.append(text)
+            await delivery.on_after_message_sent(event)
+            event.clear_result()
+
+        async def present_turn_task():
+            buffered = []
+            while True:
+                item = await queue.get()
+                if item == "TURN_FINISHED":
+                    if buffered:
+                        await deliver_chain(buffered)
+                    return
+                chain = [Plain(p.text) for p in item.content if getattr(p, "text", None)]
+                if not chain:
+                    continue
+                if buffer_intermediate:
+                    buffered.extend(chain)
+                else:
+                    await deliver_chain(chain)
+
+        async def fake_send_record(_event, record, _files):
+            sent_records.append(record)
+            return {"message_id": f"m{len(sent_records)}"}
+
+        async def inline(fn, *args):
+            return fn(*args)
+
+        real_wait_for = asyncio.wait_for
+
+        async def maybe_short_wait_for(aw, timeout=None):
+            if wait_timeout_override is not None and timeout == 3.0:
+                timeout = wait_timeout_override
+            return await real_wait_for(aw, timeout=timeout)
+
+        # AstrBot ToolLoopAgentRunner L2233-2234 emits narration BEFORE entering tool
+        if narration:
+            visible = narration if isinstance(narration, str) else "".join(
+                getattr(p, "text", "") or "" for p in narration if getattr(p, "type", None) == "text"
+            )
+            if visible:
+                turn.emit(NS(content=(NS(text=visible),)))
+
+        with (
+            patch.object(delivery_module, "send_record", AsyncMock(side_effect=fake_send_record)),
+            patch.object(tool_module, "send_record", AsyncMock(side_effect=fake_send_record)),
+            patch.object(asyncio, "to_thread", inline),
+            patch.object(asyncio, "wait_for", side_effect=maybe_short_wait_for),
+        ):
+            pipeline_task = asyncio.create_task(present_turn_task())
+            if narration_before_tool:
+                # Let present_turn run ResultDecorateStage (and start RespondStage) BEFORE tool starts
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+
+            event._btts_tool_running = True
+            try:
+                tool_ret = await tool.send_voice_message_tool_scoped(
+                    event, speech_text, "", "", 1.0, reply_text
+                )
+            finally:
+                event._btts_tool_running = False
+
+            # Simulate tool_executor.py L677-685 when tool returns None
+            if tool_ret is None:
+                res = event.get_result()
+                if res is not None and getattr(res, "chain", None):
+                    tool_direct_resends.append(res.chain)
+            # Simulate MainAgentHooks.on_tool_end L96
+            event.clear_result()
+
+            if tool_ret is None:
+                await tool.finish_voice_turn(event, run, None, delivery)
+            turn.emit("TURN_FINISHED")
+            await pipeline_task
+
+        return {
+            "tool_ret": tool_ret,
+            "sent_texts": sent_texts,
+            "sent_records": sent_records,
+            "tool_direct_resends": tool_direct_resends,
+            "messages": run.messages,
+            "rhythm": rhythm,
+            "event": event,
+        }
+
+    async def test_fast_tool_with_narration_no_duplicate_body_or_history(self):
+        # Tool returns immediately before present_turn even wakes up to call event.set_result
+        res = await self._run_simulated_turn(
+            narration="前置正文",
+            reply_text="工具正文",
+            output_mode="text_async_voice",
+            narration_before_tool=False,
+        )
+        self.assertIsNone(res["tool_ret"])
+        self.assertEqual(res["sent_texts"], ["前置正文"])
+        self.assertEqual(len(res["sent_records"]), 1)
+        self.assertEqual(res["tool_direct_resends"], [])
+        self.assertEqual(len(res["messages"]), 2)
+
+    async def test_buffer_intermediate_messages_single_body_and_voice(self):
+        res = await self._run_simulated_turn(
+            narration="缓冲正文",
+            reply_text="缓冲正文",
+            output_mode="text_then_voice",
+            buffer_intermediate=True,
+        )
+        self.assertIsNone(res["tool_ret"])
+        self.assertEqual(res["sent_texts"], ["缓冲正文"])
+        self.assertEqual(len(res["sent_records"]), 1)
+        self.assertEqual(res["tool_direct_resends"], [])
+        self.assertEqual(len(res["messages"]), 2)
+
+    async def test_early_narration_before_tool_no_double_rhythm_or_double_voice(self):
+        # Case A: plain narration arrives at ResultDecorateStage before tool starts
+        res = await self._run_simulated_turn(
+            narration="早到的正文",
+            reply_text="早到的正文",
+            output_mode="text_then_voice",
+            narration_before_tool=True,
+        )
+        self.assertIsNone(res["tool_ret"])
+        self.assertEqual(res["sent_texts"], ["早到的正文"])
+        self.assertEqual(len(res["sent_records"]), 1)
+        self.assertEqual(res["rhythm"].skips["no_tool"], 0)
+        rkey = res["rhythm"].get_rhythm_key(res["event"])
+        self.assertEqual(res["rhythm"].get_rhythm_state(rkey)["consecutive_voice"], 1)
+
+        # Case B: early narration accidentally carries <jp> tag -> must NOT double synthesize!
+        res_tag = await self._run_simulated_turn(
+            narration="早到的正文<jp>こんにちは</jp>",
+            reply_text="早到的正文",
+            output_mode="text_then_voice",
+            narration_before_tool=True,
+        )
+        self.assertIsNone(res_tag["tool_ret"])
+        self.assertEqual(res_tag["sent_texts"], ["早到的正文"])
+        self.assertEqual(len(res_tag["sent_records"]), 1)
+        self.assertEqual(res_tag["rhythm"].skips["no_tool"], 0)
+        self.assertEqual(res_tag["messages"][1].content, "早到的正文")
+
+    async def test_slow_respond_stage_over_3s_hands_off_voice_without_resending_body(self):
+        # RespondStage takes longer than the 3s wait (simulated via 0.02s override vs 0.08s send delay).
+        res = await self._run_simulated_turn(
+            narration="慢速发送的正文",
+            reply_text="慢速发送的正文",
+            output_mode="text_then_voice",
+            narration_before_tool=True,
+            respond_delay=0.08,
+            synth_delay=0.0,
+            wait_timeout_override=0.02,
+        )
+        self.assertIsNone(res["tool_ret"])
+        self.assertEqual(res["sent_texts"], ["慢速发送的正文"])
+        self.assertEqual(len(res["sent_records"]), 1)
+        self.assertEqual(res["tool_direct_resends"], [])
+        self.assertEqual(len(res["messages"]), 2)
+
+    async def test_reply_prefix_and_segmented_reply_still_match_single_round(self):
+        res = await self._run_simulated_turn(
+            narration="今天辛苦啦！",
+            reply_text="今天辛苦啦！",
+            output_mode="text_then_voice",
+            narration_before_tool=True,
+            reply_prefix="[Bot] ",
+            strip_punctuation=True,
+        )
+        self.assertIsNone(res["tool_ret"])
+        self.assertEqual(res["sent_texts"], ["[Bot] 今天辛苦啦"])
+        self.assertEqual(len(res["sent_records"]), 1)
+        self.assertEqual(res["tool_direct_resends"], [])
+        self.assertEqual(len(res["messages"]), 2)
+
+    async def test_streaming_text_then_voice_round2_guides_model_to_reply_text(self):
+        plans, rhythm, prompts, tool, delivery, event, _ = self._build_stack(
+            streaming=True, output_mode="text_then_voice"
+        )
+        # Streaming turn: begin_voice_turn does not enable single-round
+        turn = NS(input=NS(event=event, streaming=True), cancellation_requested=False, emit=MagicMock())
+        run = NS(context=NS(_output_turn=turn, send_to_user=True), run_end_reason="completed", messages=[])
+        await tool.begin_voice_turn(event, run)
+        ret = await tool.send_voice_message_tool_scoped(event, "こんにちは", "", "", 1.0, "完整正文")
+        self.assertIsInstance(ret, str)
+        self.assertIn("文字回复", ret)
+
+        req = NS(system_prompt="", extra_user_content_parts=[], func_tool=None)
+        await prompts.inject_voice_prompt_scoped(event, req)
+        hint = req.extra_user_content_parts[-1].text
+        self.assertIn("请直接输出简短的文字回复", hint)
+        self.assertNotIn("不要重复已发送的正文", hint)
+
+    async def test_round2_with_existing_narration_warns_not_to_repeat_body(self):
+        plans, rhythm, prompts, tool, delivery, event, _ = self._build_stack(
+            streaming=False, output_mode="text_then_voice"
+        )
+        event._btts_has_narration = True
+        event._btts_tool_sent = True
+        req = NS(system_prompt="", extra_user_content_parts=[], func_tool=None)
+        await prompts.inject_voice_prompt_scoped(event, req)
+        hint = req.extra_user_content_parts[-1].text
+        self.assertIn("不要重复已发送的正文", hint)
+
+    async def test_voice_only_with_pending_narration_success_suppresses_text_and_failure_keeps_clean_text(self):
+        # Success: voice sent, pending narration text stripped by voice_only delivery path
+        res_ok = await self._run_simulated_turn(
+            narration="多余文字",
+            reply_text="多余文字",
+            output_mode="voice_only",
+            buffer_intermediate=True,
+        )
+        self.assertIsNone(res_ok["tool_ret"])
+        self.assertEqual(res_ok["sent_texts"], [])
+        self.assertEqual(len(res_ok["sent_records"]), 1)
+
+        # Failure: voice fails, pending narration cleaned and delivered once as fallback
+        res_fail = await self._run_simulated_turn(
+            narration="兜底文字<jp>こんにちは</jp>",
+            reply_text="",
+            output_mode="voice_only",
+            buffer_intermediate=True,
+            synth_result="",
+        )
+        self.assertIsNone(res_fail["tool_ret"])
+        self.assertEqual(res_fail["sent_texts"], ["兜底文字"])
+        self.assertEqual(res_fail["sent_records"], [])
+        self.assertEqual(res_fail["messages"][1].content, "兜底文字")

@@ -357,6 +357,12 @@ class PromptBuilder:
 
     async def inject_voice_prompt_scoped(self, event, req):
         self.sessions.record_session_from_event(event)
+        has_sent_body = bool(
+            getattr(event, "_btts_has_narration", False)
+            or getattr(event, "_btts_narration_sent", False)
+            or getattr(event, "_btts_narration_inflight", False)
+            or getattr(event, "_btts_sent_result", None) is not None
+        )
         if getattr(event, "_btts_score_rejected", False):
             if self.plans.get_enable_advanced_tts():
                 self._inject_static_tool_prompt(
@@ -365,11 +371,12 @@ class PromptBuilder:
                     split_mode=self.plans.is_split_language_mode(),
                     lang=self.plans.get_target_language(),
                 )
-                self._inject_prompt_to_request(
-                    req,
-                    "[语音状态] 本轮评分未达门槛，不要重复已发送的正文，不要再次调用 `send_voice_message`。",
-                    dynamic=True,
+                score_hint = (
+                    "[语音状态] 本轮评分未达门槛，不要重复已发送的正文，不要再次调用 `send_voice_message`。"
+                    if has_sent_body
+                    else "[语音状态] 本轮评分未达门槛，请直接输出纯文本回复，不要再次调用 `send_voice_message`。"
                 )
+                self._inject_prompt_to_request(req, score_hint, dynamic=True)
             else:
                 self._disable_voice_tool_in_request(req)
                 self._inject_prompt_to_request(req, "本轮已决定仅回复文字，不要附带语音标签。", dynamic=True)
@@ -385,11 +392,14 @@ class PromptBuilder:
                     split_mode=self.plans.is_split_language_mode(),
                     lang=self.plans.get_target_language(),
                 )
-                done_hint = (
-                    "[语音状态] 本轮语音已发送。当前为「仅发语音」模式，请直接结束本轮回复，不要再次调用 `send_voice_message`，也不要输出多余文字。"
-                    if self.plans.get_output_mode() == "voice_only"
-                    else "[语音状态] 本轮语音已安排，不要重复已发送的正文，不要再次调用 `send_voice_message`。"
-                )
+                if self.plans.get_output_mode() == "voice_only":
+                    done_hint = (
+                        "[语音状态] 本轮语音已发送。当前为「仅发语音」模式，请直接结束本轮回复，不要再次调用 `send_voice_message`，也不要输出多余文字。"
+                    )
+                elif has_sent_body:
+                    done_hint = "[语音状态] 本轮语音已安排，不要重复已发送的正文，不要再次调用 `send_voice_message`。"
+                else:
+                    done_hint = "[语音状态] 本轮语音已安排，请直接输出简短的文字回复，不要再次调用 `send_voice_message`。"
                 self._inject_prompt_to_request(req, done_hint, dynamic=True)
             return
 
