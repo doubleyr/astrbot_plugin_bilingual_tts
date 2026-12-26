@@ -49,6 +49,14 @@ class ConversationRhythm:
             return self.delivery_key(event)
         if ":GroupMessage:" in umo or ":group:" in umo.lower():
             return umo
+        try:
+            mtype = getattr(event, "get_message_type", None)
+            if callable(mtype):
+                mt_str = str(getattr(mtype(), "value", mtype()) or "").lower()
+                if "group" in mt_str and umo:
+                    return umo
+        except Exception:
+            pass
         return ""
 
     def _prune_expired_cooldowns(self, now: float):
@@ -177,11 +185,15 @@ class ConversationRhythm:
         return mid if mid != "0" and len(mid) <= 128 else ""
 
     def record_voice_transcript(self, event, speech_text, receipt):
-        # Stock aiocqhttp returns None. Never infer an outgoing ID from the incoming event.
-        mid = self._message_id(
-            receipt.get("message_id") if isinstance(receipt, dict)
-            else getattr(receipt, "message_id", None)
+        # Stock adapters often return None. Never infer an outgoing ID from the incoming event.
+        if receipt is None:
+            return
+        raw_mid = (
+            receipt.get("message_id") or receipt.get("id")
+            if isinstance(receipt, dict)
+            else getattr(receipt, "message_id", None) or getattr(receipt, "id", None)
         )
+        mid = self._message_id(raw_mid)
         if not mid or self.plans.closing:
             return
         key = self._transcript_key(event)
@@ -204,7 +216,10 @@ class ConversationRhythm:
         if len(replies) != 1:
             return ""
         reply = replies[0]
-        if str(getattr(reply, "sender_id", "")).strip() != key[0]:
+        reply_sender = str(getattr(reply, "sender_id", "") or "").strip()
+        # Enforce bot sender check whenever the adapter populates reply.sender_id (e.g. OneBot).
+        # Adapters such as QQ Official omit sender_id on Reply, relying on our recorded outgoing ID.
+        if reply_sender and reply_sender != key[0]:
             return ""
         mid = self._message_id(getattr(reply, "id", None))
         if not mid:

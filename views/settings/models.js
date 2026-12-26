@@ -151,14 +151,17 @@ function makePlan(row, id) {
 function mergeSessions(rows) {
   for (const row of rows) {
     if (!row.umo) continue;
-    const k = row.group_id ? [...row.umo.split(':').slice(0, 2), row.group_id].join(':') : row.umo;
+    const parts = row.umo.split(':');
+    const k = row.group_id && parts.length >= 2 ? [parts[0], parts[1], row.group_id].join(':') : row.umo;
     let i = targetIndex.keys.indexOf(k, targetIndex.people + 1);
     if (i < 0) {
       i = targetIndex.keys.length;
       targetIndex.keys.push(k);
     }
     targetIndex.labels[i] = row.name || k;
-    targetIndex.details[i] = targetIndex.labels[i] === k ? '' : k;
+    const meta = [row.platform_label, row.chat_type].filter(Boolean).join(' · ');
+    const tail = targetIndex.labels[i] === k ? '' : k;
+    targetIndex.details[i] = [meta, tail].filter(Boolean).join(' · ');
   }
 }
 const protocols = {

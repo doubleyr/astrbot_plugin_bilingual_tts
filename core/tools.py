@@ -9,8 +9,7 @@ import time
 import uuid
 
 from astrbot.api import logger
-from astrbot.api.event import AstrMessageEvent, MessageChain
-from astrbot.api.message_components import Record
+from astrbot.api.event import AstrMessageEvent
 
 from ..compat import (
     Message,
@@ -25,7 +24,6 @@ from ..defaults import (
     MEANINGFUL_SPEECH_PATTERN,
     PLUGIN_DISPLAY_NAME,
     TTS_TIMEOUT_SEC,
-    VOICE_SEND_TIMEOUT_SEC,
     TTS_VOICE_ONLY_RETRY_COUNT,
     TTS_VOICE_ONLY_TIMEOUT_SEC,
 )
@@ -34,6 +32,7 @@ from .cleaning import SpeechCleaner
 from .errors import SpeechQueueFull, preview_error
 from .files import AudioFiles
 from .plans import VoicePlans
+from .platforms import build_voice_record, check_delivery_allowed, send_record
 from .prompts import PromptBuilder
 from .rhythm import ConversationRhythm
 from .synthesis import DeferredSpeech, Synthesizer
@@ -246,6 +245,9 @@ class SpeechTool:
 
         event._btts_tool_attempted = True
         output_mode = self.plans.get_output_mode()
+        platform_ok, platform_reason, caps = check_delivery_allowed(event, output_mode)
+        if not platform_ok:
+            return finish(f"{platform_reason}，请直接输出文字回复。")
         if self.plans.get_enable_smart_judge() and not getattr(event, "_btts_force_speak", False):
             threshold = getattr(event, "_btts_threshold", 3)
             # AstrBot number may arrive as 3 or 3.0. Reject bool, fractions and non-finite values.
@@ -363,10 +365,10 @@ class SpeechTool:
                 event._btts_tool_sent = True
                 status = "deferred"
                 return finish("语音已合成，将在正文发出后立即发送，请继续输出简短的文字回复。", spoke=False)
-            audio_record = Record.fromFileSystem(audio_path)
+            audio_record = build_voice_record(audio_path, speech_text)
             status = "send"
             receipt = await asyncio.wait_for(
-                event.send(MessageChain([audio_record])), timeout=VOICE_SEND_TIMEOUT_SEC
+                send_record(event, audio_record, self.files), timeout=caps.send_timeout_sec
             )
             status = "sent"
             self.files.schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)

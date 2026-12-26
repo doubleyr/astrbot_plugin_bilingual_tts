@@ -8,7 +8,6 @@ import time
 
 from astrbot.api import AstrBotConfig
 from astrbot.api.event import AstrMessageEvent
-from astrbot.api.message_components import Record
 
 from ..defaults import (
     AFTER_SENT_DELETE_DELAY_SEC,
@@ -25,6 +24,16 @@ from .catalog import ProviderCatalog
 from .errors import preview_error
 from .files import AudioFiles
 from .plans import VoicePlans
+from .platforms import (
+    send_record,
+    build_voice_record,
+    check_delivery_allowed,
+    has_ffmpeg,
+    has_silk_encoder,
+    inspect_event_platform,
+    needs_ffmpeg,
+    needs_silk,
+)
 from .rhythm import ConversationRhythm
 from .sessions import SessionDirectory
 from .settings import Settings
@@ -62,12 +71,38 @@ class Commands:
             result = await self._btts_status_scoped(event)
         yield result
 
+    @staticmethod
+    def _platform_status_lines(event: AstrMessageEvent, output_mode: str) -> list[str]:
+        ok, reason, caps = check_delivery_allowed(event, output_mode)
+        scene_labels = {
+            "qq_group": "群聊",
+            "qq_c2c": "私聊",
+            "qq_guild": "频道",
+            "qq_guild_dm": "频道私信",
+            "passive_xml": "被动回复",
+            "active": "主动发送",
+            "webhook": "Webhook",
+            "fixed_webhook": "固定推送地址",
+        }
+        scene_note = f"（{scene_labels[caps.scene]}）" if caps.scene in scene_labels else ""
+        lines = [f"平台：{caps.label}{scene_note}"]
+        if not ok:
+            lines.append(f"平台提示：{reason}")
+        else:
+            if needs_silk(caps.platform) and not has_silk_encoder():
+                lines.append("环境提示：缺少 silk-python (pysilk)，QQ 官方机器人语音转码可能失败。")
+            if needs_ffmpeg(caps.platform) and not has_ffmpeg():
+                lines.append("环境提示：未检测到 ffmpeg，当前平台音频转码可能失败。")
+        return lines
+
     async def _btts_status_scoped(self, event):
         self.sessions.record_session_from_event(event)
         status = "开启" if self.plans.voice_enabled() else "关闭"
         if not self.plans.voice.get("_enabled"):
+            caps = inspect_event_platform(event)
             return event.plain_result(
                 f"【{PLUGIN_DISPLAY_NAME} v{PLUGIN_VERSION}】\n"
+                f"平台：{caps.label}\n"
                 f"人格：{self.plans.voice['_persona_id']}（{self.plans.voice['_source']}）\n"
                 "当前只发文字。\n"
                 f"{self.rhythm.delivery_summary()}"
@@ -93,7 +128,8 @@ class Commands:
             "text_then_voice": "文字在前 + 语音",
             "voice_only": "仅发语音",
         }
-        out_text = out_map.get(self.plans.get_output_mode(), "语音在前 + 文字")
+        output_mode = self.plans.get_output_mode()
+        out_text = out_map.get(output_mode, "语音在前 + 文字")
         rkey = self.rhythm.get_rhythm_key(event)
         rstate = self.rhythm.session_rhythm.get(rkey, {})
         now_m = time.monotonic()
@@ -108,8 +144,10 @@ class Commands:
         if self.rhythm.is_group_in_cooldown(event):
             rhythm_tags.append("群聊冷却中")
         rhythm_str = " | ".join(rhythm_tags) if rhythm_tags else "常规"
+        platform_lines = "\n".join(self._platform_status_lines(event, output_mode))
         return event.plain_result(
             f"【{PLUGIN_DISPLAY_NAME} v{PLUGIN_VERSION}】\n"
+            f"{platform_lines}\n"
             f"人格：{self.plans.voice['_persona_id']}（{self.plans.voice['_source']}）\n"
             f"状态：{status}（{out_text}）\n"
             f"发声策略：{mode_text}\n"
@@ -140,6 +178,18 @@ class Commands:
         """绕过对话模型直接合成一条测试语音：/btts say <台词>"""
         async with self.plans.voice_scope(event):
             result, path = await self._btts_say_scoped(event, text)
+        if path:
+            caps = inspect_event_platform(event)
+            if needs_silk(caps.platform) or caps.platform == "line":
+                try:
+                    await asyncio.wait_for(send_record(event, result.chain[0], self.files), caps.send_timeout_sec)
+                except asyncio.TimeoutError:
+                    yield event.plain_result("发送超时，结果未知，请勿重复发送。")
+                except Exception:
+                    yield event.plain_result("语音发送失败，请检查平台转码与上传日志。")
+                else:
+                    self.files.schedule_cache_cleanup(path, delay=AFTER_SENT_DELETE_DELAY_SEC)
+                return
         yield result
         if path:
             self.files.schedule_cache_cleanup(path, delay=AFTER_SENT_DELETE_DELAY_SEC)
@@ -148,6 +198,9 @@ class Commands:
         self.sessions.record_session_from_event(event)
         if not self.plans.voice_enabled() or not self.plans.still_allowed(event):
             return event.plain_result("插件、当前方案或会话已关闭语音。"), None
+        platform_ok, platform_reason, _ = check_delivery_allowed(event, "voice_only")
+        if not platform_ok:
+            return event.plain_result(f"当前会话暂不支持发送语音：{platform_reason}。"), None
         speech_text = str(text or "").strip()
         if not speech_text:
             return event.plain_result("请提供测试台词，例如：/btts say 你好呀，这是一条测试语音"), None
@@ -175,7 +228,7 @@ class Commands:
             self.files.schedule_cache_cleanup(audio_path, delay=CACHE_DELETE_DELAY_SEC)
             if not self.plans.still_allowed(event):
                 return event.plain_result("语音权限已变更，本次不发送。"), None
-            return event.chain_result([Record.fromFileSystem(audio_path)]), audio_path
+            return event.chain_result([build_voice_record(audio_path, speech_text)]), audio_path
         except Exception as e:
             return event.plain_result(f"测试语音合成失败。{preview_error(e).replace('试听', '合成')}"), None
 

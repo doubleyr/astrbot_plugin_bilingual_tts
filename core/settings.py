@@ -44,7 +44,7 @@ from .sessions import SessionDirectory
 from .validation import (
     normalize_custom_tts_models,
     normalize_proxy_url,
-    normalize_qq_id_list,
+    normalize_user_id_list,
     snap_tendency,
     voice_fields,
 )
@@ -307,7 +307,7 @@ class Settings:
                     personas=ps,
                     sessions=ss,
                     target_mode=mode,
-                    users=normalize_qq_id_list(row.get("users", [])),
+                    users=normalize_user_id_list(row.get("users", [])),
                     all_sessions=row["all_sessions"],
                     preset_id=ref,
                     expression=delivery,

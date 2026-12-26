@@ -28,6 +28,7 @@ from ..defaults import (
 from ..providers import effective_profile
 from .expression import EMOTIONS, LEVELS, capabilities, dynamic_fields
 from .plans import VoicePlans
+from .platforms import check_delivery_allowed
 from .rhythm import ConversationRhythm
 from .sessions import SessionDirectory
 
@@ -306,6 +307,7 @@ class PromptBuilder:
         enable_smart: bool,
         split_mode: bool,
         lang: str,
+        category: str = "",
     ) -> None:
         """抑制本轮发声：
         - 工具模式下保持 tools 定义与静态 system_prompt 恒定不变（避免打穿服务端 KV-Cache），
@@ -314,9 +316,11 @@ class PromptBuilder:
         """
         setattr(event, "_btts_trigger", False)
         setattr(event, "_btts_tool_blocked_reason", reason)
-        category = ("cooldown" if "冷却" in reason
-                    else "probability" if reason == "本轮为纯文本轮次" else "invite")
-        self._decision(event, category)
+        resolved_category = category or (
+            "cooldown" if "冷却" in reason
+            else "probability" if reason == "本轮为纯文本轮次" else "invite"
+        )
+        self._decision(event, resolved_category)
         if not enable_tool:
             self._disable_voice_tool_in_request(req)
             return
@@ -411,6 +415,20 @@ class PromptBuilder:
         split_mode = self.plans.is_split_language_mode()
         lang = self.plans.get_target_language()
         cooldown_active = self.plans.get_group_cooldown() > 0
+
+        platform_ok, platform_reason, _ = check_delivery_allowed(event, self.plans.get_output_mode())
+        if not platform_ok:
+            self._suppress_voice_turn(
+                event,
+                req,
+                platform_reason,
+                enable_tool=enable_tool,
+                enable_smart=enable_smart,
+                split_mode=split_mode,
+                lang=lang,
+                category="unsupported_platform",
+            )
+            return
 
         user_msg = (getattr(event, "message_str", "") or getattr(req, "prompt", "") or "").strip()
         setattr(event, "_btts_user_msg", user_msg)

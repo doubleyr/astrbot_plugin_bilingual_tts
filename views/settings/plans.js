@@ -105,6 +105,15 @@ function paintFrequency(root, p) {
     if (key) item.setAttribute('aria-pressed', String(on));
   }
 }
+function userDisplay(target) {
+  const entry = state.users.find((u) => (u.target || u.user_id) === target);
+  const uid = entry?.user_id || target;
+  const name = entry?.name && entry.name !== uid ? entry.name : '';
+  const compact = uid.length > 14 ? uid.slice(0, 6) + '…' + uid.slice(-4) : uid;
+  const text = name || compact;
+  const title = [name ? `${name} (${uid})` : uid, entry?.platform_label, entry?.instance].filter(Boolean).join(' · ');
+  return { text, title };
+}
 function targetGroupsHtml(p) {
   const personas = p.targets.filter((i) => i < targetIndex.people);
   const sessions = p.targets.filter((i) => i >= targetIndex.people);
@@ -135,10 +144,10 @@ function targetGroupsHtml(p) {
   const userChips =
     users
       .slice(0, 4)
-      .map(
-        (uid, i) =>
-          `<span class="chip qq">${icon('user')}<span class="cut">QQ ${esc(uid)}</span>${action('removeUser', 'x', '移除 ' + uid, '', `data-i="${i}"`)}</span>`
-      )
+      .map((uid, i) => {
+        const u = userDisplay(uid);
+        return `<span class="chip qq" title="${esc(u.title)}">${icon('user')}<span class="cut">${esc(u.text)}</span>${action('removeUser', 'x', '移除 ' + uid, '', `data-i="${i}"`)}</span>`;
+      })
       .join('') +
     (users.length > 4
       ? `<button class="chip qq" data-a="targets" data-tab="2">共 ${users.length} 人</button>`
@@ -197,7 +206,7 @@ function planCaption(p) {
     wideParts.push(
       icon('user') +
         '<span class="cut">' +
-        esc(users.length === 1 ? 'QQ ' + users[0] : users.length + ' 位发言人') +
+        esc(users.length === 1 ? userDisplay(users[0]).text : users.length + ' 位发言人') +
         '</span>'
     );
     narrowParts.push(icon('user') + esc(users.length + '人'));
@@ -338,7 +347,8 @@ function chooseTargets(p, create, initialTab) {
     create ? '新建方案 · 选择目标' : '选择目标',
     `<small class="effect target-dialog-hint">分组留空即不限；多组都填须同时满足，同组任一命中即可。</small><div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button><button id="tab2">发言人</button></div>
  <div id="qqEntry" hidden>
- <textarea rows="2" id="entries" aria-label="添加发言人 QQ 号" placeholder="输入 QQ 号，用空格、逗号或换行分隔"></textarea></div>${errorBox}
+ <small>从列表选择会绑定平台实例。旧裸 ID 请重选或限定具体会话，裸数字默认匹配 OneBot。旧静音规则继续生效。</small>
+ <textarea rows="2" id="entries" aria-label="添加发言人用户 ID" placeholder="QQ 号或 @实例ID/用户ID，多个用空格分隔"></textarea></div>${errorBox}
  <input type="search" id="search" placeholder="搜索人格"><div id="choices"></div><div class="row" id="manual" hidden><input placeholder="完整会话 UMO" maxlength="1024"><button class="btn">添加</button></div>`,
     '<button id="reloadTargets" class="link">刷新列表</button>' + ok('确定')
   );
@@ -348,13 +358,21 @@ function chooseTargets(p, create, initialTab) {
     $('#qqEntry').hidden = tab !== 2;
     const filter = $('#search').value.toLowerCase();
     if (tab === 2) {
-      const people = new Map(state.users.map(u => [u.user_id, u.name || u.user_id]));
-      for (const id of users) if (!people.has(id)) people.set(id, id);
-      $('#choices').innerHTML = [...people].filter(([id, name]) =>
-        (id + ' ' + name).toLowerCase().includes(filter)
-      ).map(([id, name]) => `<label class="choice">${icon('user')}<span>${esc(name)}${name !== id ? `<small>${esc(id)}</small>` : ''}</span>
-        <input type="checkbox" value="${esc(id)}" ${users.has(id) ? 'checked' : ''}></label>`).join('')
-        || '<small class="empty-library">没有匹配的用户，可直接填写 QQ 号。</small>';
+      const people = new Map(
+        state.users.map((u) => [
+          u.target || u.user_id,
+          { name: u.name || u.user_id, uid: u.user_id, platform: [u.platform_label || u.platform, u.instance].filter(Boolean).join(' · ') },
+        ])
+      );
+      for (const id of users) if (!people.has(id)) people.set(id, { name: id, platform: '' });
+      $('#choices').innerHTML = [...people].filter(([id, info]) =>
+        (id + ' ' + info.name + ' ' + info.platform).toLowerCase().includes(filter)
+      ).map(([id, info]) => {
+        const sub = [info.platform, info.name !== info.uid ? info.uid : ''].filter(Boolean).join(' · ');
+        return `<label class="choice">${icon('user')}<span>${esc(info.name)}${sub ? `<small>${esc(sub)}</small>` : ''}</span>
+        <input type="checkbox" value="${esc(id)}" ${users.has(id) ? 'checked' : ''}></label>`;
+      }).join('')
+        || '<small class="empty-library">没有匹配的用户，可直接填写用户 ID。</small>';
       numbers();
       return;
     }
@@ -363,7 +381,7 @@ function chooseTargets(p, create, initialTab) {
         .map((name, i) => {
           if (
             i >= targetIndex.people !== Boolean(tab) ||
-            !(name + ' ' + targetIndex.keys[i]).toLowerCase().includes(filter)
+            !(name + ' ' + targetIndex.keys[i] + ' ' + targetIndex.details[i]).toLowerCase().includes(filter)
           )
             return '';
           return `<label class="choice">${icon(targetIcon(i))}<span>${esc(name)}<small>${esc(targetIndex.details[i])}</small></span><input type="checkbox" value="${i}" ${draft.has(i) ? 'checked' : ''}></label>`;
@@ -391,7 +409,7 @@ function chooseTargets(p, create, initialTab) {
       tab = j;
       for (let i = 0; i < 3; i++) $('#tab' + i).classList.toggle('on', i === j);
       $('#search').value = '';
-      $('#search').placeholder = ['搜索人格','搜索群聊或私聊','搜索昵称或 QQ 号'][j];
+      $('#search').placeholder = ['搜索人格','搜索群聊、私聊或平台','搜索昵称、平台或用户 ID'][j];
       update();
     };
   $('#reloadTargets').onclick = async (e) => {
@@ -466,11 +484,16 @@ function chooseTargets(p, create, initialTab) {
   $('#tab' + tab).click();
   finish(() => {
     const ids = [...new Set([...users, ...typed()])];
-    const invalid = ids.some(v => !/^[0-9]{1,20}$/.test(v));
+    const invalid = ids.some((v) => {
+      const scoped = v.startsWith('@') && v.includes('/');
+      const i = v.indexOf('/');
+      if (scoped && !/^(?:[A-Za-z0-9_.~-]|%[0-9A-F]{2}){1,1024}$/.test(v.slice(1, i))) return true;
+      return !/^[^\s\x00-\x1f\x7f]{1,128}$/u.test(scoped ? v.slice(i + 1) : v);
+    });
     if (invalid || ids.length > 500) {
       $('#tab2').click();
       $('#entries').focus();
-      return warn(invalid ? 'QQ 号应为 1 至 20 位数字' : '每个方案最多选择 500 位用户');
+      return warn(invalid ? '用户 ID 不能包含空白字符且长度应为 1 至 128 位' : '每个方案最多选择 500 位用户');
     }
     p.targetMode = 'and';
     p.users = ids;

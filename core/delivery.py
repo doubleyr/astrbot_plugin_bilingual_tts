@@ -8,10 +8,11 @@ import time
 from statistics import median
 
 from astrbot.api import logger
-from astrbot.api.event import AstrMessageEvent, MessageChain
-from astrbot.api.message_components import Plain, Record
+from astrbot.api.event import AstrMessageEvent
+from astrbot.api.message_components import Plain
 from astrbot.api.provider import LLMResponse
 
+from ..compat import ResultContentType
 from ..defaults import (
     TEXT_FIRST_MODES,
     AFTER_SENT_DELETE_DELAY_SEC,
@@ -19,7 +20,6 @@ from ..defaults import (
     MEANINGFUL_SPEECH_PATTERN,
     PLUGIN_DISPLAY_NAME,
     TTS_TIMEOUT_SEC,
-    VOICE_SEND_TIMEOUT_SEC,
     TTS_VOICE_ONLY_RETRY_COUNT,
     TTS_VOICE_ONLY_TIMEOUT_SEC,
 )
@@ -28,6 +28,14 @@ from .cleaning import SpeechCleaner
 from .errors import SpeechQueueFull, preview_error
 from .files import AudioFiles
 from .plans import VoicePlans
+from .platforms import (
+    send_record,
+    needs_silk,
+    build_voice_record,
+    check_delivery_allowed,
+    environment_capabilities,
+    inspect_event_platform,
+)
 from .prompts import PromptBuilder
 from .rhythm import ConversationRhythm
 from .sessions import SessionDirectory
@@ -58,6 +66,13 @@ class ReplyDelivery:
         self.synthesis = synthesis
         self.queue = DeliveryQueue(rhythm.delivery_counts, rhythm.trace)
 
+    @staticmethod
+    def _is_streaming_finish(result) -> bool:
+        return (
+            ResultContentType is not None
+            and getattr(result, "result_content_type", None) == ResultContentType.STREAMING_FINISH
+        )
+
     def diagnostics(self):
         samples = self.queue.durations
         return {
@@ -71,6 +86,7 @@ class ReplyDelivery:
             "sample_count": len(samples),
             "decisions": dict(self.rhythm.decisions),
             "skips": dict(self.rhythm.skips),
+            "environment": environment_capabilities(self.plans.context),
         }
 
     async def strip_voice_tags_from_llm_response(self, event: AstrMessageEvent, resp: LLMResponse):
@@ -126,6 +142,8 @@ class ReplyDelivery:
         enable = self.plans.voice_enabled()
         output_mode = self.plans.get_output_mode()
         max_len = self.plans.get_max_voice_length()
+        is_streaming_finish = self._is_streaming_finish(result)
+        platform_ok, _, caps = check_delivery_allowed(event, output_mode)
 
         stashed = getattr(event, "_btts_llm_extract", None)
         setattr(event, "_btts_llm_extract", None)
@@ -176,7 +194,7 @@ class ReplyDelivery:
         if chain_modified and not new_chain and voice_segments:
             result.chain = [Plain(" ".join(voice_segments))]
 
-        if not enable or not self.plans.still_allowed(event):
+        if not enable or not platform_ok or not self.plans.still_allowed(event):
             if deferred := getattr(event, "_btts_deferred", None):
                 event._btts_deferred = None
                 self._abort_deferred(deferred)
@@ -203,16 +221,34 @@ class ReplyDelivery:
                 result.chain = new_chain
             return
 
+        if is_streaming_finish and output_mode not in TEXT_FIRST_MODES:
+            # A runner ignored the waiting hook. The body has already gone out.
+            # Do not synthesize another message in the wrong order.
+            if not getattr(event, "_btts_tool_sent", False):
+                self.rhythm.skip(event, "unsupported_platform")
+                self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
+            return
+
         if triggered == "tool_calling":
             if getattr(event, "_btts_tool_sent", False):
                 if output_mode in TEXT_FIRST_MODES:
                     deferred = getattr(event, "_btts_deferred", None)
+                    if deferred and is_streaming_finish:
+                        # RespondStage skips on_after_message_sent for STREAMING_FINISH;
+                        # the streamed text has already been sent, so flush voice now.
+                        event._btts_delivery_consumed = True
+                        event._btts_deferred = event._btts_target_result = None
+                        await self._flush_deferred(event, deferred, caps)
+                        return
                     if deferred and new_chain:
                         event._btts_target_result = result
                         self.rhythm.trace("body", "pending")
                     elif deferred and deferred.audio_path:
                         event._btts_deferred = None
-                        result.chain = [Record.fromFileSystem(deferred.audio_path)]
+                        if needs_silk(caps.platform) or caps.platform == "line":
+                            await self._flush_deferred(event, deferred, caps)
+                            return
+                        result.chain = [build_voice_record(deferred.audio_path, deferred.text)]
                         event._btts_cleanup_paths = [
                             *getattr(event, "_btts_cleanup_paths", []),
                             deferred.audio_path,
@@ -306,6 +342,10 @@ class ReplyDelivery:
                 result.chain = new_chain
                 if getattr(event, "_btts_delivery_consumed", False):
                     return
+                if is_streaming_finish:
+                    event._btts_delivery_consumed = True
+                    await self._flush_deferred(event, DeferredSpeech(speech_text), caps)
+                    return
                 event._btts_deferred = DeferredSpeech(speech_text)
                 event._btts_target_result = result
                 self.rhythm.trace("body", "pending")
@@ -341,7 +381,7 @@ class ReplyDelivery:
                             timeout=remaining,
                         )
                     if audio_path:
-                        audio_record = Record.fromFileSystem(audio_path)
+                        audio_record = build_voice_record(audio_path, speech_text)
                         self.files.schedule_cache_cleanup(audio_path, delay=CACHE_DELETE_DELAY_SEC)
                     else:
                         self.rhythm.rollback_group_cooldown(gkey, reservation)
@@ -363,7 +403,7 @@ class ReplyDelivery:
                                 timeout=remaining,
                             )
                         if audio_path:
-                            audio_record = Record.fromFileSystem(audio_path)
+                            audio_record = build_voice_record(audio_path, speech_text)
                             self.files.schedule_cache_cleanup(audio_path, delay=CACHE_DELETE_DELAY_SEC)
                         else:
                             self.rhythm.rollback_group_cooldown(gkey, reservation)
@@ -401,13 +441,51 @@ class ReplyDelivery:
             self.rhythm.trace("direct", "blocked")
         receipt = None
         if audio_record:
+            checked_send = needs_silk(caps.platform) or caps.platform == "line"
+            if is_streaming_finish or (checked_send and (output_mode == "voice_only" or not new_chain)):
+                # Keep the original text until checked delivery succeeds.
+                if not is_streaming_finish and new_chain:
+                    result.chain = new_chain
+                try:
+                    receipt = await asyncio.wait_for(
+                        send_record(event, audio_record, self.files), timeout=caps.send_timeout_sec
+                    )
+                    if audio_path:
+                        self.files.schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
+                except asyncio.TimeoutError:
+                    event._btts_send_unknown = True
+                    self.rhythm.rollback_group_cooldown(gkey, reservation)
+                    self.rhythm.trace(
+                        "direct", "send", ms=round((time.monotonic() - started) * 1000),
+                        detail="发送超时，结果未知",
+                    )
+                    self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
+                    logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 语音发送超时。")
+                    return
+                except Exception as exc:
+                    self.rhythm.rollback_group_cooldown(gkey, reservation)
+                    if audio_path:
+                        self.files.schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
+                    self.rhythm.trace(
+                        "direct", "send", ms=round((time.monotonic() - started) * 1000),
+                        detail=f"发送异常 ({type(exc).__name__})",
+                    )
+                    self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
+                    logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 语音发送失败 ({type(exc).__name__})。")
+                    return
+                if not is_streaming_finish:
+                    result.chain = [c for c in new_chain if not isinstance(c, Plain)]
+                self.rhythm.trace("direct", "sent", ms=round((time.monotonic() - started) * 1000))
+                self.rhythm.update_rhythm_after_turn(event, spoke_voice=True, force_speak=force_speak)
+                self.rhythm.record_voice_transcript(event, speech_text, receipt)
+                return
             # 将语音与文字拆分为独立消息发送，保持主 result.chain 为纯文本/图片，
             # 避免 AstrBot ResultDecorateStage 因含 Record 跳过 Reply 引用与 At 装饰。
             if output_mode == "voice_then_text":
                 if new_chain:
                     try:
                         receipt = await asyncio.wait_for(
-                            event.send(MessageChain([audio_record])), timeout=VOICE_SEND_TIMEOUT_SEC
+                            send_record(event, audio_record, self.files), timeout=caps.send_timeout_sec
                         )
                         if audio_path:
                             self.files.schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
@@ -422,6 +500,12 @@ class ReplyDelivery:
                         result.chain = new_chain
                         return
                     except Exception:
+                        if checked_send:
+                            self.rhythm.rollback_group_cooldown(gkey, reservation)
+                            self.rhythm.trace("direct", "send", detail="发送失败，保留正文")
+                            self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
+                            result.chain = new_chain
+                            return
                         logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 独立发送前置语音失败，回退至同链发送。")
                         new_chain.insert(0, audio_record)
                         if audio_path:
@@ -490,12 +574,25 @@ class ReplyDelivery:
             and not event.is_stopped()
         )
 
+    async def _flush_deferred(self, event, speech: DeferredSpeech, caps=None):
+        if caps is None:
+            caps = inspect_event_platform(event)
+        if self.plans.get_output_mode() != "text_async_voice" or not caps.allow_background_async:
+            await self._deliver(event, speech, time.monotonic())
+            return
+        key = self.rhythm.delivery_key(event)
+        self.queue.submit(
+            key, lambda submitted: self._deliver(event, speech, submitted),
+            bool(self.rhythm._get_group_key(event) and self.plans.get_group_cooldown() > 0),
+        )
+
     async def _deliver(self, event, speech: DeferredSpeech, submitted):
         outcome = "blocked"
         started = ready = sending = None
         detail = ""
         path = speech.audio_path
         gkey, reservation = speech.gkey, speech.reservation
+        caps = inspect_event_platform(event)
         try:
             if not self._can_deliver(event):
                 return
@@ -535,10 +632,12 @@ class ReplyDelivery:
             if not self._can_deliver(event):
                 outcome = "blocked"
                 return
-            record = Record.fromFileSystem(path)
+            record = build_voice_record(path, speech.text)
             outcome = "send"
             sending = time.monotonic()
-            receipt = await asyncio.wait_for(event.send(MessageChain([record])), timeout=VOICE_SEND_TIMEOUT_SEC)
+            receipt = await asyncio.wait_for(
+                send_record(event, record, self.files), timeout=caps.send_timeout_sec
+            )
             outcome = "sent"
             if not self.plans.closing:
                 self.rhythm.record_voice_transcript(event, speech.text, receipt)
@@ -608,11 +707,4 @@ class ReplyDelivery:
                 self.rhythm.delivery_counts["blocked"] += 1
                 self.rhythm.trace("delivery", "blocked")
                 return
-            if self.plans.get_output_mode() != "text_async_voice":
-                await self._deliver(event, speech, time.monotonic())
-                return
-            key = self.rhythm.delivery_key(event)
-            self.queue.submit(
-                key, lambda submitted: self._deliver(event, speech, submitted),
-                bool(self.rhythm._get_group_key(event) and self.plans.get_group_cooldown() > 0),
-            )
+            await self._flush_deferred(event, speech)

@@ -23,7 +23,8 @@ from ..defaults import (
 from ..providers import effective_profile
 from .catalog import ProviderCatalog
 from .expression import emotion_tuning, for_plan as plan_expression, playback_role
-from .sessions import SessionDirectory
+from .sessions import SessionDirectory, scoped_sender
+from .platforms import extract_platform_name
 from .validation import (
     clamp_int,
     normalize_custom_tts_models,
@@ -113,7 +114,13 @@ class VoicePlans:
                     (umo and umo in sessions) or (group and group in sessions)
                 ))
             if users:
-                matches.append(str(sender or "").strip() in users)
+                target = scoped_sender(event, sender)
+                # Never interpret a scoped token as a bare sender from another adapter.
+                legacy = sender and sender in users and not (sender.startswith("@") and "/" in sender)
+                limited = sessions and row.get("all_sessions") is not True
+                old_qq = sender.isdigit() and extract_platform_name(event) == "aiocqhttp"
+                matches.append(bool((target and target in users) or
+                                    (legacy and (limited or old_qq or row.get("muted")))))
             if matches and all(matches):
                 return row
         return None

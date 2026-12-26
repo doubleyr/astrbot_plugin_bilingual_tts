@@ -24,6 +24,7 @@ from .core.http import Transport
 from .core.library import VoiceLibrary
 from .core.migration import LegacyMigration
 from .core.plans import VoicePlans
+from .core.platforms import check_delivery_allowed
 from .core.preview import Preview
 from .core.prompts import PromptBuilder
 from .core.rhythm import ConversationRhythm
@@ -41,7 +42,7 @@ from .defaults import (
 @register(
     PLUGIN_NAME,
     "Amadeus",
-    "单轮双语直出、智能发声、情绪演绎、音频克隆与多音色管理；按人格、会话或 QQ 号分方案发声，内置 13 种 TTS 协议。",
+    "单轮双语直出、智能发声、情绪演绎、音频克隆与多音色管理；支持多平台按人格、会话或发言人分方案发声，内置 13 种 TTS 协议。",
     PLUGIN_VERSION,
 )
 class BetterTTSPlugin(Star):
@@ -232,6 +233,20 @@ class BetterTTSPlugin(Star):
 
     async def api_preview_tts(self):
         return await self.preview.api_preview_tts()
+
+    if hasattr(filter, "on_waiting_llm_request"):
+        @filter.on_waiting_llm_request()
+        async def protect_output_order(self, event: AstrMessageEvent):
+            # Before the runtime freezes streaming. Do not freeze the persona snapshot here.
+            if not self.config.get("enable", True):
+                return
+            voice = await self.plans._resolve_voice(event)
+            if voice.get("_enabled") and (
+                not voice.get("enable_advanced_tts")
+                or voice.get("output_mode") not in ("text_then_voice", "text_async_voice")
+            ):
+                if check_delivery_allowed(event, voice.get("output_mode"))[0]:
+                    event.set_extra("enable_streaming", False)
 
     @filter.on_llm_request()
     async def inject_voice_prompt(self, event: AstrMessageEvent, req: ProviderRequest):

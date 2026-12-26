@@ -7,6 +7,7 @@ import json
 import os
 import time
 from pathlib import Path
+from urllib.parse import quote
 from typing import Any
 
 from astrbot.api import logger
@@ -22,6 +23,15 @@ from ..defaults import (
     SESSIONS_SAVE_DEBOUNCE_SEC,
 )
 from .files import AudioFiles
+from .platforms import extract_platform_name, is_valid_user_id, platform_label
+
+
+def scoped_sender(event, sender_id):
+    umo = str(getattr(event, "unified_msg_origin", "") or "")
+    instance = umo.partition(":")[0] if ":" in umo else ""
+    if not instance or not is_valid_user_id(sender_id):
+        return ""
+    return f"@{quote(instance, safe='')}/{sender_id}"
 
 
 class SessionDirectory:
@@ -50,6 +60,7 @@ class SessionDirectory:
                                 "umo": umo,
                                 "name": str(v.get("name") or umo),
                                 "platform": str(v.get("platform") or "未知"),
+                                "platform_type": str(v.get("platform_type") or ""),
                                 "chat_type": str(v.get("chat_type") or "会话"),
                                 "group_id": str(v.get("group_id") or ""),
                                 "last_seen": float(v.get("last_seen") or 0.0),
@@ -128,14 +139,14 @@ class SessionDirectory:
 
     @staticmethod
     def _parse_umo_info(umo: str) -> tuple[str, str, str]:
-        parts = umo.split(":")
+        parts = umo.split(":", 2)
         platform = parts[0] if len(parts) >= 1 and parts[0] else "未知"
         msg_type = parts[1] if len(parts) >= 2 else ""
         sid = parts[2] if len(parts) >= 3 else umo
         msg_lower = msg_type.lower()
-        if "group" in msg_lower:
+        if any(k in msg_lower for k in ("group", "guild", "channel", "room")):
             chat_type = "群聊"
-        elif "friend" in msg_lower or "private" in msg_lower:
+        elif any(k in msg_lower for k in ("friend", "private", "c2c", "direct", "dm")):
             chat_type = "私聊"
         else:
             chat_type = "会话"
@@ -155,6 +166,10 @@ class SessionDirectory:
             msg_obj = getattr(event, "message_obj", None)
             if msg_obj is not None:
                 group_id = str(getattr(msg_obj, "group_id", "") or "").strip()
+                if not group_id:
+                    group_obj = getattr(msg_obj, "group", None)
+                    if group_obj is not None:
+                        group_id = str(getattr(group_obj, "group_id", "") or "").strip()
 
         try:
             if hasattr(event, "get_sender_id"):
@@ -172,7 +187,7 @@ class SessionDirectory:
 
         canonical_group_umo = ""
         if group_id and umo:
-            parts = umo.split(":")
+            parts = umo.split(":", 2)
             if len(parts) >= 3:
                 canonical_group_umo = f"{parts[0]}:{parts[1]}:{group_id}"
 
@@ -180,8 +195,11 @@ class SessionDirectory:
 
     def record_session_from_event(self, event: AstrMessageEvent):
         umo, group_id, sender_id, _ = self.extract_event_identity(event)
+        platform_type = extract_platform_name(event)
         now_wall = time.time()
-        if sender_id and sender_id.isdigit():
+        platform, chat_type, sid = self._parse_umo_info(umo)
+        target = scoped_sender(event, sender_id)
+        if target:
             sender_name = ""
             try:
                 if hasattr(event, "get_sender_name"):
@@ -196,10 +214,14 @@ class SessionDirectory:
                         sender_name = str(getattr(sender_obj, "nickname", "") or "").strip()
                 except Exception:
                     pass
-            prev_u = self._known_users.get(sender_id)
-            self._known_users[sender_id] = {
+            prev_u = self._known_users.get(target)
+            user_platform = platform_type or (prev_u.get("platform") if prev_u else "") or ""
+            self._known_users[target] = {
+                "target": target,
+                "instance": platform,
                 "user_id": sender_id,
                 "name": sender_name or (prev_u.get("name") if prev_u else "") or sender_id,
+                "platform": user_platform,
                 "last_seen": now_wall,
             }
             if len(self._known_users) > 200:
@@ -211,15 +233,20 @@ class SessionDirectory:
                 self._known_users = dict(ordered_u[:200])
         if not umo:
             return
-        platform, chat_type, sid = self._parse_umo_info(umo)
         if group_id:
             chat_type = "群聊"
         name = ""
         try:
             msg_obj = getattr(event, "message_obj", None)
             if chat_type == "群聊" and msg_obj is not None:
+                group_obj = getattr(msg_obj, "group", None)
+                group_name = getattr(group_obj, "group_name", "") if group_obj is not None else ""
                 name = str(
-                    getattr(msg_obj, "group_name", "") or group_id or getattr(msg_obj, "group_id", "") or ""
+                    group_name
+                    or getattr(msg_obj, "group_name", "")
+                    or group_id
+                    or getattr(msg_obj, "group_id", "")
+                    or ""
                 ).strip()
             if not name and hasattr(event, "get_sender_name"):
                 name = str(event.get_sender_name() or "").strip()
@@ -228,10 +255,12 @@ class SessionDirectory:
         if not name:
             name = group_id or sid
         prev = self._known_sessions.get(umo)
+        resolved_type = platform_type or (prev.get("platform_type") if prev else "") or ""
         if (
             prev is None
             or prev.get("name") != name
             or prev.get("platform") != platform
+            or prev.get("platform_type") != resolved_type
             or prev.get("chat_type") != chat_type
             or prev.get("group_id") != group_id
         ):
@@ -239,6 +268,7 @@ class SessionDirectory:
                 "umo": umo,
                 "name": name,
                 "platform": platform,
+                "platform_type": resolved_type,
                 "chat_type": chat_type,
                 "group_id": group_id,
                 "last_seen": now_wall,
@@ -255,19 +285,35 @@ class SessionDirectory:
             key=lambda x: float(x.get("last_seen", 0.0)),
             reverse=True,
         )
-        return [{"user_id": r["user_id"], "name": r.get("name") or r["user_id"]} for r in rows[:200]]
+        out = []
+        for r in rows[:200]:
+            plat = str(r.get("platform") or "")
+            row: dict[str, Any] = {
+                "user_id": r["user_id"],
+                "target": r["target"],
+                "instance": r["instance"],
+                "name": r.get("name") or r["user_id"],
+            }
+            if plat:
+                row["platform"] = plat
+                row["platform_label"] = platform_label(plat)
+            out.append(row)
+        return out
 
     def collect_all_sessions(self) -> list[dict[str, str]]:
-        merged: dict[str, dict[str, str]] = {
-            k: {
+        merged: dict[str, dict[str, str]] = {}
+        for k, v in self._known_sessions.items():
+            plat = str(v.get("platform") or "未知")
+            ptype = str(v.get("platform_type") or "")
+            merged[k] = {
                 "umo": str(v.get("umo") or k),
                 "name": str(v.get("name") or k),
                 "group_id": str(v.get("group_id") or ""),
-                "platform": str(v.get("platform") or "未知"),
+                "platform": plat,
+                "platform_type": ptype,
+                "platform_label": platform_label(ptype or plat),
                 "chat_type": str(v.get("chat_type") or "会话"),
             }
-            for k, v in self._known_sessions.items()
-        }
 
         conv_mgr = getattr(self.context, "conversation_manager", None) or getattr(
             self.context, "conversations", None
@@ -283,7 +329,10 @@ class SessionDirectory:
                             merged[umo] = {
                                 "umo": umo,
                                 "name": sid,
+                                "group_id": "",
                                 "platform": platform,
+                                "platform_type": "",
+                                "platform_label": platform_label(platform),
                                 "chat_type": chat_type,
                             }
 

@@ -14,6 +14,14 @@ except ImportError:
     Message = MessageCompleted = PlainOutput = None
 
 try:
+    from astrbot.api.event import ResultContentType
+except ImportError:
+    try:
+        from astrbot.core.message.message_event_result import ResultContentType
+    except ImportError:
+        ResultContentType = None
+
+try:
     from astrbot.api.util import get_astrbot_data_path, get_astrbot_plugin_data_path
 except ImportError:
     try:

@@ -124,15 +124,33 @@ def normalize_custom_tts_models(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
-def normalize_qq_id_list(raw: Any) -> list[str]:
+_USER_ID_RE = re.compile(r"^[^\s\x00-\x1f\x7f]{1,128}$")
+
+
+def valid_user_target(item):
+    if not isinstance(item, str):
+        return False
+    value = item.strip()
+    if value.startswith("@") and "/" in value:
+        instance, uid = value[1:].split("/", 1)
+        return bool(re.fullmatch(r"(?:[A-Za-z0-9_.~-]|%[0-9A-F]{2}){1,1024}", instance)
+                    and _USER_ID_RE.fullmatch(uid))
+    return bool(_USER_ID_RE.fullmatch(value))
+
+
+def normalize_user_id_list(raw: Any) -> list[str]:
     if not isinstance(raw, list):
-        raise ValueError("QQ 号目标格式错误")
+        raise ValueError("发言人目标格式错误")
     users = []
     for item in raw:
-        if not isinstance(item, str) or not re.fullmatch(r"[0-9]{1,20}", item.strip()):
-            raise ValueError("QQ 号应为 1 至 20 位数字")
+        if not valid_user_target(item):
+            raise ValueError("用户 ID 不能包含空白字符且长度应为 1 至 128 位")
         users.append(item.strip())
     users = list(dict.fromkeys(users))
     if len(users) > MAX_UMO_LIST_ITEMS:
         raise ValueError("每个方案最多选择 500 位用户")
     return users
+
+
+# Backward-compatible alias for existing callers and tests.
+normalize_qq_id_list = normalize_user_id_list

@@ -77,7 +77,7 @@
 <p class="guide-important"><strong>使用前先去 AstrBot「配置 → AI → 语音回复」关掉原版语音回复</strong>，避免一条消息发两条语音。</p>
 <p>大多数选项默认已是推荐配置，在<strong>「语音方案」</strong>页按下面三步即可完成首次配置：</p>
 <ol type="1">
-<li><strong>新建方案，添加目标</strong>：点<strong>「+ 新建方案」</strong>，勾选要生效的<strong>人格、会话或发言人 QQ 号</strong>（留空即不限），点<strong>「创建方案」</strong>。</li>
+<li><strong>新建方案，添加目标</strong>：点<strong>「+ 新建方案」</strong>，勾选要生效的<strong>人格、会话或发言人用户 ID</strong>（留空即不限），点<strong>「创建方案」</strong>。</li>
 <li><strong>添加声音</strong>：展开方案，点<strong>「2 声音」</strong>添加声音。先选<strong>语音服务</strong>（新手可直接选免费的 <strong>Edge TTS</strong>；<a href="#about-no-api" data-jump-about="about-no-api">没有 API？</a>），再选<strong>官方内置音色</strong>或上传参考音频，点<strong>「添加并选用」</strong>。</li>
 <li><strong>选择语言和输出方式</strong>：按需选<strong>「语音语言」</strong>（默认中文，选「跟随正文」则同语种，也可自定义方言）和<strong>「输出方式」</strong>（默认「语音在前」），<strong>修改自动保存</strong>。</li>
 </ol>
@@ -93,7 +93,7 @@
 </ul>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">语音方案</h2><a href="#/plans">打开语音方案 →</a></div>
-<p>多 QQ 小号、多角色或不同群聊想用不同声音和语言，建多个方案即可。按<strong>两条规则</strong>匹配：</p>
+<p>多平台、多账号、多角色或不同群聊想用不同声音和语言，建多个方案即可。按<strong>两条规则</strong>匹配：</p>
 <ul>
 <li><strong>三分组定范围</strong>（人格 / 会话 / 发言人）：<strong>留空 = 不限</strong>，已填分组<strong>须同时满足</strong>（同组多选命中其一即可；三组全空不生效）。</li>
 <li><strong>越上面优先级越高，先中先生效</strong>：从上往下依次匹配，条件越细放越上面，通用兜底放下面，可拖动排序。</li>
@@ -192,14 +192,29 @@
   </table>
 </div>
 </section>
-<section class="chapter"><div><h2 tabindex="-1">常见问题</h2><a href="#/general">打开运行诊断 →</a></div>
+<section class="chapter"><div><h2 tabindex="-1">常见问题与支持平台</h2><a href="#/general">打开运行诊断 →</a></div>
 <ul>
-<li><strong>试听正常，但聊天时不发语音？</strong> 发 <code>/btts status</code> 检查开关和命中方案；方案缺少目标、声音、服务、音色或规则时只发文字，不再往下匹配。</li>
-<li><strong>正文发出来了，语音一直没来？</strong> 打开「运行诊断」点「刷新」看跳过原因和合成状态；开了流式回复可先关闭测试。单条语音发送最多等 15 秒，超时后不重发。</li>
-<li><strong>新建方案时找不到想选的群？</strong> 先在群里和机器人说一句话，再回「选择目标 → 会话」点「刷新列表」。</li>
+<li><strong>试听正常，但聊天时不发语音？</strong> 发 <code>/btts status</code> 检查开关、平台场景与命中方案；方案缺少目标、声音、服务、音色或规则时只发文字，不再往下匹配。</li>
+<li><strong>QQ 官方机器人收不到语音？</strong> QQ 官方机器人（<code>qq_official</code> / <code>qq_official_webhook</code>）仅支持<strong>QQ 群聊与 C2C 私聊</strong>发语音（官方频道与频道私信不支持语音，插件会自动仅发文字）；且 AstrBot 运行环境须安装 <code>silk-python</code>（<code>pysilk</code>）与 <code>ffmpeg</code>（可在「运行诊断」查看就绪状态）。</li>
+<li><strong>正文发出来了，语音一直没来？</strong> 打开「运行诊断」点「刷新」看跳过原因和合成状态；若开启了 AstrBot 流式回复，推荐使用「工具模式」（简单模式标签会在流式文本中提前露出）。单条语音发送超时上限：OneBot / WebChat / Satori 为 15 秒，需远端转码上传的平台为 25 秒，超时不重发。</li>
+<li><strong>新建方案时找不到想选的群或发言人？</strong> 先在该会话里和机器人说一句话，再回「选择目标」点「刷新列表」；发言人支持 QQ 号、QQ 官方 OpenID、飞书 <code>ou_...</code> 等各平台用户 ID。</li>
 <li><strong>Edge TTS 提示缺依赖？</strong> 通过市场或 WebUI 安装会自动装好 <code>edge-tts</code>；手动覆盖安装请在运行环境执行 <code>pip install edge-tts</code> 并重启。</li>
 </ul>
-<p>适用平台：QQ 群聊与私聊（NapCat / OneBot v11，<code>aiocqhttp</code>）。<a rel="noopener noreferrer" target="_blank" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/issues">反馈问题</a>请附插件版本、AstrBot 版本与复现步骤。</p>
+<p>原生 Agent 命中简单模式、仅语音或语音在前时，会请求本轮关闭流式输出。工具模式文字在前可保留流式。</p>
+<div class="guide-table-wrap">
+  <table class="guide-table">
+    <thead><tr><th>平台适配器</th><th>支持范围与依赖说明</th></tr></thead>
+    <tbody>
+      <tr><td><strong>QQ (OneBot)</strong> · <code>aiocqhttp</code></td><td>群聊、私聊全功能（已实机验证，NapCat / Lagrange 等）</td></tr>
+      <tr><td><strong>QQ 官方机器人</strong> · <code>qq_official</code> / <code>qq_official_webhook</code></td><td>支持 QQ 群聊与 C2C 私聊（含 C2C 流式后置补发）；频道/频道私信自动回退纯文字；需 <code>silk-python</code> + <code>ffmpeg</code></td></tr>
+      <tr><td><strong>Telegram / Discord / KOOK / Slack</strong></td><td>原生语音或音频卡片/附件；Telegram 隐私限制自动附台词字幕兜底</td></tr>
+      <tr><td><strong>飞书 / 钉钉 / 企业微信</strong></td><td><code>lark</code>（Opus）、<code>dingtalk</code>（OGG/AMR）、<code>wecom</code>（AMR）自动转码上传，需 <code>ffmpeg</code>；<code>wecom_ai_bot</code> 因固定推送地址无法核实目标群，暂不发语音</td></tr>
+      <tr><td><strong>WebChat / Satori / Mattermost / Misskey</strong></td><td>内置 WebChat 同步保活防提前关流；Satori 透传音频；Mattermost / Misskey 附件发送</td></tr>
+      <tr><td><strong>微信公众号 / LINE</strong></td><td><code>weixin_official_account</code> 仅尝试主动发送，被动模式回退文字；<code>line</code> 需 ffmpeg 和 HTTPS <code>callback_api_base</code>；个人微信 <code>weixin_oc</code> 暂不支持发送语音，自动回退文字</td></tr>
+    </tbody>
+  </table>
+</div>
+<p><a rel="noopener noreferrer" target="_blank" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/issues">反馈问题</a>请附插件版本、AstrBot 版本、平台适配器与复现步骤。</p>
 </section>
 <section class="chapter" id="about-no-api"><div><h2 tabindex="-1">没有 API？</h2><a href="#/plans">去配置语音方案 →</a></div>
 <p>按上手门槛整理了全部 13 种内置协议（含硅基流动预设），新手推荐先用免费免 Key 的 <strong>Edge TTS</strong> 或免费额度高的 <strong>Fish Audio</strong>。点击链接可查看或复制地址。</p>
