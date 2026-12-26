@@ -79,7 +79,7 @@
 <ol type="1">
 <li><strong>新建方案，添加目标</strong>：点<strong>「+ 新建方案」</strong>，勾选要生效的<strong>人格、会话或发言人用户 ID</strong>（留空即不限），点<strong>「创建方案」</strong>。</li>
 <li><strong>添加声音</strong>：展开方案，点<strong>「2 声音」</strong>添加声音。先选<strong>语音服务</strong>（新手可直接选免费的 <strong>Edge TTS</strong>；<a href="#about-no-api" data-jump-about="about-no-api">没有 API？</a>），再选<strong>官方内置音色</strong>或上传参考音频，点<strong>「添加并选用」</strong>。</li>
-<li><strong>选择语言和输出方式</strong>：按需选<strong>「语音语言」</strong>（默认中文，选「跟随正文」则同语种，也可自定义方言）和<strong>「输出方式」</strong>（默认「语音在前」），<strong>修改自动保存</strong>。</li>
+<li><strong>选择语言和输出方式</strong>：按需选<strong>「语音语言」</strong>（默认中文，选「跟随正文」则同语种，也可自定义方言）和<strong>「输出方式」</strong>（默认「文字在前」），<strong>修改自动保存</strong>。</li>
 </ol>
 <p><strong>其他设置</strong>：发声策略、情绪演绎、默认规则、字数上限等保持默认即可，有需要再调整；精细调音、情绪微调和 A/B 对比试听可去<a href="#/studio">声音库</a>。</p>
 <p>配好后，在已绑定的会话里对机器人说「用语音说晚安」，或发 <code>/btts say 你好</code> 即可测试。</p>
@@ -141,7 +141,7 @@
 <ul>
 <li><strong>发声策略</strong>：「智能判断」分应邀 / 偶尔 / 日常 / 主动 / 总是五档（「应邀」仅在明确要求时开口）；「按概率」填 0–100%（0% 仍响应明确请求）。群冷却期间只发文字。</li>
 <li><strong>情绪演绎</strong>：工具模式默认「自然」，可选固定、克制、自然、生动、丰富；模型随语境决定情绪、风格、强度与语速，点「高级演绎设置」可限定范围或写额外要求。简单模式锁定「固定」档，仅设基础情绪和演绎要求。</li>
-<li><strong>输出方式</strong>：默认「语音在前」；另可选「文字在前」（合成后先发文字再发语音）、「正文不等语音」（先发文字、语音随后补发）、「仅发语音」与「仅发文字」。</li>
+<li><strong>输出方式</strong>：默认「文字在前」（合成后先发文字再发语音）；另可选「语音在前」、「正文不等语音」（先发文字、语音随后补发）、「仅发语音」与「仅发文字」。</li>
 <li><strong>语音规则</strong>：点规则旁的笔图标只改当前方案；点规则选择框可管理共用规则（自定义判断、文本清洗、跳过正则与提示词）。</li>
 </ul>
 </section>

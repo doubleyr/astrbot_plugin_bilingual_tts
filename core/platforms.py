@@ -88,7 +88,6 @@ _FFMPEG_PLATFORMS = frozenset(
         "lark",
         "dingtalk",
         "wecom",
-        "wecom_ai_bot",
         "weixin_official_account",
         "discord",
     }
@@ -480,7 +479,7 @@ def environment_capabilities(context: Any = None) -> dict[str, Any]:
             warnings.append("检测到 QQ 官方机器人，但当前环境缺少 silk-python (pysilk)，语音无法转为 SILK 格式发送。")
         if not ffmpeg_ok:
             warnings.append("检测到 QQ 官方机器人，但未找到 ffmpeg；请安装 ffmpeg 或将语音格式设为 WAV。")
-    elif active_names & _FFMPEG_PLATFORMS and not ffmpeg_ok:
+    if (active_names & _FFMPEG_PLATFORMS) - _QQ_OFFICIAL_PLATFORMS and not ffmpeg_ok:
         warnings.append("当前环境未检测到 ffmpeg，飞书 / 钉钉 / 企业微信 / 微信公众号 / Discord 等平台转码语音可能失败。")
     return {
         "ffmpeg": ffmpeg_ok,

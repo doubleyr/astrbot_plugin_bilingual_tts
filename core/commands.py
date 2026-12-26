@@ -129,7 +129,7 @@ class Commands:
             "voice_only": "仅发语音",
         }
         output_mode = self.plans.get_output_mode()
-        out_text = out_map.get(output_mode, "语音在前 + 文字")
+        out_text = out_map.get(output_mode, "文字在前 + 语音")
         rkey = self.rhythm.get_rhythm_key(event)
         rstate = self.rhythm.session_rhythm.get(rkey, {})
         now_m = time.monotonic()
@@ -186,6 +186,7 @@ class Commands:
                 except asyncio.TimeoutError:
                     yield event.plain_result("发送超时，结果未知，请勿重复发送。")
                 except Exception:
+                    self.files.schedule_cache_cleanup(path, delay=AFTER_SENT_DELETE_DELAY_SEC)
                     yield event.plain_result("语音发送失败，请检查平台转码与上传日志。")
                 else:
                     self.files.schedule_cache_cleanup(path, delay=AFTER_SENT_DELETE_DELAY_SEC)

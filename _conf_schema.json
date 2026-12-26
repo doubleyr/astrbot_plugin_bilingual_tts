@@ -101,28 +101,28 @@
   },
   "output_mode": {
     "description": "消息输出方式",
-    "hint": "默认语音在前，可选文字在前、正文不等语音或仅发语音。选择“仅发语音”时，台词过长或合成失败会改发文字。",
+    "hint": "默认文字在前，可选语音在前、正文不等语音或仅发语音。选择“仅发语音”时，台词过长或合成失败会改发文字。",
     "obvious_hint": false,
     "type": "string",
     "options": [
-      "voice_then_text",
       "text_then_voice",
+      "voice_then_text",
       "text_async_voice",
       "voice_only"
     ],
     "labels": [
-      "语音在前 + 文字",
       "文字在前 + 语音",
+      "语音在前 + 文字",
       "正文不等语音",
       "仅发语音"
     ],
     "subtitles": [
-      "等语音合成后，先发语音再发文字",
       "等语音合成后，先发文字再发语音",
+      "等语音合成后，先发语音再发文字",
       "正文生成好了直接输出，语音可能会延迟数秒",
       "合成失败或台词太长时改发文字"
     ],
-    "default": "voice_then_text",
+    "default": "text_then_voice",
     "invisible": true
   },
   "advanced": {

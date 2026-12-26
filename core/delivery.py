@@ -224,8 +224,10 @@ class ReplyDelivery:
         if is_streaming_finish and output_mode not in TEXT_FIRST_MODES:
             # A runner ignored the waiting hook. The body has already gone out.
             # Do not synthesize another message in the wrong order.
-            if not getattr(event, "_btts_tool_sent", False):
-                self.rhythm.skip(event, "unsupported_platform")
+            if getattr(event, "_btts_tool_sent", False):
+                self.rhythm.update_rhythm_after_turn(event, spoke_voice=True, force_speak=force_speak)
+            else:
+                self.rhythm.skip(event, "streaming_order")
                 self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
             return
 
@@ -244,9 +246,11 @@ class ReplyDelivery:
                         event._btts_target_result = result
                         self.rhythm.trace("body", "pending")
                     elif deferred and deferred.audio_path:
-                        event._btts_deferred = None
+                        event._btts_delivery_consumed = True
+                        event._btts_deferred = event._btts_target_result = None
                         if needs_silk(caps.platform) or caps.platform == "line":
-                            await self._flush_deferred(event, deferred, caps)
+                            if await self._flush_deferred(event, deferred, caps) is True:
+                                result.chain = []
                             return
                         result.chain = [build_voice_record(deferred.audio_path, deferred.text)]
                         event._btts_cleanup_paths = [
@@ -256,6 +260,12 @@ class ReplyDelivery:
                         self.rhythm.trace("direct", "handoff", ms=deferred.synth_ms or 0)
                         self.rhythm.update_rhythm_after_turn(event, spoke_voice=True, force_speak=force_speak)
                         self.rhythm.record_voice_transcript(event, deferred.text, None)
+                        return
+                    elif deferred:
+                        event._btts_delivery_consumed = True
+                        event._btts_deferred = event._btts_target_result = None
+                        if await self._flush_deferred(event, deferred, caps) is True:
+                            result.chain = []
                         return
                 else:
                     self.rhythm.update_rhythm_after_turn(event, spoke_voice=True, force_speak=force_speak)
@@ -502,6 +512,8 @@ class ReplyDelivery:
                     except Exception:
                         if checked_send:
                             self.rhythm.rollback_group_cooldown(gkey, reservation)
+                            if audio_path:
+                                self.files.schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
                             self.rhythm.trace("direct", "send", detail="发送失败，保留正文")
                             self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
                             result.chain = new_chain
@@ -578,13 +590,13 @@ class ReplyDelivery:
         if caps is None:
             caps = inspect_event_platform(event)
         if self.plans.get_output_mode() != "text_async_voice" or not caps.allow_background_async:
-            await self._deliver(event, speech, time.monotonic())
-            return
+            return await self._deliver(event, speech, time.monotonic())
         key = self.rhythm.delivery_key(event)
         self.queue.submit(
             key, lambda submitted: self._deliver(event, speech, submitted),
             bool(self.rhythm._get_group_key(event) and self.plans.get_group_cooldown() > 0),
         )
+        return None
 
     async def _deliver(self, event, speech: DeferredSpeech, submitted):
         outcome = "blocked"
@@ -595,18 +607,18 @@ class ReplyDelivery:
         caps = inspect_event_platform(event)
         try:
             if not self._can_deliver(event):
-                return
+                return False
             if not path:
                 reserved, gkey, reservation = self.rhythm.try_reserve_group_cooldown(event)
                 if not reserved:
                     outcome = "cooldown"
-                    return
+                    return False
                 outcome = "synthesis"
                 queued = time.monotonic() - submitted
                 async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC, event, queued=queued) as remaining:
                     if not self._can_deliver(event):
                         outcome = "blocked"
-                        return
+                        return False
                     started = time.monotonic()
                     model = self.plans.get_active_custom_tts_model() if self.plans.uses_direct_model() else None
                     if model:
@@ -618,7 +630,7 @@ class ReplyDelivery:
                     else:
                         provider = self.catalog.connected_provider(self.plans.voice.get("tts_provider_id"))
                         if not provider:
-                            return
+                            return False
                         work = self.synthesis.provider_audio(
                             provider, speech.text, emotion=speech.emotion, speed=speech.speed,
                             style=speech.style, intensity=speech.intensity,
@@ -628,10 +640,10 @@ class ReplyDelivery:
                     ready = time.monotonic()
             if not path or not await asyncio.to_thread(os.path.isfile, path):
                 outcome = "synthesis"
-                return
+                return False
             if not self._can_deliver(event):
                 outcome = "blocked"
-                return
+                return False
             record = build_voice_record(path, speech.text)
             outcome = "send"
             sending = time.monotonic()
@@ -644,11 +656,13 @@ class ReplyDelivery:
                 self.rhythm.update_rhythm_after_turn(
                     event, spoke_voice=True, force_speak=bool(getattr(event, "_btts_force_speak", False))
                 )
+            return True
         except asyncio.CancelledError:
             outcome = "cancelled"
             raise
         except SpeechQueueFull:
             outcome = "busy"
+            return False
         except Exception as exc:
             if outcome == "synthesis" and (self.plans.closing or self.plans.generation is not getattr(event, "_btts_generation", None)
                                            or not self.plans.still_allowed(event)):
@@ -656,6 +670,7 @@ class ReplyDelivery:
             if outcome == "synthesis":
                 detail = preview_error(exc, bool(self.plans.voice.get("sample_id"))).replace("试听", "合成")
             logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 后置语音异常 ({outcome}/{type(exc).__name__})")
+            return False
         finally:
             if outcome != "sent":
                 self.rhythm.rollback_group_cooldown(gkey, reservation)

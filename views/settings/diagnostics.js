@@ -9,7 +9,7 @@ const decisions = {
   cooldown: '群聊冷却', invite: '仅应邀', probability: '未抽中',
 };
 const skips = {
-  unsupported_platform: '流式输出无法保留指定顺序',
+  streaming_order: '流式输出无法保留指定顺序',
   no_tool: '未调用语音工具', no_tag: '未给语音标记', score: '评分未通过',
   cooldown: '群聊冷却', rule: '命中跳过规则', short: '有效字符不足', long: '超过字数上限',
 };
@@ -41,6 +41,7 @@ const advice = {
   muted_plan: '匹配到的方案设置为仅发文字。',
   changed: '本轮配置已变化，原语音已取消。',
   unsupported_platform: '当前平台或会话类型不支持发送语音（如 QQ 官方频道、企业微信智能机器人、微信公众号被动回复或个人微信），已自动仅发文字。',
+  streaming_order: '当前运行器启用了流式输出，正文已先发出，为避免打乱指定顺序已跳过本轮语音。请改用「文字在前」或「正文不等语音」，或在宿主关闭流式回复。',
   cooldown: '同群的语音仍在冷却或等待发送。',
   invite: '当前只响应明确的语音请求。',
   probability: '本轮未按概率触发语音。',

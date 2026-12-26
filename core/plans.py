@@ -368,8 +368,8 @@ class VoicePlans:
         return model
 
     def get_output_mode(self) -> str:
-        mode = str(self.voice.get("output_mode", "voice_then_text") or "voice_then_text").strip()
-        return mode if mode in VALID_OUTPUT_MODES else "voice_then_text"
+        mode = str(self.voice.get("output_mode", "text_then_voice") or "text_then_voice").strip()
+        return mode if mode in VALID_OUTPUT_MODES else "text_then_voice"
 
     def get_enable_text_clean(self) -> bool:
         adv = self._get_advanced()

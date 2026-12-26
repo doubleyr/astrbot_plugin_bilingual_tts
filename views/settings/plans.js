@@ -105,13 +105,29 @@ function paintFrequency(root, p) {
     if (key) item.setAttribute('aria-pressed', String(on));
   }
 }
+function parseUserTarget(target) {
+  const value = String(target || '');
+  if (value.startsWith('@') && value.includes('/')) {
+    const i = value.indexOf('/');
+    const rawInstance = value.slice(1, i);
+    let instance = rawInstance;
+    try {
+      instance = decodeURIComponent(rawInstance);
+    } catch {}
+    return { instance, uid: value.slice(i + 1) };
+  }
+  return { instance: '', uid: value };
+}
 function userDisplay(target) {
   const entry = state.users.find((u) => (u.target || u.user_id) === target);
-  const uid = entry?.user_id || target;
+  const parsed = parseUserTarget(target);
+  const uid = entry?.user_id || parsed.uid;
   const name = entry?.name && entry.name !== uid ? entry.name : '';
   const compact = uid.length > 14 ? uid.slice(0, 6) + '…' + uid.slice(-4) : uid;
   const text = name || compact;
-  const title = [name ? `${name} (${uid})` : uid, entry?.platform_label, entry?.instance].filter(Boolean).join(' · ');
+  const title = [name ? `${name} (${uid})` : uid, entry?.platform_label, entry?.instance || parsed.instance]
+    .filter(Boolean)
+    .join(' · ');
   return { text, title };
 }
 function targetGroupsHtml(p) {
@@ -364,7 +380,12 @@ function chooseTargets(p, create, initialTab) {
           { name: u.name || u.user_id, uid: u.user_id, platform: [u.platform_label || u.platform, u.instance].filter(Boolean).join(' · ') },
         ])
       );
-      for (const id of users) if (!people.has(id)) people.set(id, { name: id, platform: '' });
+      for (const id of users) {
+        if (!people.has(id)) {
+          const parsed = parseUserTarget(id);
+          people.set(id, { name: parsed.uid, uid: parsed.uid, platform: parsed.instance });
+        }
+      }
       $('#choices').innerHTML = [...people].filter(([id, info]) =>
         (id + ' ' + info.name + ' ' + info.platform).toLowerCase().includes(filter)
       ).map(([id, info]) => {

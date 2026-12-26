@@ -238,15 +238,31 @@ class BetterTTSPlugin(Star):
         @filter.on_waiting_llm_request()
         async def protect_output_order(self, event: AstrMessageEvent):
             # Before the runtime freezes streaming. Do not freeze the persona snapshot here.
-            if not self.config.get("enable", True):
+            if not self.config.get("enable", True) or self.plans.closing:
                 return
             voice = await self.plans._resolve_voice(event)
-            if voice.get("_enabled") and (
-                not voice.get("enable_advanced_tts")
-                or voice.get("output_mode") not in ("text_then_voice", "text_async_voice")
-            ):
-                if check_delivery_allowed(event, voice.get("output_mode"))[0]:
-                    event.set_extra("enable_streaming", False)
+            if not voice.get("_enabled"):
+                return
+            token = self.plans.turn_voice.set(voice)
+            try:
+                output_mode = self.plans.get_output_mode()
+                if self.plans.get_enable_advanced_tts() and output_mode in ("text_then_voice", "text_async_voice"):
+                    return
+                if not check_delivery_allowed(event, output_mode)[0]:
+                    return
+                if self.rhythm.is_group_in_cooldown(event):
+                    return
+                active_rate = (
+                    self.plans.get_speak_tendency()
+                    if self.plans.get_enable_smart_judge()
+                    else self.plans.get_speak_probability()
+                )
+                user_msg = (getattr(event, "message_str", "") or "").strip()
+                if active_rate <= 0 and self.rhythm.detect_voice_intent(user_msg) != "speak":
+                    return
+                event.set_extra("enable_streaming", False)
+            finally:
+                self.plans.turn_voice.reset(token)
 
     @filter.on_llm_request()
     async def inject_voice_prompt(self, event: AstrMessageEvent, req: ProviderRequest):

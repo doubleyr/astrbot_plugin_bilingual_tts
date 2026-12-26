@@ -510,7 +510,7 @@ class Settings:
         )
         active_custom_tts_id = str(payload.get("active_custom_tts_id", "") or "").strip()[:64]
 
-        output_mode = str(payload.get("output_mode", "voice_then_text") or "voice_then_text").strip()
+        output_mode = str(payload.get("output_mode", "text_then_voice") or "text_then_voice").strip()
         if output_mode not in VALID_OUTPUT_MODES:
             raise ValueError("不支持的消息输出方式")
 

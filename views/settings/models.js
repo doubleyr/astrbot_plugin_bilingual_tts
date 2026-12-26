@@ -10,11 +10,11 @@ function sharedModel(v) {
     ''
   );
 }
-const outputs = { 语音在前: 'voice_then_text', 文字在前: 'text_then_voice', 正文不等语音: 'text_async_voice', 仅发语音: 'voice_only' };
+const outputs = { 文字在前: 'text_then_voice', 语音在前: 'voice_then_text', 正文不等语音: 'text_async_voice', 仅发语音: 'voice_only' };
 const languages = ['跟随正文', '中文', '日语', '英语', '韩语', '粤语'];
 const fresh = () => ({
   voice_language: '中文',
-  output_mode: 'voice_then_text',
+  output_mode: 'text_then_voice',
   speak_tendency: 50,
   speak_probability: 50,
   enable_smart_judge: true,
