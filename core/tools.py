@@ -20,6 +20,7 @@ from ..compat import (
 from ..defaults import (
     AFTER_SENT_DELETE_DELAY_SEC,
     CACHE_DELETE_DELAY_SEC,
+    DEFERRED_CACHE_DELETE_DELAY_SEC,
     MAX_TEXT_FIELD_LEN,
     MEANINGFUL_SPEECH_PATTERN,
     PLUGIN_DISPLAY_NAME,
@@ -211,7 +212,7 @@ class SpeechTool:
         if not self.plans.still_allowed(event):
             return "当前会话未开放语音权限，请直接输出文字回复。"
         if getattr(event, "_btts_send_unknown", False):
-            return "语音发送超时，状态未知，请勿重发，请直接用文字回复。"
+            return "语音发送结果未知，请勿重发，请直接用文字回复。"
         blocked_reason = str(getattr(event, "_btts_tool_blocked_reason", "") or "")
         if getattr(event, "_btts_score_rejected", False):
             return "本轮只回复文字，请勿再次调用语音工具。"
@@ -349,8 +350,8 @@ class SpeechTool:
                 status = "blocked"
                 self.files.schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
                 return finish("语音权限已变更，请直接用文字回复。")
-            self.files.schedule_cache_cleanup(audio_path, delay=CACHE_DELETE_DELAY_SEC)
             if output_mode == "text_then_voice":
+                self.files.schedule_cache_cleanup(audio_path, delay=DEFERRED_CACHE_DELETE_DELAY_SEC)
                 synth_ms = round((time.monotonic() - started) * 1000)
                 event._btts_deferred = DeferredSpeech(
                     speech_text,
@@ -365,6 +366,7 @@ class SpeechTool:
                 event._btts_tool_sent = True
                 status = "deferred"
                 return finish("语音已合成，将在正文发出后立即发送，请继续输出简短的文字回复。", spoke=False)
+            self.files.schedule_cache_cleanup(audio_path, delay=CACHE_DELETE_DELAY_SEC)
             audio_record = build_voice_record(audio_path, speech_text)
             status = "send"
             receipt = await asyncio.wait_for(
@@ -396,7 +398,8 @@ class SpeechTool:
                     detail = "发送超时，结果未知"
                     logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 语音发送超时，保留文字回复。")
                     return finish("语音发送超时，状态未知，请勿重发，请直接用文字回复。")
-                return finish("语音发送异常，请直接用文字回复。")
+                self.files.schedule_cache_cleanup(audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
+                return finish("语音发送异常，请勿重发，请直接用文字回复。")
             detail = preview_error(exc).replace("试听", "合成")
             logger.error(
                 f"[{PLUGIN_DISPLAY_NAME}] [Tool] 合成失败 ({type(exc).__name__}) {preview_error(exc).replace('试听', '合成')}"

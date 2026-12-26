@@ -260,6 +260,23 @@ def _inspect_qq_official(platform: str, event: Any) -> PlatformCapabilities:
     )
 
 
+def _line_route(event):
+    raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
+    token = str(raw.get("replyToken") or "").strip() if isinstance(raw, dict) else ""
+    api = getattr(event, "line_api", None)
+    if token and not getattr(event, "_has_send_oper", False):
+        return getattr(api, "reply_message", None), token
+    source = raw.get("source") if isinstance(raw, dict) else None
+    if isinstance(source, dict):
+        key = {"group": "groupId", "room": "roomId", "user": "userId"}.get(source.get("type"))
+        target = str(source.get(key) or "").strip() if key else ""
+    else:
+        group = getattr(event, "get_group_id", None)
+        sender = getattr(event, "get_sender_id", None)
+        target = (group() if callable(group) else None) or (sender() if callable(sender) else None)
+    return getattr(api, "push_message", None), target
+
+
 def inspect_event_platform(event: Any) -> PlatformCapabilities:
     """Inspect an AstrMessageEvent and return its voice delivery capabilities."""
     platform = extract_platform_name(event)
@@ -301,8 +318,12 @@ def inspect_event_platform(event: Any) -> PlatformCapabilities:
         getattr(event, "client", None), "enable_file_upload", None
     ) is not True:
         return blocked("no_upload", "Misskey 未启用文件上传")
-    if platform == "line" and (not line_base() or not has_ffmpeg()):
-        return blocked("no_media", "LINE 需要 HTTPS callback_api_base 和 ffmpeg")
+    if platform == "line":
+        if not line_base() or not has_ffmpeg():
+            return blocked("no_media", "LINE 需要 HTTPS callback_api_base 和 ffmpeg")
+        send, target = _line_route(event)
+        if not target or not callable(send) or not callable(getattr(event, "build_line_messages", None)):
+            return blocked("no_route", "LINE 缺少有效收件目标或发送接口")
 
     if platform == "webchat":
         return PlatformCapabilities(
@@ -386,6 +407,8 @@ async def send_record(event, record, files):
             raise RuntimeError("QQ 官方语音转码失败或无发送结果")
         return response
     if caps.platform == "line":
+        from astrbot.api import logger
+        from astrbot.api.event import AstrMessageEvent
         from astrbot.core import file_token_service
         from astrbot.core.utils.media_utils import convert_audio_format
         # LINE fetches the URL later. Only this independent copy outlives fast cleanup.
@@ -401,6 +424,22 @@ async def send_record(event, record, files):
             files.safe_remove_file_sync(path)
             raise
         files.schedule_cache_cleanup(path, delay=310)
+        # AstrBot 4.30.5 LineMessageEvent.send discards both API results.
+        messages = await event.build_line_messages(chain)
+        if not messages:
+            raise RuntimeError("LINE 未生成语音消息")
+        send, target = _line_route(event)
+        # False also covers network timeouts. Never replay an uncertain reply via push.
+        if not target or not callable(send):
+            raise RuntimeError("LINE 缺少有效收件目标或发送接口")
+        if await send(target, messages) is not True:
+            event._btts_send_unknown = True
+            raise RuntimeError("LINE 未确认语音发送成功")
+        try:
+            await AstrMessageEvent.send(event, chain)
+        except Exception:
+            logger.warning("LINE 已接受语音，但宿主发送记录更新失败。")
+        return None
     return await event.send(chain)
 
 

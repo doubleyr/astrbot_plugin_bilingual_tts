@@ -43,6 +43,7 @@ VALID_OUTPUT_MODES = ("voice_then_text", *TEXT_FIRST_MODES, "voice_only")
 AUDIO_CACHE_EXTS = frozenset({".wav", ".mp3", ".ogg", ".silk", ".flac", ".aac", ".m4a"})
 AFTER_SENT_DELETE_DELAY_SEC = 5.0
 CACHE_DELETE_DELAY_SEC = 180.0
+DEFERRED_CACHE_DELETE_DELAY_SEC = 600.0
 STALE_CACHE_AGE_SEC = 600.0
 SESSIONS_SAVE_DEBOUNCE_SEC = 10.0
 

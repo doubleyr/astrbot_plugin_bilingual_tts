@@ -17,6 +17,7 @@ from ..defaults import (
     TEXT_FIRST_MODES,
     AFTER_SENT_DELETE_DELAY_SEC,
     CACHE_DELETE_DELAY_SEC,
+    DEFERRED_CACHE_DELETE_DELAY_SEC,
     MEANINGFUL_SPEECH_PATTERN,
     PLUGIN_DISPLAY_NAME,
     TTS_TIMEOUT_SEC,
@@ -373,6 +374,11 @@ class ReplyDelivery:
                 custom_model = (
                     self.plans.get_active_custom_tts_model() if self.plans.uses_direct_model() else None
                 )
+                cleanup_delay = (
+                    DEFERRED_CACHE_DELETE_DELAY_SEC
+                    if output_mode == "text_then_voice" and new_chain and not is_streaming_finish
+                    else CACHE_DELETE_DELAY_SEC
+                )
                 is_voice_only = output_mode == "voice_only"
                 synth_timeout = TTS_VOICE_ONLY_TIMEOUT_SEC if is_voice_only else TTS_TIMEOUT_SEC
                 synth_retries = TTS_VOICE_ONLY_RETRY_COUNT if is_voice_only else 0
@@ -392,7 +398,7 @@ class ReplyDelivery:
                         )
                     if audio_path:
                         audio_record = build_voice_record(audio_path, speech_text)
-                        self.files.schedule_cache_cleanup(audio_path, delay=CACHE_DELETE_DELAY_SEC)
+                        self.files.schedule_cache_cleanup(audio_path, delay=cleanup_delay)
                     else:
                         self.rhythm.rollback_group_cooldown(gkey, reservation)
                         logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 自定义 TTS 返回空音频路径。")
@@ -414,7 +420,7 @@ class ReplyDelivery:
                             )
                         if audio_path:
                             audio_record = build_voice_record(audio_path, speech_text)
-                            self.files.schedule_cache_cleanup(audio_path, delay=CACHE_DELETE_DELAY_SEC)
+                            self.files.schedule_cache_cleanup(audio_path, delay=cleanup_delay)
                         else:
                             self.rhythm.rollback_group_cooldown(gkey, reservation)
                             logger.warning(f"[{PLUGIN_DISPLAY_NAME}] TTS 返回空音频路径。")
