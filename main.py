@@ -246,8 +246,8 @@ class BetterTTSPlugin(Star):
             token = self.plans.turn_voice.set(voice)
             try:
                 output_mode = self.plans.get_output_mode()
-                if self.plans.get_enable_advanced_tts() and output_mode in ("text_then_voice", "text_async_voice"):
-                    return
+                # A streamed delta is visible before the tool can decide the output order.
+                # Even async voice needs one complete body for the after-send hook.
                 if not check_delivery_allowed(event, output_mode)[0]:
                     return
                 if self.rhythm.is_group_in_cooldown(event):
@@ -324,7 +324,8 @@ class BetterTTSPlugin(Star):
             reply_text(string): 完整文字回复，不含语音标签；还需其他工具时填空字符串。
         """
         if not self.config.get("enable", True) or self.plans.closing:
-            return "语音工具未启用，请直接输出文字回复。"
+            if getattr(event, "_btts_turn", None) is None:
+                return "语音工具未启用。"
         # 在首次 await 前占用本事件，避免并行工具调用同时通过已发送检查。
         if getattr(event, "_btts_tool_running", False):
             return "本轮正在处理语音，请勿重复调用。"

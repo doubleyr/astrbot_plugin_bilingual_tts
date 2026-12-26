@@ -196,17 +196,17 @@
 <ul>
 <li><strong>试听正常，但聊天时不发语音？</strong> 发 <code>/btts status</code> 检查开关、平台场景与命中方案；方案缺少目标、声音、服务、音色或规则时只发文字，不再往下匹配。</li>
 <li><strong>QQ 官方机器人收不到语音？</strong> QQ 官方机器人（<code>qq_official</code> / <code>qq_official_webhook</code>）仅支持<strong>QQ 群聊与 C2C 私聊</strong>发语音（官方频道与频道私信不支持语音，插件会自动仅发文字）；且 AstrBot 运行环境须安装 <code>silk-python</code>（<code>pysilk</code>）与 <code>ffmpeg</code>（可在「运行诊断」查看就绪状态）。</li>
-<li><strong>正文发出来了，语音一直没来？</strong> 打开「运行诊断」点「刷新」看跳过原因和合成状态；若开启了 AstrBot 流式回复，推荐使用「工具模式」（简单模式标签会在流式文本中提前露出）。单条语音发送超时上限：OneBot / WebChat / Satori 为 15 秒，需远端转码上传的平台为 25 秒，超时不重发。</li>
+<li><strong>正文发出来了，语音一直没来？</strong> 打开「运行诊断」点「刷新」看跳过原因和合成状态。若运行器强制流式输出，正文或标签可能提前显示，后置语音也可能无法发送。单条语音发送超时上限：OneBot / WebChat / Satori 为 15 秒，需远端转码上传的平台为 25 秒，超时不重发。</li>
 <li><strong>新建方案时找不到想选的群或发言人？</strong> 先在该会话里和机器人说一句话，再回「选择目标」点「刷新列表」；发言人支持 QQ 号、QQ 官方 OpenID、飞书 <code>ou_...</code> 等各平台用户 ID。</li>
 <li><strong>Edge TTS 提示缺依赖？</strong> 通过市场或 WebUI 安装会自动装好 <code>edge-tts</code>；手动覆盖安装请在运行环境执行 <code>pip install edge-tts</code> 并重启。</li>
 </ul>
-<p>原生 Agent 命中简单模式、仅语音或语音在前时，会请求本轮关闭流式输出。工具模式文字在前可保留流式。</p>
+<p>插件会为可能发声的轮次请求原生 Agent 关闭本轮流式输出。「文字在前」和「语音在前」都先完成合成，再按顺序发送。「正文不等语音」在正文发出后才开始合成。</p>
 <div class="guide-table-wrap">
   <table class="guide-table">
     <thead><tr><th>平台适配器</th><th>支持范围与依赖说明</th></tr></thead>
     <tbody>
       <tr><td><strong>QQ (OneBot)</strong> · <code>aiocqhttp</code></td><td>群聊、私聊全功能（已实机验证，NapCat / Lagrange 等）</td></tr>
-      <tr><td><strong>QQ 官方机器人</strong> · <code>qq_official</code> / <code>qq_official_webhook</code></td><td>支持 QQ 群聊与 C2C 私聊（含 C2C 流式后置补发）；频道/频道私信自动回退纯文字；需 <code>silk-python</code> + <code>ffmpeg</code></td></tr>
+      <tr><td><strong>QQ 官方机器人</strong> · <code>qq_official</code> / <code>qq_official_webhook</code></td><td>支持 QQ 群聊与 C2C 私聊；频道/频道私信自动回退纯文字；需 <code>silk-python</code> + <code>ffmpeg</code></td></tr>
       <tr><td><strong>Telegram / Discord / KOOK / Slack</strong></td><td>原生语音或音频卡片/附件；Telegram 隐私限制自动附台词字幕兜底</td></tr>
       <tr><td><strong>飞书 / 钉钉 / 企业微信</strong></td><td><code>lark</code>（Opus）、<code>dingtalk</code>（OGG/AMR）、<code>wecom</code>（AMR）自动转码上传，需 <code>ffmpeg</code>；<code>wecom_ai_bot</code> 因固定推送地址无法核实目标群，暂不发语音</td></tr>
       <tr><td><strong>WebChat / Satori / Mattermost / Misskey</strong></td><td>内置 WebChat 同步保活防提前关流；Satori 透传音频；Mattermost / Misskey 附件发送</td></tr>
