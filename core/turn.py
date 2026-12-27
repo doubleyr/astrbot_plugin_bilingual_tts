@@ -372,9 +372,12 @@ def voice_allowed(event, plans) -> bool:
     state = existing_reply(event)
     native = state.native if state else None
     stopped = getattr(event, "is_stopped", None)
+    # AstrBot's /stop can leave the presenter running after the agent finished.
+    get_extra = getattr(event, "get_extra", None)
     return (
         not plans.closing and plans.still_allowed(event)
         and not (stopped and stopped())
+        and not (get_extra and get_extra("agent_stop_requested"))
         and not (native and native.turn.cancellation_requested)
     )
 

@@ -661,7 +661,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.delivery.synthesis.provider_audio.assert_not_awaited()
 
     async def test_no_tool_cleans_history_and_body(self):
-        reply_state(self.event).mode = ""
+        self.decision.tool_calls = []
         raw = "正文[voice]<voice>台词</voice><voice>こんにちは</voice>"
         response = NS(completion_text=raw)
         await self.delivery.strip_voice_tags_from_llm_response(self.event, response)
@@ -684,15 +684,12 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         await self.delivery.handle_bilingual_tts(self.event)
         self.assertEqual(self.event.result.chain, [Plain(raw)])
 
-    async def test_no_trigger_keeps_code_and_voice_only_text(self):
+    async def test_without_a_voice_request_the_presenter_preserves_literal_tags(self):
         reply_state(self.event).mode = ""
-        self.event.result = NS(result_content_type="llm", chain=[Plain("<voice>你好</voice>")])
+        raw = "讨论 [Voice] 和 <voice>你好</voice>"
+        self.event.result = NS(result_content_type="llm", chain=[Plain(raw)])
         await self.delivery.handle_bilingual_tts(self.event)
-        self.assertEqual(self.event.result.chain, [Plain("你好")])
-        example = "示例 `<voice>保留</voice>`[voice]"
-        self.event.result.chain = [Plain(example)]
-        await self.delivery.handle_bilingual_tts(self.event)
-        self.assertEqual(self.event.result.chain, [Plain("示例 `<voice>保留</voice>`")])
+        self.assertEqual(self.event.result.chain, [Plain(raw)])
 
     async def test_unrelated_command_untouched(self):
         reply_state(self.event).mode = ""
@@ -1899,6 +1896,32 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                         await tool.send_voice_message_tool_scoped(event, "好", "好啊", score=score)
                     self.assertEqual(send.await_count, int(score == threshold))
                     self.assertEqual(delivery.synthesis.provider_audio.await_count, send.await_count)
+
+    async def test_unmatched_chat_keeps_literal_controls_in_history_tools_and_output(self):
+        plans, _, prompts, tool, delivery, event = self.stack()
+        plans.voice_enabled.return_value = False
+        plans.voice = {"_source": "未匹配方案", "_enabled": False}
+        req = NS(system_prompt="人设", extra_user_content_parts=[])
+        await prompts.inject_voice_prompt_scoped(event, req)
+        self.assertEqual(req.system_prompt, "人设")
+        self.assertEqual(reply_state(event).decision, "unmatched")
+        raw = "点 [Voice]，示例 <voice>晚安</voice>。"
+        decision = NS(role="assistant", content=raw, tool_calls=[{"function": {"name": "lookup"}}])
+        turn = NS(input=NS(event=event), emit=MagicMock())
+        run = NS(context=NS(_output_turn=turn, send_to_user=True), run_end_reason="completed",
+                 messages=[NS(role="user"), decision])
+        await tool.begin_voice_turn(event, run)
+        tool.before_tool(event, NS(name="lookup"))
+        self.assertEqual(decision.content, raw)
+        response = NS(completion_text=raw)
+        await delivery.strip_voice_tags_from_llm_response(event, response)
+        self.assertEqual(response.completion_text, raw)
+        image = object()
+        parts = [Plain("点 [Voice]，"), image, Plain("示例 <voice>晚安</voice>。")]
+        event.result = NS(chain=list(parts), result_content_type="llm")
+        await delivery.handle_bilingual_tts(event)
+        self.assertEqual(event.result.chain, parts)
+        delivery.synthesis.provider_audio.assert_not_awaited()
 
     async def test_probability_is_drawn_once_without_changing_static_prompt_or_tools(self):
         for advanced in (False, True):

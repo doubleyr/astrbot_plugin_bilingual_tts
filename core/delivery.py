@@ -100,7 +100,7 @@ class ReplyDelivery:
     async def strip_voice_tags_from_llm_response(self, event: AstrMessageEvent, resp: LLMResponse):
         """Extract speech before history is saved, preserving inline attachments."""
         state = reply_state(event)
-        if self.plans.closing or (not self.plans.config.get("enable", True) and not state.mode):
+        if self.plans.closing or not state.mode:
             return
         chain = getattr(resp, "result_chain", None)
         if getattr(chain, "chain", None):
@@ -147,7 +147,7 @@ class ReplyDelivery:
     async def _decorate(self, event, result, state):
         # Capture before the first await. A pending assistant message does not
         # confirm delivery. General notices must not consume the answer.
-        if state.native and (state.mode == "tool" or state.blocked):
+        if state.native and state.mode == "tool":
             if state.native.capture(result):
                 return
             state.native.presenting = result
@@ -175,7 +175,7 @@ class ReplyDelivery:
             # An earlier buffered placeholder cannot invalidate a finished answer.
             self._read_chain(result, fallback=False)
             return
-        elif state.mode or state.answer or (kind is not None and self.plans.config.get("enable", True)):
+        elif state.mode:
             # Query progress can share a buffer with the answer. Only the
             # answer can authorize speech or start a body measurement.
             query = state.other_tools or (state.native and state.native.pending_call(other_only=True))
@@ -184,7 +184,7 @@ class ReplyDelivery:
             if query and (not state.answer or not normalized(shown.body).endswith(normalized(answer.visible))):
                 return
             content(event, "body", answer.body)
-            if state.mode and not self.plans.closing:
+            if not state.blocked and not self.plans.closing:
                 if await self._present_voice(event, result, state, answer, shown):
                     return
 

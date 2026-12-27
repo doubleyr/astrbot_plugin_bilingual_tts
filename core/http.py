@@ -3,15 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import http.client
-import threading
-import time
-import urllib.error
-import urllib.request
 from collections.abc import Awaitable, Callable
-from typing import Any
 
-from ..compat import aiohttp
+import aiohttp
+
 from ..defaults import MAX_PREVIEW_AUDIO_BYTES
 
 SendCheck = Callable[[], Awaitable[None]]
@@ -33,37 +28,9 @@ class HTTPStatusError(RuntimeError):
         super().__init__(f"{message} HTTP {status}")
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
-class _RequestHandler(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
-    """Re-check permission after connecting, immediately before writing headers."""
-
-    def __init__(self, check):
-        super().__init__()
-        self.check = check
-
-    def do_open(self, http_class, req, **options):
-        check = self.check
-
-        class CheckedConnection(http_class):
-            def connect(self):
-                super().connect()
-                check()
-
-        return super().do_open(CheckedConnection, req, **options)
-
-
 def _public_download(data, headers):
     """Only a credential-free audio download may follow a redirect."""
     return data is None and all(key.lower() == "user-agent" for key in headers)
-
-
-def _check_size(size: int, limit: int):
-    if size > limit:
-        raise RuntimeError(f"自定义 TTS 返回响应超过上限（>{limit // (1024 * 1024)}MB），已拦截")
 
 
 def _check_pcm_type(resp):
@@ -74,14 +41,12 @@ def _check_pcm_type(resp):
 
 class Transport:
     def __init__(self):
-        self._http_session: Any = None
+        self._http_session: aiohttp.ClientSession | None = None
         self.closed = False
 
-    def get_http_session(self):
+    def get_http_session(self) -> aiohttp.ClientSession:
         if self.closed:
             raise RuntimeError("插件已卸载")
-        if aiohttp is None:
-            return None
         if self._http_session is None or self._http_session.closed:
             # Each saved service has its own speech limit (up to 32). Keep the
             # connector's default global safety bound instead of bottlenecking all at 16.
@@ -95,77 +60,15 @@ class Transport:
         return self._http_session
 
     @staticmethod
-    def open_urllib(req_obj: Any, *, check, timeout: float, proxy: str = ""):
-        handlers = [_RequestHandler(check)]
-        if not _public_download(req_obj.data, dict(req_obj.header_items())):
-            handlers.append(_NoRedirect())
-        if proxy:
-            handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-        return urllib.request.build_opener(*handlers).open(req_obj, timeout=timeout)
-
-    @staticmethod
-    def read_urllib_bytes_limited(resp: Any, max_bytes: int = MAX_PREVIEW_AUDIO_BYTES) -> bytes:
-        data = resp.read(max_bytes + 1)
-        _check_size(len(data), max_bytes)
-        # HTTPResponse.read(n) may silently return a short body on early EOF.
-        if getattr(resp, "length", None):
-            raise ConnectionError("语音服务响应中断")
-        return data
-
-    @staticmethod
-    async def read_aiohttp_bytes_limited(resp: Any, max_bytes: int = MAX_PREVIEW_AUDIO_BYTES) -> bytes:
+    async def read_aiohttp_bytes_limited(
+        resp: aiohttp.ClientResponse, max_bytes: int = MAX_PREVIEW_AUDIO_BYTES,
+    ) -> bytes:
         buf = bytearray()
         async for chunk in resp.content.iter_chunked(65536):
-            _check_size(len(buf) + len(chunk), max_bytes)
+            if len(buf) + len(chunk) > max_bytes:
+                raise RuntimeError(f"自定义 TTS 返回响应超过上限（>{max_bytes // (1024 * 1024)}MB），已拦截")
             buf.extend(chunk)
         return bytes(buf)
-
-    def _request_sync(self, url, headers, data, timeout, proxy, max_bytes, expect_pcm, check):
-        req = urllib.request.Request(url, data=data)
-        for key, value in headers.items():
-            req.add_unredirected_header(key, value)
-        try:
-            with self.open_urllib(req, check=check, timeout=timeout, proxy=proxy) as resp:
-                if expect_pcm:
-                    _check_pcm_type(resp)
-                return resp.status, self.read_urllib_bytes_limited(resp, max_bytes)
-        except urllib.error.HTTPError as exc:
-            exc.close()
-            raise HTTPStatusError(exc.code) from None
-        except urllib.error.URLError as exc:
-            if isinstance(exc.reason, TimeoutError):
-                raise TimeoutError("语音服务响应超时") from None
-            raise ConnectionError("语音服务网络请求失败") from None
-        except TimeoutError:
-            raise TimeoutError("语音服务响应超时") from None
-        except (http.client.HTTPException, OSError):
-            raise ConnectionError("语音服务网络请求失败") from None
-
-    async def _request_urllib(self, url, headers, data, timeout, proxy, max_bytes, expect_pcm, before_send):
-        # Cancelling to_thread doesn't stop a worker blocked in DNS or TLS.
-        # Keep host state on the event loop and bound the handoff by the same deadline.
-        loop = asyncio.get_running_loop()
-        deadline = time.monotonic() + timeout
-        stopped = threading.Event()
-
-        def check():
-            if before_send and not stopped.is_set():
-                pending = asyncio.run_coroutine_threadsafe(before_send(), loop)
-                try:
-                    pending.result(timeout=max(0, deadline - time.monotonic()))
-                except TimeoutError:
-                    pending.cancel()
-                    raise
-            if stopped.is_set() or self.closed or time.monotonic() >= deadline:
-                raise TimeoutError
-
-        try:
-            return await asyncio.wait_for(
-                asyncio.to_thread(self._request_sync, url, headers, data, timeout, proxy, max_bytes, expect_pcm, check),
-                timeout,
-            )
-        finally:
-            stopped.set()
 
     async def request(
         self,
@@ -182,10 +85,6 @@ class Transport:
         if not url.lower().startswith(("http://", "https://")):
             raise ValueError("语音服务地址应以 http:// 或 https:// 开头")
         session = self.get_http_session()
-        if session is None:
-            return await self._request_urllib(
-                url, headers, data, timeout, proxy, max_bytes, expect_pcm, before_send,
-            )
         try:
             async with session.request(
                 "GET" if data is None else "POST",

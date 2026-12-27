@@ -11,7 +11,8 @@ import socket
 import urllib.parse
 from typing import Any
 
-from ..compat import aiohttp
+import aiohttp
+
 from ..defaults import AUDIO_MIME_MAP, PLUGIN_VERSION
 from ..providers import minimax
 from ..providers.common import compressed_audio_format, wav_has_frames
@@ -442,8 +443,6 @@ class VoiceDiscovery:
         timeout_sec: float = 20.0,
     ) -> Any:
         session = self.http.get_http_session()
-        if session is None:
-            raise ValueError("当前环境缺少 aiohttp，无法发起在线查询")
         kwargs: dict[str, Any] = {
             "headers": {"Accept": "application/json", "User-Agent": f"AstrBot-BetterTTS/{PLUGIN_VERSION}", **headers},
             "timeout": aiohttp.ClientTimeout(total=timeout_sec),
@@ -827,8 +826,6 @@ class VoiceDiscovery:
             raise ValueError("当前服务不支持外链试听代理")
         url = _validate_preview_url(raw_url, proto, cfg.get("base_url") or "")
         session = self.http.get_http_session()
-        if session is None:
-            raise ValueError("当前环境缺少 aiohttp，无法代理试听音频")
         proxy = normalize_proxy_url(cfg.get("proxy")) or None
 
         current_url = url
