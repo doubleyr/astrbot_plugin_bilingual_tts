@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from astrbot.api.message_components import Plain
 
 from ..compat import ResultContentType
-from .tags import ReplyText, parse_reply, trim_body
+from .tags import ReplyText, parse_reply, tool_script, trim_body
 
 if TYPE_CHECKING:
     from asyncio import Event
@@ -26,6 +26,17 @@ def body_text(text: str) -> str:
     if not isinstance(text, str):
         return ""
     return trim_body(parse_reply(text).body)
+
+
+def tool_answer(reply_text, speech_text, narration: str) -> str:
+    """Recognize an existing answer without inventing one from a script or preamble."""
+    if body := body_text(reply_text):
+        return body
+    answer = parse_reply(narration)
+    body = trim_body(answer.body)
+    # A paired script identifies the accompanying prose as the answer. It
+    # never authorizes speech in tool mode, even when the tool text is empty.
+    return body if answer.script or body == tool_script(speech_text) else ""
 
 
 def narration_of(decision) -> str:
@@ -50,40 +61,40 @@ def voice_score(raw) -> int | None:
     return int(raw) if type(raw) in (int, float) and raw in (1, 2, 3, 4, 5) else None
 
 
-def _voice_args(call, smart):
+def _voice_args(call, smart, narration):
     args = _field(_field(call, "function"), "arguments")
     if isinstance(args, str):
         try:
             args = json.loads(args)
         except (ValueError, RecursionError):
-            return None
+            return "", None
     if not isinstance(args, dict):
-        return None
-    return args.get("reply_text"), args.get("text", ""), voice_score(args.get("score")) if smart else None
+        return "", None
+    text = args.get("text", "")
+    score = voice_score(args.get("score")) if smart else None
+    return tool_answer(args.get("reply_text"), text, narration), (text, score)
 
 
 def voice_decision(run, *, smart=False):
-    """Return the current complete decision and whether its speech options conflict."""
+    """Find a voice-only decision and reconcile repeated calls before executing any."""
     messages = run.messages
     if len(messages) < 2 or getattr(messages[-2], "role", None) not in ("user", "tool"):
-        return None, False
+        return None, False, ""
     decision = messages[-1]
     calls = getattr(decision, "tool_calls", None) or ()
     if getattr(decision, "role", None) != "assistant" or not calls or not all(map(_voice_call, calls)):
-        return None, False
+        return None, False, ""
     # Distinct answers must go back to the agent. A single shared answer is
     # usable even if the calls disagree on what to speak.
-    conflict = False
-    if len(calls) > 1:
-        first = _voice_args(calls[0], smart)
-        if not first or not (answer := body_text(first[0])):
-            return None, False
-        for call in calls[1:]:
-            other = _voice_args(call, smart)
-            if not other or body_text(other[0]) != answer:
-                return None, False
-            conflict |= other != first
-    return decision, conflict
+    if len(calls) == 1:
+        return decision, False, ""
+    narration = narration_of(decision)
+    options = [_voice_args(call, smart, narration) for call in calls]
+    answers = {body for body, _ in options if body}
+    if len(answers) != 1:
+        return None, False, ""
+    conflict = any(voice != options[0][1] for _, voice in options[1:])
+    return decision, conflict, answers.pop()
 
 
 def plain_text(result) -> str:

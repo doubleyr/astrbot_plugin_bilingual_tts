@@ -13,10 +13,11 @@ DISPLAY_NAME = "OpenAI 兼容直连"
 SAMPLE_MODEL = None
 NEEDS_TRANSCRIPT = True
 SUPPORTS_PITCH = False
+COSYVOICE_PATTERN = re.compile("^" + re.escape(COSYVOICE_MODEL) + "$", re.I)
 
 
 def supports_sample(model: str) -> bool:
-    return model.casefold() == COSYVOICE_MODEL.casefold()
+    return COSYVOICE_PATTERN.fullmatch(model.strip()) is not None
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:

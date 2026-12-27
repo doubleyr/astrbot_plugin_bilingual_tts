@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 
-from ..defaults import COSYVOICE_MODEL
 from . import (
     azure,
     dashscope,
@@ -189,7 +188,7 @@ AUDIO_PROFILES = {
 # Sent to the panel together with AUDIO_PROFILES. Patterns use syntax
 # common to Python and JavaScript, in first-match order.
 AUDIO_OVERRIDES = [
-    dict(protocol="openai", pattern="^" + re.escape(COSYVOICE_MODEL) + "$", values={"cloning": "instant"}),
+    dict(protocol="openai", pattern=openai.COSYVOICE_PATTERN.pattern, values={"cloning": "instant"}),
     dict(protocol="elevenlabs", pattern="^eleven_v4", values={"speed": False}),
     dict(protocol="dashscope", pattern="^qwen(?!-audio)", values=dict(
         formats=["wav"], rates=[0], format_rates={}, fixed=[], speed=False,

@@ -239,7 +239,8 @@ class ReplyDelivery:
             if state.pending:
                 self._bind_body(event, result)
         elif state.completed:
-            self._read_chain(result)
+            # An earlier buffered placeholder cannot invalidate a finished answer.
+            self._read_chain(result, fallback=False)
             return
         elif state.mode or state.answer or (kind is not None and self.plans.config.get("enable", True)):
             # Query progress can share a buffer with the answer. Only the

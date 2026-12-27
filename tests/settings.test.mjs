@@ -4,7 +4,7 @@ import test from 'node:test';
 import {
   addSession, connectionKey, controlsFor, fresh, hasTargets, makePlan, mergeTargets, selectSession, serviceLabel, serviceProfile,
   audioValues, broadensTargets, clipText, effectiveProfile, sameKeyTarget,
-  missingFields, outputs, serializePlan, sharedModel, suggestPreviewLanguage,
+  CTTS_PRESETS, missingFields, outputs, serializePlan, sharedModel, suggestPreviewLanguage,
 } from '../views/settings/models.js';
 import { loadState, targetIndex } from '../views/settings/store.js';
 import { builtinVoiceName, builtinVoicesFor } from '../views/settings/presets.js';
@@ -181,6 +181,21 @@ test('voice search uses the catalog of the selected service, model and region', 
     for (const { voice, name } of voices) {
       assert.equal(builtinVoiceName(protocol, model, voice, url), name);
     }
+  }
+});
+
+test('CosyVoice2 model spelling does not change the catalog or the exact voice IDs', () => {
+  const { protocol, model } = CTTS_PRESETS.siliconflow;
+  const expected = builtinVoicesFor(protocol, model);
+  assert.equal(expected.length, 8);
+  assert.equal(expected[0].voice, model + ':alex');
+  for (const id of [model.toLowerCase(), model.toUpperCase(), '  ' + model + '  ']) {
+    assert.deepEqual(builtinVoicesFor(protocol, id), expected);
+    for (const { voice, name } of expected)
+      assert.equal(builtinVoiceName(protocol, id, voice), name);
+  }
+  for (const id of [model + '-other', 'my/' + model, model.replace('.', 'x'), 'tts-1']) {
+    assert.equal(builtinVoiceName(protocol, id, expected[0].voice), '');
   }
 });
 

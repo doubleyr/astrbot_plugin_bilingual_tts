@@ -12,8 +12,9 @@ import {
   DASHSCOPE_QWEN_AUDIO_VOICES,
 } from './presets-dashscope.js';
 import { STEPFUN_VOICES } from './presets-stepfun.js';
+import { CTTS_PRESETS } from './models.js';
 
-const COSYVOICE_MODEL = 'FunAudioLLM/CosyVoice2-0.5B';
+const COSYVOICE_MODEL = CTTS_PRESETS.siliconflow.model;
 const FISH_SPEECH_SF_MODEL = 'fishaudio/fish-speech-1.5';
 
 // Verified official built-in voices grouped by protocol (and model where voices differ).
@@ -196,7 +197,7 @@ function builtinRows(protocol, model, baseUrl) {
         ? []
         : MIMO_VOICES;
   } else if (proto === 'openai') {
-    if (model === COSYVOICE_MODEL) rows = SILICONFLOW_COSY_VOICES;
+    if (lowModel === COSYVOICE_MODEL.toLowerCase()) rows = SILICONFLOW_COSY_VOICES;
     else if (model === FISH_SPEECH_SF_MODEL) {
       rows = SILICONFLOW_COSY_VOICES.map((row) => [
         row[0].replace(COSYVOICE_MODEL + ':', FISH_SPEECH_SF_MODEL + ':'),

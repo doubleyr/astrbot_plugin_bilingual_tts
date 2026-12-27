@@ -110,6 +110,21 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             patch.object(preview, "error_response", lambda msg, status_code: (msg, status_code))
         )
 
+    def test_cosyvoice_profile_and_encoder_agree_without_rewriting_ids(self):
+        canonical = "FunAudioLLM/CosyVoice2-0.5B"
+        voice = canonical + ":alex"
+        for model in (canonical, canonical.lower(), " " + canonical.upper() + " "):
+            with self.subTest(model=model):
+                self.assertEqual(providers.effective_profile("openai", model)["cloning"], "instant")
+                self.assertTrue(providers.codec("openai").supports_sample(model))
+                req = self.syn._prepare_custom_tts_request(dict(MODEL, model=model, voice_id=voice), "你好")
+                payload = json.loads(req.encoded.payload)
+                self.assertEqual((payload["model"], payload["voice"]), (model.strip(), voice))
+        for model in (canonical + "-other", "my/" + canonical, canonical.replace(".", "x"), "tts-1"):
+            with self.subTest(model=model):
+                self.assertEqual(providers.effective_profile("openai", model)["cloning"], "cloud")
+                self.assertFalse(providers.codec("openai").supports_sample(model))
+
     async def test_background_queue_preserves_each_turn_and_releases_waiters(self):
         queue = runtime.DeliveryQueue(Counter())
         self.addAsyncCleanup(queue.close)

@@ -26,6 +26,7 @@ from .turn import (
     body_text,
     narration_of,
     reply_state,
+    tool_answer,
     voice_decision,
 )
 
@@ -80,16 +81,20 @@ class SpeechTool:
                     SpeechTool._replace_text(message, clean)
             break
 
-    def _prepare_single_round(self, event, body) -> VoiceTurn | None:
+    def _prepare_single_round(self, event, reply_text, text) -> VoiceTurn | None:
         state = reply_state(event).native
         if state is None or state.turn.cancellation_requested or event.is_stopped():
             return None
-        decision, conflict = voice_decision(state.run, smart=self.plans.get_enable_smart_judge())
+        decision, conflict, shared = voice_decision(state.run, smart=self.plans.get_enable_smart_judge())
         if decision is None:
+            return None
+        narration = narration_of(decision)
+        body = shared or tool_answer(reply_text, text, narration)
+        if not body:
             return None
         state.decision = decision
         state.conflicting_voice = conflict
-        state.narration = narration_of(decision)
+        state.narration = narration
         state.body = body
         return state
 
@@ -190,15 +195,14 @@ class SpeechTool:
 
         if reply.attempted:
             return "本轮已尝试处理语音，请勿重复调用。"
-        # A preamble or a translation cannot stand in for the final answer.
-        body = body_text(reply_text)
         try:
-            plan = self._prepare_single_round(event, body) if body else None
+            plan = self._prepare_single_round(event, reply_text, text)
         except Exception as exc:
             logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 单轮能力检查失败，沿用原流程 ({type(exc).__name__})")
             plan = None
 
         state = reply.native
+        body = plan.body if plan else body_text(reply_text)
         if not body or (state is not None and plan is None):
             # The same decision still has work to do, or supplied no answer.
             # Do not spend the voice attempt or hide the later, actual reply.

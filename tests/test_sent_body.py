@@ -296,8 +296,55 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(await self.call(""), str)
         self.delivery.synthesis.provider_audio.assert_not_awaited()
 
-    async def test_missing_reply_is_not_inferred_from_the_narration_or_speech(self):
-        for narration in ("你好", "你好<voice>台词</voice>"):
+    async def test_same_turn_answer_does_not_require_repeating_the_reply_field(self):
+        self.decision.content = [NS(type="text", text="你"), NS(type="text", text="好")]
+        self.assertIsNone(await self.call("", "你好"))
+        await self.done()
+        self.assertEqual(reply_state(self.event).final.body, "你好")
+        self.assertEqual([part.text for part in self.decision.content], ["你好"])
+        self.delivery.synthesis.provider_audio.assert_awaited_once()
+
+    async def test_paired_body_finishes_the_turn_but_only_tool_text_is_spoken(self):
+        self.decision.content = "晚安<voice>另一个版本</voice>"
+        self.assertIsNone(await self.call("[Voice]", "おやすみ"))
+        await self.done()
+        self.assertEqual(self.decision.content, "晚安")
+        self.assertEqual(reply_state(self.event).final.body, "晚安")
+        self.delivery.cleaning.prepare_speech.assert_called_once_with("おやすみ")
+        self.delivery.synthesis.provider_audio.assert_awaited_once()
+
+    async def test_repeated_calls_with_one_omitted_reply_share_the_existing_answer(self):
+        self.decision.content = None
+        self.decision.tool_calls = [
+            NS(function=NS(name="send_voice_message", arguments=args))
+            for args in ({"text": "你好"}, {"text": "你好", "reply_text": "你好"})
+        ]
+        self.assertIsNone(await self.call("", "你好"))
+        await self.done()
+        self.assertEqual(reply_state(self.event).final.body, "你好")
+        self.delivery.synthesis.provider_audio.assert_awaited_once()
+
+    async def test_incomplete_duplicate_keeps_unique_explicit_answer_without_speaking(self):
+        self.decision.content = None
+        self.decision.tool_calls = [
+            NS(function=NS(name="send_voice_message", arguments=args))
+            for args in ({"text": "等等"}, {"text": "こんにちは", "reply_text": "你好"})
+        ]
+        self.assertIsNone(await self.call("", "等等"))
+        await self.done()
+        self.assertEqual(reply_state(self.event).final.body, "你好")
+        self.delivery.synthesis.provider_audio.assert_not_awaited()
+
+    async def test_distinct_answers_do_not_end_the_turn(self):
+        self.decision.tool_calls = [
+            NS(function=NS(name="send_voice_message", arguments={"text": "你好", "reply_text": body}))
+            for body in ("甲", "乙")
+        ]
+        self.assertIsInstance(await self.call("甲", "你好"), str)
+        self.delivery.synthesis.provider_audio.assert_not_awaited()
+
+    async def test_missing_reply_is_not_inferred_from_a_marker_or_speech_alone(self):
+        for narration in (None, "[Voice]", "<voice>你好</voice>", "等等<voice> </voice>"):
             self.decision.content = narration
             self.assertIsInstance(await self.call("", "你好"), str)
             self.assertFalse(reply_state(self.event).attempted)

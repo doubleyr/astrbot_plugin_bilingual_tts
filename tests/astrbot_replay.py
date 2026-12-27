@@ -55,7 +55,8 @@ def voice_config(mode, *, tool, smart, probability=100):
 
 
 async def replay(
-    mode, *, tool, buffer, problem="", narration="", split=False, fragmented=False, indent="", first=""
+    mode, *, tool, buffer, problem="", narration="", split=False, fragmented=False, indent="", first="",
+    tool_body="",
 ):
     from astrbot.api.event import AstrMessageEvent, ResultContentType
     from astrbot.api.message_components import Plain, Record
@@ -88,6 +89,8 @@ async def replay(
         script = "わかった"
     if problem == "short_translation":
         body, script = "お誕生日おめでとうございます。", "生日快乐！"
+    if tool_body == "plain":
+        script = body
     supplied = script
     if problem in ("code_only", "mixed_code"):
         supplied = '    print("demo")' + ("\n" + script if problem == "mixed_code" else "")
@@ -101,6 +104,8 @@ async def replay(
     config = voice_config(mode, tool=tool, smart=smart, probability=0 if problem == "zero_probability" else 100)
     if problem == "short_translation":
         config["voice_plans"][0]["settings"]["voice_language"] = "中文"
+    if tool_body == "plain":
+        config["voice_plans"][0]["settings"]["voice_language"] = "跟随正文"
     host = dict(astrbot_config)
     host["platform_settings"] = copy.deepcopy(host["platform_settings"])
     host["platform_settings"].update(reply_with_mention=False, reply_with_quote=False)
@@ -179,6 +184,8 @@ async def replay(
         assert ("独立、完整" in schema["properties"]["text"]["description"]) == (mode == "voice_only")
     assert ("独立、完整" in req.system_prompt) == (mode == "voice_only")
 
+    expected_queries = 2 if problem == "query" or tool_body == "placeholder" else 1
+
     async def model(**kwargs):
         timeline.append("model")
         queries = timeline.count("model")
@@ -190,7 +197,7 @@ async def replay(
                 tools_call_name=["lookup"],
                 tools_call_ids=["a"],
             )
-        if queries > 1 + int(problem == "query"):
+        if queries > expected_queries:
             raise AssertionError("extra model request")
         if problem in ("text", "record_text", "record_mid_turn"):
             return LLMResponse(role="assistant", completion_text=body)
@@ -203,6 +210,15 @@ async def replay(
             )
         if tool and problem != "fallback":
             args = dict(reply_text=body)
+            completion = narration
+            if tool_body and queries == 1:
+                # Only a placeholder needs a second decision with a complete answer.
+                if tool_body == "plain":
+                    del args["reply_text"]
+                    completion = body
+                else:
+                    args["reply_text"] = ""
+                    completion = "[Voice]" if tool_body == "placeholder" else body + '<voice score="5">旧台词</voice>'
             if problem == "full_probability":
                 # An old chat can bias the model to copy obsolete arguments.
                 args.update(language="英语", speed=2, emotion="sad", style="x", intensity=1, score=1)
@@ -220,10 +236,10 @@ async def replay(
                 )
             return LLMResponse(
                 role="assistant",
-                completion_text=narration,
+                completion_text=completion,
                 tools_call_args=[args],
                 tools_call_name=["send_voice_message"],
-                tools_call_ids=["b"],
+                tools_call_ids=[f"voice-{queries}"],
             )
         if problem == "missing_script":
             return LLMResponse(role="assistant", completion_text=body + "<voice></voice>")
@@ -424,8 +440,8 @@ async def replay(
         await plugin.terminate()
         assert context.registered_web_apis == [foreign]
 
-    label = (mode, tool, buffer, problem, split, timeline, texts)
-    assert timeline.count("model") == 1 + int(problem == "query"), label
+    label = (mode, tool, buffer, problem, tool_body, split, timeline, texts)
+    assert timeline.count("model") == expected_queries, label
     silent = problem in ("low_score", "missing_score", "zero_probability", "text", "missing_script", "code_only")
     silent |= problem in ("record_text", "record_mid_turn")
     silent |= tool and problem == "fallback"
@@ -440,6 +456,8 @@ async def replay(
     assert timeline.count("voice") == int(voice), label
     visible = mode != "voice_only" or not voice or problem in ("send", "webchat_voice")
     assert "".join(texts).count(body) == int(visible), label
+    if tool_body:
+        assert texts == ([body] if visible else []), label
     if split and visible:
         assert timeline.count("body_start") >= 2, label
         assert "".join(texts) == ("查询中" if problem == "query" else "") + body, label
@@ -460,14 +478,13 @@ async def replay(
     assert ("body_start" in timeline) == visible, label
     if fragmented:
         assert not any("要不" in text or "等等" in text for text in texts), label
-    assert not any("<voice" in text or "</voice" in text or script in text or narration and narration in text for text in texts), (
-        label
-    )
+    forbidden = ("<voice", "</voice", "[Voice]", "旧台词", script if script != body else "")
+    assert not any(word in text for word in (*forbidden, narration) if word for text in texts), label
     assistant = json.dumps(
         [row.get("content") for row in history if row["role"] == "assistant"], ensure_ascii=False
     )
-    assert assistant.count(json.dumps(body, ensure_ascii=False)[1:-1]) == 1 and "<voice" not in assistant and "</voice" not in assistant, (label, assistant)
-    assert script not in assistant, (label, assistant)
+    assert assistant.count(json.dumps(body, ensure_ascii=False)[1:-1]) == 1, (label, assistant)
+    assert not any(word in assistant for word in forbidden if word), (label, assistant)
     if mode in ("voice_then_text", "voice_only") and not silent:
         first_send = min(timeline.index(x) for x in ("body_start", "voice") if x in timeline)
         assert timeline.index("ready") < first_send, label
@@ -553,6 +570,13 @@ async def main():
                 await replay(mode, tool=tool, buffer=buffer, problem="query", fragmented=True)
                 await replay(mode, tool=tool, buffer=buffer, problem="query", split=True)
                 cases += 2
+                if tool:
+                    for tool_body, problem in (
+                        ("plain", ""), ("plain", "synth"), ("tagged", ""), ("tagged", "synth"),
+                        ("tagged", "low_score"), ("tagged", "missing_script"), ("placeholder", ""),
+                    ):
+                        await replay(mode, tool=True, buffer=buffer, tool_body=tool_body, problem=problem)
+                        cases += 1
                 for indent in ("\n    ", "\r\n\t"):
                     await replay(mode, tool=tool, buffer=buffer, problem="fallback", indent=indent)
                     cases += 1
