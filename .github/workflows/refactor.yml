@@ -1,0 +1,72 @@
+name: Refactor CI
+
+on:
+  pull_request:
+    branches: [refactor]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  push:
+    branches: [refactor]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refactor-ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: refactor-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ASTRBOT_DISABLE_METRICS: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-cjk
+          python -m pip install 'astrbot==4.30.5' -r requirements.txt
+          python -m pip check
+          npm install --prefix "$RUNNER_TEMP/tools" --no-save --no-package-lock playwright@1.62.1
+          "$RUNNER_TEMP/tools/node_modules/.bin/playwright" install --with-deps --only-shell chromium
+          echo "NODE_PATH=$RUNNER_TEMP/tools/node_modules" >> "$GITHUB_ENV"
+      - name: Build and install the plugin archive
+        run: python .github/ci/package.py "$RUNNER_TEMP/build"
+      - name: Python unit tests
+        run: |
+          cd "$RUNNER_TEMP/build/astrbot_plugin_bilingual_tts"
+          python -m unittest discover -s tests
+      - name: Settings and Chromium tests
+        run: |
+          cd "$RUNNER_TEMP/build/astrbot_plugin_bilingual_tts"
+          node --test --test-isolation=none tests/*.test.mjs
+          node --test --test-concurrency=2 tests/*-browser.cjs
+      - name: AstrBot offline replay and platform tests
+        run: |
+          cd "$RUNNER_TEMP/build/astrbot_plugin_bilingual_tts"
+          python tests/astrbot_replay.py
+          python tests/astrbot_platforms.py
+      - name: Record the tested archive
+        run: |
+          cd "$RUNNER_TEMP/build"
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload installable ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: ${{ runner.temp }}/build/tts-refactor-*.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
