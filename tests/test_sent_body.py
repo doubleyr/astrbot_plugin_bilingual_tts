@@ -1438,6 +1438,7 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
     async def test_voice_only_speaks_the_script_without_reformatting_split_text(self):
         image = object()
         for parts in (
+            [Plain("\n"), image, Plain("打开设置")],
             [Plain("-"), Plain(" 备份"), image, Plain("- 安装")],
             [Plain("先打开 `config."), Plain("ini`"), image, Plain("再安装")],
         ):

@@ -279,19 +279,20 @@ class FinalBody:
     held_chain: list = field(default_factory=list)
 
     def _suffix(self, parts):
+        # Prefer the whole reply, including its leading and trailing whitespace.
+        if _same_text(parts, self.expected):
+            return 0
         # Count non-space characters only to locate the candidate after any
         # buffered query progress. Compare the complete text before removing it.
         remaining = sum(map(len, self.expected.split()))
-        for start in range(len(parts) - 1, -1, -1):
+        for start in range(len(parts) - 1, 0, -1):
             remaining -= sum(map(len, parts[start].split()))
             if remaining <= 0:
                 if remaining == 0 and _same_text(parts[start:], self.expected):
                     return start
                 break
         # Some presenters have already stripped the speech controls.
-        if _same_text(parts, self.expected):
-            return 0
-        if _same_text(parts[-1:], self.expected):
+        if len(parts) > 1 and _same_text(parts[-1:], self.expected):
             return len(parts) - 1
         return None
 
