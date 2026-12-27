@@ -3,7 +3,7 @@ name: Refactor CI
 on:
   pull_request:
     branches: [refactor]
-    types: [opened, synchronize, reopened, ready_for_review, edited]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [refactor]
 

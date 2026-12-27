@@ -165,7 +165,9 @@ test('timing, callback gaps and quote provenance stay accurate on mobile and thr
   });
   await page.selectOption('[data-filter=status]', '');
   await page.click('[data-export]');
-  await page.waitForFunction(() => window.downloads === 2);
+  // The click is counted before the mock finishes reading the new JSON.
+  await page.waitForFunction(() => window.downloaded?.recent.length === 2);
+  assert.equal(await page.evaluate(() => window.downloads), 2);
   assert.deepEqual(await page.evaluate(() => downloaded.latency), {
     text: { count: 2, median: 2500, p95: 3800 }, voice: { count: 1, median: 2300, p95: 2300 },
   });

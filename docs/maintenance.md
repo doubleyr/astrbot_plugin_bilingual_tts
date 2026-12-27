@@ -30,6 +30,12 @@
 | 解释一次语音回复 | `core/diagnostics.py`、`views/settings/turn-report.js` | 按该轮记录解释结果。区分接口返回、结果未知与客户端收到。筛选和导出使用相同范围。 |
 | 保存与设置页 | core/settings.py、core/validation.py、views/settings/ | 用新配置保存并重载，核对规则引用、零值、密钥、目标顺序与共享服务。 |
 
+## 提交到 refactor
+
+1. 从最新的 `origin/refactor` 创建临时分支，例如 `fix/voice-order`。在临时分支提交并推送，PR 的目标分支选 `refactor`。可复制 `.github/PULL_REQUEST_TEMPLATE/refactor.md` 填写变更、测试和回退说明。
+2. 审查最新差异和测试结果，处理阻塞意见。确认目标分支没有更新，最新一次 `Refactor CI` 中的 `refactor-check` 通过，再用 **Squash and merge** 合并。缺少检查时不要合并。若更换了 PR 的目标分支，重新打开 PR 或推送新提交来触发检查。
+3. 合并后再次检查 `refactor` 提交对应的工作流。进入该次运行的 **Artifacts** 下载 `tts-refactor-短提交号.zip`，SHA-256 见运行摘要。PR 中的包对应临时合并提交。交付使用合并后生成的包，保留 14 天。工作流不会发布版本。
+
 ## 本地检查
 
 在插件目录里运行。建议使用 Python 3.12、Node.js 24。前两组用模拟数据，第三组载入 AstrBot 4.30.5，在临时目录里重放对话，用本地样本替代语音服务。无需填写任何密钥。
@@ -84,14 +90,15 @@ CHROMIUM_PATH=/usr/bin/chromium node --test tests/*-browser.cjs
 
 ## 检查安装包
 
-从已验证的提交生成 ZIP，保留隐藏文件。以下命令在仓库根目录执行。
+在源码仓库根目录、已安装 AstrBot 的环境中运行。提交改动后指定一个尚不存在的输出目录。
 
 ```sh
-git archive --format=zip --prefix=astrbot_plugin_bilingual_tts/ --output=../tts-plugin.zip HEAD -- . ':(exclude).github'
-python -m zipfile -t ../tts-plugin.zip
+python .github/ci/package.py ../tts-build
+cd ../tts-build
+sha256sum -c SHA256SUMS
 ```
 
-确认包内只有一个插件根目录，包含 `.gitignore`、`LICENSE`、256×256 的 `logo.png`、`metadata.yaml`、`main.py` 和设置页资源。使用 AstrBot 安装器检查并解压到临时目录，从解压后的插件重新运行上述测试。
+脚本从 HEAD 打包，排除 `.github`，用 AstrBot 安装器解压并逐个核对文件。工作流在解压后的 `astrbot_plugin_bilingual_tts` 目录运行上述测试，全部通过才上传单层 ZIP。
 
 ## 在测试机器人上复核
 
