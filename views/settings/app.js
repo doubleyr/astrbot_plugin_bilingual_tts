@@ -312,6 +312,7 @@ document.addEventListener('click', (e) => {
     state.enabled = !state.enabled;
     const sw = $('#top .switch[data-a="master"]');
     if (sw) sw.setAttribute('aria-checked', String(state.enabled));
+    if (!state.enabled && syncState.failed && !syncState.conflict) return retryChanges();
     return flushChanges();
   }
   if (!p) return;

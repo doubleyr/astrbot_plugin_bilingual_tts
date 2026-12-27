@@ -29,7 +29,7 @@ from .cleaning import SpeechCleaner
 from .diagnostics import content, model_done, step
 from .errors import SpeechQueueFull, preview_error
 from .files import AudioFiles
-from .outbound import BodyReceipt, guard_webchat_close, rejected
+from .outbound import BodyReceipt, DeliveryBlocked, guard_webchat_close, rejected
 from .plans import VoicePlans
 from .platforms import (
     build_voice_record,
@@ -42,7 +42,7 @@ from .rhythm import ConversationRhythm
 from .runtime import DeliveryQueue
 from .sessions import SessionDirectory
 from .synthesis import DeferredSpeech, Synthesizer
-from .tags import parse_reply
+from .tags import ReplyText, join_fragments, parse_reply, trim_body
 from .turn import reply_state
 
 
@@ -118,18 +118,23 @@ class ReplyDelivery:
             return answer
 
         texts = [item.text or "" for item in result.chain if isinstance(item, Plain)]
+        if not any("<" in text or "[" in text for text in texts):
+            return ReplyText(" ".join(texts))
         removed = []
-        answer = parse_reply(" ".join(texts), removed=removed)
+        joined, offsets = join_fragments(texts)
+        answer = parse_reply(joined, removed=removed)
         if not answer.changed:
-            return answer
+            return ReplyText(" ".join(texts))
 
         output = []
-        pos = index = 0
+        starts = iter(offsets)
+        index = 0
         for item in result.chain:
             if not isinstance(item, Plain):
                 output.append(item)
                 continue
             text = item.text or ""
+            pos = next(starts)
             end = pos + len(text)
             start = pos
             keep = []
@@ -145,13 +150,14 @@ class ReplyDelivery:
                 keep.append(text[start-pos:])
             cleaned = "".join(keep)
             if cleaned.strip():
-                output.append(item if cleaned == text else Plain(cleaned.strip()))
-            pos = end + 1
+                output.append(item if cleaned == text else Plain(trim_body(cleaned)))
+        # Match later presenter output using the actual surviving components.
+        body = trim_body(" ".join(item.text for item in output if isinstance(item, Plain)))
         if fallback and not answer.body:
             first = next(i for i, part in enumerate(result.chain) if isinstance(part, Plain))
             output.insert(first, Plain(answer.visible))
         result.chain = output
-        return answer
+        return ReplyText(body, answer.script, answer.score, changed=True)
 
     def _bind_body(self, event, result):
         state = reply_state(event)
@@ -275,6 +281,9 @@ class ReplyDelivery:
             return ""
         if smart and (score is None or state.threshold is None or score < state.threshold):
             self.rhythm.skip(event, "score")
+            return ""
+        if not text:
+            self.rhythm.skip(event, "short")
             return ""
         return self.clean_line(event, text)
 
@@ -412,7 +421,13 @@ class ReplyDelivery:
             send_budget = caps.send_timeout_sec
             if deadline is not None:
                 send_budget = min(send_budget, max(0, deadline - sending))
-            receipt = await asyncio.wait_for(send_record(event, record, self.files), send_budget)
+            receipt = await asyncio.wait_for(
+                send_record(
+                    event, record, self.files,
+                    can_deliver=self._can_deliver, independent=submitted is not None,
+                ),
+                send_budget,
+            )
             if rejected(receipt):
                 raise RuntimeError("平台拒收")
             status = "sent"
@@ -424,6 +439,10 @@ class ReplyDelivery:
         except asyncio.CancelledError:
             status = "cancelled"
             raise
+        except DeliveryBlocked:
+            status = "blocked"
+            step(event, "send", status, start=sending)
+            return False
         except SpeechQueueFull:
             status = "busy"
             return False

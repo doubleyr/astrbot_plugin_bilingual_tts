@@ -80,6 +80,8 @@ class VoiceLibrary:
             raise ValueError("参考音频不存在，请重新选择")
         if row[1] == "audio/wav" and not wav_has_frames(row[2]):
             raise ValueError("参考音频为空，请重新上传")
+        if row[1] == "audio/mpeg" and compressed_audio_format(row[2]) != "mp3":
+            raise ValueError("参考音频无效，请重新上传")
         return row
 
     def sample_ids(self) -> set[str]:

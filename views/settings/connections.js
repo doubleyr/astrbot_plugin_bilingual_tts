@@ -3,7 +3,10 @@ import { $, action, dialog, errorBox, esc, field, icon, ok, opt, popup, warn } f
 import { state } from './store.js';
 import {
   CTTS_PRESETS,
+  connectionKey,
   connectionName,
+  sameKeyTarget,
+  setHostedModel,
   sourceKey,
   supportedService,
   modelUsers,
@@ -256,7 +259,7 @@ function bindCatalog(protocol, request) {
     status.textContent = probeHint;
     fill();
   };
-  for (const el of dialog.querySelectorAll('#url,#key,#proxy,#preset,#protocol')) {
+  for (const el of dialog.querySelectorAll('#url,#key,#proxy,#preset,#protocol,#clearKey')) {
     el.addEventListener('input', reset);
     el.addEventListener('change', reset);
   }
@@ -332,13 +335,14 @@ function editHost(host, v, back) {
       !detachTones('p:' + host.id, used, v, true)
     )
       return;
-    state.hostModels.set(host.id, value);
+    setHostedModel(host, value, v);
     flushChanges();
     back();
   };
 }
 function editModel(existing, done, back, draft) {
   const m = existing || { ...CTTS_PRESETS.edge_tts, id: uid(), api_key: '' };
+  const hasKey = !!(m.has_api_key || m.api_key);
   popup(
     existing ? '编辑语音服务' : '添加语音服务',
     `
@@ -366,8 +370,8 @@ function editModel(existing, done, back, draft) {
   <div class="conn-url-head"><label for="url">API 地址 / 转发反代地址</label><button type="button" class="link conn-guide-link" data-jump-about="about-no-api">没有 API？</button></div>
   <input autocomplete="off" type="url" maxlength="500" id="url" value="${esc(m.base_url)}">
  </div>
- ${field('API Key', 'key', m.api_key || '', 500, 'password')}
- ${m.has_api_key ? '<label class="key-reset"><input type="checkbox" id="clearKey"> 清除已保存的密钥</label>' : ''}
+ ${field('API Key', 'key', '', 500, 'password')}
+ ${hasKey ? '<label class="key-reset"><input type="checkbox" id="clearKey"> 清除原密钥</label>' : ''}
  ${modelFields(m.model)}
  ${field('代理地址（选填，留空自动跟随系统代理）', 'proxy', m.proxy || '', 300, 'url')}
  <div id="connWarnSlot"></div>
@@ -377,6 +381,12 @@ function editModel(existing, done, back, draft) {
     back
   );
   $('#proxy').placeholder = '如 http://127.0.0.1:7890（支持 HTTP/HTTPS 代理）';
+  const target = () => ({
+    protocol: $('#protocol').value,
+    base_url: $('#protocol').value === 'edge_tts' ? CTTS_PRESETS.edge_tts.base_url : $('#url').value.trim(),
+    proxy: $('#proxy').value.trim(),
+  });
+  let previousTarget = target();
   const syncProtoUI = () => {
     const proto = $('#protocol').value;
     const isEdge = proto === 'edge_tts';
@@ -394,14 +404,17 @@ function editModel(existing, done, back, draft) {
         ? '默认 https://api.fish.audio，或填 Worker 地址并加 /fish'
         : '官方地址或兼容中转/反代地址';
     const keyDisabled = isEdge || !!$('#clearKey')?.checked;
+    const current = target();
+    if (keyDisabled || !sameKeyTarget(previousTarget, current)) keyInput.value = '';
+    previousTarget = current;
     keyInput.disabled = keyDisabled;
     keyInput.closest('.field').setAttribute('aria-disabled', String(isEdge));
     if (isEdge) {
       keyInput.placeholder = '免费接口无需填写';
     } else if ($('#clearKey')?.checked) {
       keyInput.placeholder = '保存后清除';
-    } else if (m.has_api_key) {
-      keyInput.placeholder = '已保存，留空继续使用';
+    } else if (hasKey) {
+      keyInput.placeholder = sameKeyTarget(m, current) ? '留空继续使用原密钥' : '请重新填写密钥或清除原密钥';
     } else if (proto === 'volcengine') {
       keyInput.placeholder = 'X-Api-Key 或 AppID:AccessKey';
     } else if (proto === 'gpt_sovits') {
@@ -415,10 +428,8 @@ function editModel(existing, done, back, draft) {
     warnSlot.innerHTML = renderNoticeHtml(notice);
     warnSlot.hidden = !notice;
   };
-  if (m.has_api_key) {
-    $('#key').autocomplete = 'new-password';
-    $('#clearKey').onchange = syncProtoUI;
-  }
+  $('#key').autocomplete = 'new-password';
+  if (hasKey) $('#clearKey').onchange = syncProtoUI;
   $('#url').addEventListener('input', syncProtoUI);
   $('#proxy').addEventListener('input', syncProtoUI);
   $('#protocol').onchange = () => {
@@ -444,23 +455,22 @@ function editModel(existing, done, back, draft) {
       syncProtoUI();
     };
   syncProtoUI();
-  const read = () => ({
-    id: m.id,
-    name: $('#m-name').value.trim(),
-    protocol: $('#protocol').value,
-    base_url: $('#protocol').value === 'edge_tts' ? CTTS_PRESETS.edge_tts.base_url : $('#url').value.trim(),
-    api_key: $('#protocol').value === 'edge_tts' || $('#clearKey')?.checked ? '' : $('#key').value.trim(),
-    has_api_key: $('#protocol').value !== 'edge_tts' && !!m.has_api_key && !$('#clearKey')?.checked,
-    proxy: $('#proxy').value.trim(),
-    model: $('#modelId').value.trim(),
-  });
+  const read = () => {
+    const current = target();
+    const entered = sameKeyTarget(previousTarget, current) ? $('#key').value.trim() : '';
+    return {
+      id: m.id,
+      name: $('#m-name').value.trim(),
+      ...current,
+      ...connectionKey(m, current, entered, $('#clearKey')?.checked),
+      model: $('#modelId').value.trim(),
+    };
+  };
   const valid = (o) => {
     if (!supportedService(o)) return warn('请选择支持的协议。');
-    if (o.protocol === 'edge_tts' && m.has_api_key && !$('#clearKey')?.checked)
+    if (o.protocol === 'edge_tts' && hasKey && !$('#clearKey')?.checked)
       return warn('Edge TTS 无需密钥。请确认清除原服务的密钥后再切换。');
-    const cleartextProxyChanged =
-      o.base_url.toLowerCase().startsWith('http://') && (o.proxy || '') !== (m.proxy || '');
-    if (o.has_api_key && !o.api_key && (o.base_url !== m.base_url || o.protocol !== m.protocol || cleartextProxyChanged))
+    if (hasKey && !$('#clearKey')?.checked && !o.api_key && !sameKeyTarget(m, o))
       return warn('地址、协议或明文 HTTP 代理已更改，请重新填写密钥，或选择清除已保存的密钥。');
     if (!o.name) return warn('请填写服务名称');
     if (o.protocol !== 'edge_tts' && !/^https?:\/\/[^/\s]+/i.test(o.base_url))

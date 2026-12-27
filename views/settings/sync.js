@@ -1,4 +1,4 @@
-import { controlsFor, needsTone, serializePlan, uid } from './models.js';
+import { controlsFor, needsTone, sameKeyTarget, serializePlan, uid } from './models.js';
 import { state, syncState, textDrafts, viewState } from './store.js';
 import { $, dialog, message } from './components.js';
 import { bounded, bridge } from './bridge.js';
@@ -104,31 +104,68 @@ export function retryChanges() {
 // Only a matching receipt can distinguish our lost reply from another edit.
 // Keep it in this tab until confirmed, never replay a superseded choice.
 let pending;
+function isReceipt(result) {
+  return result?.saved && result.revision?.body && result.revision.access &&
+    typeof result.access?.enable === 'boolean';
+}
 async function checkSave() {
   $('#sync').textContent = '正在核对';
   const data = await bounded(bridge.apiGet('config'));
   if (!data?.revision?.body || !data.revision.access || typeof data.config?.enable !== 'boolean')
     throw Error('未能读取当前设置');
   if (data.last_save_id === pending.id)
-    return { revision: data.revision, access: data.config, native_tts_enabled: data.native_tts_enabled };
+    return { revision: data.revision, access: data.config, native_tts_enabled: data.native_tts_enabled,
+      hosted_audio: data.routing?.voice_presets };
   if (data.revision.body !== syncState.revision.body || data.revision.access !== syncState.revision.access)
     return { conflict: true };
+  // The GET can overtake a write. Only the server can settle or cancel it.
+  const result = await bounded(bridge.apiPost('config/save', {
+    revision: syncState.revision, cancel_save_id: pending.id,
+  }));
+  if (result?.conflict || isReceipt(result)) return result;
+  if (result?.cancelled !== pending.id) throw Error('无法确认原保存请求是否已取消');
   pending = null;
 }
 async function saveOrCheck(snap) {
   if (pending) return checkSave();
-  pending = { id: uid(), sent: JSON.parse(snap), voiceSaved: syncState.pendingVoiceSave };
+  const sent = JSON.parse(snap);
+  const baseline = JSON.parse(syncState.baseline);
+  // Turning speech off must succeed even with an invalid voice. Unrelated
+  // edits remain queued and are validated separately against the new revision.
+  const disable = baseline.enable && !sent.enable;
+  pending = {
+    id: uid(),
+    sent: disable ? { ...baseline, enable: false } : sent,
+    voiceSaved: disable ? null : syncState.pendingVoiceSave,
+  };
   try {
     const result = await bounded(bridge.apiPost('config/save', {
-      ...pending.sent, revision: syncState.revision, save_id: pending.id,
+      ...(disable ? { disable_only: true, enable: false } : sent),
+      revision: syncState.revision, save_id: pending.id,
     }));
-    if (result?.conflict || (result?.saved && result.revision?.body && result.revision.access &&
-        typeof result.access?.enable === 'boolean')) return result;
+    if (result?.conflict || isReceipt(result)) return result;
     throw Error(result?.message || '未收到保存确认，请重试。');
   } catch (error) {
     const result = await checkSave();
     if (!result) throw error;
     return result;
+  }
+}
+
+function adoptHostedAudio(sent, values) {
+  if (!values?.length) return;
+  const accepted = new Map(values.filter(v => v.tts_provider_id).map(v => [v.id, v]));
+  const models = new Map(sent.provider_models.map(m => [m.id, m.model]));
+  for (const v of sent.voice_presets) {
+    const saved = accepted.get(v.id);
+    if (!saved || saved.tts_provider_id !== v.tts_provider_id || !saved.format || !Number.isInteger(saved.sample_rate))
+      continue;
+    const current = state.voices.find(x => x.id === v.id);
+    const audio = { format: saved.format, sample_rate: saved.sample_rate };
+    if (current?.tts_provider_id === v.tts_provider_id && current.format === v.format &&
+        current.sample_rate === v.sample_rate && (state.hostModels.get(v.tts_provider_id) || current.model_id) ===
+        (models.get(v.tts_provider_id) || v.model_id)) Object.assign(current, audio);
+    Object.assign(v, audio);
   }
 }
 
@@ -163,6 +200,7 @@ async function flushChanges() {
       return;
     }
     syncState.revision = result.revision;
+    adoptHostedAudio(sent, result.hosted_audio);
     // An API key entered in this tab is only needed until the server acknowledges it.
     for (const m of sent.custom_tts_models) {
       if (!m.api_key) continue;
@@ -170,8 +208,7 @@ async function flushChanges() {
       if (
         current &&
         current.api_key === m.api_key &&
-        current.base_url === m.base_url &&
-        current.protocol === m.protocol
+        sameKeyTarget(current, m)
       ) {
         current.api_key = '';
         current.has_api_key = true;

@@ -33,6 +33,7 @@ def voice_config(mode, *, tool, smart, probability=100):
     return dict(
         enable=True,
         persona_config_version=2,
+        speak_probability=probability,
         voice_rules=[dict(id="r")],
         custom_tts_models=[dict(id="service", protocol="edge_tts")],
         voice_presets=[dict(id="p", active_custom_tts_id="service", tts_provider_id="", voice_id="voice")],
@@ -42,7 +43,7 @@ def voice_config(mode, *, tool, smart, probability=100):
     )
 
 
-async def replay(mode, *, tool, buffer, problem="", narration="", split=False):
+async def replay(mode, *, tool, buffer, problem="", narration="", split=False, fragmented=False):
     from astrbot.api.event import AstrMessageEvent, ResultContentType
     from astrbot.api.message_components import Plain, Record
     from astrbot.api.provider import LLMResponse, ProviderRequest
@@ -69,6 +70,8 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False):
     plugin_type = import_module(ROOT.name + ".main").BetterTTSPlugin
     timeline, texts, history, spoken = [], [], [], []
     body, script = "明天见。好好休息。", "おやすみ"
+    if fragmented and not tool:
+        body = "明天见。 好好休息。"
     prompt = "请发语音" if problem in ("low_score", "zero_probability", "text") else "晚安"
     smart = problem not in ("zero_probability", "full_probability", "text", "missing_script")
     score = 2 if problem == "low_score" else 4
@@ -148,12 +151,27 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False):
             raise AssertionError("extra model request")
         if problem == "text":
             return LLMResponse(role="assistant", completion_text=body)
+        if fragmented and not tool:
+            return LLMResponse(
+                role="assistant",
+                result_chain=event.chain_result([
+                    Plain('明天见。<voice score="5">'), Plain(script), Plain("</voice>好好休息。")
+                ]),
+            )
         if tool and problem != "fallback":
             args = dict(reply_text=body)
             if score is not None:
                 args["score"] = score
             if problem != "missing_script":
                 args["text"] = script
+            if fragmented:
+                return LLMResponse(
+                    role="assistant",
+                    result_chain=event.chain_result([Plain("要不"), Plain("等等")]),
+                    tools_call_args=[args],
+                    tools_call_name=["send_voice_message"],
+                    tools_call_ids=["b"],
+                )
             return LLMResponse(
                 role="assistant",
                 completion_text=narration,
@@ -290,6 +308,8 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False):
     assert timeline.count("voice") == int(voice), label
     visible = mode != "voice_only" or not voice or problem in ("send", "webchat_voice")
     assert "".join(texts).count(body) == int(visible), label
+    if fragmented:
+        assert not any("要不" in text or "等等" in text for text in texts), label
     assert not any("<voice" in text or script in text or narration and narration in text for text in texts), (
         label
     )
@@ -353,6 +373,8 @@ async def main():
     for mode in ("text_then_voice", "voice_then_text", "voice_only", "text_async_voice"):
         for tool in (True, False):
             for buffer in (False, True):
+                await replay(mode, tool=tool, buffer=buffer, problem="query", fragmented=True)
+                cases += 1
                 for problem in (
                     "",
                     "low_score",

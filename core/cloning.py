@@ -16,7 +16,7 @@ from ..compat import (
 )
 from ..providers import codec, effective_profile, endpoint, minimax
 from ..providers.common import response_object
-from .catalog import ProviderCatalog, connection_identity
+from .catalog import ProviderCatalog, connection_identity, hosted_model
 from .http import Transport
 from .library import VoiceLibrary
 from .plans import VoicePlans
@@ -45,7 +45,34 @@ class VoiceManager:
         self.discovery = VoiceDiscovery(http=http)
         self._clone_busy = False
 
-    def _library_connection(self, source):
+    def _clone_model(self, host, default, req):
+        voices = [
+            voice for voice in self.config.get("voice_presets") or ()
+            if isinstance(voice, dict) and voice.get("tts_provider_id") == host
+            and not voice.get("active_custom_tts_id")
+        ]
+        preset_id = req.get("preset_id")
+        expected = req.get("target_model")
+        if preset_id:
+            voice = next((v for v in voices if v.get("id") == preset_id), None)
+            if voice is None:
+                raise ValueError("声音或语音服务已变更，请重新选择声音")
+            models = {hosted_model(self.config, host, voice, default)}
+        else:
+            # A new draft may inherit an existing voice's model. Never forward
+            # an arbitrary model from the browser to the enrollment endpoint.
+            models = {hosted_model(self.config, host, v, default) for v in voices}
+            if expected is not None or not models:
+                models.add(hosted_model(self.config, host, {}, default))
+        if expected is not None:
+            if not isinstance(expected, str) or expected not in models:
+                raise ValueError("语音模型已变更，请重新选择声音")
+            return expected
+        if len(models) != 1:
+            raise ValueError("此服务使用多个模型，请先选择要创建音色的声音")
+        return models.pop()
+
+    def _library_connection(self, source, *, clone=None):
         if isinstance(source, str) and len(source) > 2:
             if source.startswith("m:"):
                 model = self.plans.get_active_custom_tts_model(source[2:])
@@ -54,14 +81,11 @@ class VoiceManager:
             elif source.startswith("p:"):
                 provider = self.catalog.connected_provider(source[2:])
                 if provider is not None:
-                    model_id = next(
-                        (
-                            r.get("model")
-                            for r in self.config.get("provider_models") or []
-                            if isinstance(r, dict) and r.get("id") == source[2:]
-                        ),
-                        "",
-                    )
+                    host = source[2:]
+                    if clone is not None:
+                        model_id = self._clone_model(host, self.catalog.provider_model_name(provider), clone)
+                    else:
+                        model_id = hosted_model(self.config, host, {}, "")
                     return self.catalog.connection_request(provider, {"model_id": model_id})
         raise ValueError("请先保存并启用语音服务")
 
@@ -111,7 +135,7 @@ class VoiceManager:
 
     async def _create_cloud_voice(self, req):
         source = req.get("source")
-        cfg = self._library_connection(source)
+        cfg = self._library_connection(source, clone=req)
         proto = cfg["protocol"]
         profile = effective_profile(proto, cfg.get("model") or "")
         if (
@@ -131,7 +155,7 @@ class VoiceManager:
 
         def current():
             try:
-                return connection_identity(self._library_connection(source)) == destination
+                return connection_identity(self._library_connection(source, clone=req)) == destination
             except ValueError:
                 return False
 

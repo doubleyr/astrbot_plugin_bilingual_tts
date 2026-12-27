@@ -20,7 +20,7 @@ from ..compat import (
 from ..defaults import PLUGIN_DISPLAY_NAME
 from .diagnostics import content, model_done, step
 from .synthesis import DeferredSpeech
-from .tags import parse_reply
+from .tags import parse_reply, tool_script
 from .turn import (
     FinalBody,
     VoiceTurn,
@@ -257,7 +257,7 @@ class SpeechTool:
             self.rhythm.skip(event, "conflicting_voice")
             return finish("同一正文的语音参数冲突，保留文字。")
         speech_text = self.delivery.prepare_line(
-            event, str(text or "").strip(), score, source="tool",
+            event, tool_script(text), score, source="tool",
             emotion=str(emotion or "")[:120], style=str(style or "")[:80],
             intensity=intensity if type(intensity) in (int, float) and 0 <= intensity <= 1 else None,
             speed=str(speed)[:20],

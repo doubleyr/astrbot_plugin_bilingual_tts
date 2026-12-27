@@ -95,6 +95,8 @@ function jumpToAbout(chapterId = 'about-no-api') {
     if (overlay.dataset.busy === 'true') return;
     overlay.close();
   }
+  // Restore before close/hashchange can rebuild the studio from saved data.
+  if (dialog.open && viewState.page === 'studio') viewState.desk?.restoreDraft?.();
   if (dialog.open) {
     dialog.close();
     dialog.replaceChildren();

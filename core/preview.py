@@ -33,7 +33,7 @@ from ..providers import (
 )
 from ..providers.common import response_object
 from . import expression
-from .catalog import ProviderCatalog, connection_identity
+from .catalog import ProviderCatalog, connection_identity, hosted_model
 from .cleaning import SpeechCleaner
 from .errors import SpeechQueueFull, preview_error
 from .http import HTTPStatusError, Transport
@@ -328,11 +328,10 @@ class Preview:
                 if not provider:
                     raise ValueError("语音服务未连接")
                 opts = dict(voice)
-                if not (is_draft and opts.get("model_id")):
-                    for row in self.settings.config.get("provider_models") or []:
-                        if row["id"] == provider_id:
-                            opts["model_id"] = row["model"]
-                            break
+                if not is_draft:
+                    opts.update(self.catalog.saved_host_options(self.settings.config, provider, voice))
+                elif not opts.get("model_id"):
+                    opts["model_id"] = hosted_model(self.settings.config, provider_id, voice, "")
                 service = ("host", provider_id)
                 model = self.synthesis.provider_model(provider, options=opts)
             if not is_draft and voice.get("emotion_tuning"):

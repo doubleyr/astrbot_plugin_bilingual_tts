@@ -40,6 +40,14 @@ python tests/astrbot_platforms.py
 
 平台检查还需要 AstrBot 的 Discord、Slack、QQ 和 WebChat 依赖以及 ffmpeg。当前核对版本为 AstrBot 4.30.5 和 qq-botpy 1.2.1。升级时要复查 QQ 最终投递不会自动重试、Discord 和 Slack 附件拒收后保留正文、WebChat 最后关闭回复通道。
 
+平台检查还覆盖 Satori 的底层发送回执，以及 LINE 的一次性回复令牌和转码时撤销权限。回放中的查询场景会将前言和台词拆成多个文本组件，分别验证开启和关闭中间消息缓冲的行为。
+
+如果本地已安装 Playwright 和 Chromium，可额外运行设置页浏览器测试。测试只使用本地文件、模拟回执和假密钥，检查重开服务弹窗时的密钥隔离、离开调音页前的保存与取消。使用 Playwright 自带的 Chromium 时可省略环境变量。
+
+```sh
+CHROMIUM_PATH=/usr/bin/chromium node --test tests/settings-browser.cjs
+```
+
 回放会故意模拟超时和拒收。以退出状态和末尾的通过数量判定结果。检查覆盖工具与简单模式、正文缓冲、分段、查询、WebChat 拒收等情况。模型、外部语音服务和消息目的地均由测试替代。
 
 ## 在测试机器人上复核

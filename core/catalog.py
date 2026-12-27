@@ -10,7 +10,7 @@ from astrbot.api import logger
 from astrbot.api.star import Context
 
 from ..defaults import PLUGIN_DISPLAY_NAME
-from ..providers import audio_options
+from ..providers import audio_options, dashscope
 from .validation import normalize_proxy_url
 
 _DEFAULT_MODELS = {
@@ -36,6 +36,32 @@ def connection_identity(service):
     fields = ("id", "protocol", "base_url", "api_key", "proxy", "model", "voice_id")
     raw = json.dumps([service.get(key) for key in fields])
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def hosted_model(config, host, preset, default):
+    """Chat and cloud cloning must target the same model, including legacy voice overrides."""
+    return next(
+        (
+            row["model"]
+            for row in config.get("provider_models") or ()
+            if isinstance(row, dict) and row.get("id") == host and row.get("model")
+        ),
+        preset.get("model_id") or default,
+    )
+
+
+def hosted_audio_options(protocol, opts, model):
+    """Adapt a saved voice after a host model change, never a newly supplied format."""
+    try:
+        return audio_options(protocol, opts, model)
+    except ValueError:
+        if protocol != "dashscope":
+            raise
+        # CosyVoice and Qwen multimodal have disjoint sample-rate profiles.
+        # Reset only a combination supported by the other profile.
+        other = "" if dashscope.is_qwen_multimodal(model) else "qwen3-tts-flash"
+        audio_options(protocol, opts, other)
+        return audio_options(protocol, {}, model)
 
 
 class ProviderCatalog:
@@ -258,6 +284,14 @@ class ProviderCatalog:
             model=self.provider_model_name(provider),
             voice_id=self._provider_default_voice(provider, proto),
         )
+
+    def saved_host_options(self, config, provider, preset):
+        """Resolve a persisted voice against the current host for chat and preview."""
+        model = hosted_model(config, preset["tts_provider_id"], preset, self.provider_model_name(provider))
+        options = {"model_id": model}
+        if self.provider_protocol(provider) == "dashscope":
+            options.update(hosted_audio_options("dashscope", preset, model))
+        return options
 
     def connection_request(self, provider, opts):
         service = self._connection(provider)

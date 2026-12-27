@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import math
+import secrets
 import sqlite3
 from typing import Any
 
@@ -40,7 +41,7 @@ from ..providers import (
     sanitize_extra,
 )
 from . import expression
-from .catalog import ProviderCatalog
+from .catalog import ProviderCatalog, hosted_audio_options
 from .cleaning import SpeechCleaner
 from .files import AudioFiles
 from .library import VoiceLibrary
@@ -90,6 +91,8 @@ class Settings:
         self.plans = plans
         self.sessions = sessions
         self._last_write = None
+        self._write_epoch = secrets.token_hex(16)
+        self._cancelled_writes = set()
 
     def _profiles(self):
         rows = self.config.get("persona_voices", [])
@@ -269,12 +272,12 @@ class Settings:
                     raise ValueError("需要参考音频原文")
                 preset["sample_id"] = sample
 
-            self._apply_tuning(preset, v, legacy, protocol, model_name, profile)
+            self._apply_tuning(preset, v, legacy, protocol, model_name, profile, old)
             presets[ref] = preset
         return presets
 
     @staticmethod
-    def _apply_tuning(preset, v, legacy, protocol, model_name, profile):
+    def _apply_tuning(preset, v, legacy, protocol, model_name, profile, old):
         mid, provider, name = preset["active_custom_tts_id"], preset["tts_provider_id"], preset["name"]
         tuning = expression.emotion_tuning(v.get("emotion_tuning", {}))
         if tuning:
@@ -288,7 +291,14 @@ class Settings:
         if not (mid or provider):
             return
         if profile:
-            preset.update(audio_options(protocol, v, model_name))
+            # A host may have changed models since the voice was saved. Only
+            # its unchanged, previously valid audio pair is eligible for repair.
+            unchanged = provider and old.get("tts_provider_id") == provider and all(
+                v.get(k) == old.get(k) and type(v.get(k)) is type(old.get(k))
+                for k in ("format", "sample_rate")
+            )
+            options = hosted_audio_options if unchanged else audio_options
+            preset.update(options(protocol, v, model_name))
         elif provider:
             # Preserve settings for a temporarily offline host without guessing its protocol.
             if "format" in v:
@@ -421,8 +431,9 @@ class Settings:
 
     def revision(self):
         # Hash live state, including changes made by chat commands, without adding a counter to user config.
+        body = {k: v for k, v in self.config.items() if k not in ACCESS_KEYS}
         return {
-            "body": self._digest({k: v for k, v in self.config.items() if k not in ACCESS_KEYS}),
+            "body": self._digest((self._write_epoch, body)),
             "access": self._digest(self._access_values()),
         }
 
@@ -599,6 +610,24 @@ class Settings:
             "custom_tts_models": models,
         }
 
+    def _cancel_write(self, save_id, expected, current):
+        # A timed-out bridge request can be in transit or awaiting SQLite.
+        # Resolve the receipt and cancel atomically, before reporting no change.
+        if not isinstance(save_id, str) or not 0 < len(save_id) <= 64:
+            raise ValueError("无效的保存标识")
+        if self._last_write and self._last_write[1:] == (current, save_id):
+            return self._save_result(current)
+        if expected.get("body") == current["body"]:
+            self._cancelled_writes.add(save_id)
+            if len(self._cancelled_writes) > 1024:
+                # Invalidate old requests before dropping any cancellation.
+                self._write_epoch = secrets.token_hex(16)
+                self._cancelled_writes.clear()
+                current = self.revision()
+        if current != expected:
+            return json_response({"saved": False, "conflict": True})
+        return json_response({"saved": False, "cancelled": save_id})
+
     async def api_save_config(self):
         payload = await web_request.json(default=None)
         if not isinstance(payload, dict):
@@ -607,12 +636,27 @@ class Settings:
         try:
             expected = payload.get("revision")
             current = self.revision()
+            conflict = {"saved": False, "conflict": True}
+            if not isinstance(expected, dict) or self.plans.closing:
+                return json_response(conflict)
+            if "cancel_save_id" in payload:
+                return self._cancel_write(payload["cancel_save_id"], expected, current)
+            save_id = payload.get("save_id", "")
+            if not isinstance(save_id, str) or len(save_id) > 64:
+                raise ValueError("无效的保存标识")
             token = self._digest(payload)
             if self._last_write and self._last_write[:2] == (token, current):
                 return self._save_result(current)
-            conflict = {"saved": False, "conflict": True}
-            if not isinstance(expected, dict) or expected.get("body") != current["body"]:
+            if expected.get("body") != current["body"] or save_id in self._cancelled_writes:
                 return json_response(conflict)
+            if payload.get("disable_only") is True:
+                if payload.get("enable") is not False or payload.keys() - {"revision", "disable_only", "enable", "save_id"}:
+                    raise ValueError("仅停用请求包含其他设置")
+                if current != expected:
+                    return json_response(conflict)
+                if not self.command_update(self.config, enable=False):
+                    return error_response(SAVE_FAILED, status_code=500)
+                return self._record_write(token, save_id)
             raw_models = payload.get("custom_tts_models")
             if not isinstance(raw_models, list) or len(raw_models) > 30:
                 raise ValueError("语音服务列表无效或超过 30 项")
@@ -631,6 +675,7 @@ class Settings:
             parsed.update(await self._parse_routes(payload, parsed))
             if (
                 self.plans.closing
+                or save_id in self._cancelled_writes
                 or self.library.deletion_revision != deletion
                 or self.revision() != current
             ):
@@ -645,9 +690,11 @@ class Settings:
             self.config.pop(key, None)
         if not self._persist(previous):
             return error_response(SAVE_FAILED, status_code=500)
+        return self._record_write(token, save_id)
+
+    def _record_write(self, token, save_id):
         revision = self.revision()
-        save_id = payload.get("save_id")
-        self._last_write = (token, revision, save_id if isinstance(save_id, str) and len(save_id) <= 64 else "")
+        self._last_write = (token, revision, save_id)
         return self._save_result(revision)
 
     def _save_result(self, revision):
@@ -656,6 +703,12 @@ class Settings:
                 "saved": True,
                 "revision": revision,
                 "access": self._access_values(),
+                "hosted_audio": [
+                    {k: v[k] for k in ("id", "tts_provider_id", "format", "sample_rate")}
+                    for v in self.config.get("voice_presets") or ()
+                    if isinstance(v, dict) and v.get("tts_provider_id") and "id" in v
+                    and "format" in v and "sample_rate" in v
+                ],
                 "native_tts_enabled": self.catalog.is_native_tts_enabled(),
             }
         )

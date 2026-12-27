@@ -281,6 +281,19 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         edge = NS(provider_config={"id": "free", "type": "edge_tts"})
         self.assertEqual(self.syn.provider_model(edge)["protocol"], "edge_tts")
 
+    async def test_saved_expression_preview_follows_host_change_without_rewriting_draft(self):
+        cfg = self._host()
+        cfg.update(type="dashscope_tts", model="qwen3-tts-flash")
+        voice = dict(id="preset", tts_provider_id="A", use_default_tone=True, format="mp3", sample_rate=22050)
+        self.preview.settings.config = {"voice_presets": [voice]}
+        payload = {"voice_ref": "preset", "expression_test": {}}
+        result = await self.preview._expression_test(payload)
+        self.assertIn("delivery", result)
+        self.assertEqual(voice["format"], "mp3")
+        # A newly submitted format still requires strict validation.
+        result = await self.preview._expression_test(dict(payload, voice_draft=voice))
+        self.assertEqual(result[1], 400)
+
     async def test_hosted_preview_rechecks_service_after_reading_recording(self):
         self.http.request = AsyncMock(return_value=(200, MP3))
         payload = {"tts_provider_id": "A", "text": "好", "voice_options": {"sample_id": "a" * 32}}
@@ -355,18 +368,56 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             side_effect=[
                 (200, b'{"data":{"audio":"https://cdn.invalid/audio"}}'),
                 network.HTTPStatusError(503),
+                ConnectionError("download interrupted"),
                 (200, MP3),
             ]
         )
         data, _ = await self.syn.render_audio(dict(MODEL, protocol="minimax"), "好", max_retries=2)
         self.assertEqual(data, MP3)
-        post, first, second = self.http.request.await_args_list
+        post, first, second, third = self.http.request.await_args_list
         self.assertTrue(post.kwargs["data"])
         self.assertIn("Authorization", post.kwargs["headers"])
-        for call in (first, second):
+        for call in (first, second, third):
             self.assertEqual(call.args[0], "https://cdn.invalid/audio")
             self.assertIsNone(call.kwargs["data"])
             self.assertEqual(set(call.kwargs["headers"]), {"User-Agent"})
+
+    @unittest.skipIf(network.aiohttp is None, "aiohttp unavailable")
+    async def test_accepted_post_is_not_replayed_on_interrupted_body(self):
+        calls = []
+
+        async def chunks(size):
+            yield MP3
+            raise network.aiohttp.ClientPayloadError("secret")
+
+        @asynccontextmanager
+        async def request(method, url, **kwargs):
+            calls.append(method)
+            yield NS(status=200, content=NS(iter_chunked=chunks))
+
+        self.http.get_http_session = lambda: NS(request=request)
+        with self.assertRaises(ConnectionError) as error:
+            await self.syn.synthesize_with_custom_tts(MODEL, "好", max_retries=2)
+        self.assertNotIn("secret", str(error.exception))
+        self.assertEqual(calls, ["POST"])
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    async def test_urllib_retries_connect_but_not_partial_or_uncertain_posts(self):
+        self.http.get_http_session = lambda: None
+        response = io.BytesIO(MP3)
+        response.status = 200
+        failed = urllib.error.URLError(ConnectionRefusedError())
+        with patch.object(self.http, "open_urllib", side_effect=[failed, response]) as calls:
+            self.assertEqual(await self.syn.render_audio(MODEL, "好", max_retries=2), (MP3, "mp3"))
+            self.assertEqual(calls.call_count, 2)
+        partial = io.BytesIO(MP3)
+        partial.status = 200
+        partial.length = 1  # HTTPResponse bytes remaining after EOF
+        for failure in (partial, TimeoutError(), urllib.error.URLError(ConnectionResetError())):
+            with patch.object(self.http, "open_urllib", side_effect=[failure]) as calls:
+                with self.assertRaises(OSError):
+                    await self.syn.render_audio(MODEL, "好", max_retries=2)
+                calls.assert_called_once()
 
     async def test_only_transient_failures_retry_and_stay_within_budget(self):
         for status, retries, budget, expected in (
@@ -409,6 +460,69 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(RuntimeError, "有效音频"):
                 await self.syn.synthesize_with_custom_tts(dict(MODEL, protocol="azure", format="pcm16"), "好")
         self.assertEqual(list(self.folder.iterdir()), [])
+
+    async def test_pcm_rejects_error_text_across_utf8_boundaries_but_allows_silence(self):
+        model = dict(MODEL, protocol="azure", format="pcm16")
+        error = json.dumps({"error": {"message": "语音服务不可用" * 20}}, ensure_ascii=False).encode()
+        for data in (error, b"<html>" + "错误".encode() * 80, '{"error":"\u200b"} '.encode()):
+            self.http.request = AsyncMock(return_value=(200, data))
+            with self.assertRaisesRegex(RuntimeError, "有效音频"):
+                await self.syn.render_audio(model, "好", max_retries=2)
+            self.http.request.assert_awaited_once()
+        for pcm in (bytes(2), bytes(512), b"{\x00\x01\x00"):
+            self.http.request = AsyncMock(return_value=(200, pcm))
+            audio, ext = await self.syn.render_audio(model, "好")
+            self.assertEqual((audio[44:], ext), (pcm, "wav"))
+
+    async def test_pcm_rejects_text_media_types_before_wrapping(self):
+        model = dict(MODEL, protocol="azure", format="pcm16")
+        headers = {"Content-Type": "application/problem+json; charset=utf-8"}
+
+        @asynccontextmanager
+        async def request(*args, **kwargs):
+            yield NS(status=200, headers=headers)
+
+        for session in (None, NS(request=request)):
+            if session and network.aiohttp is None:
+                continue
+            response = io.BytesIO(PCM)
+            response.status, response.headers = 200, headers
+            with (
+                patch.object(self.http, "get_http_session", return_value=session),
+                patch.object(self.http, "open_urllib", return_value=response),
+                self.assertRaisesRegex(RuntimeError, "有效音频"),
+            ):
+                await self.syn.render_audio(model, "好")
+
+    async def test_mp3_requires_complete_frame_after_metadata(self):
+        id3 = b"ID3\x04" + bytes(6)
+        for name in (b"Info", b"Xing"):
+            # MPEG-2, 64 kbps, mono, 24 kHz. The metadata frame is 192 bytes.
+            header = id3 + (b"\xff\xf3\x84\xc0" + bytes(9) + name).ljust(192, b"\0")
+            for audio in (header, header + MP3[:-1]):
+                self.http.request = AsyncMock(return_value=(200, audio))
+                result = await self.preview._preview_voice({"custom_tts_model": MODEL, "text": "好"})
+                self.assertEqual(result[1], 502)
+                with self.assertRaises(ValueError):
+                    self.library.decode_clip(base64.b64encode(audio).decode())
+            clip = header + MP3
+            self.assertEqual(self.library.decode_clip(base64.b64encode(clip).decode()), (clip, "audio/mpeg"))
+
+    async def test_m4a_requires_nonempty_media_data_and_audio_track(self):
+        def box(kind, body):
+            return (8 + len(body)).to_bytes(4, "big") + kind + body
+
+        header = box(b"ftyp", b"M4A " + bytes(4))
+        handler = box(b"hdlr", bytes(8) + b"soun")
+        movie = box(b"moov", box(b"trak", box(b"mdia", handler)))
+        samples = box(b"mdat", bytes(16))
+        for data in (box(b"mdat", b"") + movie, samples, movie + samples[:-1], box(b"free", samples)):
+            self.http.request = AsyncMock(return_value=(200, header + data))
+            with self.assertRaisesRegex(RuntimeError, "有效音频"):
+                await self.syn.render_audio(MODEL, "好")
+        for audio in (header + movie + samples, header + samples + movie):
+            self.http.request = AsyncMock(return_value=(200, audio))
+            self.assertEqual(await self.syn.render_audio(MODEL, "好"), (audio, "m4a"))
 
     async def test_both_transports_reject_redirect_and_hide_error_body(self):
         @asynccontextmanager
@@ -629,6 +743,39 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             manager._voice_api = AsyncMock(side_effect=[created, {"output": {"status": "OK"}}])
             await manager._create_cloud_voice(payload)
             manager._save_cloud_voice.assert_awaited_once_with("m:voice", "测试", "voice_ready")
+
+    async def test_hosted_clone_uses_saved_voice_and_rejects_ambiguous_or_stale_targets(self):
+        manager = self._cloning("dashscope")
+        host = NS(provider_config={"type": "dashscope_tts", "id": "A", "model": "cosyvoice-v3-flash"})
+        manager.catalog = speech.ProviderCatalog(context=NS(get_all_tts_providers=lambda: [host]))
+        voices = [{"id": "legacy", "tts_provider_id": "A", "model_id": "cosyvoice-v2"}]
+        manager.config["voice_presets"] = voices
+        payload = {"source": "p:A", "protocol": "dashscope"}
+
+        async def check_target(expected, **selection):
+            manager._voice_api = AsyncMock(side_effect=[
+                {"output": {"voice_id": "ready"}}, {"output": {"status": "OK"}},
+            ])
+            with patch.object(providers.dashscope.asyncio, "sleep", AsyncMock()):
+                await manager._create_cloud_voice({**payload, **selection})
+            request = manager._voice_api.await_args_list[0].kwargs["body"]["input"]
+            self.assertEqual(request["target_model"], expected)
+
+        await check_target("cosyvoice-v2")  # old clients only supplied the service
+        voices.append({"id": "normal", "tts_provider_id": "A"})
+        await check_target("cosyvoice-v2", preset_id="legacy", target_model="cosyvoice-v2")
+        await check_target("cosyvoice-v3-flash", preset_id="normal")
+        await check_target("cosyvoice-v3-flash", target_model="cosyvoice-v3-flash")
+        manager._voice_api = AsyncMock()
+        for selection in (
+            {}, {"preset_id": "missing"}, {"target_model": "unknown"},
+            {"preset_id": "legacy", "target_model": "cosyvoice-v3-flash"},
+        ):
+            with self.assertRaises(ValueError):
+                await manager._create_cloud_voice({**payload, **selection})
+        manager._voice_api.assert_not_awaited()
+        manager.config["provider_models"] = [{"id": "A", "model": "cosyvoice-v3-plus"}]
+        await check_target("cosyvoice-v3-plus", preset_id="legacy")
 
     def test_stale_cleanup_preserves_neighboring_files(self):
         expired = Path(self.files.write_temp_audio_sync(b"old", "opus"))

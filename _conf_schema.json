@@ -99,7 +99,7 @@
   "speak_probability": {
     "description": "触发概率（百分比）",
     "type": "int",
-    "default": 50,
+    "default": -1,
     "invisible": true
   },
   "enable_custom_judge": {

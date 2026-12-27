@@ -469,6 +469,13 @@ function editVoice(p, i, draft, back) {
       : {}),
   });
   const resume = (d) => editVoice(p, i, d, back);
+  const connectionDraft = () => {
+    const d = read();
+    // Service dialogs replace the controls. A guide link may leave the entire
+    // dialog stack, so keep a direct way to reconstruct this exact draft.
+    if (inline) viewState.desk.restoreDraft = () => resume(d);
+    return d;
+  };
   const initial = inline && viewState.desk?.id === v.id ? viewState.desk.initial : state.voices[i] || v;
   const normNum = (val, def) => {
     if (val === '' || val == null) return String(def);
@@ -570,7 +577,7 @@ function editVoice(p, i, draft, back) {
     });
   };
   $('#model').onclick = () => {
-    const draft = read();
+    const draft = connectionDraft();
     if (connections.length) chooseConnection(draft);
     else addConnection(draft, () => resume(draft));
   };
@@ -584,13 +591,13 @@ function editVoice(p, i, draft, back) {
   );
   if (host) {
     root.querySelector('[data-a=modify]').onclick = () => {
-      const d = read();
+      const d = connectionDraft();
       editHost(host, d, () => resume(d));
     };
   }
   if (m) {
     root.querySelector('[data-a=modify]').onclick = () => {
-      const d = read();
+      const d = connectionDraft();
       editModel(
         m,
         () => resume({ ...d, volume: d.volume ?? 0 }),

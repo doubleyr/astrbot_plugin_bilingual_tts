@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from astrbot.api.message_components import Record
 
 from ..defaults import PLATFORM_UPLOAD_SEND_TIMEOUT_SEC, VOICE_SEND_TIMEOUT_SEC
-from .outbound import is_stock_webchat, rejected, send_webchat
+from .outbound import DeliveryBlocked, is_stock_webchat, rejected, send_webchat
 from .turn import reply_state
 
 # Exact official adapter IDs from AstrBot v4.30.5 ADAPTER_NAME_2_TYPE.
@@ -265,11 +265,13 @@ def _inspect_qq_official(platform: str, event: Any) -> PlatformCapabilities:
     )
 
 
-def _line_route(event):
+def _line_route(event, *, independent=False):
     raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
     token = str(raw.get("replyToken") or "").strip() if isinstance(raw, dict) else ""
     api = getattr(event, "line_api", None)
-    if token and not getattr(event, "_has_send_oper", False):
+    # A concurrent text reply may already own the one-use token. AstrBot only
+    # updates _has_send_oper once that request has returned.
+    if token and not independent and not getattr(event, "_has_send_oper", False):
         return getattr(api, "reply_message", None), token
     source = raw.get("source") if isinstance(raw, dict) else None
     if isinstance(source, dict):
@@ -395,7 +397,7 @@ def line_base() -> str:
     return ""
 
 
-async def _discord_record(event, chain):
+async def _discord_record(event, chain, check):
     # The stock send() swallows conversion and attachment failures. Retain
     # its WAV conversion and destination selection, but observe the actual send.
     _, files, *_ = await event._parse_to_discord(chain)
@@ -405,6 +407,7 @@ async def _discord_record(event, chain):
     target = webhook or await event._get_channel()
     if not target:
         return False
+    check()
     result = await target.send(files=files, **({"wait": True} if webhook else {}))
     if result is None:
         reply_state(event).send_unknown = True
@@ -412,7 +415,23 @@ async def _discord_record(event, chain):
     return result
 
 
-async def _stock_send(event, chain, platform):
+async def _satori_record(event, chain, check):
+    # SatoriPlatformEvent.send logs HTTP failures and returns None on both
+    # success and failure. Use the same converter, channel and login routing.
+    content = await event._convert_component_to_satori(chain.chain[0])
+    if not content:
+        return False
+    check()
+    response = await event.adapter.send_http_request(
+        "POST", "/message.create", {"channel_id": event.session_id, "content": content},
+        event.platform, event.user_id,
+    )
+    if isinstance(response, list) and len(response) == 1:
+        response = response[0]
+    return response or False
+
+
+async def _stock_send(event, chain, platform, check):
     """Preserve host routing and capture the response before stock send() discards it."""
     from astrbot.api import logger
     from astrbot.api.event import AstrMessageEvent
@@ -451,7 +470,15 @@ async def _stock_send(event, chain, platform):
 
         if method is not DiscordPlatformEvent.send:
             return await sender(chain)
-        response = await _discord_record(event, chain)
+        response = await _discord_record(event, chain, check)
+    elif platform == "satori":
+        if not module.endswith(".satori_event"):
+            return await sender(chain) or False
+        from astrbot.core.platform.sources.satori.satori_event import SatoriPlatformEvent
+
+        if method is not SatoriPlatformEvent.send:
+            return await sender(chain) or False
+        response = await _satori_record(event, chain, check)
     elif platform == "slack" and module.endswith(".slack_event"):
         from astrbot.core.platform.sources.slack.slack_event import SlackMessageEvent
 
@@ -476,7 +503,7 @@ async def _stock_send(event, chain, platform):
     return response
 
 
-async def _qq_record(event, chain):
+async def _qq_record(event, chain, check):
     """Keep the host's conversion, upload and routing. Only post this voice once."""
     method = getattr(event._post_send_one, "__func__", None)
     if not (getattr(method, "__module__", "") or "").endswith(".qqofficial_message_event"):
@@ -494,6 +521,7 @@ async def _qq_record(event, chain):
         return await event._post_send_one(chain)
 
     async def post_once(route, **kwargs):
+        check()
         if not kwargs["json"].get("media"):
             raise RuntimeError("QQ 官方语音上传失败")
         if getattr(request, "__func__", None) is BotHttp.request:
@@ -528,10 +556,15 @@ async def _qq_record(event, chain):
     return result
 
 
-async def send_record(event, record, files):
+async def send_record(event, record, files, *, can_deliver=None, independent=False):
     """Send a single record without mutating the adapter's streaming buffer."""
     from astrbot.api.event import MessageChain
 
+    def check():
+        if can_deliver is not None and not can_deliver(event):
+            raise DeliveryBlocked
+
+    check()
     ok, reason, caps = check_delivery_allowed(event)
     if not ok:
         raise RuntimeError(reason)
@@ -539,7 +572,7 @@ async def send_record(event, record, files):
     if needs_silk(caps.platform):
         # 4.30.5 send() discards the response. This method still performs all
         # adapter parsing, upload, routing and base-event bookkeeping.
-        response = await _qq_record(event, chain)
+        response = await _qq_record(event, chain, check)
         if response is None:
             raise RuntimeError("QQ 官方语音转码失败或无发送结果")
         return response
@@ -552,23 +585,25 @@ async def send_record(event, record, files):
         path = files.write_temp_audio_sync(b"", "m4a")
         try:
             await convert_audio_format(record.path, "m4a", path, channels=1)
+            check()
             token = await file_token_service.register_file(path, timeout=300, single_use=False)
             base = line_base()
             if not base:
                 raise RuntimeError("LINE 文件服务不可用")
             record.url = f"{base}/api/file/{token}"
+            messages = await event.build_line_messages(chain)
+            if not messages:
+                raise RuntimeError("LINE 未生成语音消息")
+            check()
+            send, target = _line_route(event, independent=independent)
+            if not target or not callable(send):
+                raise RuntimeError("LINE 缺少有效收件目标或发送接口")
         except BaseException:
             files.safe_remove_file_sync(path)
             raise
         files.schedule_cache_cleanup(path, delay=310)
         # AstrBot 4.30.5 LineMessageEvent.send discards both API results.
-        messages = await event.build_line_messages(chain)
-        if not messages:
-            raise RuntimeError("LINE 未生成语音消息")
-        send, target = _line_route(event)
         # False also covers network timeouts. Never replay an uncertain reply via push.
-        if not target or not callable(send):
-            raise RuntimeError("LINE 缺少有效收件目标或发送接口")
         if await send(target, messages) is not True:
             reply_state(event).send_unknown = True
             raise RuntimeError("LINE 未确认语音发送成功")
@@ -577,7 +612,7 @@ async def send_record(event, record, files):
         except Exception:
             logger.warning("LINE 已接受语音，但宿主发送记录更新失败。")
         return None
-    return await _stock_send(event, chain, caps.platform)
+    return await _stock_send(event, chain, caps.platform, check)
 
 
 def has_ffmpeg() -> bool:

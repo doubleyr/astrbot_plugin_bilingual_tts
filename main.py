@@ -126,7 +126,7 @@ class BetterTTSPlugin(Star):
     async def terminate(self):
         """插件卸载或热重载时回收全部后台任务、落盘脏会话并清理挂起临时音频。"""
         # Close admission first. An old instance must not speak after a reload.
-        self.plans.closing = True
+        self.plans.close()
         self.library.closing = True
         self.synthesis.close()
         # AstrBot 4.30.5 retains registered handlers after unload. Leave routes

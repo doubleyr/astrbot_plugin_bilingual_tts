@@ -324,6 +324,36 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         await self.delivery.on_after_message_sent(self.event)
         self.delivery._flush_deferred.assert_awaited_once()
 
+    async def test_buffered_preamble_replaces_only_the_last_complete_components(self):
+        self.run.messages.insert(-1, NS(role="tool"))
+        self.decision.content = [NS(type="text", text="要不"), NS(type="text", text="等等")]
+        self.assertIsNone(await self.call(reply_text="查到了。"))
+        await self.done()
+        image = object()
+        self.event.result = NS(chain=[Plain("查询中要不"), Plain("等等")], result_content_type="llm")
+        await self.delivery.handle_bilingual_tts(self.event)
+        self.assertIsNotNone(reply_state(self.event).final)
+        self.event.result = NS(
+            chain=[Plain("查询中"), Plain("要不"), image, Plain("等等")], result_content_type="llm"
+        )
+        await self.delivery.handle_bilingual_tts(self.event)
+        self.assertEqual(self.event.result.chain, [Plain("查询中"), Plain("查到了。"), image])
+        await self.event.send(self.event.result)
+        await self.delivery.on_after_message_sent(self.event)
+        self.delivery._flush_deferred.assert_awaited_once()
+        self.turn.emit.assert_not_called()
+
+    async def test_empty_tool_controls_cannot_hide_body_or_create_speech(self):
+        self.plans.get_output_mode.return_value = "voice_only"
+        self.assertIsNone(await self.call(text="[voice]<voice> </voice><jp></jp>"))
+        await self.done()
+        self.delivery.synthesis.provider_audio.assert_not_awaited()
+        self.assertEqual(reply_state(self.event).final.body, "正文")
+
+    async def test_tool_speaks_only_words_inside_controls(self):
+        self.assertIsNone(await self.call(text='[voice]<voice score="4">晚安</voice>'))
+        self.delivery.cleaning.prepare_speech.assert_called_once_with("晚安")
+
     async def test_mixed_tool_preamble_does_not_synthesize_tags(self):
         self.decision.tool_calls.append({"function": {"name": "other"}})
         self.decision.content = "正在查询<jp>こんにちは</jp>"
@@ -758,7 +788,7 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     await deliver_chain(chain)
 
-        async def fake_send_record(_event, record, _files):
+        async def fake_send_record(_event, record, _files, **kwargs):
             timeline.append("voice")
             if send_error:
                 raise send_error
@@ -986,7 +1016,7 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
                             raise TimeoutError()
                         return __file__
 
-                    async def send(*args):
+                    async def send(*args, **kwargs):
                         timeline.append("voice")
                         if failure == "voice":
                             raise TimeoutError()
@@ -1177,6 +1207,56 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(parse_reply(raw).body, raw)
             self.assertEqual(parse_reply(raw).script, "")
             self.assertEqual(cleaner.prepare_speech(raw).split(), ["开始", "结束"])
+
+    def test_quoted_fences_and_split_examples_are_literal(self):
+        example = '<voice score="5">不读示例</voice>'
+        for prefix in ("> ", "> > ", "  >"):
+            quoted = f"{prefix}~~~xml\n{prefix}{example}\n{prefix}~~~"
+            raw = quoted + '\n正文<voice score="3">真台词</voice>'
+            answer = parse_reply(raw)
+            self.assertEqual((answer.body, answer.script, answer.score), (quoted + "\n正文", "真台词", 3))
+        indented = "    " + example
+        answer = parse_reply(indented + "\n正文<voice>真台词</voice>")
+        self.assertEqual(answer.body, indented + "\n正文")
+        self.assertFalse(parse_reply(answer.body).changed)
+        code = f"~~~xml\n{example}\n~~~"
+        parts = [Plain("开头"), Plain(code), Plain("结尾<jp>真台词</jp>")]
+        result = NS(chain=parts)
+        answer = ReplyDelivery._read_chain(result)
+        self.assertEqual(result.chain, [parts[0], parts[1], Plain("结尾")])
+        self.assertEqual((answer.body, answer.script), ("开头 " + code + " 结尾", "真台词"))
+        for fence in ("```", "~~~"):
+            block = f"> {fence}xml\n> {example}\n> {fence}"
+            raw = block + '\n<voice score="3">真台词</voice>'
+            for cut in range(1, len(block)):
+                result = NS(chain=[Plain(raw[:cut]), Plain(raw[cut:])])
+                answer = ReplyDelivery._read_chain(result)
+                self.assertEqual((answer.script, answer.score), ("真台词", 3), (block, cut))
+            result = NS(chain=[Plain(block), Plain("<vo"), Plain("ice>真台词</voice>")])
+            self.assertEqual(ReplyDelivery._read_chain(result).script, "真台词")
+            for left, right in (("\n", ""), ("", "\n"), ("\r", "\n"), ("", "")):
+                parts = [Plain(f"> {fence}xml{left}"), Plain(""), Plain(f"{right}> {example}\n> {fence}"),
+                         Plain('<voice score="3">真台词</voice>')]
+                result = NS(chain=parts)
+                answer = ReplyDelivery._read_chain(result)
+                self.assertEqual((answer.script, answer.score), ("真台词", 3))
+                self.assertIn(example, answer.body)
+
+    def test_long_fence_without_newline_does_not_consume_following_controls(self):
+        raw = "> " + "~" * 40000
+        self.assertEqual(parse_reply(raw + "<voice>真话</voice>").body, raw)
+
+    def test_controls_split_inside_names_attributes_and_markers(self):
+        raw = '前[voice]<voice score="5">好</voice>后'
+        for cut in range(1, len(raw)):
+            with self.subTest(cut=cut):
+                result = NS(chain=[Plain(raw[:cut]), Plain(raw[cut:])])
+                answer = ReplyDelivery._read_chain(result)
+                self.assertEqual((answer.body, answer.script, answer.score), ("前 后", "好", 5))
+                self.assertEqual(result.chain, [Plain("前"), Plain("后")])
+        result = NS(chain=[Plain(c) for c in "前<jp>好</jp>后"])
+        self.assertEqual(ReplyDelivery._read_chain(result).script, "好")
+        self.assertEqual(result.chain, [Plain("前"), Plain("后")])
 
     def test_controls_never_swallow_unpaired_text(self):
         self.assertEqual(parse_reply("正文</voice>").visible, "正文")

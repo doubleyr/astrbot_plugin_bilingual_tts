@@ -1407,6 +1407,11 @@ function cloneManager(box, d, choices, visit, show) {
       id: selected,
       name: q('#cloneName').value.trim(),
     };
+    if (source.startsWith('p:')) {
+      const saved = state.voices.find(v => v.id === d.id && sourceKey(v) === source);
+      if (saved) body.preset_id = saved.id;
+      body.target_model = sharedModel(d);
+    }
     const consentFile = q('#consentFile')?.files[0];
     if (protocol === 'openai') {
       body.consent = q('#consentId').value.trim();

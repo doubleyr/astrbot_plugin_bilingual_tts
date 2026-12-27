@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from astrbot.api.message_components import Plain
 
 from ..compat import ResultContentType
-from .tags import ReplyText, parse_reply
+from .tags import ReplyText, parse_reply, trim_body
 
 if TYPE_CHECKING:
     from asyncio import Event
@@ -25,7 +25,7 @@ def normalized(text: str) -> str:
 def body_text(text: str) -> str:
     if not isinstance(text, str):
         return ""
-    return parse_reply(text).body.strip()
+    return trim_body(parse_reply(text).body)
 
 
 def narration_of(decision) -> str:
@@ -211,6 +211,20 @@ class FinalBody:
     speech: DeferredSpeech | None = None
     extra: list = field(default_factory=list)
 
+    def _suffix(self, chain, indices):
+        # AstrBot appends the components of each buffered message verbatim.
+        # Only consume complete Plain components, never a suffix of the query.
+        expected = normalized(self.expected)
+        end = len(expected)
+        for offset in range(len(indices) - 1, -1, -1):
+            part = normalized(chain[indices[offset]].text or "")
+            if not expected.endswith(part, 0, end):
+                break
+            end -= len(part)
+            if end == 0 and expected:
+                return indices[offset:]
+        return []
+
     def apply(self, result) -> bool:
         if not _is_llm(result) or not getattr(result, "chain", None):
             return False
@@ -219,7 +233,11 @@ class FinalBody:
         indices = [i for i, p in enumerate(result.chain) if isinstance(p, Plain)]
         if not indices:
             return False
-        if not _same_text(plain_text(result), self.expected):
+        matched = self._suffix(result.chain, indices)
+        if matched:
+            indices = matched
+        elif not _same_text(plain_text(result), self.expected):
+            # Some presenters have already stripped the speech controls.
             if not _same_text(result.chain[indices[-1]].text or "", self.expected):
                 return False
             indices = indices[-1:]

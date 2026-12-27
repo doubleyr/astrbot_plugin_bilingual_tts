@@ -49,6 +49,7 @@ class LegacyMigration:
     def _upgrade_settings(self):
         """Keep the original voice selection and support the pre-plan configuration."""
         config = self.config
+        changed = False
         # v1.2 selected the first connection implicitly. Never apply this to a newer, empty selection.
         if not config.get("persona_config_version") and not str(config.get("active_custom_tts_id") or "").strip():
             source = config.get("custom_tts_models")
@@ -60,10 +61,17 @@ class LegacyMigration:
                         models[i] = dict(saved, id=model["id"])
                 config["custom_tts_models"] = models
                 config["active_custom_tts_id"] = models[0]["id"]
+                changed = True
         old_mode = config.get("trigger_mode")
         old_probability = config.get("trigger_probability", -1)
+        # AstrBot inserts the schema default before migration. Only the sentinel
+        # denotes a missing percentage. An explicitly saved 50 must survive.
+        if config.get("speak_probability", -1) == -1 and old_probability == -1:
+            smart = old_mode == "smart" if old_mode else config.get("enable_smart_judge", True)
+            config["speak_probability"] = 50 if smart else clamp_int(config.get("speak_tendency"), 50, 0, 100)
+            changed = True
         if not old_mode and old_probability == -1 and not any(k in config for k in LEGACY_KEYS):
-            return False
+            return changed
 
         language = str(config.get("custom_language") or "").strip()
         if language and not str(config.get("voice_language") or "").strip():

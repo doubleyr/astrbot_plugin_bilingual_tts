@@ -10,6 +10,10 @@ from .diagnostics import step
 from .turn import reply_state
 
 
+class DeliveryBlocked(RuntimeError):
+    """The event lost permission before submitting the voice to the platform."""
+
+
 def rejected(response):
     """None is a normal return on many adapters. Explicit failures are not."""
     return response is False or (isinstance(response, dict) and (

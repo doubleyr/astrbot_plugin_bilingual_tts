@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
+import socket
 import urllib.error
 import urllib.request
 from typing import Any
@@ -20,6 +22,10 @@ class HTTPStatusError(RuntimeError):
         super().__init__(f"{message} HTTP {status}")
 
 
+class ConnectionNotEstablished(ConnectionError):
+    """A transport failure known to precede sending the synthesis request."""
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -33,6 +39,12 @@ def _public_download(data, headers):
 def _check_size(size: int, limit: int):
     if size > limit:
         raise RuntimeError(f"自定义 TTS 返回响应超过上限（>{limit // (1024 * 1024)}MB），已拦截")
+
+
+def _check_pcm_type(resp):
+    media = resp.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+    if media.startswith("text/") or media.endswith(("/json", "+json", "/xml", "+xml")):
+        raise RuntimeError("语音服务未返回有效音频")
 
 
 class Transport:
@@ -67,6 +79,9 @@ class Transport:
     def read_urllib_bytes_limited(resp: Any, max_bytes: int = MAX_PREVIEW_AUDIO_BYTES) -> bytes:
         data = resp.read(max_bytes + 1)
         _check_size(len(data), max_bytes)
+        # HTTPResponse.read(n) may silently return a short body on early EOF.
+        if getattr(resp, "length", None):
+            raise ConnectionError("语音服务响应中断")
         return data
 
     @staticmethod
@@ -77,7 +92,7 @@ class Transport:
             buf.extend(chunk)
         return bytes(buf)
 
-    def _request_sync(self, url, headers, data, timeout, proxy, max_bytes):
+    def _request_sync(self, url, headers, data, timeout, proxy, max_bytes, expect_pcm):
         # This worker performs just one exchange. Retrying, decoding and writing
         # output all stay with the caller so cancellation cannot trigger more work.
         req = urllib.request.Request(url, data=data)
@@ -85,6 +100,8 @@ class Transport:
             req.add_unredirected_header(key, value)
         try:
             with self.open_urllib(req, timeout=timeout, proxy=proxy) as resp:
+                if expect_pcm:
+                    _check_pcm_type(resp)
                 return resp.status, self.read_urllib_bytes_limited(resp, max_bytes)
         except urllib.error.HTTPError as exc:
             exc.close()
@@ -92,6 +109,12 @@ class Transport:
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, TimeoutError):
                 raise TimeoutError("语音服务响应超时") from None
+            if isinstance(exc.reason, (socket.gaierror, ConnectionRefusedError)):
+                raise ConnectionNotEstablished("语音服务连接失败") from None
+            raise ConnectionError("语音服务网络请求失败") from None
+        except TimeoutError:
+            raise TimeoutError("语音服务响应超时") from None
+        except (http.client.HTTPException, OSError):
             raise ConnectionError("语音服务网络请求失败") from None
 
     async def request(
@@ -103,13 +126,15 @@ class Transport:
         timeout: float,
         proxy: str = "",
         max_bytes: int = MAX_PREVIEW_AUDIO_BYTES,
+        expect_pcm: bool = False,
     ) -> tuple[int, bytes]:
         if not url.lower().startswith(("http://", "https://")):
             raise ValueError("语音服务地址应以 http:// 或 https:// 开头")
         session = self.get_http_session()
         if session is None:
             return await asyncio.wait_for(
-                asyncio.to_thread(self._request_sync, url, headers, data, timeout, proxy, max_bytes), timeout
+                asyncio.to_thread(self._request_sync, url, headers, data, timeout, proxy, max_bytes, expect_pcm),
+                timeout,
             )
         try:
             async with session.request(
@@ -123,9 +148,13 @@ class Transport:
             ) as resp:
                 if not 200 <= resp.status < 300:
                     raise HTTPStatusError(resp.status)
+                if expect_pcm:
+                    _check_pcm_type(resp)
                 return resp.status, await self.read_aiohttp_bytes_limited(resp, max_bytes)
         except asyncio.TimeoutError:
             raise TimeoutError("语音服务响应超时") from None
+        except aiohttp.ClientConnectorError:
+            raise ConnectionNotEstablished("语音服务连接失败") from None
         except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError):
             raise ConnectionError("语音服务网络请求失败") from None
         except aiohttp.ClientError:

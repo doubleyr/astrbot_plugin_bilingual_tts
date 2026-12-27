@@ -8,9 +8,13 @@ PLUGIN_VERSION = "1.7.1"
 COSYVOICE_MODEL = "FunAudioLLM/CosyVoice2-0.5B"
 
 MEANINGFUL_SPEECH_PATTERN = re.compile(r"[^\W_]")
-# Keep protocol examples literal, even when a real speech tag follows the example.
+# Keep quoted fences inside the quote. Leaving the block also ends an
+# unclosed quoted fence, so it cannot swallow the actual reply below it.
 CODE_PATTERN = re.compile(
-    r"^(?: {4}|\t)[^\n]*|^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*\r?$|\Z)"
+    r"^(?P<quote>(?: {0,3}>)+[ \t]?)?(?:(?: {4}|\t)[^\n]*"
+    r"| {0,3}(?P<fence>`{3,}(?!`)|~{3,}(?!~))[^\n]*\n[\s\S]*?"
+    r"(?:(?P<closed>^(?(quote)(?: {0,3}>)+[ \t]?) {0,3}(?P=fence)[`~]*[ \t]*\r?$)"
+    r"|(?(quote)^(?! {0,3}>)|\Z)|\Z))"
     r"|(?<!`)(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)",
     re.MULTILINE,
 )

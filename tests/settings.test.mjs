@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  addSession, controlsFor, fresh, hasTargets, makePlan, mergeTargets, selectSession, syncModels,
+  addSession, connectionKey, controlsFor, fresh, hasTargets, makePlan, mergeTargets, selectSession, syncModels,
+  sameKeyTarget, setHostedModel,
   missingFields, outputs, serializePlan, sharedModel, suggestPreviewLanguage,
 } from '../views/settings/models.js';
 import { loadState, targetIndex } from '../views/settings/store.js';
@@ -132,6 +133,43 @@ test('a hosted connection uses its actual model unless the user chose a differen
   assert.equal(sharedModel(voice), 'tts-1-hd');
   hostModels.set(provider.id, 'gpt-4o-mini-tts');
   assert.equal(sharedModel(voice), 'gpt-4o-mini-tts');
+});
+
+test('changing a hosted model resets audio only on affected voices and drafts', () => {
+  const host = { id: 'host', protocol: 'dashscope', model: 'cosyvoice-v3-flash' };
+  const voice = { tts_provider_id: host.id, format: 'mp3', sample_rate: 22050 };
+  const unrelated = { ...voice, tts_provider_id: 'other' };
+  const stored = { format: voice.format, sample_rate: voice.sample_rate };
+  const draft = { ...voice, drafts: new Map([['p:host', stored]]) };
+  const audioProfiles = { dashscope: { formats: ['mp3', 'wav'], rates: [16000, 22050, 24000] } };
+  loadState({ providers: [host], models: [], voices: [voice, unrelated], hostModels: new Map(), audioProfiles });
+  setHostedModel(host, 'cosyvoice-v3-plus', draft);
+  assert.equal(voice.format, 'mp3');
+  assert.equal(voice.sample_rate, 22050);
+  setHostedModel(host, 'qwen3-tts-flash', draft);
+  for (const v of [voice, draft, stored]) {
+    assert.equal(v.format, undefined);
+    assert.equal(v.sample_rate, undefined);
+  }
+  assert.equal(sharedModel(voice), 'qwen3-tts-flash');
+  assert.equal(unrelated.format, 'mp3');
+  assert.equal(unrelated.sample_rate, 22050);
+});
+
+test('an open connection editor cannot reuse a pending key at another target', () => {
+  const original = { protocol: 'openai', base_url: 'http://one.invalid', api_key: 'pending' };
+  const target = { protocol: original.protocol, base_url: original.base_url };
+  assert.equal(connectionKey(original, target, '', false).api_key, 'pending');
+  for (const change of [{ protocol: 'mimo' }, { base_url: 'https://two.invalid' }, { proxy: 'http://proxy.invalid' }]) {
+    const next = { ...target, ...change };
+    assert.equal(sameKeyTarget(original, next), false);
+    assert.equal(connectionKey(original, next, '', false).api_key, '');
+    assert.equal(connectionKey(original, next, 'fresh', false).api_key, 'fresh');
+  }
+  Object.assign(original, { api_key: '', has_api_key: true });
+  assert.deepEqual(connectionKey(original, target, '', false), { api_key: '', has_api_key: true });
+  assert.equal(connectionKey(original, target, 'newer', false).api_key, 'newer');
+  assert.deepEqual(connectionKey(original, target, 'newer', true), { api_key: '', has_api_key: false });
 });
 
 test('unknown services stay editable without enabling preview or erasing their settings', () => {

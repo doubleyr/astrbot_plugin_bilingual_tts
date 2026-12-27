@@ -1,4 +1,15 @@
 import { state, targetIndex } from './store.js';
+export function sameKeyTarget(original, next) {
+  return original.protocol === next.protocol && original.base_url === next.base_url &&
+    (!/^http:\/\//i.test(next.base_url) || (original.proxy || '') === (next.proxy || ''));
+}
+// An unacknowledged key stays on the model, never in a reopened password field.
+// Read the live model so an acknowledgement can replace the key with a reference.
+export function connectionKey(original, next, entered, clear) {
+  if (next.protocol === 'edge_tts' || clear) return { api_key: '', has_api_key: false };
+  const pending = sameKeyTarget(original, next) ? original.api_key : '';
+  return { api_key: entered || pending || '', has_api_key: !!original.has_api_key };
+}
 function sharedModel(v) {
   const host = providerFor(v);
   return (
@@ -9,6 +20,25 @@ function sharedModel(v) {
     ''
   );
 }
+export function setHostedModel(host, value, draft) {
+  const key = 'p:' + host.id;
+  const voices = state.voices.filter((v) => v.tts_provider_id === host.id);
+  if (sourceKey(draft) === key) voices.push(draft);
+  const stored = draft?.drafts?.get(key);
+  if (stored) voices.push(stored);
+  state.hostModels.set(host.id, value);
+  const profile = effectiveProfile({ tts_provider_id: host.id });
+  if (!profile) return;
+  for (const v of voices) {
+    const format = v.format || profile.formats[0];
+    if (profile.formats.includes(format) &&
+        (v.sample_rate == null || ratesFor(profile, format).includes(v.sample_rate))) continue;
+    delete v.format;
+    delete v.sample_rate;
+  }
+}
+export const ratesFor = (profile, format) =>
+  profile.format_rates?.[format] ?? (profile.fixed?.includes(format) ? [0] : profile.rates);
 const outputs = { 文字在前: 'text_then_voice', 语音在前: 'voice_then_text', 正文不等语音: 'text_async_voice', 仅发语音: 'voice_only' };
 const languages = ['跟随正文', '中文', '日语', '英语', '韩语', '粤语'];
 const fresh = (legacy) => ({

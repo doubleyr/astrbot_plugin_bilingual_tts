@@ -231,6 +231,13 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.save(payload))["code"], 400)
         self.assertEqual(self.config.writes, 0)
 
+    async def test_saved_secret_cannot_follow_a_changed_cleartext_proxy(self):
+        self.config["custom_tts_models"][0]["base_url"] = "http://example.invalid"
+        payload = self.payload()
+        payload["custom_tts_models"][0]["proxy"] = "http://other.invalid"
+        self.assertEqual((await self.save(payload))["code"], 400)
+        self.assertEqual(self.config.writes, 0)
+
     async def test_off_command_does_not_get_undone_by_stale_page(self):
         payload = self.payload()
         self.assertTrue(self.settings.command_update(self.config, enable=False))
@@ -301,6 +308,22 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(config["custom_tts_models"][0]["protocol"], "mimo")
             self.assertEqual(config.writes, 1)
 
+    def test_v12_probability_inherits_exact_tendency_only_if_missing(self):
+        schema = json.loads((Path(__file__).resolve().parents[1] / "_conf_schema.json").read_text())
+        for tendency in (0, 1, 25, 37, 100):
+            config = Config(enable_smart_judge=False, speak_tendency=tendency,
+                            speak_probability=schema["speak_probability"]["default"])
+            migration = LegacyMigration(config=config)
+            migration.migrate_legacy_config()
+            migration.migrate_legacy_config()
+            self.assertEqual(config["speak_probability"], tendency)
+            self.assertFalse(config.get("voice_plans"))
+            self.assertEqual(config.writes, 1)
+        config = Config(enable_smart_judge=False, speak_tendency=0, speak_probability=50)
+        LegacyMigration(config=config).migrate_legacy_config()
+        self.assertEqual(config["speak_probability"], 50)
+        self.assertEqual(config.writes, 0)
+
     async def test_unknown_protocol_never_routes_to_another_service(self):
         model = self.config["custom_tts_models"][0]
         model.update(protocol="unavailable", other={"preserve": "value"})
@@ -326,6 +349,46 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.save(payload))["saved"])
         self.assertEqual(self.config["voice_presets"][0]["extra"], {"styledegree": 0.8})
         self.assertFalse(self.plans._plan_voice("p", event())["_enabled"])
+
+    async def test_host_model_change_repairs_only_unchanged_audio_options(self):
+        cfg = dict(type="dashscope_tts", id="host", model="cosyvoice-v3-flash")
+        self.context.get_all_tts_providers = lambda: [NS(provider_config=cfg)]
+        voices = self.config["voice_presets"]
+        voices.append(dict(voices[0], id="direct_voice"))
+        voices[0].update(active_custom_tts_id="", tts_provider_id="host", voice_id="", use_default_tone=True)
+        self.assertTrue((await self.save(self.payload()))["saved"])
+        unrelated = deepcopy(self.config["voice_presets"][1])
+        cfg["model"] = "qwen3-tts-flash"
+        live = self.plans._plan_voice("default", event())
+        self.assertEqual((live["format"], live["sample_rate"]), ("wav", 0))
+        payload = self.payload()
+        self.assertEqual(payload["voice_presets"][0]["format"], "mp3")
+        payload["voice_presets"][0]["sample_rate"] = 16000
+        self.assertEqual((await self.save(payload))["code"], 400)
+        result = await self.save(dict(self.payload(), enable=False))
+        self.assertTrue(result["saved"])
+        self.assertFalse(self.config["enable"])
+        self.assertEqual(result["hosted_audio"], [
+            dict(id="one", tts_provider_id="host", format="wav", sample_rate=0)
+        ])
+        payload = self.payload()
+        payload["provider_models"] = [dict(id="host", model="cosyvoice-v3-flash")]
+        self.assertTrue((await self.save(payload))["saved"])
+        repaired, other = self.config["voice_presets"]
+        self.assertEqual((repaired["format"], repaired["sample_rate"]), ("mp3", 22050))
+        self.assertEqual(other, unrelated)
+
+    async def test_disable_only_keeps_even_invalid_settings_and_checks_revision(self):
+        self.config["voice_presets"][0].update(format="invalid")
+        before = deepcopy(self.config)
+        payload = dict(enable=False, disable_only=True, revision=self.settings.revision(), save_id="off")
+        self.assertEqual((await self.save(dict(payload, enable=True)))["code"], 400)
+        self.assertEqual((await self.save(dict(payload, voice_plans=[])))["code"], 400)
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertEqual(self.config.writes, 1)
+        self.assertEqual(self.config, dict(before, enable=False))
+        self.assertTrue((await self.save(dict(payload, save_id="stale")))["conflict"])
 
     async def test_reenabled_plugin_does_not_reuse_old_turn(self):
         e = event()
@@ -471,6 +534,27 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.row["preset_id"], "")
         self.assertFalse(self.plans._plan_voice("p", event())["_enabled"])
 
+    async def test_reload_cannot_adopt_a_previous_instances_grant(self):
+        e = event()
+        async with self.plans.voice_scope(e):
+            self.assertTrue(self.plans.still_allowed(e))
+        replacement = fixture()
+        replacement["voice_plans"] = []
+        replacement["custom_tts_models"][0]["base_url"] = "https://changed.invalid"
+        new = module.VoicePlans(
+            config=replacement, context=self.context, catalog=self.plans.catalog, sessions=self.sessions
+        )
+        # Both registration orders occur on reload. A foreign event remains
+        # blocked even while the original instance is still alive.
+        for terminated in (False, True):
+            if terminated:
+                self.plans.close()
+                self.assertTrue(e._btts_reply.voice.revoked)
+            async with new.voice_scope(e):
+                self.assertFalse(new.voice_enabled())
+                self.assertFalse(new.still_allowed(e))
+            self.assertEqual(self.plans.still_allowed(e), not terminated)
+
     async def test_removing_a_voice_revokes_pending_work_even_if_restored(self):
         e = event()
         async with self.plans.voice_scope(e):
@@ -531,3 +615,30 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(live["config"]["enable"])
         self.assertTrue(self.settings.command_update(self.config, enable=True))
         self.assertFalse((await self.settings.api_get_config())["last_save_id"])
+
+    async def test_cancel_rejects_in_transit_and_mid_validation_writes(self):
+        payload = dict(self.payload(), enable=False, save_id="late")
+        cancel = dict(revision=payload["revision"], cancel_save_id="late")
+        parse = self.settings._parse_routes
+
+        async def interrupted(*args):
+            result = await parse(*args)
+            self.assertEqual((await self.save(cancel))["cancelled"], "late")
+            return result
+
+        with patch.object(self.settings, "_parse_routes", interrupted):
+            self.assertTrue((await self.save(payload))["conflict"])
+        self.assertEqual((await self.save(cancel))["cancelled"], "late")
+        self.assertTrue((await self.save(payload))["conflict"])
+        self.assertTrue(self.config["enable"])
+        self.assertEqual(self.config.writes, 0)
+        self.assertTrue((await self.save(dict(payload, save_id="another")))["saved"])
+        self.assertTrue((await self.save(cancel))["conflict"])
+
+    async def test_cancel_after_commit_recovers_the_exact_receipt(self):
+        payload = dict(self.payload(), enable=False, save_id="received")
+        result = await self.save(payload)
+        self.assertTrue(result["saved"])
+        cancel = dict(revision=payload["revision"], cancel_save_id="received")
+        self.assertEqual(await self.save(cancel), result)
+        self.assertEqual(self.config.writes, 1)

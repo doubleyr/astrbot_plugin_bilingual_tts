@@ -224,14 +224,10 @@ class VoicePlans:
                 return {**off, "_source": name + " · 语音服务待选择"}
             result["_protocol"] = self.catalog.provider_protocol(provider)
             result["_connection"] = self.catalog.provider_identity(provider)
-            result["model_id"] = next(
-                (
-                    r["model"]
-                    for r in self.config.get("provider_models") or []
-                    if isinstance(r, dict) and r.get("id") == host and r.get("model")
-                ),
-                preset.get("model_id") or self.catalog.provider_model_name(provider),
-            )
+            try:
+                result.update(self.catalog.saved_host_options(self.config, provider, preset))
+            except ValueError:
+                return {**off, "_source": name + " · 音频格式待检查"}
         try:
             delivery = plan_expression(row, self.config.get("expression_presets"))
             if delivery:
@@ -253,15 +249,25 @@ class VoicePlans:
     def _recipient(self, event):
         return event_text(event, "get_self_id"), self.sessions.extract_event_identity(event), extract_platform_name(event)
 
+    def close(self):
+        self.closing = True
+        for snapshot in self._live:
+            snapshot.revoked = True
+        self._live.clear()
+
     def still_allowed(self, event):
         """Local changes revoke affected grants on save. AstrBot can change independently."""
         if self.closing or not self.config.get("enable", True):
             return False
         snapshot = reply_state(event).voice
-        if not snapshot or snapshot.revoked or not snapshot.settings.get("_enabled"):
+        if not snapshot or snapshot.revoked or snapshot not in self._live:
             return False
         if snapshot.recipient != self._recipient(event):
             return False
+        if direct := snapshot.settings.get("active_custom_tts_id"):
+            if self.routes.identities.get(direct) != snapshot.settings["_connection"]:
+                snapshot.revoked = True
+                return False
         if host := snapshot.settings.get("tts_provider_id"):
             provider = self.catalog.connected_provider(host)
             if not provider or self.catalog.provider_identity(provider) != snapshot.settings["_connection"]:
@@ -283,11 +289,11 @@ class VoicePlans:
             # Another hook may have resolved this event while persona selection was waiting.
             if state.voice is None:
                 state.voice = VoiceSnapshot(resolved, recipient)
-                if resolved.get("_enabled"):
+                if resolved.get("_enabled") and not self.closing:
                     self._live.add(state.voice)
         settings = state.voice.settings
-        if state.voice.revoked:
-            # Do not revive queued work after a reload or a service / permission change.
+        # The host may hand an in-flight event to a different plugin instance.
+        if state.voice.revoked or (settings.get("_enabled") and state.voice not in self._live):
             settings = {"_enabled": False, "_persona_id": settings["_persona_id"], "_source": "语音设置已变更"}
         token = self.turn_voice.set(settings)
         try:

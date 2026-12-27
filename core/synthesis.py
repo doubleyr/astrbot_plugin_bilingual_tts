@@ -41,7 +41,7 @@ from .diagnostics import current_speech, step
 from .errors import SpeechQueueFull
 from .expression import resolve as resolve_expression
 from .files import AudioFiles
-from .http import HTTPStatusError, Transport
+from .http import ConnectionNotEstablished, HTTPStatusError, Transport
 from .library import VoiceLibrary
 from .plans import VoicePlans
 from .validation import clamp_int, normalize_proxy_url
@@ -340,6 +340,9 @@ class Synthesizer:
         url = prepared.encoded.url or prepared.request.base_url
         headers, payload = prepared.headers, prepared.encoded.payload
         wire = prepared.encoded.wire_format
+        # DashScope wraps even PCM in JSON. StepFun URL mode returns JSON
+        # first and only the subsequent GET carries raw audio.
+        expect_pcm = wire.startswith("pcm:") and prepared.protocol != "dashscope"
         retries = 0
         download = False
         while True:
@@ -351,15 +354,22 @@ class Synthesizer:
             step(event, "request", "download" if download else "synthesize", attempt=retries + 1)
             try:
                 status, raw = await self.http.request(
-                    url, headers=headers, data=payload, timeout=timeout, proxy=prepared.proxy
+                    url, headers=headers, data=payload, timeout=timeout, proxy=prepared.proxy,
+                    expect_pcm=expect_pcm,
                 )
             except (HTTPStatusError, OSError) as exc:
                 status = getattr(exc, "status", None)
                 step(event, "request", "failed", start=start, http=status, error=type(exc).__name__)
                 backoff = TTS_RETRY_BACKOFF_SEC * (retries + 1)
+                # A disconnected/timed-out POST can already be billable even
+                # before we see headers. Only the download is safe to replay.
+                retryable = (
+                    status in TTS_TRANSIENT_HTTP_CODES if status is not None
+                    else download or isinstance(exc, ConnectionNotEstablished)
+                )
                 if (
                     retries >= max_retries
-                    or (status is not None and status not in TTS_TRANSIENT_HTTP_CODES)
+                    or not retryable
                     or deadline - time.monotonic() <= backoff + 2.5
                 ):
                     raise
@@ -383,6 +393,7 @@ class Synthesizer:
             if not download_url:
                 return audio
             download = True
+            expect_pcm = wire.split("|")[-1].startswith("pcm:")
             url, payload = download_url, None
             headers = {"User-Agent": f"AstrBot-BetterTTS/{PLUGIN_VERSION}"}
 
