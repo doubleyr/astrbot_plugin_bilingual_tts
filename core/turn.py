@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from astrbot.api.message_components import Plain
 
 from ..compat import ResultContentType
-from .tags import ReplyText, join_fragments, parse_reply, tool_script, trim_body
+from .tags import ReplyText, has_rows, join_fragments, parse_reply, tool_script, trim_body
 
 if TYPE_CHECKING:
     from asyncio import Event
@@ -20,6 +20,23 @@ if TYPE_CHECKING:
 
 def normalized(text: str) -> str:
     return "".join(text.split())
+
+
+def _render_rows(chain, body, offsets):
+    """Adapters may concatenate Plain components without any separator."""
+    if len(offsets) < 2 or not has_rows(body):
+        return chain
+    output = list(chain)
+    starts = iter(offsets)
+    end = 0
+    for i, part in enumerate(chain):
+        if isinstance(part, Plain):
+            start = next(starts)
+            text = part.text or ""
+            if start > end:
+                output[i] = Plain(body[end:start] + text)
+            end = start + len(text)
+    return output
 
 
 def clean_chain(chain: list, *, fallback=False) -> tuple[ReplyText, list]:
@@ -36,7 +53,7 @@ def clean_chain(chain: list, *, fallback=False) -> tuple[ReplyText, list]:
     joined, offsets = join_fragments(texts)
     answer = parse_reply(joined, removed=removed)
     if not answer.changed:
-        return answer, chain
+        return answer, _render_rows(chain, joined, offsets)
 
     output = []
     starts = iter(offsets)
@@ -64,7 +81,8 @@ def clean_chain(chain: list, *, fallback=False) -> tuple[ReplyText, list]:
         if cleaned.strip():
             output.append(item if cleaned == text else Plain(trim_body(cleaned)))
     # Match later presenter output using the actual surviving components.
-    body, _ = join_fragments([item.text for item in output if isinstance(item, Plain)])
+    body, offsets = join_fragments([item.text for item in output if isinstance(item, Plain)])
+    output = _render_rows(output, body, offsets)
     if fallback and not answer.body:
         first = next(i for i, part in enumerate(chain) if isinstance(part, Plain))
         output.insert(first, Plain(answer.visible))
@@ -329,11 +347,12 @@ class FinalBody:
             indices = indices[-1:]
         first, end = indices[0], indices[-1] + 1
         source = self.held_chain or result.chain[first:end]
-        answer, replacement = clean_chain(source)
-        if not self.body or answer.body != self.body:
-            replacement = [part for part in source if not isinstance(part, Plain)]
-            if self.body:
-                replacement.insert(0, Plain(self.body))
+        attachments = [part for part in source if not isinstance(part, Plain)]
+        replacement = ([Plain(self.body)] if self.body else []) + attachments
+        if self.body and attachments:
+            answer, cleaned = clean_chain(source)
+            if answer.body == self.body:
+                replacement = cleaned
         result.chain = result.chain[:first] + replacement + result.chain[end:]
         return True
 

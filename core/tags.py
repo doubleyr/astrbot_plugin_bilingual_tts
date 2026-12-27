@@ -36,11 +36,15 @@ def _normalize(text: str) -> str:
 
 def requires_text(body: str) -> bool:
     """Keep material that needs to be copied or read as a structure."""
-    body = _normalize(body)
-    if URL_PATTERN.search(body) or (may_have_code(body) and CODE_PATTERN.search(body)):
-        return True
+    normalized = _normalize(body)
+    return bool(URL_PATTERN.search(normalized)
+                or (may_have_code(normalized) and CODE_PATTERN.search(normalized))
+                or has_rows(body))
+
+
+def has_rows(body: str) -> bool:
     rows = body.splitlines()
-    return (sum(bool(_LIST_ITEM.match(row)) for row in rows) >= 2
+    return (sum(bool(_LIST_ITEM.match(_normalize(row))) for row in rows) >= 2
             or sum("|" in row for row in rows) >= 2)
 
 
@@ -161,8 +165,9 @@ def join_fragments(texts: list[str]) -> tuple[str, list[int]]:
                 and "\n" not in text[:control.start() - pos]
             )
             new_row = (markdown and not padding) or (last_open < 0 and _starts_row(text))
-            parts.append("\n" if new_row else " ")
-            gaps += 1
+            if new_row or not (compact[pos - 1].isspace() or text[0].isspace()):
+                parts.append("\n" if new_row else " ")
+                gaps += 1
         offsets.append(pos + gaps)
         parts.append(text)
         pos += len(text)

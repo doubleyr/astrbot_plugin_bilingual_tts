@@ -300,7 +300,7 @@ async def replay(
 
     async def send(message):
         if list_image:
-            delivered_parts.extend(p.text.strip() if isinstance(p, Plain) else p for p in message.chain)
+            delivered_parts.extend(p.text if isinstance(p, Plain) else p for p in message.chain)
         if any(isinstance(x, Record) for x in message.chain):
             await send_voice()
             if problem == "send":
@@ -441,7 +441,7 @@ async def replay(
     if list_image:
         assert "synth" not in timeline and "voice_start" not in timeline, label
         assert row["status"] == "text_required", (label, row)
-        assert delivered_parts == ["①备份", list_image, "②安装"], (label, delivered_parts)
+        assert delivered_parts == ["①备份", list_image, "\n②安装"], (label, delivered_parts)
         lines = [
             line.strip() for message in history if message["role"] == "assistant"
             for part in message.get("content") or () if part["type"] == "text"
