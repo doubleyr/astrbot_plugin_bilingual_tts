@@ -22,7 +22,6 @@ const progress = {
 const outcomes = {
   disabled: ['skipped', '全局语音已关闭'],
   cooldown: ['skipped', '本群正在处理语音或还没到下次发声时间'],
-  text_required: ['skipped', '台词可能遗漏信息，已保留完整文字'],
   unmatched: ['attention', '没有匹配到启用的方案', '检查人格、会话和发言人是否同时满足所选目标。'],
   incomplete: ['attention', '命中的方案配置不完整', '检查该方案的声音、服务、音色和规则。'],
   unsupported_platform: ['attention', '当前平台或会话不支持语音', '用 /btts status 查看当前环境提示。'],

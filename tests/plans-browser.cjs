@@ -264,7 +264,7 @@ test('a new plan stays a draft through target and voice selection until enabled 
   assert.match(await page.textContent('.caption'), /草稿/);
   assert.doesNotMatch(await page.textContent('#plans'), /演绎/);
   await page.click('[data-a=hint][data-key=output]');
-  assert.match(await page.textContent('dialog[open]'), /完整.*保留文字/);
+  assert.match(await page.textContent('dialog[open]'), /确认语音发送成功.*省去正文.*未确认成功.*保留文字/);
   await page.click('[data-a=closeHint]');
   await page.evaluate(() => { window.delay = true; });
   await page.click('[data-a=enabled]');

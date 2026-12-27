@@ -103,7 +103,7 @@ class Commands:
             "text_then_voice": "文字优先（等合成，先文字后语音）",
             "voice_then_text": "语音优先（等合成，先语音后文字）",
             "text_async_voice": "独立发送（文字不用等语音，顺序不固定）",
-            "voice_only": "仅发语音（无法完整表达或合成失败时保留文字）",
+            "voice_only": "仅发语音（语音确认发送成功后省去正文）",
         }[self.plans.get_output_mode()]
         seconds = self.plans.get_group_cooldown()
         interval = f"{seconds} 秒" if seconds else "不限"

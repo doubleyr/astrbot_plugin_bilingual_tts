@@ -18,13 +18,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 
 
-TEXT_REQUIRED = {
-    "link": "下载地址 https://example.org/file",
-    "code": "打开 `config.ini`。",
-    "table": "| 时间 | 地点 |\n| --- | --- |\n| 明天 | 公园 |",
-    "steps": "一、关闭窗口\n二、重新打开",
-    "circled": "① 关闭窗口\n② 重新打开",
-    "quoted_steps": "> - 关闭窗口\n> - 重新打开",
+REPLIES = {
+    "link": ("下载地址 https://example.org/file", "ダウンロード先は example ドット org スラッシュ file です。"),
+    "code": ("打开 `config.ini`。", "コンフィグドットイニを開いてください。"),
+    "table": ("| 时间 | 地点 |\n| --- | --- |\n| 明天 | 公园 |", "明日、公園で会いましょう。"),
+    "steps": ("一、关闭窗口\n二、重新打开", "ウィンドウを閉じてから、もう一度開いてください。"),
+    "circled": ("① 关闭窗口\n② 重新打开", "ウィンドウを閉じてから、もう一度開いてください。"),
+    "quoted_steps": ("> - 关闭窗口\n> - 重新打开", "ウィンドウを閉じてから、もう一度開いてください。"),
+    "short_translation": ("お誕生日おめでとうございます。", "生日快乐！"),
+    "translated_time": ("请于 18:45 前到达。", "十八時四十五分までに来てください。"),
 }
 
 
@@ -83,18 +85,12 @@ async def replay(
 
     plugin_type = import_module(ROOT.name + ".main").BetterTTSPlugin
     timeline, texts, history, spoken = [], [], [], []
-    body = TEXT_REQUIRED.get(problem, "明天见。好好休息。")
     script = "また明日ね。ゆっくり休んでね。" if mode == "voice_only" else "おやすみ"
-    if problem in TEXT_REQUIRED:
-        script = "わかった"
-    if problem == "short_translation":
-        body, script = "お誕生日おめでとうございます。", "生日快乐！"
-    if problem == "translated_time":
-        body, script = "请于 18:45 前到达。", "十八時四十五分までに来てください。"
-    list_image = Image(file="list-illustration.png") if problem == "list_attachment" else None
-    delivered_parts = []
-    if list_image:
-        script = "先备份再安装"
+    body, script = REPLIES.get(problem, ("明天见。好好休息。", script))
+    image = Image(file="illustration.png") if tool_body == "attachment" else None
+    delivered_images = []
+    if image:
+        body, script = "①备份 ②安装", "先备份再安装"
     if tool_body == "plain":
         script = body
     supplied = script
@@ -219,7 +215,7 @@ async def replay(
             completion = narration
             if tool_body and queries == 1:
                 # Only a placeholder needs a second decision with a complete answer.
-                if tool_body == "plain":
+                if tool_body in ("plain", "attachment"):
                     del args["reply_text"]
                     completion = body
                 else:
@@ -232,11 +228,10 @@ async def replay(
                 args["score"] = score
             if problem != "missing_script":
                 args["text"] = supplied
-            if fragmented or list_image:
+            if fragmented or image:
                 chain = [Plain("要不"), Plain("等等")]
-                if list_image:
-                    del args["reply_text"]
-                    chain = [Plain("①备份"), list_image, Plain(f"②安装<voice>{script}</voice>")]
+                if image:
+                    chain = [Plain("①备份"), image, Plain(f"②安装<voice>{script}</voice>")]
                 return LLMResponse(
                     role="assistant",
                     result_chain=event.chain_result(chain),
@@ -299,13 +294,14 @@ async def replay(
         voice_sent.set()
 
     async def send(message):
-        if list_image:
-            delivered_parts.extend(p.text if isinstance(p, Plain) else p for p in message.chain)
+        delivered_images.extend(p for p in message.chain if isinstance(p, Image))
         if any(isinstance(x, Record) for x in message.chain):
             await send_voice()
             if problem == "send":
                 raise TimeoutError()
             return {"message_id": "out"}
+        if message.chain == [image]:
+            return True
         text = message.get_plain_text()
         await start_body(text)
         timeline.append("body")
@@ -438,23 +434,10 @@ async def replay(
 
     label = (mode, tool, buffer, problem, tool_body, split, timeline, texts)
     assert timeline.count("model") == expected_queries, label
-    if list_image:
-        assert "synth" not in timeline and "voice_start" not in timeline, label
-        assert row["status"] == "text_required", (label, row)
-        assert delivered_parts == ["①备份", list_image, "\n②安装"], (label, delivered_parts)
-        lines = [
-            line.strip() for message in history if message["role"] == "assistant"
-            for part in message.get("content") or () if part["type"] == "text"
-            for line in part["text"].splitlines() if line.strip()
-        ]
-        assert lines == ["①备份", "②安装"], (label, lines)
-        return
+    assert delivered_images == ([image] if image else []), (label, delivered_images)
     silent = problem in ("low_score", "missing_score", "zero_probability", "text", "missing_script", "code_only")
     silent |= problem in ("record_text", "record_mid_turn")
     silent |= tool and problem == "fallback"
-    if mode == "voice_only" and problem in TEXT_REQUIRED:
-        assert row["status"] == "text_required", (label, row)
-        silent = True
     assert timeline.count("synth") == int(not silent), label
     assert spoken == ([] if silent else [script]), (label, spoken)
     unconfirmed = problem in ("rejected", "missing_hook", "body_error", "webchat_body")
@@ -583,12 +566,10 @@ async def main():
                 await replay(mode, tool=tool, buffer=buffer, problem="query", split=True)
                 cases += 2
                 if tool:
-                    if mode == "voice_only":
-                        await replay(mode, tool=True, buffer=buffer, problem="list_attachment")
-                        cases += 1
                     for tool_body, problem in (
                         ("plain", ""), ("plain", "synth"), ("tagged", ""), ("tagged", "synth"),
                         ("tagged", "low_score"), ("tagged", "missing_script"), ("placeholder", ""),
+                        ("attachment", ""), ("attachment", "synth"), ("attachment", "send"),
                     ):
                         await replay(mode, tool=True, buffer=buffer, tool_body=tool_body, problem=problem)
                         cases += 1
@@ -621,9 +602,7 @@ async def main():
                     "text",
                     "webchat_body",
                     "webchat_voice",
-                    "short_translation",
-                    "translated_time",
-                    *TEXT_REQUIRED,
+                    *REPLIES,
                 ):
                     await replay(
                         mode,

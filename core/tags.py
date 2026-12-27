@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 from dataclasses import dataclass
 
-from ..defaults import CODE_PATTERN, URL_PATTERN
+from ..defaults import CODE_PATTERN
 
 # Scan individual controls, never retry a search for a closing tag from every
 # opening tag. Incomplete pairs lose the markup but keep their text visible.
@@ -22,36 +21,6 @@ _SCORE = re.compile(r"""\s+score\s*=\s*(["']?)([1-5])\1\s*""", re.I)
 def may_have_code(text):
     """Fast path for ordinary prose, shared with the speech cleaner."""
     return "`" in text or "~~~" in text or "    " in text or "\t" in text
-
-
-# Enclosed digits, dingbats and CJK numerals, including double and dark circles.
-_CIRCLED_NUMBER = re.compile(r"[①-⑳⓪-⓿❶-➓㉈-㉏㉑-㉟㊀-㊉㊱-㊿🄋🄌]")
-_LIST_ITEM = re.compile(r"^[\s>]*(?:[-*+]\s+|[•‣◦▪●]|\(?[0-9一二三四五六七八九十]+[)、]|\d+\.(?!\d))")
-
-
-def _normalize(text: str) -> str:
-    # Preserve the marker before NFKC turns e.g. ① into a bare digit.
-    return unicodedata.normalize("NFKC", _CIRCLED_NUMBER.sub("•", text))
-
-
-def requires_text(body: str) -> bool:
-    """Keep material that needs to be copied or read as a structure."""
-    normalized = _normalize(body)
-    return bool(URL_PATTERN.search(normalized)
-                or (may_have_code(normalized) and CODE_PATTERN.search(normalized))
-                or has_rows(body))
-
-
-def has_rows(body: str) -> bool:
-    rows = _normalize(body).splitlines()
-    return (sum(bool(_LIST_ITEM.match(row)) for row in rows) >= 2
-            or sum("|" in row for row in rows) >= 2)
-
-
-def _starts_row(text: str) -> bool:
-    # A component may contain just the marker and get its space from the join.
-    first = _normalize(text.partition("\n")[0] + " ")
-    return bool(_LIST_ITEM.match(first)) or "|" in first
 
 
 def tool_script(text: str) -> str:
@@ -164,7 +133,7 @@ def join_fragments(texts: list[str]) -> tuple[str, list[int]]:
                 and (last_open == pos or control.start() <= end)
                 and "\n" not in text[:control.start() - pos]
             )
-            new_row = (markdown and not padding) or (last_open < 0 and _starts_row(text))
+            new_row = markdown and not padding
             if new_row or not (compact[pos - 1].isspace() or text[0].isspace()):
                 parts.append("\n" if new_row else " ")
                 gaps += 1

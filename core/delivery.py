@@ -42,7 +42,7 @@ from .rhythm import ConversationRhythm
 from .runtime import DeliveryQueue
 from .sessions import SessionDirectory
 from .synthesis import DeferredSpeech, Synthesizer
-from .tags import parse_reply, requires_text
+from .tags import parse_reply
 from .turn import FinalBody, clean_chain, normalized, reply_state, voice_allowed, voice_score
 
 
@@ -219,7 +219,7 @@ class ReplyDelivery:
             return False
 
         async with self.plans.voice_scope(event):
-            line = self.prepare_line(event, answer.script, answer.score, body=answer.visible, source="simple")
+            line = self.prepare_line(event, answer.script, answer.score, source="simple")
             if not line:
                 return False
             mode = self.plans.get_output_mode()
@@ -237,7 +237,7 @@ class ReplyDelivery:
                 return FinalBody(answer.visible, "").apply(result)
         return False
 
-    def prepare_line(self, event, text, score, *, source, body):
+    def prepare_line(self, event, text, score, *, source):
         """A tool and a tagged answer use the same one-shot admission rules."""
         state = reply_state(event)
         if state.attempted or state.send_unknown:
@@ -261,11 +261,7 @@ class ReplyDelivery:
         if not text:
             self.rhythm.skip(event, "short")
             return ""
-        line = self.clean_line(event, text)
-        if line and self.plans.get_output_mode() == "voice_only" and requires_text(body):
-            self.rhythm.skip(event, "text_required")
-            return ""
-        return line
+        return self.clean_line(event, text)
 
     def clean_line(self, event, text):
         start = time.monotonic()

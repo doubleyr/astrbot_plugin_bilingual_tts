@@ -128,7 +128,7 @@ function editRule(existing, p, back, copy) {
   ${section('chat', '自定义判断', '智能判断开启时，模型会参考这些条件给发声场景打分。', custom, 'enable_custom_judge')}
   ${section('rule', '双语提示词', '两种模式共用，指定语音语言后生效。{lang} 代表目标语种，格式标签由插件自动处理。', optional('自定义台词要求', 'custom_prompt_template', prompt))}
   ${section('spark', '文本清洗', '去掉格式符号和动作描写。', '', 'enable_text_clean')}
-  ${section('shield', '跳过代码和链接', '从台词中去掉代码和网址。「仅发语音」遇到含代码或链接的正文时会保留文字。', '', 'skip_code_and_url')}
+  ${section('shield', '跳过代码和链接', '从台词中去掉代码和网址。', '', 'skip_code_and_url')}
   ${section('pen', '自定义文本处理', '独立生效，每行一条，按顺序执行。写「原词 => 替换词」替换，只写原词或留空右侧可删除。正则写成 /表达式/，# 开头为注释。', clean)}
   </div>${errorBox}</div>`,
     ok(local ? '保存到当前方案' : p ? '创建并选用' : existing ? '保存共用规则' : '创建规则'),

@@ -14,7 +14,6 @@ const decisions = {
 const skips = {
   invalid_rule: '清洗规则无效', conflicting_voice: '语音参数冲突，已保留正文',
   streaming_order: '流式输出无法保留指定顺序',
-  text_required: '仅语音无法完整表达，保留正文',
   no_tool: '无语音工具调用', no_tag: '无语音标签', score: '缺少评分或分数不足',
   cooldown: '群聊发声间隔内', short: '没有可朗读内容', long: '超过字数上限',
 };

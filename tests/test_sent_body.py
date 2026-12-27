@@ -393,49 +393,25 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.turn.emit.assert_called_once()
         self.assertEqual(self.turn.emit.call_args.args[0].content, (image,))
 
-    async def test_voice_only_keeps_necessary_text_with_early_attachment_and_history(self):
+    async def test_voice_only_failure_keeps_the_supplied_body_and_inline_image(self):
         self.plans.get_output_mode.return_value = "voice_only"
+        self.delivery.synthesis.provider_audio.return_value = ""
         image = object()
-        self.event.result = NS(chain=[Plain("正文"), image], result_content_type="llm")
+        first, second = "下载 https://example.org\n", "安装后重启"
+        self.decision.content = first + second
+        chain = [Plain(first), image, Plain(second)]
+        self.event.result = NS(chain=chain, result_content_type="llm")
         await self.delivery.handle_bilingual_tts(self.event)
-        body = "这是完整下载链接 https://example.org"
-        self.assertIsNone(await self.call(reply_text=body, text="请下载。"))
+        self.assertEqual(self.event.result.chain, [])
+        self.assertIsNone(await self.call(reply_text=first + second, text="下载安装后重启"))
         await self.done()
-        self.delivery.synthesis.provider_audio.assert_not_awaited()
-        self.delivery.rhythm.skip.assert_called_once_with(self.event, "text_required")
-        self.assertEqual(self.decision.content, body)
+        self.delivery.synthesis.provider_audio.assert_awaited_once()
+        self.assertEqual(self.decision.content, first + second)
         self.turn.emit.assert_called_once()
         emitted = self.turn.emit.call_args.args[0].content[0].text
         self.event.result = NS(chain=[Plain(emitted)], result_content_type="llm")
         await self.delivery.handle_bilingual_tts(self.event)
-        self.assertEqual(self.event.result.chain, [Plain(body), image])
-
-    async def test_early_tool_answer_keeps_list_and_image_in_order(self):
-        self.plans.get_output_mode.return_value = "voice_only"
-        image = object()
-        tail = "②安装<voice>先备份再安装</voice>"
-        self.decision.content = "①备份 " + tail
-        self.event.result = NS(chain=[Plain("①备份"), image, Plain(tail)], result_content_type="llm")
-        await self.delivery.handle_bilingual_tts(self.event)
-        self.assertEqual(self.event.result.chain, [])
-        self.assertIsNone(await self.call(reply_text="", text="先备份再安装"))
-        await self.done()
-        self.delivery.synthesis.provider_audio.assert_not_awaited()
-        self.assertEqual(self.decision.content, "①备份\n②安装")
-        emitted = self.turn.emit.call_args.args[0].content[0].text
-        self.event.result = NS(chain=[Plain(emitted)], result_content_type="llm")
-        await self.delivery.handle_bilingual_tts(self.event)
-        self.assertEqual(self.event.result.chain, [Plain("①备份"), image, Plain("\n②安装")])
-
-    async def test_buffered_explicit_list_keeps_line_breaks_on_concatenating_adapters(self):
-        self.plans.get_output_mode.return_value = "voice_only"
-        self.decision.content = "- 备份 - 安装"
-        self.assertIsNone(await self.call(reply_text="- 备份\n- 安装"))
-        await self.done()
-        self.event.result = NS(chain=[Plain("- 备份"), Plain("- 安装")], result_content_type="llm")
-        await self.delivery.handle_bilingual_tts(self.event)
-        self.assertEqual("".join(p.text for p in self.event.result.chain), "- 备份\n- 安装")
-        self.delivery.synthesis.provider_audio.assert_not_awaited()
+        self.assertEqual(self.event.result.chain, chain)
 
     async def test_buffered_photo_keeps_the_explicit_word_separator(self):
         image = object()
@@ -448,21 +424,6 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         chain = self.event.result.chain
         self.assertEqual("".join(p.text for p in chain if isinstance(p, Plain)), "See photo for shade samples")
         self.assertEqual(chain.count(image), 1)
-
-    async def test_buffered_list_from_another_call_cannot_override_the_answer(self):
-        self.plans.get_output_mode.return_value = "voice_only"
-        self.decision.content = "①备份 ②安装"
-        self.decision.tool_calls[0]["id"] = "current"
-        parts = [NS(type="plain", text=text) for text in ("①备份", "②安装")]
-        self.turn._events = [
-            NS(payload=NS(type="message.completed", content=parts)),
-            NS(payload=NS(type="tool.started", call_id="previous")),
-        ]
-        with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)) as send:
-            await self.call(reply_text=self.decision.content)
-            await self.done()
-            send.assert_awaited_once()
-        self.assertEqual(self.decision.content, "①备份 ②安装")
 
     async def test_older_host_only_hides_the_answer_it_spoke(self):
         self.plans.get_output_mode.return_value = "voice_only"
@@ -1424,92 +1385,35 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual("按自定义规则" in message, smart)
                 self.assertEqual("使用日语" in message, split)
                 self.assertEqual("独立、完整" in message, only)
+                self.assertNotIn("纯代码或纯链接只发文字", message)
+                self.assertNotIn("只发完整文字", message)
                 self.assertEqual("一两句重点" in message, not only)
                 self.assertNotIn("sad", message)
                 self.assertFalse(any(name in message for name in old))
                 self.assertIs(shared.tools[0].parameters["properties"], old)
 
-    async def test_voice_only_keeps_copyable_or_structured_material(self):
-        cases = (
-            ("下载 https://example.org", "こちらです"),
-            ("打开 `settings.ini`", "设置文件"),
-            ("示例\n```sh\npwd\n```", "请看示例"),
-            ("日期 | 星期\n--- | ---\n今天 | 周一", "周一"),
-            ("日期 ｜ 星期\n--- ｜ ---\n今天 ｜ 周一", "周一"),
-            ("- 备份\n- 安装", "请安装"),
-            ("•备份\n•安装", "先备份再安装"),
-            ("> ●备份\n> ●安装", "先备份再安装"),
-            ("一、备份\n二、安装", "请安装"),
-            ("1. 备份\n2. 安装", "1. 备份，2. 安装"),
-            ("① 备份\n② 安装", "先备份再安装"),
-            ("①备份\n②安装", "先备份再安装"),
-            ("➀ 备份\n➁ 安装", "先备份再安装"),
-            ("⓵备份\n⓶安装", "先备份再安装"),
-            ("⓫备份\n⓬安装", "先备份再安装"),
-            ("> ㊀备份\n> ㊁安装", "先备份再安装"),
-            ("> - 备份\n> - 安装", "先备份再安装"),
-            ("> > １．备份\n> > ２．安装", "先备份再安装"),
-        )
-        for source in ("simple", "tool"):
-            for body, script in cases:
-                with self.subTest(source=source, body=body):
-                    plans, rhythm, prompts, tool, delivery, event = self.stack(output="voice_only")
-                    plans.get_enable_advanced_tts.return_value = source != "simple"
-                    await prompts.inject_voice_prompt_scoped(event, NS(system_prompt="", extra_user_content_parts=[]))
-                    if source == "tool":
-                        await tool.send_voice_message_tool_scoped(event, script, body)
-                    else:
-                        image = object()
-                        raw = Plain(body + "\n<voice>" + script + "</voice>")
-                        result = NS(chain=[image, raw], result_content_type="llm")
-                        await delivery.strip_voice_tags_from_llm_response(event, NS(result_chain=result))
-                        event.result = result
-                        await delivery.handle_bilingual_tts(event)
-                        await delivery.handle_bilingual_tts(event)
-                        self.assertEqual(result.chain, [image, Plain(body)])
-                    self.assertEqual(rhythm.skips, {"text_required": 1})
-                    self.assertEqual(next(rhythm.logs.export())["status"], "text_required")
-                    self.assertEqual(sum(rhythm.decisions.values()), 1)
-                    self.assertFalse(rhythm.in_flight or rhythm.group_last_voice_ts)
-                    delivery.synthesis.provider_audio.assert_not_awaited()
+    async def test_voice_only_speaks_the_script_without_reformatting_split_text(self):
+        _, _, _, _, delivery, event = self.stack(output="voice_only")
+        reply_state(event).mode = "simple"
+        image = object()
+        parts = [Plain("-"), Plain(" 备份"), image, Plain("- 安装")]
+        result = NS(chain=[*parts, Plain("<voice>先备份再安装</voice>")], result_content_type="llm")
+        await delivery.strip_voice_tags_from_llm_response(event, NS(result_chain=result))
+        self.assertEqual(result.chain, parts)
+        event.result = result
+        with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)) as send:
+            await delivery.handle_bilingual_tts(event)
+        send.assert_awaited_once()
+        delivery.synthesis.provider_audio.assert_awaited_once()
+        self.assertEqual(delivery.synthesis.provider_audio.await_args.args[1], "先备份再安装")
+        self.assertEqual(result.chain, [image])
 
-    async def test_voice_only_preserves_list_components_across_attachments(self):
-        for first, second in (("- 备份", "- 安装"), ("•备份", "•安装"), ("①备份", "②安装"),
-                              ("➊备份", "➋安装"), ("> - 备份", "> - 安装"),
-                              ("日期 ｜ 星期", "今天 ｜ 周一")):
-            with self.subTest(first=first):
-                _, rhythm, _, _, delivery, event = self.stack(output="voice_only")
-                reply_state(event).mode = "simple"
-                image = object()
-                result = NS(chain=[Plain(first), image, Plain(second + "<voice>先备份再安装</voice>")],
-                            result_content_type="llm")
-                await delivery.strip_voice_tags_from_llm_response(event, NS(result_chain=result))
-                self.assertEqual(result.chain, [Plain(first), image, Plain("\n" + second)])
-                event.result = result
-                with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)) as send:
-                    await delivery.handle_bilingual_tts(event)
-                    send.assert_not_awaited()
-                self.assertEqual(result.chain, [Plain(first), image, Plain("\n" + second)])
-                self.assertEqual(rhythm.skips, {"text_required": 1})
-                delivery.synthesis.provider_audio.assert_not_awaited()
-
-    async def test_voice_only_keeps_list_when_a_marker_is_split_from_its_text(self):
-        for parts in (["-", " 备份\n- 安装"], ["-", " 备份", "-", " 安装"], ["- 备份", "-", " 安装"]):
-            with self.subTest(parts=parts):
-                _, rhythm, _, _, delivery, event = self.stack(output="voice_only")
-                reply_state(event).mode = "simple"
-                chain = [Plain(part) for part in parts]
-                chain[-1].text += "<voice>先备份再安装</voice>"
-                result = NS(chain=chain, result_content_type="llm")
-                await delivery.strip_voice_tags_from_llm_response(event, NS(result_chain=result))
-                event.result = result
-                await delivery.handle_bilingual_tts(event)
-                self.assertEqual("".join(p.text for p in result.chain), "- 备份\n- 安装")
-                self.assertEqual(rhythm.skips, {"text_required": 1})
-                delivery.synthesis.provider_audio.assert_not_awaited()
-
-    async def test_voice_only_does_not_compare_numbers_or_proofread_translations(self):
+    async def test_voice_only_uses_the_script_regardless_of_body_format_or_translation(self):
         for source, (body, script) in product(("tool", "simple"), (
+            ("https://example.org", "请打开下载页"),
+            ("```sh\npwd\n```\n", "显示当前路径"),
+            ("日期 ｜ 星期\n今天 ｜ 周一", "今天是周一"),
+            ("①备份\n②安装", "先备份再安装"),
             ("下午 3 点见", "午後三時に会おう"),
             ("明天 18:45 发车", "明天发车"),
             ("价格是 45.5 元", "价格是 45 元"),
@@ -1532,15 +1436,20 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(delivery.synthesis.provider_audio.await_args.args[1], script)
                 self.assertFalse(rhythm.skips)
 
-    async def test_voice_only_tag_with_link_keeps_its_only_readable_copy(self):
-        _, rhythm, _, _, delivery, event = self.stack(output="voice_only")
-        reply_state(event).mode = "simple"
-        line = "请看 https://example.org"
-        event.result = NS(chain=[Plain("<voice>" + line + "</voice>")], result_content_type="llm")
-        await delivery.handle_bilingual_tts(event)
-        self.assertEqual(event.result.chain, [Plain(line)])
-        self.assertEqual(rhythm.skips, {"text_required": 1})
-        delivery.synthesis.provider_audio.assert_not_awaited()
+    async def test_voice_only_filters_the_script_and_keeps_text_when_nothing_remains(self):
+        for script, spoken in (("请看 https://example.org", "请看"), ("https://example.org", "")):
+            with self.subTest(script=script):
+                _, _, _, _, delivery, event = self.stack(output="voice_only")
+                reply_state(event).mode = "simple"
+                event.result = NS(chain=[Plain(f"<voice>{script}</voice>")], result_content_type="llm")
+                with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)) as send:
+                    await delivery.handle_bilingual_tts(event)
+                self.assertEqual(send.await_count, int(bool(spoken)))
+                self.assertEqual(event.result.chain, [] if spoken else [Plain(script)])
+                if spoken:
+                    self.assertEqual(delivery.synthesis.provider_audio.await_args.args[1], spoken)
+                else:
+                    delivery.synthesis.provider_audio.assert_not_awaited()
 
     async def test_voice_only_keeps_short_complete_answers_and_translations(self):
         for body, script in (

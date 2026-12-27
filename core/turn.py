@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from astrbot.api.message_components import Plain
 
 from ..compat import ResultContentType
-from .tags import ReplyText, has_rows, join_fragments, parse_reply, tool_script, trim_body
+from .tags import ReplyText, join_fragments, parse_reply, tool_script, trim_body
 
 if TYPE_CHECKING:
     from asyncio import Event
@@ -20,23 +20,6 @@ if TYPE_CHECKING:
 
 def normalized(text: str) -> str:
     return "".join(text.split())
-
-
-def _render_rows(chain, body, offsets):
-    """Adapters may concatenate Plain components without any separator."""
-    if len(offsets) < 2 or not has_rows(body):
-        return chain
-    output = list(chain)
-    starts = iter(offsets)
-    end = 0
-    for i, part in enumerate(chain):
-        if isinstance(part, Plain):
-            start = next(starts)
-            text = part.text or ""
-            if start > end:
-                output[i] = Plain(body[end:start] + text)
-            end = start + len(text)
-    return output
 
 
 def clean_chain(chain: list, *, fallback=False) -> tuple[ReplyText, list]:
@@ -53,7 +36,7 @@ def clean_chain(chain: list, *, fallback=False) -> tuple[ReplyText, list]:
     joined, offsets = join_fragments(texts)
     answer = parse_reply(joined, removed=removed)
     if not answer.changed:
-        return answer, _render_rows(chain, joined, offsets)
+        return answer, chain
 
     output = []
     starts = iter(offsets)
@@ -80,9 +63,8 @@ def clean_chain(chain: list, *, fallback=False) -> tuple[ReplyText, list]:
         cleaned = "".join(keep)
         if cleaned.strip():
             output.append(item if cleaned == text else Plain(trim_body(cleaned)))
-    # Match later presenter output using the actual surviving components.
-    body, offsets = join_fragments([item.text for item in output if isinstance(item, Plain)])
-    output = _render_rows(output, body, offsets)
+    # A tag spanning two components can leave separate words on each side.
+    body, _ = join_fragments([item.text for item in output if isinstance(item, Plain)])
     if fallback and not answer.body:
         first = next(i for i, part in enumerate(chain) if isinstance(part, Plain))
         output.insert(first, Plain(answer.visible))
@@ -205,30 +187,6 @@ class VoiceTurn:
     @property
     def extra(self):
         return [part for part in self.held_chain if not isinstance(part, Plain)]
-
-    def _narration_chain(self):
-        if self.held_chain:
-            return self.held_chain
-        # AstrBot 4.30.5 flattens the history before the tool runs. With a
-        # buffered presenter the original parts still precede this tool event.
-        events = getattr(self.turn, "_events", ())
-        if not isinstance(events, list) or len(events) < 2:
-            return []
-        message, started = (_field(event, "payload") for event in events[-2:])
-        if (_field(message, "type") != "message.completed" or _field(started, "type") != "tool.started"
-                or not any(_field(call, "id") == started.call_id for call in self.decision.tool_calls)):
-            return []
-        return [Plain(part.text) for part in message.content if part.type == "plain"]
-
-    def structured_body(self, body: str) -> str:
-        """Restore component boundaries only for the answer selected by the tool."""
-        if body != body_text(self.narration):
-            return body
-        chain = self._narration_chain()
-        if len(chain) < 2:
-            return body
-        answer, _ = clean_chain(chain)
-        return answer.body if normalized(answer.body) == normalized(body) else body
 
     def pending_call(self, *, other_only=False) -> bool:
         messages = self.run.messages
