@@ -103,7 +103,7 @@ SPEAK_TENDENCY_TIERS = {
 
 VOICE_RUBRIC = (
     "按完整回复选一档。1=信息说明或长回答，2=简短问答或确认，3=问候或日常闲聊，"
-    "4=明显情绪、关心、安慰或吐槽，5=强烈情绪或撒娇。纯代码或纯链接只发文字。"
+    "4=明显情绪、关心、安慰或吐槽，5=强烈情绪或撒娇。"
 )
 
 # The short instruction also describes the tool field. Longer guidance goes
@@ -115,8 +115,7 @@ COMPANION_SCRIPT = (
 
 VOICE_ONLY_SCRIPT = (
     "台词须独立、完整回答问题。",
-    "用户只听语音，保留结论、条件、否定和数字原文，不要只给摘要。"
-    "需要链接、代码、表格、多步说明或无法在限字内说完整时，只发完整文字。"
+    "用户只听语音，保留结论、条件、否定和数字原文，不要只给摘要。",
 )
 
 SIMPLE_PROMPT_TEMPLATE = """

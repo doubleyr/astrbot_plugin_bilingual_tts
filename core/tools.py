@@ -95,7 +95,7 @@ class SpeechTool:
         state.decision = decision
         state.conflicting_voice = conflict
         state.narration = narration
-        state.body = state.structured_body(body)
+        state.body = body
         return state
 
     @staticmethod
@@ -104,7 +104,8 @@ class SpeechTool:
             if text and not state.already_sent():
                 state.run.messages.append(Message(role="assistant", content=[TextPart(text=text)]))
             return
-        SpeechTool._replace_text(state.decision, text)
+        if state.narration != text:
+            SpeechTool._replace_text(state.decision, text)
 
     @staticmethod
     def _replace_text(decision, text):
@@ -242,7 +243,7 @@ class SpeechTool:
             reply.attempted = True
             self.rhythm.skip(event, "conflicting_voice")
             return finish("同一正文的语音参数冲突，保留文字。")
-        speech_text = self.delivery.prepare_line(event, tool_script(text), score, source="tool", body=body)
+        speech_text = self.delivery.prepare_line(event, tool_script(text), score, source="tool")
         if not speech_text:
             return finish("本轮只回复文字。")
 

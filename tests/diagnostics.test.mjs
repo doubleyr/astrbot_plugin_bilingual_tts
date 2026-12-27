@@ -54,7 +54,7 @@ test('quote evidence is independent of this turn producing voice or text', () =>
 
 test('skip, attention, failed delivery and in-flight reports are distinct', () => {
   for (const [group, statuses] of Object.entries({
-    skipped: ['disabled', 'cooldown', 'text_required', 'probability', 'changed'],
+    skipped: ['disabled', 'cooldown', 'probability', 'changed'],
     text: ['no_tool', 'no_tag'],
     attention: ['incomplete', 'unsupported_platform', 'unmatched', 'blocked', 'cancelled', 'unknown',
       'short', 'unfinished', 'unconfirmed', 'no_hook', 'incomplete_turn',
