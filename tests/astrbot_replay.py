@@ -23,7 +23,6 @@ TEXT_REQUIRED = {
     "code": "打开 `config.ini`。",
     "table": "| 时间 | 地点 |\n| --- | --- |\n| 明天 | 公园 |",
     "steps": "一、关闭窗口\n二、重新打开",
-    "number": "请于 18:45 前到达。",
 }
 
 
@@ -55,8 +54,7 @@ def voice_config(mode, *, tool, smart, probability=100):
 
 
 async def replay(
-    mode, *, tool, buffer, problem="", narration="", split=False, fragmented=False, indent="", first="",
-    tool_body="",
+    mode, *, tool, buffer, problem="", narration="", split=False, fragmented=False, indent="", tool_body="",
 ):
     from astrbot.api.event import AstrMessageEvent, ResultContentType
     from astrbot.api.message_components import Plain, Record
@@ -89,6 +87,8 @@ async def replay(
         script = "わかった"
     if problem == "short_translation":
         body, script = "お誕生日おめでとうございます。", "生日快乐！"
+    if problem == "translated_time":
+        body, script = "请于 18:45 前到达。", "十八時四十五分までに来てください。"
     if tool_body == "plain":
         script = body
     supplied = script
@@ -247,31 +247,20 @@ async def replay(
         line = f"\n{supplied}\n" if problem in ("code_only", "mixed_code") else supplied
         return LLMResponse(role="assistant", completion_text=body + f"<voice{attrs}>{line}{indent}</voice>")
 
-    # Hold either side of the race until the other actually runs. In the
-    # body-first case neither a serial synthesizer nor a late start can pass.
-    if mode == "text_then_voice":
-        if problem in ("missing_hook", "webchat_body"):
-            first = "audio"
-        elif problem in ("body_error", "rejected", "cancel_hook"):
-            first = "cancel"
-    if tool and problem == "fallback":
-        first = ""  # Unsolicited tags are stripped without scheduling speech.
-    started, ready = asyncio.Event(), asyncio.Event()
-    body_ack, cancelled, voice_sent = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    # In independent mode, stall each side in turn until the other finishes.
+    body_ack, voice_sent = asyncio.Event(), asyncio.Event()
 
     async def synth(model, line, **kwargs):
         assert set(kwargs) == {"total_timeout"}
         timeline.append("synth")
         spoken.append(line)
-        started.set()
-        if first in ("body", "cancel"):
-            try:
+        if problem == "slow_synth":
+            if mode == "text_async_voice":
                 await body_ack.wait()
-            except asyncio.CancelledError:
-                cancelled.set()
-                raise
-        timeline.append("ready")
-        ready.set()
+            else:
+                # Let the buffered presenter run while the provider is busy.
+                await asyncio.sleep(0.02)
+        timeline.append("synth_done")
         if problem == "synth":
             raise TimeoutError()
         if problem == "empty":
@@ -290,18 +279,18 @@ async def replay(
             if completed_bodies():
                 timeline.append("early_completion")
             timeline.append("body_start")
-            if first == "audio":
-                await ready.wait()
-                await asyncio.gather(*plugin.delivery.preparing)
-            elif first in ("body", "cancel"):
-                await started.wait()
-            if problem == "slow" and mode == "text_async_voice":
+            if problem == "slow_body":
                 await voice_sent.wait()
+
+    async def send_voice():
+        timeline.append("voice_start")
+        await asyncio.sleep(0)
+        timeline.append("voice")
+        voice_sent.set()
 
     async def send(message):
         if any(isinstance(x, Record) for x in message.chain):
-            timeline.append("voice")
-            voice_sent.set()
+            await send_voice()
             if problem == "send":
                 raise TimeoutError()
             return {"message_id": "out"}
@@ -321,7 +310,7 @@ async def replay(
         ):
             return True
         if data["type"] == "record":
-            timeline.append("voice")
+            await send_voice()
             return problem != "webchat_voice"
         await start_body(data["data"])
         timeline.append("body")
@@ -345,8 +334,7 @@ async def replay(
             if problem == "missing_hook":
                 return False
             if problem == "cancel_hook":
-                # Interrupt the presenter after its receipt has been claimed
-                # but before our stalled provider returns any audio.
+                # Interrupt the hook after it claims the prepared audio.
                 task = asyncio.create_task(handlers[kind](event))
                 asyncio.get_running_loop().call_soon(task.cancel)
                 await asyncio.gather(task, return_exceptions=True)
@@ -359,8 +347,7 @@ async def replay(
                 plugin.plans.settings_changed()
             if problem == "stop":
                 event.stop_event()
-            if first == "body":
-                body_ack.set()
+            body_ack.set()
         if kind in handlers:
             await handlers[kind](event, *args)
             if problem == "double_hook" and kind == EventType.OnAfterMessageSentEvent:
@@ -414,13 +401,9 @@ async def replay(
         ):
             await asyncio.wait_for(asyncio.gather(run_model(), present()), 4)
             await asyncio.wait_for(plugin.delivery.queue.idle.wait(), 1)
-            if first == "cancel":
-                # A body timeout may have no host hook. Cancellation must not
-                # depend on plugin shutdown or permit a later callback to send.
-                await asyncio.wait_for(cancelled.wait(), 1)
+            if mode == "text_then_voice" and problem in ("body_error", "rejected", "cancel_hook"):
+                # A late callback must not send the discarded audio.
                 await plugin.on_after_message_sent(event)
-            if plugin.delivery.preparing:
-                await asyncio.wait_for(asyncio.gather(*plugin.delivery.preparing, return_exceptions=True), 1)
             row, = plugin.rhythm.logs.export()
             if problem == "cancel_hook":
                 assert any(s["stage"] == "body" and s["status"] == "confirmed" for s in row["steps"])
@@ -445,7 +428,9 @@ async def replay(
     silent = problem in ("low_score", "missing_score", "zero_probability", "text", "missing_script", "code_only")
     silent |= problem in ("record_text", "record_mid_turn")
     silent |= tool and problem == "fallback"
-    silent |= mode == "voice_only" and problem in TEXT_REQUIRED
+    if mode == "voice_only" and problem in TEXT_REQUIRED:
+        assert row["status"] == "text_required", (label, row)
+        silent = True
     assert timeline.count("synth") == int(not silent), label
     assert spoken == ([] if silent else [script]), (label, spoken)
     unconfirmed = problem in ("rejected", "missing_hook", "body_error", "webchat_body")
@@ -453,7 +438,7 @@ async def replay(
         not silent and problem not in ("synth", "empty", "revoke", "stop", "cancel_hook")
         and not (unconfirmed and mode == "text_then_voice")
     )
-    assert timeline.count("voice") == int(voice), label
+    assert timeline.count("voice_start") == timeline.count("voice") == int(voice), label
     visible = mode != "voice_only" or not voice or problem in ("send", "webchat_voice")
     assert "".join(texts).count(body) == int(visible), label
     if tool_body:
@@ -468,12 +453,15 @@ async def replay(
     assert [s["status"] for s in marks] == (["returned"] if complete else []), (label, row)
     assert "early_completion" not in timeline, label
     assert timeline.count("complete_before_hook") == int(complete), label
-    if mode == "text_then_voice" and not silent:
+    if not silent:
         expected = {
-            "missing_hook": "waiting_body", "body_error": "unconfirmed", "rejected": "unconfirmed",
-            "webchat_body": "unconfirmed", "cancel_hook": "cancelled", "stop": "blocked", "revoke": "blocked",
             "synth": "synthesis", "empty": "synthesis", "send": "unknown", "webchat_voice": "send",
         }.get(problem, "sent")
+        if mode == "text_then_voice":
+            expected = {
+                "missing_hook": "waiting_body", "body_error": "unconfirmed", "rejected": "unconfirmed",
+                "webchat_body": "unconfirmed", "cancel_hook": "cancelled", "stop": "blocked", "revoke": "blocked",
+            }.get(problem, expected)
         assert row["status"] == expected, (label, row)
     assert ("body_start" in timeline) == visible, label
     if fragmented:
@@ -485,23 +473,23 @@ async def replay(
     )
     assert assistant.count(json.dumps(body, ensure_ascii=False)[1:-1]) == 1, (label, assistant)
     assert not any(word in assistant for word in forbidden if word), (label, assistant)
-    if mode in ("voice_then_text", "voice_only") and not silent:
-        first_send = min(timeline.index(x) for x in ("body_start", "voice") if x in timeline)
-        assert timeline.index("ready") < first_send, label
+    if mode != "text_async_voice" and not silent:
+        first_send = min(timeline.index(x) for x in ("body_start", "voice_start") if x in timeline)
+        assert timeline.index("synth_done") < first_send, label
     if voice and visible:
         if mode == "text_then_voice":
-            assert timeline[-1] == "voice" and "ready" in timeline, label
+            assert timeline[-1] == "voice", label
             stages = [(s["stage"], s["status"]) for s in row["steps"]]
             sent = stages.index(("send", "started"))
             confirmed = stages.index(("body", "confirmed"))
             synthesized = stages.index(("synthesis", "ready"))
-            assert sent > max(confirmed, synthesized), (label, stages)
-            if first:
-                assert (confirmed < synthesized) == (first == "body"), (label, stages)
+            assert synthesized < confirmed < sent, (label, stages)
         if mode == "voice_then_text":
             assert timeline.index("voice") < timeline.index("body_start"), label
-        if mode == "text_async_voice" and problem == "slow":
+        if problem == "slow_body":
             assert timeline.index("voice") < timeline.index("body"), label
+        if mode == "text_async_voice" and problem == "slow_synth":
+            assert timeline.index("body") < timeline.index("synth_done"), label
 
 
 async def check_settings():
@@ -556,17 +544,17 @@ async def main():
     for mode in ("text_then_voice", "voice_then_text", "voice_only", "text_async_voice"):
         for tool in (True, False):
             for buffer in (False, True):
-                if mode == "text_then_voice":
-                    for first in ("body", "audio"):
-                        for source in (("", "fallback") if tool else ("",)):
-                            await replay(mode, tool=tool, buffer=buffer, problem=source, first=first, split=True)
-                            cases += 1
-                    for problem in ("revoke", "stop"):
-                        await replay(mode, tool=tool, buffer=buffer, problem=problem, first="body")
+                if mode in ("text_then_voice", "voice_then_text"):
+                    for source in (("", "fallback") if tool else ("",)):
+                        await replay(mode, tool=tool, buffer=buffer, problem=source, split=True)
                         cases += 1
-                    for problem in ("record_mid_turn", "record_text", "record_voice", "cancel_hook"):
+                if mode == "text_then_voice":
+                    for problem in ("revoke", "stop", "record_mid_turn", "record_text", "record_voice", "cancel_hook"):
                         await replay(mode, tool=tool, buffer=buffer, problem=problem)
                         cases += 1
+                if mode == "text_async_voice":
+                    await replay(mode, tool=tool, buffer=buffer, problem="slow_body", narration="等一等")
+                    cases += 1
                 await replay(mode, tool=tool, buffer=buffer, problem="query", fragmented=True)
                 await replay(mode, tool=tool, buffer=buffer, problem="query", split=True)
                 cases += 2
@@ -596,7 +584,7 @@ async def main():
                     "synth",
                     "empty",
                     "send",
-                    "slow",
+                    "slow_synth",
                     "rejected",
                     "missing_hook",
                     "body_error",
@@ -607,6 +595,7 @@ async def main():
                     "webchat_body",
                     "webchat_voice",
                     "short_translation",
+                    "translated_time",
                     *TEXT_REQUIRED,
                 ):
                     await replay(
@@ -614,7 +603,7 @@ async def main():
                         tool=tool,
                         buffer=buffer,
                         problem=problem,
-                        narration="等一等" if buffer or problem in ("slow", "send") else "",
+                        narration="等一等" if buffer or problem in ("slow_synth", "send") else "",
                         split=problem == "rejected",
                     )
                     cases += 1

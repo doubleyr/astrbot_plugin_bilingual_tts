@@ -130,6 +130,7 @@ class VoiceTurn:
     sent_result: Any = None
     presenting: Any = None
     notice: Any = None
+    speech: DeferredSpeech | None = None
     spoke: bool = False
     hide_body: bool = False
     tool_timeout: float | None = None

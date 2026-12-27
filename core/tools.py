@@ -140,15 +140,23 @@ class SpeechTool:
         state = reply.native
         if state is None or state.run is not run_context:
             return
-        reply.native = None
         if not reply.completed:
+            reply.native = None
             return
-        if (
-            response is not None
-            or run_context.run_end_reason != "completed"
-            or state.turn.cancellation_requested
-            or event.is_stopped()
-        ):
+
+        def stopped():
+            return (response is not None or run_context.run_end_reason != "completed"
+                    or state.turn.cancellation_requested or event.is_stopped())
+
+        # Both ordered modes wait for the same synthesis after the tool loop
+        # has ended. Keep capturing early narration until it is safe to publish.
+        try:
+            if state.speech and not stopped():
+                async with self.plans.voice_scope(event):
+                    state.spoke = await delivery.speak(event, state.speech)
+        finally:
+            reply.native = None
+        if stopped():
             if (speech := reply.take_pending()) is not None:
                 delivery._abort_deferred(speech)
                 step(event, "delivery", "cancelled", outcome="cancelled")
@@ -157,11 +165,6 @@ class SpeechTool:
             return
 
         self._save_body(state, state.body)
-        # Only a completed answer can spend a synthesis request. The presenter
-        # is free to deliver it as soon as the tool hands it back.
-        if reply.pending and reply.pending.after_body:
-            async with self.plans.voice_scope(event):
-                delivery.start_ordered(event, reply.pending)
         if state.already_sent():
             await delivery.flush_pending_voice(event, state.spoke)
             return
@@ -243,18 +246,24 @@ class SpeechTool:
         if not speech_text:
             return finish("本轮只回复文字。")
 
-        speech = DeferredSpeech(speech_text)
-        if output_mode in ("text_then_voice", "text_async_voice"):
-            speech.after_body = output_mode == "text_then_voice"
+        speech = DeferredSpeech(speech_text, after_body=output_mode == "text_then_voice")
+        if output_mode == "text_async_voice":
             reply.pending = speech
             reply.tool_sent = True
-            return finish("等待正文发送后再发语音。" if speech.after_body else "已安排独立发送语音。")
+            return finish("已安排独立发送语音。")
+        if plan and output_mode in ("text_then_voice", "voice_then_text"):
+            plan.speech = speech
+            reply.tool_sent = True
+            return finish("")
         # Leave time to return None before the native executor cancels the tool
         # and asks the model to handle an exception. User cancellation still propagates.
         deadline = None
         if plan and plan.tool_timeout and plan.tool_timeout > 0:
             deadline = entered + plan.tool_timeout - min(0.25, plan.tool_timeout * 0.1)
         sent = await self.delivery.speak(event, speech, deadline=deadline)
+        if reply.pending is speech:
+            reply.tool_sent = True
+            return finish("等待正文发送后再发语音。")
         if sent:
             reply.tool_sent = True
             return finish("语音已发送。", spoke=True)
