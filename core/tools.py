@@ -104,7 +104,8 @@ class SpeechTool:
             if text and not state.already_sent():
                 state.run.messages.append(Message(role="assistant", content=[TextPart(text=text)]))
             return
-        SpeechTool._replace_text(state.decision, text)
+        if state.narration != text:
+            SpeechTool._replace_text(state.decision, text)
 
     @staticmethod
     def _replace_text(decision, text):

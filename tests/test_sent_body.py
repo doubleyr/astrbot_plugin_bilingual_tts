@@ -300,7 +300,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.call("", "你好"))
         await self.done()
         self.assertEqual(reply_state(self.event).final.body, "你好")
-        self.assertEqual([part.text for part in self.decision.content], ["你好"])
+        self.assertEqual([part.text for part in self.decision.content], ["你", "好"])
         self.delivery.synthesis.provider_audio.assert_awaited_once()
 
     async def test_paired_body_finishes_the_turn_but_only_tool_text_is_spoken(self):
@@ -397,10 +397,10 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.plans.get_output_mode.return_value = "voice_only"
         self.delivery.synthesis.provider_audio.return_value = ""
         image = object()
-        first, second = "下载 https://example.org\n", "安装后重启"
-        self.decision.content = first + second
-        chain = [Plain(first), image, Plain(second)]
-        self.event.result = NS(chain=chain, result_content_type="llm")
+        first, second = "下载 https://example.org", "\n安装后重启"
+        tagged = second + "<voice>旧台词</voice>"
+        self.decision.content = first + tagged
+        self.event.result = NS(chain=[Plain(first), image, Plain(tagged)], result_content_type="llm")
         await self.delivery.handle_bilingual_tts(self.event)
         self.assertEqual(self.event.result.chain, [])
         self.assertIsNone(await self.call(reply_text=first + second, text="下载安装后重启"))
@@ -411,7 +411,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         emitted = self.turn.emit.call_args.args[0].content[0].text
         self.event.result = NS(chain=[Plain(emitted)], result_content_type="llm")
         await self.delivery.handle_bilingual_tts(self.event)
-        self.assertEqual(self.event.result.chain, chain)
+        self.assertEqual(self.event.result.chain, [Plain(first), image, Plain(second)])
 
     async def test_buffered_photo_keeps_the_explicit_word_separator(self):
         image = object()
@@ -424,6 +424,15 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         chain = self.event.result.chain
         self.assertEqual("".join(p.text for p in chain if isinstance(p, Plain)), "See photo for shade samples")
         self.assertEqual(chain.count(image), 1)
+
+    async def test_voice_only_does_not_hide_an_unrelated_answer_with_different_word_boundaries(self):
+        self.plans.get_output_mode.return_value = "voice_only"
+        reply_state(self.event).native = None
+        with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)):
+            await self.call("AB", "你好")
+        self.event.result = NS(chain=[Plain("A B")], result_content_type="llm")
+        await self.delivery.handle_bilingual_tts(self.event)
+        self.assertEqual(self.event.result.chain, [Plain("A B")])
 
     async def test_older_host_only_hides_the_answer_it_spoke(self):
         self.plans.get_output_mode.return_value = "voice_only"
@@ -1391,6 +1400,27 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("sad", message)
                 self.assertFalse(any(name in message for name in old))
                 self.assertIs(shared.tools[0].parameters["properties"], old)
+
+    async def test_removing_voice_controls_preserves_original_spacing_and_attachments(self):
+        for first, second in (("前一行\n", "下一行"), ("前一行", "\n下一行"), ("See ", "photo")):
+            with self.subTest(first=first, second=second):
+                _, _, _, _, delivery, event = self.stack(output="voice_only")
+                reply_state(event).mode = "simple"
+                delivery.synthesis.provider_audio.return_value = ""
+                image = object()
+                tag = "<voice>说明</voice>"
+                result = NS(chain=[Plain(first + tag), image, Plain(second + tag)], result_content_type="llm")
+                await delivery.strip_voice_tags_from_llm_response(event, NS(result_chain=result))
+                event.result = result
+                await delivery.handle_bilingual_tts(event)
+                self.assertEqual(result.chain, [Plain(first), image, Plain(second)])
+                delivery.synthesis.provider_audio.assert_awaited_once()
+
+    def test_empty_controls_do_not_invent_a_reply(self):
+        for chain in ([Plain("<voice></voice>")], [Plain("[Vo"), Plain("ice]")]):
+            result = NS(chain=chain)
+            self.assertEqual(ReplyDelivery._read_chain(result).visible, "")
+            self.assertEqual(result.chain, [])
 
     async def test_voice_only_speaks_the_script_without_reformatting_split_text(self):
         _, _, _, _, delivery, event = self.stack(output="voice_only")

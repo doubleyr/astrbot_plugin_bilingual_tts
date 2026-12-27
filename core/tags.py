@@ -152,7 +152,7 @@ class ReplyText:
 
     @property
     def visible(self):
-        return self.body or self.script or "这次没收到有效台词，请再试一次。"
+        return self.body or self.script
 
 
 def parse_reply(text: str, *, removed: list | None = None) -> ReplyText:

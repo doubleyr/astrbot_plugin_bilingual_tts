@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 
 def normalized(text: str) -> str:
-    return "".join(text.split())
+    return " ".join(text.split())
 
 
 def clean_chain(chain: list, *, fallback=False) -> tuple[ReplyText, list]:
@@ -61,13 +61,13 @@ def clean_chain(chain: list, *, fallback=False) -> tuple[ReplyText, list]:
         if start < end:
             keep.append(text[start-pos:])
         cleaned = "".join(keep)
-        if cleaned.strip():
-            output.append(item if cleaned == text else Plain(trim_body(cleaned)))
+        if cleaned:
+            output.append(item if cleaned == text else Plain(cleaned))
     # A tag spanning two components can leave separate words on each side.
     body, _ = join_fragments([item.text for item in output if isinstance(item, Plain)])
-    if fallback and not answer.body:
+    if fallback and not answer.body and answer.script:
         first = next(i for i, part in enumerate(chain) if isinstance(part, Plain))
-        output.insert(first, Plain(answer.visible))
+        output.insert(first, Plain(answer.script))
     return ReplyText(trim_body(body), answer.script, answer.score, changed=True), output
 
 
@@ -146,8 +146,8 @@ def voice_decision(run, *, smart=False):
     return decision, conflict, answers.pop()
 
 
-def plain_text(chain) -> str:
-    return "".join(c.text or "" for c in chain if isinstance(c, Plain))
+def plain_text(chain, separator="") -> str:
+    return separator.join(c.text or "" for c in chain if isinstance(c, Plain))
 
 
 def _is_llm(result) -> bool:
@@ -232,7 +232,7 @@ class VoiceTurn:
         if decision is None:
             return False
         narration = narration_of(decision)
-        if not narration.strip() or not _is_llm(result) or not _same_text(plain_text(result.chain), narration):
+        if not narration.strip() or not _is_llm(result) or not _same_text(plain_text(result.chain, " "), narration):
             return False
         self.decision = decision
         self.narration = narration
@@ -283,6 +283,10 @@ class FinalBody:
             if not expected.endswith(part, 0, end):
                 break
             end -= len(part)
+            # AstrBot can insert a space between components. Spaces inside
+            # a component belong to the answer.
+            if end and expected[end - 1] == " ":
+                end -= 1
             if end == 0 and expected:
                 return indices[offset:]
         return []
