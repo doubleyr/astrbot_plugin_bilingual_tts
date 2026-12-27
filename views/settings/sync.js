@@ -4,18 +4,13 @@ import { $, dialog, message } from './components.js';
 import { bounded, bridge } from './bridge.js';
 function payload() {
   return {
-    ...state.cfg,
+    config_version: 4,
+    tts_concurrency: state.cfg.tts_concurrency,
     enable: state.enabled,
     voice_rules: state.rules,
-    plan_version: 3,
-    persona_config_version: 3,
-    persona_voices: [],
     custom_tts_models: state.models,
     provider_models: Array.from(state.hostModels, ([id, model]) => ({ id, model })),
-    voice_presets: state.voices.map(({ model, ...v }) => {
-      if (state.hostModels.has(v.tts_provider_id)) delete v.model_id;
-      return v;
-    }),
+    voice_presets: state.voices,
     voice_plans: state.plans.map(serializePlan),
   };
 }
@@ -31,7 +26,7 @@ export function copyOrigin(voice) {
 export function setBaseline(saved = payload()) {
   syncState.baseline = JSON.stringify(saved);
   confirmedSources = new Map(saved.voice_presets.map(v => [v.id, sourceKey(v)]));
-  confirmedPlans = new Set(saved.voice_plans.filter(p => p.enabled).map(p => p.plan_id));
+  confirmedPlans = new Set(saved.voice_plans.filter(p => p.status === 'enabled').map(p => p.plan_id));
 }
 function dirty() {
   return !!syncState.baseline && Boolean(
@@ -71,7 +66,7 @@ function updateNotices() {
     ? '新方案自动保存为草稿。选好目标和声音后，点「启用」参与匹配。'
     : '先在声音库添加声音，再选目标、创建草稿并启用方案。';
   const box = $('#planCheck'),
-    enabled = state.plans.filter((p) => p.enabled);
+    enabled = state.plans.filter(p => p.status === 'enabled');
   const all = enabled.findIndex(
     (p) => p.sessions.includes('') && !p.users.length && !p.personas.length
   );
@@ -80,11 +75,11 @@ function updateNotices() {
   // A queued reversal can match the baseline while the previous switch is
   // still in flight. Both the page and the request must agree with the receipt.
   const changed = enabled.length !== confirmedPlans.size || enabled.some(p => !confirmedPlans.has(p.planId))
-    || pending?.sent.voice_plans.some(row => row.enabled !== confirmedPlans.has(row.plan_id));
+    || pending?.sent.voice_plans.some(row => (row.status === 'enabled') !== confirmedPlans.has(row.plan_id));
   if (changed) hints.push('方案开关显示本页选择，尚未确认保存。');
   const confirmed = !changed && !syncState.failed && !syncState.saving;
   if (confirmed && state.enabled && state.plans.length && !enabled.length)
-    hints.push(state.plans.some(p => p.draft) ? '暂无启用的方案。草稿不参与匹配。' : '所有方案已停用。');
+    hints.push(state.plans.some(p => p.status === 'draft') ? '暂无启用的方案。草稿不参与匹配。' : '所有方案已停用。');
   if (confirmed && blocked)
     hints.push(
       '「' +
@@ -129,7 +124,7 @@ function isReceipt(result) {
 async function checkSave() {
   $('#sync').textContent = '正在核对';
   const data = await bounded(bridge.apiGet('config'));
-  if (!data?.revision?.body || !data.revision.access || typeof data.config?.enable !== 'boolean')
+  if (data?.config?.config_version !== 4 || !data.revision?.body || !data.revision.access || typeof data.config.enable !== 'boolean')
     throw Error('未能读取当前设置');
   if (data.last_save_id === pending.id)
     return { revision: data.revision, access: data.config, native_tts_enabled: data.native_tts_enabled,
@@ -192,8 +187,7 @@ function adoptHostedAudio(sent, values) {
     const current = state.voices.find(x => x.id === v.id);
     const audio = { format: saved.format, sample_rate: saved.sample_rate };
     if (current?.tts_provider_id === v.tts_provider_id && current.format === v.format &&
-        current.sample_rate === v.sample_rate && (state.hostModels.get(v.tts_provider_id) || current.model_id) ===
-        (models.get(v.tts_provider_id) || v.model_id)) Object.assign(current, audio);
+        current.sample_rate === v.sample_rate && state.hostModels.get(v.tts_provider_id) === models.get(v.tts_provider_id)) Object.assign(current, audio);
     Object.assign(v, audio);
   }
 }

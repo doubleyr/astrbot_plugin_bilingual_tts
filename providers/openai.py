@@ -16,15 +16,14 @@ SUPPORTS_PITCH = False
 
 
 def supports_sample(model: str) -> bool:
-    return model == COSYVOICE_MODEL
+    return model.casefold() == COSYVOICE_MODEL.casefold()
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
-    cosy = req.model == COSYVOICE_MODEL
+    cosy = supports_sample(req.model)
     text = req.text
     transcript = req.transcript
     speed = req.speed
-    emo = req.emotion
     voice_id = req.voice
     model_name = req.model
     fmt = req.format
@@ -48,10 +47,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
             ]
         elif not voice_id:
             body.pop("voice")
-        if emo:
-            body["input"] = emo + "<|endofprompt|>" + text
-    elif emo and not body["model"].startswith("tts-1"):
-        body["instructions"] = emo
     return encode_json(body, out_ext)
 
 

@@ -21,52 +21,6 @@ def supports_sample(model: str) -> bool:
     return False
 
 
-MINIMAX_EMOTIONS = frozenset({"happy", "sad", "angry", "fearful", "disgusted", "surprised", "calm"})
-MINIMAX_EMOTION_ALIAS = {
-    "joyful": "happy",
-    "cheerful": "happy",
-    "excited": "happy",
-    "playful": "happy",
-    "开心": "happy",
-    "高兴": "happy",
-    "兴奋": "happy",
-    "俏皮": "happy",
-    "难过": "sad",
-    "悲伤": "sad",
-    "低落": "sad",
-    "委屈": "sad",
-    "生气": "angry",
-    "愤怒": "angry",
-    "不满": "angry",
-    "害怕": "fearful",
-    "紧张": "fearful",
-    "恐惧": "fearful",
-    "厌恶": "disgusted",
-    "嫌弃": "disgusted",
-    "惊讶": "surprised",
-    "吃惊": "surprised",
-    "平静": "calm",
-    "温柔": "calm",
-    "gentle": "calm",
-    "soft": "calm",
-    "neutral": "calm",
-}
-
-
-def map_emotion(emotion: str) -> str:
-    emo = str(emotion or "").strip().lower()
-    if not emo:
-        return ""
-    if emo in MINIMAX_EMOTIONS:
-        return emo
-    if emo in MINIMAX_EMOTION_ALIAS:
-        return MINIMAX_EMOTION_ALIAS[emo]
-    for token, mapped in MINIMAX_EMOTION_ALIAS.items():
-        if token in emo:
-            return mapped
-    return ""
-
-
 def ping_params(model_cfg: dict[str, Any]) -> tuple[str, dict[str, str], bytes]:
     base = str(model_cfg.get("base_url") or "https://api.minimaxi.com/v1").strip().rstrip("/")
     if "://" not in base:
@@ -113,7 +67,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     text = req.text
     volume = req.volume
     speed = req.speed
-    emo = req.emotion
     voice_id = req.voice
     model_name = req.model
     fmt = req.format
@@ -129,9 +82,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         "vol": mm_vol,
         "pitch": req.pitch,
     }
-    mm_emo = map_emotion(emo)
-    if mm_emo:
-        voice_setting["emotion"] = mm_emo
     audio_setting: dict[str, Any] = {
         "format": mm_fmt,
         "sample_rate": req.sample_rate or 32000,

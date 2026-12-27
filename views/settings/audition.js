@@ -1,4 +1,4 @@
-import { canReplay, example, hostedPreviewVoice, previewAudio, previewPayload, singleLine, spoken } from './preview-audio.js';
+import { canReplay, example, previewBatch, previewError, singleLine, spoken } from './preview-audio.js';
 import { montage } from './montage.js';
 import { makeClip, decodeClip, endSample } from './player.js';
 import { $, esc, icon, message, opt } from './components.js';
@@ -373,8 +373,8 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewAction
     const many = rows.length > 1;
     const batch = single ? [rows[script.index]] : rows.slice();
     const replayOnly = !force && (single ? partPlay : playBtn).dataset.replay === 'true';
-    let v = buildVoice();
-    if (!v) return tell($('#error')?.textContent || '请先选好语音服务和音色。');
+    const draft = buildVoice();
+    if (!draft) return tell($('#error')?.textContent || '请先选好语音服务和音色。');
     stopTakes();
     endSample();
     const language = batch.every(row => row.language === batch[0].language) ? batch[0].language : '多语言';
@@ -382,23 +382,19 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewAction
     const valid = () => active() && seq === edit;
     pending = true;
     renderScript();
-    playBtn.textContent = v.tts_provider_id ? '核对托管服务…' : replayOnly ? '正在回放…' : '正在合成…';
+    playBtn.textContent = draft.tts_provider_id ? '核对托管服务…' : replayOnly ? '正在回放…' : '正在合成…';
     onStateChange();
     let step = '';
     try {
-      if (v.tts_provider_id) {
-        v = await hostedPreviewVoice(v);
-        if (!valid()) return;
-      }
-      const parts = [];
-      for (const row of batch) {
-        const text = spoken(row);
-        step = many ? '第 ' + (rows.indexOf(row) + 1) + ' 段' : '';
-        statusEl.textContent = replayOnly ? '' : '正在准备' + step + '…';
-        const result = await previewAudio(row, row.language, previewPayload(v, text), { force, replayOnly });
-        if (!valid()) return;
-        parts.push(result);
-      }
+      const result = await previewBatch(draft, batch, {
+        valid, force, replayOnly,
+        onPart(row) {
+          step = many ? '第 ' + (rows.indexOf(row) + 1) + ' 段' : '';
+          statusEl.textContent = replayOnly ? '' : '正在准备' + step + '…';
+        },
+      });
+      if (!result || !valid()) return;
+      const { parts, voice: v } = result;
       const timing = batch.slice(0, -1).map(row => row.pause).join(',');
       const prior = takes.findIndex(t => t.timing === timing && t.count === batch.length &&
         t.parts.every((part, i) => part === parts[i]));
@@ -419,7 +415,6 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewAction
           v.speed != null && v.speed + '×',
           v.volume != null && v.volume + ' dB',
           v.pitch != null && '音调 ' + v.pitch,
-          v.emotion,
         ].filter(Boolean).join(' · '),
         voice: { name: v.name }, language, mime: audio.mime, audio_base64: audio.audio_base64,
       };
@@ -435,8 +430,7 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewAction
       tray.children[slot].querySelector('.take-play-btn').click();
     } catch (err) {
       if (valid()) {
-        let reason = String(err?.message || err || '未收到有效响应');
-        if (/bearer |api[_-]?key|https?:|data:audio|sk-[a-z0-9]{8}/i.test(reason)) reason = '请检查连接设置。';
+        let reason = previewError(err);
         if (step === '拼接' && /decode|AudioContext/i.test(reason)) reason = '浏览器无法解码，请换用 WAV 或 MP3。';
         tell(step + '试听失败 · ' + reason.slice(0, 180));
       }

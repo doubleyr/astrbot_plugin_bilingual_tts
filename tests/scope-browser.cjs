@@ -1,10 +1,7 @@
 // Offline regression for plan-local and shared edits. No provider or bot is contacted.
 const assert = require('node:assert/strict');
-const { existsSync } = require('node:fs');
-const { basename, join } = require('node:path');
 const test = require('node:test');
-const { chromium } = require('playwright');
-const root = join(__dirname, '../views/settings');
+const { openPanel, defaultRule, ruleTemplate, audioOverrides } = require('./settings-fixture.cjs');
 const accept = '#dialog .action [data-a=ok]';
 const cancel = '#dialog .action [data-a=cancel]';
 const sample = 'a'.repeat(32);
@@ -12,27 +9,24 @@ const voice = {
   id: 'original', name: '原声', active_custom_tts_id: 'service', tts_provider_id: '', voice_id: '',
   sample_id: sample, sample_text: '参考原文', speed: 1.1, volume: -2, format: 'wav', sample_rate: 24000,
 };
-const rule = {
-  id: 'default', name: '默认规则', enable_custom_judge: false, custom_judge_rules: '',
-  enable_text_clean: true, custom_clean_rules: '', skip_code_and_url: true,
-  skip_regex_rules: '', custom_prompt_template: '',
-};
+const rule = defaultRule;
 
 async function openSettings(t, { mobile = false, voices = [voice], ruleId = 'default', count = 2, disabled = false, qwen = false } = {}) {
   const { fresh } = await import('../views/settings/models.js');
   const fixture = {
     version: 'test', revision: { body: 'plans', access: 'on' },
-    config: { enable: true, custom_tts_models: [
+    config: { config_version: 4, tts_concurrency: 4, enable: true, provider_models: [], custom_tts_models: [
       { id: 'service', name: '服务', protocol: 'fish_audio', model: 's1',
         base_url: 'https://service.invalid/v1', has_api_key: true },
     ] },
     routing: {
       voice_plans: ['甲', '乙'].slice(0, count).map(id => ({
-        plan_id: id, name: '方案' + id, enabled: !(disabled && id === '乙'), draft: false, preset_id: 'original', rule_id: ruleId,
+        plan_id: id, name: '方案' + id, status: disabled && id === '乙' ? 'disabled' : 'enabled', preset_id: 'original', rule_id: ruleId,
         all_sessions: false, personas: [id], sessions: [], users: [], settings: fresh(),
       })),
-      voice_rules: [{ ...rule, id: ruleId }], rule_template: rule, voice_presets: voices,
+      voice_rules: [{ ...rule, id: ruleId }], rule_template: ruleTemplate, voice_presets: voices,
     },
+    audio_overrides: audioOverrides,
     audio_profiles: { fish_audio: {
       formats: ['mp3', 'wav'], rates: [0, 24000], speed: true, volume: true, cloning: 'instant',
     } },
@@ -50,21 +44,7 @@ async function openSettings(t, { mobile = false, voices = [voice], ruleId = 'def
       { key: 'bit_rate', label: 'Opus 码率', type: 'int', min: 6, max: 510, only_format: 'opus', non_qwen3: true },
     ] };
   }
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
-  t.after(() => browser.close());
-  const page = await browser.newPage({
-    reducedMotion: 'reduce', ...(mobile ? { viewport: { width: 390, height: 844 }, hasTouch: true } : {}),
-  });
-  page.setDefaultTimeout(5000);
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.stack));
-  t.after(() => assert.deepEqual(errors, []));
-  await page.route('**/*', route => {
-    const url = new URL(route.request().url());
-    const path = join(root, basename(url.pathname));
-    return url.origin === 'https://ui.invalid' && existsSync(path) ? route.fulfill({ path }) : route.abort();
-  });
-  await page.addInitScript(config => {
+  return openPanel(t, fixture, config => {
     window.saves = [];
     window.previews = [];
     window.AstrBotPluginView = {
@@ -91,10 +71,7 @@ async function openSettings(t, { mobile = false, voices = [voice], ruleId = 'def
         return { saved: true, revision: config.revision, access: { enable: true } };
       },
     };
-  }, fixture);
-  await page.goto('https://ui.invalid/index.html');
-  await page.waitForSelector('main');
-  return page;
+  }, mobile);
 }
 
 async function saved(page) {
@@ -123,7 +100,7 @@ test('audition, cancel and unchanged save never fork a voice; an actual plan edi
   await page.fill('#dialog #speed', '0.85');
   await page.click('#play');
   await page.waitForSelector('#download');
-  assert.equal(await page.evaluate(() => previews[0].custom_tts_model.speed), 0.85);
+  assert.equal(await page.evaluate(() => previews[0].voice_options.speed), 0.85);
   await page.click(cancel);
   await page.click('[data-a=audition]');
   assert.equal(await page.inputValue('#speed'), '1.1');
@@ -161,7 +138,7 @@ test('a copied draft on mobile edits its voice through the picker and retries th
   await page.press('article input[aria-label="方案名称"]', 'Enter');
   const before = await saved(page);
   assert.equal(before.voice_presets.length, 1);
-  assert.equal(before.voice_plans[1].draft, true);
+  assert.equal(before.voice_plans[1].status, 'draft');
   await page.click('article.open [data-a=voices]');
   await page.click('#dialog .option-row [data-a=modify]');
   await page.fill('#speed', '1.4');
@@ -198,6 +175,30 @@ test('editing an unselected library voice leaves the source intact and rebinds o
   assert.deepEqual(voices.find(v => v.id === alternate.id), alternate);
   assert.deepEqual(voices.find(v => v.id === other.preset_id), voice);
   assert.equal(voices.find(v => v.id === mine.preset_id).speed, 1.3);
+});
+
+test('custom replacements and deletions work independently from both built-in cleaning switches', async t => {
+  const page = await openSettings(t, { count: 1 });
+  const lines = 'TTS => 语音合成\n/说明.*/ =>\n# 注释\n删除词';
+  await rules(page, true);
+  for (const key of ['enable_text_clean', 'skip_code_and_url'])
+    await page.click('[data-switch=' + key + '] [data-a=ruleSwitch]');
+  const replacements = page.locator('[data-field=custom_clean_rules]');
+  assert.ok(await replacements.evaluate(el => el.clientWidth > el.closest('.rule-grid').clientWidth * .8));
+  await page.setViewportSize({ width: 320, height: 720 });
+  assert.ok(await page.locator('#dialog').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await replacements.fill(lines);
+  await page.click(accept);
+  const { voice_plans: [plan], voice_rules } = await saved(page);
+  const copy = voice_rules.find(r => r.id === plan.rule_id);
+  assert.deepEqual(copy, {
+    ...rule, id: plan.rule_id, name: copy.name, enable_text_clean: false, skip_code_and_url: false, custom_clean_rules: lines,
+  });
+  const { fresh } = await import('../views/settings/models.js');
+  assert.deepEqual(plan.settings, fresh());
+  await rules(page, true);
+  assert.equal(await page.inputValue('[data-field=custom_clean_rules]'), lines);
+  assert.equal(await page.evaluate(() => saves.length), 1);
 });
 
 test('plan rules fork on change for both the default and named shared rules', async t => {
@@ -309,8 +310,7 @@ test('a disabled plan retains its shared rule and voice when the live plan chang
   await page.click(accept);
   const second = await saved(page);
   const [mine, other] = second.voice_plans;
-  assert.equal(other.enabled, false);
-  assert.equal(other.draft, false);
+  assert.equal(other.status, 'disabled');
   assert.equal(other.preset_id, voice.id);
   assert.equal(other.rule_id, 'shared');
   assert.deepEqual(other, first.voice_plans[1]);

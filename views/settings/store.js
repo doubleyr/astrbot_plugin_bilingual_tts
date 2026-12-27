@@ -26,7 +26,6 @@ export const syncState = {
 export const viewState = {
   page: '',
   dialogBack: undefined,
-  restoreDialogVoice: null,
   studioScrollY: null,
   studioScrollRaf: 0,
   speaking: null,
@@ -36,7 +35,6 @@ export const viewState = {
   syncDock: null,
   refreshServices: null,
   audition: null,
-  aboutTarget: '',
   desk: null,
   generation: 0,
 };

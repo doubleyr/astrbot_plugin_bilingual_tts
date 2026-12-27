@@ -37,7 +37,7 @@ import {
   missingFields,
   outputs,
   ruleFor,
-  syncModels,
+  serviceLabel,
   hasTargets,
 } from './models.js';
 import { pages, state, targetIndex } from './store.js';
@@ -57,8 +57,8 @@ function snapProb(val) {
   for (const n of probSnaps) if (Math.abs(v - n) <= 3) return n;
   return v;
 }
-function strategyHint({ smart, tendency, prob }) {
-  if (smart) return tendencies[tendency / 25][1];
+function strategyHint({ smart, threshold, prob }) {
+  if (smart) return tendencies[5 - threshold][1];
   if (!prob) return '概率为 0%，只发文字。';
   const chance = prob === 100 ? '每轮都尝试发声' : `每轮有 ${prob}% 的机会尝试发声`;
   return chance + '。不按场景评分，没有可用台词时只发文字。';
@@ -75,7 +75,7 @@ function frequency(p) {
       <div class="segments speak-mode glide" role="group" aria-label="发声策略">${segment('smart', 1, p.smart, '智能判断')}${segment('smart', 0, !p.smart, '按概率')}</div>
     </div>
     <div class="speak-body">
-      <div class="segments smart-side" role="group" aria-label="发声频率">${tendencies.map(([name], i) => segment('tendency', i * 25, p.tendency === i * 25, name)).join('')}</div>
+      <div class="segments smart-side" role="group" aria-label="发声频率">${tendencies.map(([name], i) => segment('threshold', 5 - i, p.threshold === 5 - i, name)).join('')}</div>
       <div class="prob-slider-box prob-side">
        <div class="prob-track-wrap" style="--pct:${p.prob}%">
         <div class="prob-ticks" aria-hidden="true">${probSnaps.map((n) => `<span style="left:${n}%"></span>`).join('')}</div>
@@ -93,7 +93,7 @@ function frequency(p) {
 function chooseSegment(btn, p) {
   const { a, n } = btn.dataset;
   const key = a === 'mode' ? 'advanced' : a;
-  const value = key === 'tendency' ? Number(n) : n === '1';
+  const value = key === 'threshold' ? Number(n) : n === '1';
   if (p[key] === value) return;
   p[key] = value;
   for (const item of btn.parentElement.children) {
@@ -209,7 +209,7 @@ function planCaption(p, missing = missingFields(p)) {
   const who = wideParts.length
     ? '<span class="wide">' + wideParts.join('<span></span>') + '</span><span class="compact">' + narrowParts.join('<span></span>') + '</span>'
     : '未选择目标';
-  const draft = p.draft ? '<span class="draft-label">草稿</span>' : '';
+  const draft = p.status === 'draft' ? '<span class="draft-label">草稿</span>' : '';
   return draft + (missing.length
     ? `<span class="pending" title="缺少${missing.join('、')}，暂不发声"><span class="cut">待选${missing.join('、')}</span></span>`
     : open
@@ -219,11 +219,11 @@ function planCaption(p, missing = missingFields(p)) {
 function card(p) {
   const open = openSet.has(p.id);
   const missing = missingFields(p);
-  const incomplete = !p.enabled && missing.length > 0;
-  const power = p.draft
+  const incomplete = p.status !== 'enabled' && missing.length > 0;
+  const power = p.status === 'draft'
     ? `<button type="button" class="btn soft launch" data-a="enabled" ${incomplete ? 'disabled' : ''}>启用</button>`
-    : toggle('enabled', p.enabled, '启用此方案', incomplete);
-  return `<article class="card ${open ? 'open' : ''} ${p.enabled ? '' : 'disabled'}" data-id="${p.id}">
+    : toggle('enabled', p.status === 'enabled', '启用此方案', incomplete);
+  return `<article class="card ${open ? 'open' : ''} ${p.status === 'enabled' ? '' : 'disabled'}" data-id="${p.id}">
  <div class="head" data-a="fold">
  ${action('drag', 'grip', '拖动排序，或按上下键移动', 'handle')}
  ${wave(p.id)}
@@ -270,9 +270,9 @@ function advancedSettings(p, rule) {
 function planBody(p, missing = missingFields(p)) {
   const v = state.voices[p.voice];
   const rule = ruleFor(p);
-  const hint = p.draft
+  const hint = p.status === 'draft'
     ? '草稿不参与匹配。配置完成后，点「启用」。'
-    : p.enabled && hasTargets(p) && missing.length
+    : p.status === 'enabled' && hasTargets(p) && missing.length
       ? '方案配置不完整。命中时只发文字，不再匹配后面的方案。'
       : '';
   const ruleHint = rule ? '' : `缺少语音规则。<button data-a="rules" aria-haspopup="dialog">${state.rules.length ? '选择或新建规则' : '新建规则'}</button>`;
@@ -284,7 +284,7 @@ function planBody(p, missing = missingFields(p)) {
  ${targetGroupsHtml(p)}
  </div>
  <div class="group"><div class="lab"><span class="step" aria-hidden="true">2</span>声音</div><div class="sound">
- <button class="select fill ${!v ? 'unfilled' : ''}" data-a="voices"><span class="miniwave">${icon('wave')}</span><span class="cut">${esc(v?.name || '选择声音')}</span><small>${esc(v?.model || '')}</small>${icon('down')}</button>
+ <button class="select fill ${!v ? 'unfilled' : ''}" data-a="voices"><span class="miniwave">${icon('wave')}</span><span class="cut">${esc(v?.name || '选择声音')}</span><small>${esc(v ? serviceLabel(v) : '')}</small>${icon('down')}</button>
  ${v ? action('audition', 'headphones', '试听与调音（仅当前方案）', 'btn listen') : ''}
  </div>
  </div>
@@ -333,7 +333,7 @@ function refresh(p) {
   const before = animate && node.offsetHeight;
   const fragment = document.createElement('template');
   fragment.innerHTML = card(p);
-  node.classList.toggle('disabled', !p.enabled);
+  node.classList.toggle('disabled', p.status !== 'enabled');
   node.replaceChildren(...fragment.content.firstElementChild.childNodes);
   if (!animate) return;
   const after = node.offsetHeight;
@@ -357,15 +357,14 @@ function rename(p) {
   });
 }
 function togglePlan(p) {
-  if (!p.enabled) {
+  if (p.status !== 'enabled') {
     const missing = missingFields(p);
     if (missing.length) {
       refresh(p);
       return message('启用前请先配置' + missing.join('、'));
     }
-    p.draft = false;
   }
-  p.enabled = !p.enabled;
+  p.status = p.status === 'enabled' ? 'disabled' : 'enabled';
   refresh(p);
   list.querySelector(`[data-id="${p.id}"] [data-a=enabled]`).focus({ preventScroll: true });
   flushChanges();
@@ -399,7 +398,7 @@ function applyTargets(p, next, create = false) {
     flushChanges();
   }
   const clearing = hasTargets(p) && !hasTargets(next);
-  if (!p.enabled || (!clearing && !broadensTargets(p, next))) return commit();
+  if (p.status !== 'enabled' || (!clearing && !broadensTargets(p, next))) return commit();
   const effect = clearing
     ? '将不再匹配，排在后面的其他方案可能接替。'
     : '可能匹配到新的人格、会话或发言人。命中后将不再尝试后面的方案。';
@@ -429,7 +428,7 @@ function chooseTargets(p, create, initialTab) {
     create ? '新建草稿 · 选择目标' : '选择目标',
     `<small class="effect target-dialog-hint">只想在某个群里使用，就选「会话」。留空的分组不限，选了多个分组时需同时满足。</small><div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button><button id="tab2">发言人</button></div>
  <div id="qqEntry" hidden>
- <small>从列表选择会绑定平台实例。旧裸 ID 请重选或限定具体会话，裸数字默认匹配 OneBot。</small>
+ <small>从列表选择会绑定平台实例。只填 QQ 号时默认匹配 OneBot，其他平台请指定实例或限定具体会话。</small>
  <textarea rows="2" id="entries" aria-label="添加发言人用户 ID" placeholder="QQ 号或 @实例ID/用户ID，多个用空格分隔"></textarea></div>${errorBox}
  <input type="search" id="search" aria-label="搜索目标" placeholder="搜索人格"><div id="choices"></div><div class="row" id="manual" hidden><input placeholder="完整会话 UMO" maxlength="1024"><button class="btn">添加</button></div>`,
     '<button id="reloadTargets" class="link">刷新列表</button>' + ok('确定')
@@ -504,7 +503,6 @@ function chooseTargets(p, create, initialTab) {
       mergeTargets(data);
       state.users = data.users || [];
       state.providers = data.tts_providers;
-      syncModels();
       state.plans.forEach(refresh);
       update();
       btn.textContent = '已刷新';
@@ -668,12 +666,15 @@ function deletePlan(p) {
 function addPlan(copy, voiceIndex) {
   const base = copy ? structuredClone(serializePlan(copy)) : {
     rule_id: state.rules.find(r => r.id === 'default')?.id || '',
+    preset_id: '',
     personas: [],
     sessions: [],
-    settings: fresh(state.plans.length ? undefined : state.cfg),
+    users: [],
+    all_sessions: false,
+    settings: fresh(),
   };
   const p = makePlan({
-    ...base, plan_id: uid(), name: numbered('方案', state.plans), draft: true, enabled: false,
+    ...base, plan_id: uid(), name: numbered('方案', state.plans), status: 'draft',
   }, targetIndex.next++);
   if (Number.isInteger(voiceIndex)) p.voice = voiceIndex;
   if (!copy) return chooseTargets(p, true);

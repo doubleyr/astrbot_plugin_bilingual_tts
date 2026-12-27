@@ -21,9 +21,9 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
         config = cfg.PlanTests()
         config.setUp()
         first = deepcopy(config.row)
-        first.update(name="不限", users=["@main/17"])
-        first["settings"]["advanced"]["group_cooldown"] = 0
-        config.row["settings"]["advanced"]["group_cooldown"] = 60
+        first.update(plan_id="unlimited", name="不限", users=["@main/17"])
+        first["settings"]["group_cooldown"] = 0
+        config.row["settings"]["group_cooldown"] = 60
         config.config["voice_plans"].insert(0, first)
         _, rhythm, _, _, delivery, _ = chat.ProductTests().stack()
         rhythm.plans = delivery.plans = config.plans

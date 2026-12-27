@@ -479,7 +479,7 @@ class VoiceDiscovery:
             raise ValueError("服务商未返回有效的 JSON 数据") from None
 
     async def discover(self, cfg: dict[str, Any], req: dict[str, Any]) -> dict[str, Any]:
-        proto = "mimo" if cfg.get("protocol") == "nimo" else str(cfg.get("protocol") or "")
+        proto = str(cfg.get("protocol") or "")
         if proto not in SUPPORTED_DISCOVERY_PROTOCOLS:
             raise ValueError("当前语音服务暂不支持在线音色搜索")
         if proto == "fish_audio":

@@ -1,4 +1,10 @@
 {
+  "config_version": {
+    "description": "配置格式版本",
+    "type": "int",
+    "default": 4,
+    "invisible": true
+  },
   "enable": {
     "description": "启用语音回复",
     "hint": "请先关闭 AstrBot 原版语音回复，避免同一条消息发出两条语音。请在侧栏「更好的TTS」中配置。",
@@ -14,39 +20,6 @@
     "type": "int",
     "default": 4
   },
-  "tts_provider_id": {
-    "description": "语音服务",
-    "hint": "请在侧栏的声音设置中选择语音服务。",
-    "obvious_hint": false,
-    "type": "string",
-    "_special": "select_provider_tts",
-    "default": "",
-    "invisible": true
-  },
-  "enable_advanced_tts": {
-    "description": "工具调用",
-    "hint": "工具模式通过语音工具提交正文和台词。简单模式用隐藏标签提交台词，无需调用工具。",
-    "obvious_hint": false,
-    "type": "bool",
-    "default": true,
-    "invisible": true
-  },
-  "single_round_tool": {
-    "description": "旧版配置兼容字段",
-    "hint": "工具模式统一优先在一轮内完成。",
-    "obvious_hint": false,
-    "type": "bool",
-    "default": true,
-    "invisible": true
-  },
-  "active_custom_tts_id": {
-    "description": "当前自定义 TTS 模型 ID",
-    "hint": "对应你在插件设置页选中的语音模型。直连声音也可用于简单模式。",
-    "obvious_hint": false,
-    "type": "string",
-    "default": "",
-    "invisible": true
-  },
   "custom_tts_models": {
     "description": "自定义直连 TTS 模型列表",
     "hint": "共享接口、密钥和模型 ID。音色、语速和音量在声音中设置。",
@@ -55,192 +28,8 @@
     "default": [],
     "invisible": true
   },
-  "voice_language": {
-    "description": "语音语言",
-    "hint": "单独设置 Bot 说话用的语言，不影响文字回复。可选常用语言，也可以自己填语言或方言。选“跟随正文”时，模型会从正文中挑选适合朗读的内容。",
-    "obvious_hint": false,
-    "type": "string",
-    "default": "日语",
-    "invisible": true
-  },
-  "trigger_mode": {
-    "description": "旧版触发方式（仅升级时读取）",
-    "type": "string",
-    "default": "",
-    "invisible": true
-  },
-  "trigger_probability": {
-    "description": "旧版触发概率（仅升级时读取）",
-    "type": "float",
-    "default": -1,
-    "invisible": true
-  },
-  "enable_smart_judge": {
-    "description": "智能判断说话时机",
-    "hint": "由模型按当前场景评分，发声门槛只取决于所选档位。",
-    "obvious_hint": false,
-    "type": "bool",
-    "default": true,
-    "invisible": true
-  },
-  "speak_tendency": {
-    "description": "智能发声场景",
-    "hint": "智能判断按极少、偶尔、日常、主动、频繁五档选择场景。按概率时使用独立的触发概率。",
-    "obvious_hint": false,
-    "type": "int",
-    "slider": {
-      "min": 0,
-      "max": 100,
-      "step": 25
-    },
-    "default": 50,
-    "invisible": true
-  },
-  "speak_probability": {
-    "description": "触发概率（百分比）",
-    "type": "int",
-    "default": -1,
-    "invisible": true
-  },
-  "enable_custom_judge": {
-    "description": "启用自定义判断规则",
-    "hint": "开启智能判断后，可以用自己的话写明什么时候发语音。关闭此项后恢复默认规则。",
-    "obvious_hint": false,
-    "type": "bool",
-    "default": false,
-    "invisible": true
-  },
-  "custom_judge_rules": {
-    "description": "自定义判断规则",
-    "hint": "比如“打招呼时发语音，讲题时只发文字”。",
-    "obvious_hint": false,
-    "type": "text",
-    "default": "",
-    "invisible": true
-  },
-  "output_mode": {
-    "description": "消息输出方式",
-    "hint": "文字优先（默认）在发文字的同时合成，正文全部确认后再发语音。语音优先会等语音发送后再发文字。独立发送不保证先后顺序。选择“仅发语音”时，遇到代码、链接、台词过长或合成失败等情况会保留文字。",
-    "obvious_hint": false,
-    "type": "string",
-    "options": [
-      "text_then_voice",
-      "voice_then_text",
-      "text_async_voice",
-      "voice_only"
-    ],
-    "labels": [
-      "文字优先",
-      "语音优先",
-      "独立发送",
-      "仅发语音"
-    ],
-    "subtitles": [
-      "文字不用等合成，确认发完文字再发语音",
-      "等语音合成后，先发语音再发文字",
-      "文字不用等语音，谁先准备好就先发谁",
-      "台词能独立回答且发送成功时只发语音，否则保留文字"
-    ],
-    "default": "text_then_voice",
-    "invisible": true
-  },
-  "advanced": {
-    "description": "高级设置",
-    "hint": "文本清洗、字数上限、群聊发声间隔、临时文件清理与自定义提示词模板。",
-    "obvious_hint": false,
-    "type": "object",
-    "collapsed": true,
-    "items": {
-      "enable_text_clean": {
-        "description": "语音文本清洗",
-        "hint": "朗读前去掉网址、Markdown 符号和星号里的动作描写。关闭后，自定义清洗规则也会停用。",
-        "obvious_hint": false,
-        "type": "bool",
-        "default": true
-      },
-      "custom_clean_rules": {
-        "description": "自定义清洗规则（可选）",
-        "hint": "每行写一条。写 TTS => 语音，Bot 就会把“TTS”念成“语音”。只写原词就直接删掉。支持正则，行首加 # 可以把这条规则注释掉。",
-        "obvious_hint": false,
-        "type": "text",
-        "default": ""
-      },
-      "skip_code_and_url": {
-        "description": "跳过代码块和链接",
-        "hint": "从台词中过滤代码和链接。「仅发语音」仍会保留含代码或链接的正文。",
-        "obvious_hint": false,
-        "type": "bool",
-        "default": true
-      },
-      "skip_regex_rules": {
-        "description": "自定义跳过规则",
-        "hint": "每行一条正则表达式。只略过台词里匹配的片段。",
-        "obvious_hint": false,
-        "type": "text",
-        "default": ""
-      },
-      "max_voice_length": {
-        "description": "最大语音字数",
-        "hint": "超过上限只发文字，默认 200 字。",
-        "obvious_hint": false,
-        "type": "int",
-        "default": 200
-      },
-      "group_cooldown": {
-        "description": "群聊发声间隔（秒）",
-        "hint": "同一个群两条语音之间的最短间隔。填 0 不限制。各群单独计时，私聊不受影响。",
-        "obvious_hint": false,
-        "type": "int",
-        "default": 0
-      },
-      "custom_prompt_template": {
-        "description": "自定义提示词模板",
-        "hint": "两种模式共用。用 {lang} 代表语音语言，输出格式由插件处理。",
-        "obvious_hint": false,
-        "type": "text",
-        "default": ""
-      }
-    },
-    "invisible": true
-  },
-  "persona_voices": {
-    "description": "人格专属语音",
-    "type": "list",
-    "default": [],
-    "invisible": true
-  },
-  "default_voice_enabled": {
-    "description": "默认人格启用语音",
-    "type": "bool",
-    "default": true,
-    "invisible": true
-  },
-  "voice_id": {
-    "description": "默认人格的自定义音色 ID",
-    "type": "string",
-    "default": "",
-    "invisible": true
-  },
-  "persona_config_version": {
-    "description": "人格语音配置版本",
-    "type": "int",
-    "default": 0,
-    "invisible": true
-  },
-  "voice_plans": {
-    "description": "有序语音方案",
-    "type": "list",
-    "default": [],
-    "invisible": true
-  },
   "provider_models": {
     "description": "已启用语音服务的共享模型选择",
-    "type": "list",
-    "default": [],
-    "invisible": true
-  },
-  "expression_presets": {
-    "description": "旧版角色预设（仅保留历史数据）",
     "type": "list",
     "default": [],
     "invisible": true
@@ -253,6 +42,23 @@
   },
   "voice_rules": {
     "description": "可复用语音规则",
+    "type": "list",
+    "default": [
+      {
+        "id": "default",
+        "name": "默认规则",
+        "enable_custom_judge": false,
+        "custom_judge_rules": "",
+        "enable_text_clean": true,
+        "custom_clean_rules": "",
+        "skip_code_and_url": true,
+        "custom_prompt_template": ""
+      }
+    ],
+    "invisible": true
+  },
+  "voice_plans": {
+    "description": "有序语音方案",
     "type": "list",
     "default": [],
     "invisible": true

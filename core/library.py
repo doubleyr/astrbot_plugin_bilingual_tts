@@ -158,7 +158,7 @@ class VoiceLibrary:
                     "SELECT 1 FROM library WHERE id=? AND audio IS NOT NULL", (key,)
                 ).fetchone():
                     raise ValueError("参考音频不存在，请重新选择")
-                # An explicitly cleared text must not fall back to a legacy voice's copy.
+                # An explicitly cleared transcript overrides the voice's saved text.
                 db.execute("INSERT OR REPLACE INTO clip_texts VALUES (?,?)", (key, value.strip()))
             elif action == "preset":
                 source, voice = req.get("source"), req.get("voice")

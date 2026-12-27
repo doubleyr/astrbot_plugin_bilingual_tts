@@ -34,10 +34,6 @@ def resource_for(model: str, speaker: str) -> str:
     return resource
 
 
-def uses_emotion_scale(model: str, speaker: str, url: str) -> bool:
-    return url.rstrip("/").endswith("/api/v1/tts") or resource_for(model, speaker) in _V1_RESOURCES
-
-
 def supports_sample(model: str) -> bool:
     return False
 
@@ -74,8 +70,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
             "speed_ratio": round(max(0.5, min(2.0, req.speed)), 2),
             "volume_ratio": loudness,
         }
-        if req.emotion:
-            audio_obj["emotion"] = req.emotion
         if "emotion_scale" in extra:
             audio_obj["emotion_scale"] = round(max(1.0, min(5.0, float(extra["emotion_scale"]))), 1)
         body = {
@@ -128,8 +122,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
 
     is_v1_res = resource_id in _V1_RESOURCES
     if is_v1_res:
-        if req.emotion:
-            audio_params["emotion"] = req.emotion
         if "emotion_scale" in extra:
             audio_params["emotion_scale"] = round(max(1.0, min(5.0, float(extra["emotion_scale"]))), 1)
     else:
@@ -138,8 +130,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
             ctx_lines.extend(
                 line.strip() for line in str(extra["context_texts"]).splitlines() if line.strip()
             )
-        if req.emotion:
-            ctx_lines.insert(0, req.emotion)
         if ctx_lines:
             additions_obj["context_texts"] = ctx_lines
 

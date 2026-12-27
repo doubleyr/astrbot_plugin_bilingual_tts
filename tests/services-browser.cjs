@@ -99,6 +99,8 @@ test('hosted model overrides are explicit, reversible, and restricted to model f
   const saved = await lastSave(page);
   assert.deepEqual(saved.provider_models, [{ id: 'host', model: 'qwen3-tts-flash' }]);
   assert.equal(saved.voice_presets[0].format, 'opus');
+  assert.ok(!('model_id' in saved.voice_presets[0]));
+  assert.ok(!('model' in saved.voice_presets[0]));
   await page.click('#myVoices');
   assert.equal(await page.isVisible('#speed'), false);
   assert.equal(await page.isVisible('#audioFormat'), false);

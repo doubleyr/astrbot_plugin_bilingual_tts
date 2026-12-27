@@ -16,7 +16,6 @@ const progress = {
   'parameters.resolved': '已确定声音参数，等待合成结果',
   'request.synthesize': '正在请求合成',
   'request.download': '正在下载语音',
-  'request.retry': '正在等待重试',
   'send.started': '正在等待语音发送接口返回',
 };
 
@@ -30,7 +29,7 @@ const outcomes = {
   changed: ['skipped', '设置已变更，本轮停止发声'],
   blocked: ['attention', '本轮已停止发声', '检查方案、服务或会话权限是否变更。'],
   cancelled: ['attention', '语音任务已取消'],
-  short: ['attention', '台词为空或清洗后没有可朗读内容', '检查语音规则中的清洗和跳过条件。'],
+  short: ['attention', '台词为空或清洗后没有可朗读内容', '检查语音规则中的格式清洗、代码链接过滤和自定义文本处理。'],
   unfinished: ['attention', '正文尚不完整或仍有其他工具任务'],
   conflicting_voice: ['attention', '语音参数冲突，已保留文字', '检查模型是否重复提交了不同的台词。'],
   streaming_order: ['attention', '流式输出无法保证所选顺序', '检查聊天模型的流式输出设置。'],
@@ -50,15 +49,7 @@ function responseTimes(steps) {
   const valid = s => Number.isSafeInteger(s.at) && s.at >= 0;
   const body = steps.filter(s => s.stage === 'body' && valid(s));
   const callback = body.find(s => s.status === 'confirmed');
-  let text = body.find(s => s.status === 'returned' && s.complete === true);
-  // Older hosts lack a completion marker. Only use an unambiguous single
-  // return followed by a matching confirmation, never the callback time.
-  if (!text && callback) {
-    const calls = body.filter(s => s.status !== 'waiting_body' && s !== callback);
-    const [s] = calls;
-    if (calls.length === 1 && s.status === 'returned' && s.complete == null &&
-        s.parts > 0 && s.parts === s.required && s.at <= callback.at) text = s;
-  }
+  const text = body.find(s => s.status === 'returned' && s.complete === true);
   const voice = steps.find(s => s.stage === 'send' && valid(s) &&
     ['receipt', 'accepted', 'returned'].includes(s.status));
   return {
@@ -98,7 +89,8 @@ export function turnReport(row) {
       // Both prompts allow a plain reply. There is no submitted score
       // from which to infer that the model fell below the threshold.
       const smart = Number.isFinite(step('decision')?.threshold) || row.tier;
-      result = ['text', smart ? '未收到语音台词，无评分' : '未收到语音台词'];
+      const reason = row.status === 'no_tool' ? '未调用语音工具' : '未提供有效语音标签';
+      result = ['text', smart ? reason + '，无评分' : reason];
       break;
     }
     case 'probability': {

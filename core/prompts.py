@@ -37,7 +37,7 @@ class PromptBuilder:
         template = self.plans.get_custom_prompt_template()
         if not template:
             return ""
-        text = re.sub(r"</?(?:voice|jp)\b[^>]*>", "", template, flags=re.I)
+        text = re.sub(r"</?voice\b[^>]*>", "", template, flags=re.I)
         return "\n在满足上述完整性和格式要求的前提下，按以下双语要求措辞。\n" + text.replace("{lang}", lang)
 
     @staticmethod
@@ -168,7 +168,7 @@ class PromptBuilder:
             state.blocked = "群聊语音冷却中"
             self._decision(event, "cooldown")
         elif smart:
-            state.threshold = self.rhythm.threshold(self.plans.get_speak_tendency())
+            state.threshold = self.plans.get_speak_tendency()
             self._decision(event, "eligible")
         else:
             chance = self.plans.get_speak_probability()

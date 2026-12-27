@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { openSettings } = require('./settings-fixture.cjs');
 
-test('service dialogs isolate pending credentials and restore the studio before leaving', async t => {
+test('service dialogs isolate pending credentials and external help keeps both drafts open', async t => {
   const page = await openSettings(t, config => {
     window.calls = [];
     window.AstrBotPluginView = {
@@ -39,30 +39,32 @@ test('service dialogs isolate pending credentials and restore the studio before 
   assert.equal(await page.inputValue('#speed'), '1.5');
   assert.equal(await page.textContent('#voiceState'), '未保存');
   await page.click('[data-a=modify]');
-  await page.click('#urlField [data-jump-about]');
-  await page.click('#leaveVoice [value=cancel]');
+  const guide = page.locator('#urlField a.conn-guide-link');
+  assert.equal(await guide.getAttribute('target'), '_blank');
+  assert.match(await guide.getAttribute('href'), /\/refactor\/README.md#没有-api语音服务选型$/);
+  // Intercept the external link without leaving the local test page.
+  await page.evaluate(() => document.addEventListener('click', e => {
+    if (e.target.closest('.conn-guide-link')) e.preventDefault();
+  }, true));
+  await page.fill('#m-name', '未保存的连接名称');
+  await guide.click();
+  assert.equal(await page.inputValue('#m-name'), '未保存的连接名称');
+  await page.click('#dialog .dialog-title [data-a=cancel]');
   assert.equal(await page.inputValue('#speed'), '1.5');
-  // Opening through the connection picker adds an extra dialog to unwind.
-  await page.click('#model');
-  await page.click('[data-a=editConn]');
-  await page.click('#urlField [data-jump-about]');
+  await page.click('[data-page=plans]');
   await page.click('#leaveVoice [value=save]');
-  await page.waitForURL(url => url.hash === '#/about');
+  await page.waitForURL(url => url.hash === '#/plans');
   assert.equal(await page.evaluate(() => calls.at(-1).payload.voice_presets[0].speed), 1.5);
 
-  await page.click('[data-page=plans]');
   await page.click('[data-a=voices]');
   await page.click('#dialog [data-a=modify]');
   await page.fill('#speed', '1.7');
   await page.click('#dialog [data-a=modify]');
-  await page.click('#urlField [data-jump-about]');
-  await page.click('#leaveVoice [value=cancel]');
+  await guide.click();
+  await page.click('#dialog .dialog-title [data-a=cancel]');
   assert.equal(await page.inputValue('#speed'), '1.7');
-  await page.click('#dialog [data-a=modify]');
-  await page.click('#urlField [data-jump-about]');
-  await page.click('#leaveVoice [value=save]');
-  await page.waitForURL(url => url.hash === '#/about');
-  assert.equal(await page.evaluate(() => calls.at(-1).payload.voice_presets[0].speed), 1.7);
+  await page.click('#dialog .action [data-a=ok]');
+  await page.waitForFunction(() => calls.at(-1).payload.voice_presets[0].speed === 1.7);
 });
 
 test('confirmed shutdown stays visible after an unrelated save fails', async t => {
@@ -131,18 +133,18 @@ test('a hosted model change affects previews without overwriting the original se
   ]);
 });
 
-test('fixed voice settings survive editing and can be cleared without invoking the old controls', async t => {
+test('direct preview uses only text, service and voice parameters', async t => {
   const page = await openSettings(t, config => {
     config.config.custom_tts_models[0].protocol = 'azure';
     config.audio_profiles.azure = {
-      formats: ['wav'], rates: [24000], speed: true, volume: true, pitch: true, emotion: true,
+      formats: ['wav'], rates: [24000], speed: true, volume: true, pitch: true,
     };
     config.extra_schemas = { azure: [
-      { key: 'styledegree', label: '风格强度', type: 'float', min: 0.01, max: 2, step: 0.01 },
+      { key: 'role', label: '角色', type: 'select', options: [
+        ['', '默认'], ['YoungAdultFemale', '青年女性'], ['YoungAdultMale', '青年男性'],
+      ] },
     ] };
-    Object.assign(config.routing.voice_presets[0], {
-      emotion: 'cheerful', extra: { styledegree: 1 }, emotion_tuning: { happy: { speed: 1.2 } },
-    });
+    config.routing.voice_presets[0].extra = { role: 'YoungAdultFemale' };
     window.previews = [];
     window.saved = [];
     window.AstrBotPluginView = {
@@ -161,38 +163,31 @@ test('fixed voice settings survive editing and can be cleared without invoking t
   await page.click('[data-page=studio]');
   assert.equal(await page.isVisible('#fixedEmotion'), false);
   await page.click('.voice-advanced summary');
-  assert.equal(await page.inputValue('#fixedEmotion'), 'cheerful');
+  assert.equal(await page.locator('#fixedEmotion').count(), 0);
   assert.doesNotMatch(await page.innerText('#studio'), /演绎|情绪参数|语速倍率|情绪强度/);
   assert.equal(await page.locator('#phoneScene, #exFineTune, #exEffect').count(), 0);
-  await page.fill('#fixedEmotion', 'calm');
   await page.fill('#speed', '1.3');
   await page.fill('#volume', '-2.5');
   await page.fill('#pitch', '3');
-  await page.fill('#extra-styledegree', '1.25');
+  await page.selectOption('#extra-role', 'YoungAdultMale');
   await page.click('#scriptPlay');
   await page.waitForFunction(() => previews.length === 1);
   const body = await page.evaluate(() => previews[0]);
   assert.equal(body.text, '你好');
-  assert.equal(body.pitch, 3);
-  assert.equal(body.emotion, 'calm');
-  assert.equal(body.custom_tts_model.speed, 1.3);
-  assert.equal(body.custom_tts_model.volume, -2.5);
-  assert.deepEqual(body.custom_tts_model.extra, { styledegree: 1.25 });
-  assert.doesNotMatch(JSON.stringify(body), /expression_test|voice_draft|voice_ref|emotion_tuning/);
+  assert.deepEqual(Object.keys(body).sort(), ['custom_tts_model', 'text', 'voice_options']);
+  assert.equal(body.voice_options.pitch, 3);
+  assert.equal(body.voice_options.speed, 1.3);
+  assert.equal(body.voice_options.volume, -2.5);
+  assert.deepEqual(body.voice_options.extra, { role: 'YoungAdultMale' });
+  assert.equal(body.custom_tts_model.id, 'direct');
+  for (const key of ['speed', 'volume', 'voice_id', 'format']) assert.ok(!(key in body.custom_tts_model));
   await page.click('#saveVoice');
   await page.waitForFunction(() => saved.length === 1);
   const voice = await page.evaluate(() => saved[0]);
   assert.equal(voice.id, 'one');
-  assert.equal(voice.emotion, 'calm');
   assert.equal(voice.pitch, 3);
-  assert.deepEqual(voice.extra, { styledegree: 1.25 });
-  assert.equal(Object.hasOwn(voice, 'emotion_tuning'), false);
-  await page.click('.voice-advanced summary');
-  await page.click('#releaseEmotion');
-  await page.click('#saveVoice');
-  await page.waitForFunction(() => saved.length === 2);
-  assert.equal(await page.evaluate(() => Object.hasOwn(saved[1], 'emotion')), false);
-  assert.equal(await page.locator('#fixedEmotion').count(), 0);
+  assert.deepEqual(voice.extra, { role: 'YoungAdultMale' });
+  assert.equal(Object.hasOwn(voice, 'emotion'), false);
 });
 
 function previewFixture(config) {

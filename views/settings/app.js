@@ -21,14 +21,12 @@ import {
   languages,
   makePlan,
   mergeTargets,
-  normalizeProb,
   ruleFor,
-  syncModels,
   suggestPreviewLanguage,
 } from './models.js';
 import { loadState, state, syncState, targetIndex, viewState } from './store.js';
 import { dirty, flushChanges, retryChanges, setBaseline, updateNotices } from './sync.js';
-import { jumpToAbout, showPage, loadStudio, voiceTools } from './navigation.js';
+import { showPage, loadStudio, voiceTools } from './navigation.js';
 import {
   addPlan,
   chooseTargets,
@@ -95,15 +93,17 @@ function loadData(data) {
   $('#libraryWarning').hidden = !data.library_unavailable;
   const cfg = data.config,
     r = data.routing;
+  if (cfg?.config_version !== 4) throw Error('配置格式已更新，请刷新设置页。旧版配置请先备份，再重新配置。');
   if (!r?.rule_template || !data.audio_profiles || !data.preview_samples?.['日语']) throw Error('请重载插件并刷新页面');
   mergeTargets(data, r.voice_plans);
   loadState({
     audioProfiles: data.audio_profiles,
+    audioOverrides: data.audio_overrides.map(o => ({ ...o, pattern: new RegExp(o.pattern, 'i') })),
     extraSchemas: data.extra_schemas || {},
     library: data.library || [],
     users: Array.isArray(data.users) ? data.users : [],
-    enabled: cfg.enable !== false,
-    cfg,
+    enabled: cfg.enable,
+    cfg: { tts_concurrency: cfg.tts_concurrency },
     hostModels: new Map((cfg.provider_models || []).map((o) => [o.id, o.model])),
     providers: data.tts_providers,
     models: cfg.custom_tts_models,
@@ -113,7 +113,6 @@ function loadData(data) {
     samples: data.preview_samples,
     test: { voice: r.voice_presets.length ? 0 : -1, language: '日语' },
   });
-  syncModels();
   state.plans = r.voice_plans.map(makePlan);
   targetIndex.next = state.plans.length;
   openSet.clear();
@@ -154,7 +153,6 @@ dialog.addEventListener('close', () => {
     voiceTools?.endSample();
     dialog.replaceChildren();
     viewState.dialogBack = null;
-    viewState.restoreDialogVoice = null;
     if (viewState.page === 'studio' && $('#previewSlot:empty')) voiceTools.inlineStudio();
     updateBackTop();
   }
@@ -238,12 +236,6 @@ document.addEventListener('click', (e) => {
     }
     return;
   }
-  const jumpBtn = e.target.closest('[data-jump-about]');
-  if (jumpBtn) {
-    e.preventDefault();
-    jumpToAbout(jumpBtn.dataset.jumpAbout || 'about-no-api');
-    return;
-  }
   if (e.target.matches('input,select,textarea')) return;
   const btn = e.target.closest('[data-a]');
   if (!btn || btn.disabled) return;
@@ -314,7 +306,7 @@ document.addEventListener('click', (e) => {
   if (a === 'fold' || (a === 'rename' && !openSet.has(p.id))) return controlPlan(p, 'fold');
   if (a === 'rename') return rename(p);
   if (a === 'collapse') return controlPlan(p, 'collapse');
-  if (a === 'mode' || a === 'tendency' || a === 'smart') return chooseSegment(btn, p);
+  if (a === 'mode' || a === 'threshold' || a === 'smart') return chooseSegment(btn, p);
   if (a === 'enabled') return togglePlan(p);
   if (a === 'remove') return removeTarget(p, btn.dataset.group, Number(btn.dataset.i));
   if (a === 'targets') {
@@ -348,7 +340,7 @@ list.addEventListener('input', (e) => {
   }
   if (!e.target.matches('[data-prob]')) return;
   const p = getPlan(e.target.closest('article').dataset.id);
-  p.prob = normalizeProb(e.target.value, p.prob);
+  p.prob = e.target.valueAsNumber;
   paintProbability(e.target.closest('.speak-card'), p);
 });
 list.addEventListener('change', (e) => {

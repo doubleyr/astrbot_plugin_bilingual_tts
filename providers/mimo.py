@@ -36,7 +36,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     if "Authorization" in headers:
         headers["api-key"] = headers["Authorization"].removeprefix("Bearer ")
     text = req.text
-    emo = req.emotion
     voice_id = req.voice
     model_name = req.model
     fmt = req.format
@@ -46,11 +45,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     mimo_model = model_name or "mimo-v2.5-tts"
     messages: list[dict[str, str]] = []
     if mimo_model == "mimo-v2.5-tts-voicedesign":
-        prompt_parts = [p for p in (voice_id, emo) if p]
-        design_prompt = "；".join(prompt_parts) if prompt_parts else "自然、清晰的中文女声"
-        messages.append({"role": "user", "content": design_prompt})
-    elif emo:
-        messages.append({"role": "user", "content": emo})
+        messages.append({"role": "user", "content": voice_id or "自然、清晰的中文女声"})
     messages.append({"role": "assistant", "content": text})
     audio_cfg: dict[str, Any] = {"format": mimo_fmt}
     if req.sample:

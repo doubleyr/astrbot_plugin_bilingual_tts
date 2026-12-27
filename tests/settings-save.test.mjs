@@ -14,11 +14,11 @@ globalThis.document = {
 const { dirty, flushChanges, retryChanges, setBaseline } = await import('../views/settings/sync.js');
 
 function setup() {
-  loadState({ enabled: false, plans: [], models: [], voices: [], test: {}, hostModels: new Map() });
+  loadState({ enabled: false, cfg: { tts_concurrency: 4 }, rules: [], plans: [], models: [], voices: [], test: {}, hostModels: new Map() });
   const revision = { body: 'plans', access: 'off' };
   Object.assign(syncState, { revision, failed: false, conflict: false });
   setBaseline();
-  const server = { config: { enable: false }, revision };
+  const server = { config: { config_version: 4, enable: false }, revision };
   const sent = [];
   bridge.apiPost = async (path, body) => {
     assert.equal(path, 'config/save');
@@ -38,10 +38,10 @@ test('a draft keeps its id across saves and its switch waits for the matching re
   const { server } = setup();
   server.config.enable = state.enabled = true;
   state.rules = [{ id: 'default' }];
-  state.voices = [{ id: 'v', emotion: 'calm' }];
+  state.voices = [{ id: 'v', speed: 1.2 }];
   setBaseline();
   const p = makePlan({
-    name: '草稿', enabled: false, draft: true, personas: [], sessions: [], all_sessions: true,
+    name: '草稿', plan_id: 'new-plan', status: 'draft', personas: [], sessions: [], users: [], all_sessions: true,
     rule_id: 'default', preset_id: 'v', settings: fresh(),
   }, 1);
   state.plans.push(p);
@@ -54,24 +54,25 @@ test('a draft keeps its id across saves and its switch waits for the matching re
   };
   await flushChanges();
   assert.match(planCheck.textContent, /草稿不参与匹配/);
-  Object.assign(p, { draft: false, enabled: true });
+  p.status = 'enabled';
   const launched = flushChanges();
   assert.match(planCheck.textContent, /尚未确认/);
-  p.enabled = false;
+  p.status = 'disabled';
   await flushChanges();
   assert.match(planCheck.textContent, /尚未确认/);
   acknowledge();
   await launched;
   assert.match(planCheck.textContent, /所有方案已停用/);
   assert.equal(dirty(), false);
-  assert.deepEqual(calls.map(b => [b.voice_plans[0].draft, b.voice_plans[0].enabled]), [
-    [true, false], [false, true], [false, false],
-  ]);
+  assert.deepEqual(calls.map(b => b.voice_plans[0].status), ['draft', 'enabled', 'disabled']);
   for (const body of calls) {
-    assert.equal(body.plan_version, 3);
+    assert.equal(body.config_version, 4);
+    assert.deepEqual(Object.keys(body).sort(), [
+      'config_version', 'custom_tts_models', 'enable', 'provider_models', 'revision', 'save_id',
+      'tts_concurrency', 'voice_plans', 'voice_presets', 'voice_rules',
+    ]);
     assert.equal(body.voice_plans[0].plan_id, p.planId);
-    assert.equal(body.voice_presets[0].emotion, 'calm');
-    assert.ok(!('expression_version' in body));
+    assert.equal(body.voice_presets[0].speed, 1.2);
   }
 });
 

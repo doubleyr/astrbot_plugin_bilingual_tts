@@ -14,7 +14,7 @@ test('a replay cannot silently bill a service after key rotation, even for a del
     calls++;
     return new Promise(done => { resolve = done; });
   };
-  const play = options => previewAudio(row, '中文', { text: '原文', custom_tts_model: { id: 'a' } }, options);
+  const play = options => previewAudio(row, { text: '原文', custom_tts_model: { id: 'a' } }, options);
   const pending = play();
   invalidateServicePreviews('a');
   resolve({ audio_base64: 'YQ==' });
@@ -26,7 +26,7 @@ test('a replay cannot silently bill a service after key rotation, even for a del
 test('a failed manual retake keeps the last playable line for both editors', async () => {
   const single = {}, script = {};
   loadState({ test: { single, script: { rows: [script] } } });
-  const play = (row, options) => previewAudio(row, '中文', { text: '原文', custom_tts_model: { id: 'a' } }, options);
+  const play = (row, options) => previewAudio(row, { text: '原文', custom_tts_model: { id: 'a' } }, options);
   bridge.apiPost = async () => ({ audio_base64: 'YQ==' });
   const first = await play(script);
   assert.equal(await play(single), first);

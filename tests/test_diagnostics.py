@@ -96,14 +96,14 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
     async def test_snapshot_labels_stay_with_turn_and_credentials_stay_out(self):
         fixture = plan_cases.PlanTests()
         fixture.setUp()
-        fixture.row["settings"].update(enable_smart_judge=True, speak_tendency=50)
+        fixture.row["settings"].update(enable_smart_judge=True, threshold=3)
         rhythm = plan_cases.ConversationRhythm(plans=fixture.plans, sessions=fixture.sessions)
         event = plan_cases.event()
         async with fixture.plans.voice_scope(event):
             rhythm.logs.begin(event, fixture.plans)
         fixture.config["voice_presets"][0]["name"] = "新声音"
         fixture.row.update(name="新方案")
-        fixture.row["settings"]["speak_tendency"] = 100
+        fixture.row["settings"]["threshold"] = 1
         fixture.plans.settings_changed()
         later = plan_cases.event()
         async with fixture.plans.voice_scope(later):
@@ -160,7 +160,9 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             await delivery.handle_bilingual_tts(event)
             await event.send(result)
             await delivery.on_after_message_sent(event)
-            row = delivery.diagnostics()["recent"][0]
+            data = delivery.diagnostics()
+            self.assertFalse({"median", "p95"} & data.keys())
+            row = data["recent"][0]
             self.assertIs(row["content_enabled"], True)
             self.assertEqual(row["content"], {"body": "纯文字答复"})
             self.assertEqual(row["status"], "no_tool" if tool else "no_tag")

@@ -15,15 +15,11 @@ from ..compat import (
 from ..defaults import (
     AUDIO_MIME_MAP,
     MEANINGFUL_SPEECH_PATTERN,
-    PREVIEW_SAMPLES,
-    SAME_LANG_ALIASES,
-    SAME_LANG_LABEL,
     TTS_QUEUE_SEC,
     TTS_TIMEOUT_SEC,
 )
-from ..providers import audio_options, effective_profile
+from ..providers import audio_options
 from .catalog import ProviderCatalog, connection_identity
-from .cleaning import SpeechCleaner
 from .errors import SpeechQueueFull, preview_error
 from .http import HTTPStatusError, Transport
 from .plans import VoicePlans
@@ -31,7 +27,7 @@ from .probe import catalog_request, catalog_result, preview_required
 from .settings import Settings
 from .synthesis import Synthesizer
 from .validation import (
-    clamp_int,
+    apply_voice,
     normalize_custom_tts_models,
     normalize_proxy_url,
 )
@@ -46,14 +42,12 @@ class Preview:
         self,
         *,
         catalog: ProviderCatalog,
-        cleaning: SpeechCleaner,
         http: Transport,
         plans: VoicePlans,
         settings: Settings,
         synthesis: Synthesizer,
     ):
         self.catalog = catalog
-        self.cleaning = cleaning
         self.http = http
         self.plans = plans
         self.settings = settings
@@ -76,7 +70,18 @@ class Preview:
 
         return check
 
-    async def api_ping_custom_tts(self):
+    def _direct_service(self, raw):
+        if not isinstance(raw, dict):
+            raise ValueError("缺少连接参数")
+        proxy = str(raw.get("proxy") or "").strip()
+        if proxy and not normalize_proxy_url(proxy):
+            raise ValueError("代理地址格式无效，请以 http:// 或 https:// 开头")
+        models = normalize_custom_tts_models([self.settings.resolve_saved_key(raw)])
+        if not models:
+            raise ValueError("请重新选择语音服务")
+        return models[0]
+
+    async def api_catalog(self):
         try:
             return await asyncio.wait_for(self._test_connection(), timeout=TTS_QUEUE_SEC + 12)
         except asyncio.TimeoutError:
@@ -96,19 +101,10 @@ class Preview:
             except ValueError as exc:
                 return error_response(str(exc), status_code=400)
         else:
-            raw_model = payload.get("custom_tts_model")
-            if isinstance(raw_model, dict):
-                raw_proxy = str(raw_model.get("proxy") or "").strip()
-                if raw_proxy and not normalize_proxy_url(raw_proxy):
-                    return error_response("代理地址格式无效，请以 http:// 或 https:// 开头", status_code=400)
             try:
-                model = self.settings.resolve_saved_key(raw_model)
+                model_cfg = self._direct_service(payload.get("custom_tts_model"))
             except ValueError as exc:
                 return error_response(str(exc), status_code=400)
-            normalized = normalize_custom_tts_models([model])
-            if not normalized:
-                return error_response("缺少连接参数", status_code=400)
-            model_cfg = normalized[0]
         if not model_cfg.get("base_url") and model_cfg.get("protocol") != "edge_tts":
             return error_response("请先填写 API 地址", status_code=400)
 
@@ -178,49 +174,21 @@ class Preview:
         if not isinstance(payload, dict):
             return error_response("无效的请求数据", status_code=400)
 
-        if "expression_test" in payload:
-            return error_response("此试听方式已停用，请刷新设置页", status_code=400)
-
-        # 试听使用独立参数，兼容旧版请求中附带的清洗规则。
-        adv = payload.get("advanced")
-        if not isinstance(adv, dict):
-            return await self._preview_voice(payload)
-        try:
-            parsed = self.settings.parse_config({"advanced": adv, "custom_tts_models": []})
-        except (TypeError, ValueError, OverflowError) as exc:
-            return error_response(str(exc), status_code=400)
-        token = self.plans.turn_voice.set(parsed)
-        try:
-            return await self._preview_voice(payload)
-        finally:
-            self.plans.turn_voice.reset(token)
+        return await self._preview_voice(payload)
 
     async def _preview_voice(self, payload):
-        use_advanced = bool(payload.get("enable_advanced_tts", self.plans.get_enable_advanced_tts()))
-        provider_id = str(payload.get("tts_provider_id", "") or "").strip()
-        try:
-            model, service = self._preview_model(payload, use_advanced, provider_id)
-        except ValueError as exc:
-            return error_response(str(exc), status_code=400)
-        if "emotion" in payload:
-            model["emotion"] = str(payload["emotion"] or "")[:120]
-        check_service = self._service_guard(service)
-        speech_text = str(payload.get("text") or "").strip()[:500]
-        if not speech_text:
-            language = str(payload.get("voice_language") or self.plans.get_target_language()).strip()[:64]
-            if language.lower() in SAME_LANG_ALIASES:
-                language = SAME_LANG_LABEL
-            speech_text = PREVIEW_SAMPLES.get(language)
-            if not speech_text:
-                return error_response("当前语言暂无示例，请填写试听台词", status_code=400)
-
-        if self.plans.get_enable_text_clean():
-            speech_text = self.cleaning.clean_speech_text(speech_text)
-        if not speech_text or not MEANINGFUL_SPEECH_PATTERN.search(speech_text):
-            return error_response("清洗后没有可朗读的有效文本，请换一句试试", status_code=400)
+        # The panel chooses an example or the exact line to audition.
+        speech_text = payload.get("text")
+        if not isinstance(speech_text, str) or not MEANINGFUL_SPEECH_PATTERN.search(speech_text):
+            return error_response("请填写有效的试听台词", status_code=400)
+        speech_text = speech_text.strip()
         if len(speech_text) > 300:
-            speech_text = speech_text[:300]
-
+            return error_response("每段试听台词不能超过 300 字", status_code=400)
+        try:
+            model, service = self._preview_model(payload)
+        except (ValueError, TypeError) as exc:
+            return error_response(str(exc), status_code=400)
+        check_service = self._service_guard(service)
         try:
             async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC, service=service) as remaining:
                 audio, extension = await asyncio.wait_for(
@@ -244,37 +212,22 @@ class Preview:
         except Exception as exc:
             return error_response(preview_error(exc, bool(model.get("sample_id"))), status_code=502)
 
-    def _preview_model(self, payload, use_advanced, provider_id):
-        """Resolve a saved connection or an unsaved voice draft."""
-        if use_advanced:
-            inline = payload.get("custom_tts_model")
-            if isinstance(inline, dict):
-                raw = self.settings.resolve_saved_key(inline)
-                normalized = normalize_custom_tts_models([raw])
-                if not normalized:
-                    raise ValueError("请重新选择自定义模型")
-                model = normalized[0]
-                proto, name = model["protocol"], model.get("model", "")
-                model.update(audio_options(proto, raw, name))
-                model["sample_id"] = raw.get("sample_id")
-                model["sample_text"] = raw.get("sample_text")
-                if isinstance(raw.get("extra"), dict):
-                    model["extra"] = raw["extra"]
-                if effective_profile(proto, name).get("pitch"):
-                    model["preview_pitch"] = clamp_int(payload.get("pitch"), 0, -12, 12)
-                return model, ("direct", model["id"])
-            custom_id = str(payload.get("custom_tts_id") or "").strip()
-            model = self.plans.get_active_custom_tts_model(custom_id)
-            if model:
-                return model, ("direct", model["id"])
-            if custom_id:
-                raise ValueError("请重新选择自定义模型")
-
-        provider = self.catalog.connected_provider(provider_id)
-        if not provider:
-            raise ValueError("请先选择可用的语音服务")
+    def _preview_model(self, payload):
+        """Accept one service and fixed voice options, never a chat plan."""
         options = payload.get("voice_options")
-        model = self.synthesis.provider_model(
-            provider, options=options if isinstance(options, dict) else {}, pitch=payload.get("pitch")
-        )
-        return model, ("host", provider_id)
+        direct = payload.get("custom_tts_model")
+        hosted = payload.get("tts_provider_id")
+        if (not isinstance(options, dict)
+                or set(payload) - {"text", "voice_options", "custom_tts_model", "tts_provider_id"}
+                or (direct is not None) == (hosted is not None)):
+            raise ValueError("试听参数有误，请刷新设置页")
+        if hosted is not None:
+            provider = self.catalog.connected_provider(hosted)
+            if not provider:
+                raise ValueError("请先选择可用的语音服务")
+            return self.synthesis.provider_model(provider, options=options), ("host", hosted)
+
+        model = self._direct_service(direct)
+        audio = audio_options(model["protocol"], options, model["model"])
+        model = apply_voice(model, {**options, **audio})
+        return model, ("direct", model["id"])

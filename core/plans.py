@@ -14,26 +14,18 @@ from astrbot.api.star import Context
 
 from ..defaults import (
     PLUGIN_DISPLAY_NAME,
-    REQUIRED_PLAN_FIELDS,
-    SAME_LANG_ALIASES,
+    RULE_DEFAULTS,
+    SAME_LANG_LABEL,
     SOUND_FIELDS,
     SPEAK_TENDENCY_TIERS,
-    VALID_TENDENCY_LEVELS,
-    VALID_OUTPUT_MODES,
+    TUNING_FIELDS,
 )
 from ..providers import AUDIO_PROFILES, effective_profile
 from .catalog import ProviderCatalog, connection_identity, hosted_model, saved_audio_options
 from .platforms import extract_platform_name
 from .sessions import SessionDirectory, event_text, scoped_sender
 from .turn import reply_state
-from .validation import (
-    normalize_custom_tts_models,
-    plan_options,
-    snap_tendency,
-    speech_probability,
-    target_language,
-    voice_fields,
-)
+from .validation import apply_voice, normalize_custom_tts_models
 
 
 @dataclass(eq=False, repr=False)
@@ -60,26 +52,16 @@ class _Routes:
     def __init__(self, config):
         models = normalize_custom_tts_models(config.get("custom_tts_models"), preserve_unknown=True)
         self.models = {m["id"]: m for m in models}
-        # A direct preset always overrides the connection's legacy voice ID.
-        self.identities = {m["id"]: connection_identity(dict(m, voice_id=None)) for m in models}
-        self.presets = {}
-        for preset in config.get("voice_presets") or ():
-            if isinstance(preset, dict) and isinstance(preset.get("id"), str):
-                self.presets.setdefault(preset["id"], preset)
-        self.rules = {
-            rule["id"] for rule in config.get("voice_rules") or ()
-            if isinstance(rule, dict) and isinstance(rule.get("id"), str)
-        }
+        self.identities = {mid: connection_identity(model) for mid, model in self.models.items()}
+        self.presets = {preset["id"]: preset for preset in config["voice_presets"]}
+        self.rules = {rule["id"]: {key: rule[key] for key in RULE_DEFAULTS}
+                      for rule in config["voice_rules"]}
         self.targets = []
-        for row in config.get("voice_plans") or ():
-            if not isinstance(row, dict) or row.get("enabled") is not True or row.get("draft", False) is not False:
+        for row in config["voice_plans"]:
+            if row["status"] != "enabled":
                 continue
-            groups = [row.get(k, []) for k in ("personas", "sessions", "users")]
-            if not all(isinstance(items, list) and all(isinstance(x, str) for x in items)
-                       for items in groups):
-                continue
-            personas, sessions, users = map(frozenset, groups)
-            if row.get("all_sessions") is True:
+            personas, sessions, users = (frozenset(row[k]) for k in ("personas", "sessions", "users"))
+            if row["all_sessions"]:
                 sessions = frozenset()
             elif not (personas or sessions or users):
                 continue
@@ -106,8 +88,7 @@ class VoicePlans:
 
     @property
     def voice(self):
-        current = self.turn_voice.get()
-        return self.config if current is None else current
+        return self.turn_voice.get() or {}
 
     async def persona_ids(self):
         """设置页仅返回 ID，不传人格提示词、示例对话等内容。"""
@@ -168,13 +149,11 @@ class VoicePlans:
             if users:
                 if target is None:
                     target = scoped_sender(umo, sender)
-                    legacy = sender and not (sender.startswith("@") and "/" in sender)
-                    old_qq = sender.isdigit() and platform == "aiocqhttp"
-                scoped_match = target and target in users
-                # An unscoped legacy ID can stop at an incomplete plan, but cannot
-                # authorize speech on an unrelated platform.
-                legacy_match = legacy and sender in users and (sessions or old_qq or not row.get("preset_id"))
-                if not (scoped_match or legacy_match):
+                # Manually entered numbers mean OneBot. Other unscoped IDs require
+                # an explicit session, and cannot impersonate a scoped ID.
+                bare = (sender and not (sender.startswith("@") and "/" in sender)
+                        and (sessions or (sender.isdigit() and platform == "aiocqhttp")))
+                if not ((target and target in users) or (bare and sender in users)):
                     continue
             return row
         return None
@@ -187,20 +166,10 @@ class VoicePlans:
         row = self._match(pid, recipient)
         if not row:
             return off
-        name = str(row.get("name", ""))
-        if not row.get("preset_id") or not row.get("rule_id"):
-            return {**off, "_source": name + " · 待配置"}
-        if not isinstance(row["preset_id"], str) or not isinstance(row["rule_id"], str):
-            return {**off, "_source": name + " · 配置失效"}
+        name = row["name"]
         preset = self.routes.presets.get(row["preset_id"])
-        settings = row.get("settings")
-        if (
-            not preset
-            or not set(SOUND_FIELDS).issubset(preset)
-            or not isinstance(settings, dict)
-            or not REQUIRED_PLAN_FIELDS.issubset(settings)
-        ):
-            return {**off, "_source": name + " · 配置失效"}
+        if not preset or not row["rule_id"]:
+            return {**off, "_source": name + " · 待配置"}
         if row["rule_id"] not in self.routes.rules:
             return {**off, "_source": name + " · 规则待选择"}
         direct, host = preset.get("active_custom_tts_id"), preset.get("tts_provider_id")
@@ -209,16 +178,10 @@ class VoicePlans:
             return {**off, "_source": name + " · 语音服务待选择"}
         if not has_selected_tone(preset):
             return {**off, "_source": name + " · 音色待选择"}
-        result = voice_fields(settings)
-        result.update({key: preset.get(key, "") for key in SOUND_FIELDS})
-        result["_preset_id"] = row["preset_id"]
-        result.update(
-            {
-                key: preset[key]
-                for key in ("format", "sample_rate", "speed", "volume", "emotion", "pitch", "sample_id", "sample_text", "extra")
-                if key in preset
-            }
-        )
+        # Copy only effective values into this turn. Shared edits revoke all
+        # affected grants; renaming a library entry does not.
+        result = {**row["settings"], **self.routes.rules[row["rule_id"]], "_preset_id": row["preset_id"]}
+        result.update({key: preset[key] for key in (*SOUND_FIELDS, *TUNING_FIELDS) if key in preset})
         try:
             if service:
                 result["_connection"] = self.routes.identities[direct]
@@ -229,7 +192,7 @@ class VoicePlans:
                     return {**off, "_source": name + " · 语音服务待选择"}
                 protocol = result["_protocol"] = self.catalog.provider_protocol(provider)
                 result["_connection"] = self.catalog.provider_identity(provider)
-                model = hosted_model(self.config, host, preset, self.catalog.provider_model_name(provider))
+                model = hosted_model(self.config, host, self.catalog.provider_model_name(provider))
                 result["model_id"] = model
             # Canonicalize omitted defaults when choosing the voice, before
             # freezing it. Materializing them on first save is not a change.
@@ -237,7 +200,7 @@ class VoicePlans:
             profile = effective_profile(protocol, model)
             for key, default in (("speed", 1), ("volume", 0)):
                 if profile.get(key):
-                    result.setdefault(key, (service or {}).get(key, default))
+                    result.setdefault(key, default)
             if profile.get("pitch"):
                 result.setdefault("pitch", 0)
         except ValueError:
@@ -246,10 +209,7 @@ class VoicePlans:
         return result
 
     def uses_direct_model(self):
-        # 方案的声音选择独立于工具开关。旧版普通模式只走 AstrBot。
-        return bool(
-            self.get_active_custom_tts_id() and (self.voice.get("_plan") or self.get_enable_advanced_tts())
-        )
+        return bool(self.get_active_custom_tts_id())
 
     def _recipient(self, event):
         return event_text(event, "get_self_id"), self.sessions.extract_event_identity(event), extract_platform_name(event)
@@ -307,16 +267,7 @@ class VoicePlans:
             self.turn_voice.reset(token)
 
     def voice_enabled(self):
-        return (
-            not self.closing and bool(self.config.get("enable", True)) and self.voice.get("_enabled", True)
-        )
-
-    def _get_advanced(self) -> dict[str, Any]:
-        # A selected plan and a parsed preview already carry canonical values.
-        current = self.turn_voice.get()
-        if current is not None and "advanced" in current:
-            return current["advanced"]
-        return plan_options(self.voice)["advanced"]
+        return not self.closing and self.config["enable"] and self.voice.get("_enabled", False)
 
     def settings_changed(self):
         """Recheck only live turns, once per successful write. A revoked turn stays revoked."""
@@ -327,43 +278,37 @@ class VoicePlans:
             before = snapshot.settings
             current = self._select(before["_persona_id"], snapshot.recipient)
             current["_source"] = before["_source"]  # A label is never an access decision.
-            if not self.config.get("enable", True) or current != before:
+            if not self.config["enable"] or current != before:
                 snapshot.revoked = True
 
     def get_target_language(self) -> str:
-        return target_language(self.voice.get("voice_language"))
+        return self.voice["voice_language"]
 
     def is_split_language_mode(self) -> bool:
-        lang = self.get_target_language()
-        return bool(lang) and lang not in SAME_LANG_ALIASES
+        return self.get_target_language() != SAME_LANG_LABEL
 
     def get_enable_smart_judge(self) -> bool:
-        if "enable_smart_judge" in self.voice:
-            return bool(self.voice.get("enable_smart_judge", True))
-        legacy_mode = str(self.voice.get("trigger_mode", "smart") or "smart").strip()
-        return legacy_mode != "probability"
+        # A blocked tool call can still arrive without a plan.
+        return self.voice.get("enable_smart_judge", True)
 
     def get_speak_tendency(self) -> int:
-        return snap_tendency(self.voice.get("speak_tendency"))
+        return self.voice["threshold"]
 
     def get_speak_probability(self) -> int:
-        return speech_probability(self.voice)
+        return self.voice["speak_probability"]
 
     @staticmethod
-    def get_tendency_tier(tendency: int) -> tuple[str, str]:
-        index = VALID_TENDENCY_LEVELS.index(snap_tendency(tendency))
-        return SPEAK_TENDENCY_TIERS[index][1:]
+    def get_tendency_tier(threshold: int) -> tuple[str, str]:
+        return SPEAK_TENDENCY_TIERS[threshold]
 
     def get_enable_custom_judge(self) -> bool:
-        return bool(self.voice.get("enable_custom_judge", False))
+        return self.voice["enable_custom_judge"]
 
     def get_custom_judge_rules(self) -> str:
-        return str(self.voice.get("custom_judge_rules", "") or "").strip()
+        return self.voice["custom_judge_rules"]
 
     def get_enable_advanced_tts(self) -> bool:
-        if "enable_advanced_tts" in self.voice:
-            return bool(self.voice.get("enable_advanced_tts", False))
-        return bool(self.voice.get("enable_tool_calling", True))
+        return self.voice.get("enable_advanced_tts", True)
 
     def get_custom_tts_models(self) -> list[dict[str, Any]]:
         # Callers strip secrets or apply preview controls. Never expose the stored row.
@@ -383,49 +328,25 @@ class VoicePlans:
         stored = self._available_model(target_id)
         if not stored:
             return None
-        if not override_id and self.voice.get("_plan"):
-            return self.apply_voice(stored, self.voice)
-        model = dict(stored)
-        if not override_id:
-            voice_id = str(self.voice.get("voice_id") or "").strip()
-            if voice_id:
-                model["voice_id"] = voice_id
-        return model
-
-    @staticmethod
-    def apply_voice(model, voice):
-        """Overlay a saved voice on a service for both plan delivery and audition."""
-        model = dict(model)
-        model.pop("format", None)
-        for key in ("voice_id", "format", "sample_rate", "speed", "volume", "emotion",
-                    "sample_id", "sample_text", "extra"):
-            if key in voice:
-                model[key] = voice[key]
-        if effective_profile(model["protocol"], model.get("model", "")).get("pitch"):
-            model["preview_pitch"] = voice.get("pitch", 0)
-        return model
+        return dict(stored) if override_id else apply_voice(stored, self.voice)
 
     def get_output_mode(self) -> str:
-        mode = str(self.voice.get("output_mode", "text_then_voice") or "text_then_voice").strip()
-        return mode if mode in VALID_OUTPUT_MODES else "text_then_voice"
+        return self.voice.get("output_mode", "text_then_voice")
 
     def get_enable_text_clean(self) -> bool:
-        return self._get_advanced()["enable_text_clean"]
+        return self.voice["enable_text_clean"]
 
     def get_custom_clean_rules(self) -> str:
-        return self._get_advanced()["custom_clean_rules"]
+        return self.voice["custom_clean_rules"]
 
     def get_skip_code_and_url(self) -> bool:
-        return self._get_advanced()["skip_code_and_url"]
-
-    def get_skip_regex_rules(self) -> str:
-        return self._get_advanced()["skip_regex_rules"]
+        return self.voice["skip_code_and_url"]
 
     def get_max_voice_length(self) -> int:
-        return self._get_advanced()["max_voice_length"]
+        return self.voice["max_voice_length"]
 
     def get_group_cooldown(self) -> int:
-        return self._get_advanced()["group_cooldown"]
+        return self.voice["group_cooldown"]
 
     def get_custom_prompt_template(self) -> str:
-        return self._get_advanced()["custom_prompt_template"]
+        return self.voice["custom_prompt_template"]

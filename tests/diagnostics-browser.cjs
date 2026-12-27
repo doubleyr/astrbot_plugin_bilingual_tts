@@ -25,13 +25,13 @@ async function openDiagnostics(t, mobile = false) {
   await page.addInitScript(() => {
     const config = {
       version: 'test', revision: { body: 'same', access: 'on' },
-      config: { enable: true, custom_tts_models: [], tts_concurrency: 3 },
+      config: { config_version: 4, enable: true, custom_tts_models: [], tts_concurrency: 3 },
       routing: { voice_rules: [], rule_template: {}, voice_plans: [], voice_presets: [] },
-      audio_profiles: {}, preview_samples: { 日语: 'テスト' }, tts_providers: [],
+      audio_profiles: {}, audio_overrides: [], preview_samples: { 日语: 'テスト' }, tts_providers: [],
       personas: [], sessions: [{ umo: 'native:GroupMessage:123', name: '工作群' }], users: [],
     };
     const recent = ['sent', 'score', 'score', 'unknown', 'long', 'synthesis', 'pending'].map((status, i) => ({
-      status, id: 9 - i, at: Date.now() - i * 10000, ms: i ? 32 : 2205,
+      status, content_enabled: i === 3, id: 9 - i, at: Date.now() - i * 10000, ms: i ? 32 : 2205,
       chat: i ? '朋友群' : 'native:GroupMessage:123', bot: '机器人', persona: '助手', plan: '历史方案',
       preset: 'one', preset_name: '小雪', mode: 'simple', output: 'text_then_voice', tier: '日常',
       steps: [
@@ -117,6 +117,9 @@ test('turn list shows evidence and result first, with expandable detail and scop
   await page.click('[data-export]');
   await page.waitForFunction(() => window.downloaded.recent.length === 7);
   assert.equal(await page.evaluate(() => window.downloaded.counts.sent), 1);
+  assert.deepEqual(await page.evaluate(() => downloaded.latency), {
+    text: { count: 0 }, voice: { count: 1, median: 2205, p95: 2205 },
+  });
 });
 
 test('timing, callback gaps and quote provenance stay accurate on mobile and through filtering', async t => {
@@ -157,6 +160,15 @@ test('timing, callback gaps and quote provenance stay accurate on mobile and thr
   await page.waitForFunction(() => window.downloaded);
   assert.deepEqual(await page.evaluate(() => downloaded.recent.map(r => r.id)), [12]);
   assert.equal(await page.evaluate(() => downloaded.recent[0].steps[0].source_turn), 10);
+  assert.deepEqual(await page.evaluate(() => downloaded.latency), {
+    text: { count: 1, median: 1200, p95: 1200 }, voice: { count: 0 },
+  });
+  await page.selectOption('[data-filter=status]', '');
+  await page.click('[data-export]');
+  await page.waitForFunction(() => window.downloads === 2);
+  assert.deepEqual(await page.evaluate(() => downloaded.latency), {
+    text: { count: 2, median: 2500, p95: 3800 }, voice: { count: 1, median: 2300, p95: 2300 },
+  });
 });
 
 test('small screens, privacy recovery and advanced controls remain separate from browsing', async t => {
@@ -229,7 +241,8 @@ test('export refreshes text-only rows, preserving the selection even if it no lo
   await page.click('[data-export]');
   await page.waitForFunction(() => window.downloaded.recent.length === 4);
   assert.deepEqual(await page.evaluate(() => downloaded.recent.map(r => r.id)), [13, 12, 11, 10]);
-  assert.deepEqual(await page.evaluate(() => Object.keys(downloaded)), ['recent']);
+  assert.deepEqual(await page.evaluate(() => Object.keys(downloaded).sort()), ['latency', 'recent']);
+  assert.deepEqual(await page.evaluate(() => downloaded.latency), { text: { count: 0 }, voice: { count: 0 } });
   await page.evaluate(() => { snapshot.recent = snapshot.recent.filter(row => row.chat === '朋友群'); });
   await page.click('[data-export]');
   await page.waitForSelector('.runtime [role=status]:has-text("未导出")');

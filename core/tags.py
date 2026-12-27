@@ -9,32 +9,13 @@ from ..defaults import CODE_PATTERN
 
 # Scan individual controls, never retry a search for a closing tag from every
 # opening tag. Incomplete pairs lose the markup but keep their text visible.
+# The host may emit [Voice] as an attachment placeholder. It is never a script.
 _CONTROL = re.compile(
-    r"(?P<marker>\[voice\])|<(?P<close>/)?(?P<name>voice|jp)(?P<attrs>\s[^<>]*)?>",
+    r"(?P<marker>\[voice\])|<(?P<close>/)?voice(?P<attrs>\s[^<>]*)?>",
     re.IGNORECASE,
 )
 _TOKEN = re.compile(rf"(?P<example>{CODE_PATTERN.pattern})|{_CONTROL.pattern}", re.I | re.M)
-_ATTRIBUTE = re.compile(r"""\s+([\w:.-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=]+)))?(?=\s|$)""")
-
-
-def _tag_score(attrs: str) -> int | None:
-    # Consume whole attributes in order. A score inside a quoted value or
-    # after a malformed attribute cannot authorize the script.
-    pos = 0
-    score = None
-    attrs = attrs.rstrip()
-    while pos < len(attrs):
-        attr = _ATTRIBUTE.match(attrs, pos)
-        if not attr:
-            return None
-        pos = attr.end()
-        if attr[1].lower() != "score":
-            continue
-        value = attr[2] or attr[3] or attr[4]
-        if score is not None or value not in ("1", "2", "3", "4", "5"):
-            return None
-        score = int(value)
-    return score
+_SCORE = re.compile(r"""\s+score\s*=\s*(["']?)([1-5])\1\s*""", re.I)
 
 
 def may_have_code(text):
@@ -57,12 +38,11 @@ def trim_body(text: str) -> str:
 
 
 def _opens(token):
-    return token["name"] and not token["close"]
+    return not token["marker"] and not token["close"]
 
 
 def _pair(opening, closing):
-    return (opening and _opens(opening) and closing and closing["close"]
-            and opening["name"].lower() == closing["name"].lower())
+    return opening and _opens(opening) and closing and closing["close"]
 
 
 def _control_spans(text: str):
@@ -191,7 +171,8 @@ def parse_reply(text: str, *, removed: list | None = None) -> ReplyText:
             if not line:
                 continue
             lines.append(line)
-            scores.add(_tag_score(first["attrs"] or ""))
+            attr = _SCORE.fullmatch(first["attrs"] or "")
+            scores.add(int(attr[2]) if attr else None)
     if not start:
         return ReplyText(text)
     body.append(text[start:])

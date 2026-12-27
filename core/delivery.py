@@ -8,7 +8,6 @@ import re
 import time
 import unicodedata
 from functools import partial
-from statistics import median
 from weakref import ref
 
 from astrbot.api import logger
@@ -25,8 +24,6 @@ from ..defaults import (
     MEANINGFUL_SPEECH_PATTERN,
     PLUGIN_DISPLAY_NAME,
     TTS_TIMEOUT_SEC,
-    TTS_VOICE_ONLY_RETRY_COUNT,
-    TTS_VOICE_ONLY_TIMEOUT_SEC,
     URL_PATTERN,
 )
 from .catalog import ProviderCatalog
@@ -66,16 +63,7 @@ def _requires_text(body: str, line: str) -> bool:
             or sum("|" in row for row in rows) >= 2):
         return True
 
-    if _NUMBER.findall(body) != _NUMBER.findall(line):
-        return True
-
-    # Allow short replies and translations to vary in length. Compare only
-    # meaningful characters, counting a wide character as two narrow ones.
-    def width(text):
-        return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text if c.isalnum())
-
-    size = width(body)
-    return size >= 24 and 3 * width(line) < size
+    return _NUMBER.findall(body) != _NUMBER.findall(line)
 
 
 class ReplyDelivery:
@@ -117,11 +105,8 @@ class ReplyDelivery:
 
     def diagnostics(self):
         rows = list(self.rhythm.logs.export())
-        completed = sorted(row["ms"] for row in rows if row["status"] == "sent")
         waiting = len(self.queue.waiting_for_slot)
         return {
-            "median": round(median(completed)) if completed else None,
-            "p95": completed[(95 * len(completed) - 1) // 100] if completed else None,
             "counts": dict(self.rhythm.delivery_counts),
             "active": len(self.queue.active) + len(self.preparing) - waiting, "waiting": self.queue.depth + waiting,
             "debug": self.rhythm.logs.debug,
@@ -295,13 +280,14 @@ class ReplyDelivery:
             return False
         state.answer = None
         model_done(event)
-        if not answer.script:
+        # Tags are stripped from history in both modes. Only simple mode
+        # authorizes speech from a tag when there was no tool submission.
+        if state.mode == "tool" or not answer.script:
             self.rhythm.skip(event, "no_tool" if state.mode == "tool" else "no_tag")
             return False
 
         async with self.plans.voice_scope(event):
-            line = self.prepare_line(event, answer.script, answer.score, body=answer.visible,
-                                     source="fallback" if state.mode == "tool" else "simple")
+            line = self.prepare_line(event, answer.script, answer.score, body=answer.visible, source="simple")
             if not line:
                 return False
             mode = self.plans.get_output_mode()
@@ -331,8 +317,8 @@ class ReplyDelivery:
         step(event, "mode", source, score=score)
         if state.blocked:
             return ""
-        if (not state.mode or not self.plans.voice_enabled() or not self._can_deliver(event)
-                or (source == "tool" and (state.mode != "tool" or not self.plans.get_enable_advanced_tts()))):
+        if (state.mode != source or not self.plans.voice_enabled() or not self._can_deliver(event)
+                or (source == "tool" and not self.plans.get_enable_advanced_tts())):
             self.rhythm.skip(event, "blocked")
             return ""
         if not check_delivery_allowed(event)[0]:
@@ -355,7 +341,6 @@ class ReplyDelivery:
         try:
             line = self.cleaning.prepare_speech(text)
         except (ValueError, IndexError, OverflowError, RecursionError, re.error) as exc:
-            # Invalid replacement strings may predate validation at save time.
             step(event, "clean", "failed", start=start, error=type(exc).__name__)
             self.rhythm.skip(event, "invalid_rule")
             return ""
@@ -423,27 +408,23 @@ class ReplyDelivery:
         )
 
     async def _synthesize(self, event, speech, queued):
-        only = self.plans.get_output_mode() == "voice_only"
-        timeout = TTS_VOICE_ONLY_TIMEOUT_SEC if only else TTS_TIMEOUT_SEC
-        retries = TTS_VOICE_ONLY_RETRY_COUNT if only else 0
-        async with self.synthesis.speech_slot(timeout, event, queued=queued) as remaining:
+        async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC, event, queued=queued) as remaining:
             self.queue.waiting_for_slot.discard(id(event))
             if not self._can_deliver(event):
                 raise RuntimeError("语音权限已变更")
             start = time.monotonic()
-            step(event, "synthesis", "started", budget=timeout, retries=retries)
-            opts = dict(max_retries=retries, total_timeout=remaining)
+            step(event, "synthesis", "started", budget=TTS_TIMEOUT_SEC)
             try:
                 if self.plans.uses_direct_model():
                     model = self.plans.get_active_custom_tts_model()
                     if not model:
                         raise RuntimeError("语音服务不可用")
-                    work = self.synthesis.synthesize_with_custom_tts(model, speech.text, **opts)
+                    work = self.synthesis.synthesize_with_custom_tts(model, speech.text, total_timeout=remaining)
                 else:
                     provider = self.catalog.connected_provider(self.plans.voice.get("tts_provider_id"))
                     if not provider:
                         raise RuntimeError("语音服务不可用")
-                    work = self.synthesis.provider_audio(provider, speech.text, **opts)
+                    work = self.synthesis.provider_audio(provider, speech.text, total_timeout=remaining)
                 path = await asyncio.wait_for(work, remaining)
                 if not path:
                     raise RuntimeError("空音频")

@@ -156,6 +156,7 @@ dialog:has(.rule-editor) { width: min(740px, 100% - 24px); }
   border: 1px solid var(--line);
   min-width: 0;
 }
+.rule-part:has([data-field=custom_clean_rules]) { grid-column: 1 / -1; }
 .rule-part .gather > svg { color: var(--brand); }
 .rule-part .control { min-height: 25px; }
 .rule-part small, .builtin-note { display: block; line-height: 1.65; }

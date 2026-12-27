@@ -26,7 +26,7 @@ function ruleSummary(r) {
   if (r.enable_custom_judge) features.push('自定义判断');
   if (r.enable_text_clean) features.push('文本清洗');
   if (r.skip_code_and_url) features.push('跳过代码和链接');
-  if (r.skip_regex_rules) features.push('额外跳过条件');
+  if (r.custom_clean_rules) features.push('自定义文本处理');
   if (r.custom_prompt_template) features.push('提示词');
   return features.join(' · ') || '不清洗或跳过文本';
 }
@@ -117,7 +117,6 @@ function editRule(existing, p, back, copy) {
     (!local && existing?.id === 'default' ? '<small class="builtin-note">新建方案会选用这条规则。</small>' : '');
   const custom = area('判断条件', 'custom_judge_rules', '触发语音的条件');
   const clean = area('替换或删除文本', 'custom_clean_rules', 'TTS => 语音合成');
-  const skip = area('每行一个关键词或正则表达式', 'skip_regex_rules', '只略过匹配片段');
   const prompt = area(
     '台词要求',
     'custom_prompt_template',
@@ -127,9 +126,10 @@ function editRule(existing, p, back, copy) {
     local ? '编辑当前方案的规则' : existing ? '编辑共用规则' : copy ? '复制语音规则' : '新建语音规则',
     `<div class="rule-editor">${info}${scope.note}<div class="rule-grid">
   ${section('chat', '自定义判断', '智能判断开启时，模型会参考这些条件给发声场景打分。', custom, 'enable_custom_judge')}
-  ${section('spark', '文本清洗', '朗读前去掉格式符号和动作描写。自定义替换每行一条（原词 => 替换词，只写原词则删除）。', optional('自定义替换', 'custom_clean_rules', clean), 'enable_text_clean')}
-  ${section('shield', '跳过代码和链接', '开启后会从台词中去掉代码和网址。额外条件单独生效。「仅发语音」遇到含代码或链接的正文时，始终保留文字。', optional('额外跳过条件', 'skip_regex_rules', skip), 'skip_code_and_url')}
-  ${section('rule', '双语提示词', '两种模式共用，指定语音语言后生效；{lang} 代表目标语种，格式标签由插件自动处理。', optional('自定义台词要求', 'custom_prompt_template', prompt))}
+  ${section('rule', '双语提示词', '两种模式共用，指定语音语言后生效。{lang} 代表目标语种，格式标签由插件自动处理。', optional('自定义台词要求', 'custom_prompt_template', prompt))}
+  ${section('spark', '文本清洗', '去掉格式符号和动作描写。', '', 'enable_text_clean')}
+  ${section('shield', '跳过代码和链接', '从台词中去掉代码和网址。「仅发语音」遇到含代码或链接的正文时会保留文字。', '', 'skip_code_and_url')}
+  ${section('pen', '自定义文本处理', '独立生效，每行一条，按顺序执行。写「原词 => 替换词」替换，只写原词或留空右侧可删除。正则写成 /表达式/，# 开头为注释。', clean)}
   </div>${errorBox}</div>`,
     ok(local ? '保存到当前方案' : p ? '创建并选用' : existing ? '保存共用规则' : '创建规则'),
     back
@@ -138,13 +138,13 @@ function editRule(existing, p, back, copy) {
   const values = { ...r };
   dialog.querySelectorAll('[data-a=ruleSwitch]').forEach((btn) => {
     const key = btn.closest('.rule-part').dataset.switch;
-    const input = btn.closest('.rule-part').querySelector('details,.rule-input');
+    const input = btn.closest('.rule-part').querySelector('.rule-input');
     function update() {
       btn.setAttribute('aria-checked', String(values[key]));
-      const hasText = !!input.querySelector('textarea')?.value.trim();
-      if (key !== 'skip_code_and_url') input.hidden = !values[key] && !hasText;
-      if (hasText && input.tagName === 'DETAILS') input.open = true;
-      input.classList.toggle('inactive-rule', key !== 'skip_code_and_url' && !values[key] && hasText);
+      if (!input) return;
+      const hasText = !!input.querySelector('textarea').value.trim();
+      input.hidden = !values[key] && !hasText;
+      input.classList.toggle('inactive-rule', !values[key] && hasText);
     }
     btn.onclick = () => {
       values[key] = !values[key];

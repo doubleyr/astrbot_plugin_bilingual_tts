@@ -1,4 +1,4 @@
-"""Queue admission, request preparation and synthesis retries."""
+"""Queue admission, request preparation and single-shot speech synthesis."""
 
 from __future__ import annotations
 
@@ -9,18 +9,12 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from astrbot.api import logger
-
 from ..defaults import (
     MAX_PREVIEW_AUDIO_BYTES,
-    PLUGIN_DISPLAY_NAME,
     PLUGIN_VERSION,
     TTS_CONCURRENCY_LIMIT,
-    TTS_PER_ATTEMPT_TIMEOUT_SEC,
     TTS_QUEUE_SEC,
-    TTS_RETRY_BACKOFF_SEC,
     TTS_TIMEOUT_SEC,
-    TTS_TRANSIENT_HTTP_CODES,
 )
 from ..providers import (
     SpeechInput,
@@ -40,7 +34,7 @@ from .catalog import ProviderCatalog
 from .diagnostics import current_speech, step
 from .errors import SpeechQueueFull
 from .files import AudioFiles
-from .http import ConnectionNotEstablished, HTTPStatusError, SendCheck, Transport
+from .http import HTTPStatusError, SendCheck, Transport
 from .library import VoiceLibrary
 from .plans import VoicePlans
 from .turn import voice_allowed
@@ -167,8 +161,6 @@ class Synthesizer:
         text: str,
     ) -> PreparedSpeech:
         protocol = str(model_cfg.get("protocol") or "fish_audio").lower()
-        if protocol == "nimo":
-            protocol = "mimo"
         url = endpoint(str(model_cfg.get("base_url") or ""), protocol)
         api_key = str(model_cfg.get("api_key") or "").strip()
         model_name = str(model_cfg.get("model") or "").strip()
@@ -183,11 +175,6 @@ class Synthesizer:
         speed = round(max(speed_min, min(speed_max, speed)), 2) if profile.get("speed") else 1.0
         raw_volume = model_cfg.get("volume")
         volume = float(raw_volume) if (profile.get("volume") and raw_volume is not None) else 0.0
-        emo = (
-            str(model_cfg.get("emotion") or "").strip().strip("()（）").strip()
-            if profile.get("emotion", True)
-            else ""
-        )
 
         provider = codec(protocol)
         pitch = clamp_int(model_cfg.get("preview_pitch"), 0, -12, 12) if profile.get("pitch") else 0
@@ -225,7 +212,6 @@ class Synthesizer:
             fmt,
             speed,
             volume,
-            emo,
             pitch,
             transcript if sample_id else "",
             read_sample if sample_id else None,
@@ -234,7 +220,7 @@ class Synthesizer:
             extra or None,
         )
         step(current_speech.get(), "parameters", "resolved", protocol=protocol, model=model_name,
-             voice=voice_id or sample_id, emotion=emo[:120], speed=speed)
+             voice=voice_id or sample_id, speed=speed)
         encoded = provider.encode(request, headers)
         return PreparedSpeech(protocol, request, encoded, headers, service_proxy)
 
@@ -273,7 +259,6 @@ class Synthesizer:
         model_cfg: dict[str, Any],
         text: str,
         *,
-        max_retries: int = 0,
         total_timeout: float = TTS_TIMEOUT_SEC,
         check_service: SendCheck | None = None,
     ) -> tuple[bytes, str]:
@@ -303,12 +288,12 @@ class Synthesizer:
             if getattr(provider, "LOCAL_ASYNC", False):
                 async def run_local():
                     await check()
-                    step(event, "request", "synthesize", attempt=1)
+                    step(event, "request", "synthesize")
                     return await provider.synthesize_local(prepared.request)
 
                 data, extension = await asyncio.wait_for(run_local(), total_timeout)
             else:
-                data = await self._request_audio(prepared, provider, max_retries, total_timeout, check)
+                data = await self._request_audio(prepared, provider, total_timeout, check)
                 extension = prepared.encoded.extension
             if len(data) > 256 * 1024:
                 actual = await asyncio.to_thread(self._check_audio_result, data)
@@ -321,84 +306,66 @@ class Synthesizer:
             if prepared.encoded.cleanup_paths:
                 await asyncio.to_thread(self._cleanup_paths, prepared.encoded.cleanup_paths)
 
-    async def _request_audio(self, prepared: PreparedSpeech, provider, max_retries, total_timeout, check: SendCheck):
-        """Spend a single retry budget. Once billed, only retry the download."""
+    async def _request_audio(self, prepared: PreparedSpeech, provider, total_timeout, check: SendCheck):
+        """Submit once. Some providers return an audio URL instead of bytes."""
         deadline = time.monotonic() + total_timeout
         event = current_speech.get()
-        url = prepared.encoded.url or prepared.request.base_url
-        headers, payload = prepared.headers, prepared.encoded.payload
-        wire = prepared.encoded.wire_format
-        # DashScope wraps even PCM in JSON. StepFun URL mode returns JSON
-        # first and only the subsequent GET carries raw audio.
-        expect_pcm = wire.startswith("pcm:") and prepared.protocol != "dashscope"
-        retries = 0
-        download = False
-        while True:
+
+        async def request(stage, url, headers, payload, *, pcm):
             await check()
             start = time.monotonic()
-            timeout = min(TTS_PER_ATTEMPT_TIMEOUT_SEC, deadline - start)
+            timeout = deadline - start
             if timeout <= 0:
                 raise TimeoutError("自定义 TTS 合成超时")
-            step(event, "request", "download" if download else "synthesize", attempt=retries + 1)
+            step(event, "request", stage)
             try:
                 status, raw = await self.http.request(
                     url, headers=headers, data=payload, timeout=timeout, proxy=prepared.proxy,
-                    expect_pcm=expect_pcm, before_send=check,
+                    expect_pcm=pcm, before_send=check,
                 )
             except (HTTPStatusError, OSError) as exc:
-                status = getattr(exc, "status", None)
-                step(event, "request", "failed", start=start, http=status, error=type(exc).__name__)
-                backoff = TTS_RETRY_BACKOFF_SEC * (retries + 1)
-                # A disconnected/timed-out POST can already be billable even
-                # before we see headers. Only the download is safe to replay.
-                retryable = (
-                    status in TTS_TRANSIENT_HTTP_CODES if status is not None
-                    else download or isinstance(exc, ConnectionNotEstablished)
-                )
-                if (
-                    retries >= max_retries
-                    or not retryable
-                    or deadline - time.monotonic() <= backoff + 2.5
-                ):
-                    raise
-                retries += 1
-                logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 语音服务暂时不可用，{backoff:.1f}s 后第 {retries} 次重试")
-                step(event, "request", "retry", wait_ms=round(backoff * 1000))
-                await asyncio.sleep(backoff)
-                continue
-
+                step(event, "request", "failed", start=start, http=getattr(exc, "status", None),
+                     error=type(exc).__name__)
+                raise
             step(event, "request", "returned", start=start, http=status)
-            if download:
-                return self._wrap_pcm_if_needed(raw, wire)
-            if not raw:
-                raise RuntimeError("语音服务返回了空音频")
-            if len(raw) > 256 * 1024:
-                audio, download_url, filtered = await asyncio.to_thread(provider.decode, raw, wire)
-            else:
-                audio, download_url, filtered = provider.decode(raw, wire)
-            if filtered:
-                raise RuntimeError("语音服务请求被内容过滤拦截")
-            if not download_url:
-                return audio
-            download = True
-            expect_pcm = wire.split("|")[-1].startswith("pcm:")
-            url, payload = download_url, None
-            headers = {"User-Agent": f"AstrBot-BetterTTS/{PLUGIN_VERSION}"}
+            return raw
+
+        encoded = prepared.encoded
+        wire = encoded.wire_format
+        # DashScope wraps PCM in JSON. For URL mode only the GET carries audio.
+        raw = await request(
+            "synthesize", encoded.url or prepared.request.base_url, prepared.headers, encoded.payload,
+            pcm=wire.startswith("pcm:") and prepared.protocol != "dashscope",
+        )
+        if not raw:
+            raise RuntimeError("语音服务返回了空音频")
+        if len(raw) > 256 * 1024:
+            audio, download_url, filtered = await asyncio.to_thread(provider.decode, raw, wire)
+        else:
+            audio, download_url, filtered = provider.decode(raw, wire)
+        if filtered:
+            raise RuntimeError("语音服务请求被内容过滤拦截")
+        if not download_url:
+            return audio
+        raw = await request(
+            "download", download_url, {"User-Agent": f"AstrBot-BetterTTS/{PLUGIN_VERSION}"}, None,
+            pcm=wire.split("|")[-1].startswith("pcm:"),
+        )
+        return self._wrap_pcm_if_needed(raw, wire)
 
     def provider_model(self, provider, *, options=None, pitch=None):
         """Apply identical voice parameters to chat and studio requests."""
         opts = self.plans.voice if options is None else options
         model = self.catalog.connection_request(provider, opts)
-        model["emotion"] = str(opts.get("emotion") or "")[:120]
         pitch = opts.get("pitch") if pitch is None else pitch
         if pitch is not None and effective_profile(model["protocol"], model.get("model", "")).get("pitch"):
             model["preview_pitch"] = clamp_int(pitch, 0, -12, 12)
         return model
 
     async def provider_audio(
-        self, provider, text, *, max_retries=0, total_timeout=TTS_TIMEOUT_SEC,
+        self, provider, text, *, total_timeout=TTS_TIMEOUT_SEC,
     ):
         return await self.synthesize_with_custom_tts(
             self.provider_model(provider), text,
-            max_retries=max_retries, total_timeout=total_timeout,
+            total_timeout=total_timeout,
         )

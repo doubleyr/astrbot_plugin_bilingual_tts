@@ -37,10 +37,10 @@ const labels = {
   expired: '排队过期', body_expired: '等待正文回调超时',
   no_hook: '超过一分钟未见正文回调', incomplete_turn: '超过一分钟未见后续', unconfirmed: '正文未全部确认',
   simple: '简单模式', tool: '工具模式',
-  unfinished: '缺少完整正文或仍有其他工具任务', fallback: '未调用工具，按简单模式处理标签', unchanged: '原样朗读',
+  unfinished: '缺少完整正文或仍有其他工具任务', unchanged: '原样朗读',
   started: '开始', submitted: '已入队', ready: '就绪', returned: '正常返回', rejected: '拒收',
   failed: '失败', confirmed: '宿主已确认正文', receipt: '取得消息编号', accepted: '已受理',
-  retry: '等待重试', synthesize: '请求合成', download: '下载音频', resolved: '实际参数',
+  synthesize: '请求合成', download: '下载音频', resolved: '实际参数',
   ...Object.fromEntries(Object.entries(outputs).map(([id, item]) => [id, item.label])),
 };
 const stages = {
@@ -49,21 +49,19 @@ const stages = {
   body: '正文', send: '语音发送', delivery: '语音结果',
 };
 const fields = {
-  score: '评分', threshold: '门槛', probability: '概率 %', draw: '抽样值', emotion: '固定语气',
+  score: '评分', threshold: '门槛', probability: '概率 %', draw: '抽样值',
   speed: '语速', before: '原字数', after: '处理后', max_length: '字数上限', service: '连接',
-  http: 'HTTP', wait_ms: '等待毫秒', limit: '并发上限', budget: '超时秒数', retries: '允许重试', attempt: '第几次', protocol: '协议',
-  model: '模型', voice: '音色', notes: '说明', platform: '平台', message_id: '消息编号',
+  http: 'HTTP', limit: '并发上限', budget: '超时秒数', protocol: '协议',
+  model: '模型', voice: '音色', platform: '平台', message_id: '消息编号',
   parts: '本次文字段数', required: '总段数', error: '异常', detail: '详情',
 };
 const label = key => Object.hasOwn(labels, key) ? labels[key] : key;
 function recording(row) {
-  // The page's current switch says nothing about earlier turns. Older
-  // backends also created an empty content object when recording was on.
+  if (!row.content_enabled) return '本轮未开启记录';
   const { body, script, spoken } = row.content || {};
   if (script || spoken) return body ? '已记录正文和台词' : '已记录台词';
   if (body) return '已记录正文';
-  if (row.content_enabled ?? !!row.content) return '记录已开，暂无内容';
-  return row.content_enabled === false ? '本轮未开启记录' : '本轮无内容记录';
+  return '记录已开，暂无内容';
 }
 function milestones({ text, voice }) {
   return [['文字', text], ['语音', voice]].filter(([, at]) => at != null)
@@ -117,7 +115,7 @@ function environmentHtml(env) {
   </div>`;
 }
 
-// Compare measured phases, not nested request attempts or the end-to-end
+// Compare measured phases, not nested service calls or the end-to-end
 // delivery timer. Parallel phases need not add up to the reported total.
 function longestPhase(steps) {
   let longest;
@@ -153,9 +151,9 @@ function turnHtml(row, index, report) {
     <span class="turn-more">详情</span>
     </summary><button class="btn soft" type="button">复制本轮</button></details></li>`;
 }
-function latencyTable(reports) {
+function latencyTable(latency) {
   const rows = [['text', '文字'], ['voice', '语音']].map(([channel, name]) => {
-    const { count, median, p95 } = responseStats(reports, channel);
+    const { count, median, p95 } = latency[channel];
     return `<tr><th scope="row">${name}</th><td>${count}</td><td>${duration(median)}</td><td>${duration(p95)}</td></tr>`;
   });
   return `<caption>当前列表的接口返回用时</caption>
@@ -246,7 +244,7 @@ export function mountDiagnostics(parent) {
     };
     const list = root.querySelector('ol');
     const exportButton = root.querySelector('[data-export]');
-    let shown, filtered;
+    let shown, filtered, latency;
     // Expanded debug records may contain 30,000 characters each. Materialize
     // one at a time. Copy and export always use the complete record.
     function detailFor(item) {
@@ -266,7 +264,9 @@ export function mountDiagnostics(parent) {
         !v || row[k] === v || (k === 'status' && v === 'group-' + reports.get(row).group)));
       exportButton.textContent = filtered ? '导出筛选记录' : '导出全部日志';
       root.querySelector('[data-count]').textContent = shown.length + ' 轮';
-      root.querySelector('.turn-latency').innerHTML = latencyTable(shown.map(row => reports.get(row)));
+      const visible = shown.map(row => reports.get(row));
+      latency = { text: responseStats(visible, 'text'), voice: responseStats(visible, 'voice') };
+      root.querySelector('.turn-latency').innerHTML = latencyTable(latency);
       root.querySelector('[data-sensitive]').hidden = !shown.some(row => row.content && Object.keys(row.content).length);
       list.innerHTML = shown.map((row, i) => turnHtml(row, i, reports.get(row))).join('')
         || `<li>${rows.length ? '暂无匹配记录。' : '还没有对话记录。发送消息后，点刷新查看。'}</li>`;
@@ -293,8 +293,8 @@ export function mountDiagnostics(parent) {
     exportButton.onclick = () => update(null, exportButton);
     root.querySelector('[data-clear]').onclick = () => update({ clear: true });
     root.querySelector('[type=checkbox]').onchange = e => update({ debug: e.target.checked });
-    if (!filtered) return data;
-    return shown.length ? { recent: shown } : null;
+    if (!filtered) return { ...data, latency };
+    return shown.length ? { recent: shown, latency } : null;
   }
   async function update(payload, exportButton) {
     if (refresh.disabled) return;

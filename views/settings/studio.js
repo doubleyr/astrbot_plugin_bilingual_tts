@@ -17,7 +17,7 @@ import {
 } from './models.js';
 import { bounded } from './bridge.js';
 import { bindRegenerate, mountInlineAudition } from './audition.js';
-import { canReplay, example, hostedPreviewVoice, previewAudio, previewPayload, singleLine, spoken } from './preview-audio.js';
+import { canReplay, example, previewBatch, previewError, singleLine } from './preview-audio.js';
 const compact = matchMedia('(max-width: 860px)');
 compact.addEventListener('change', () => {
   $('#studioPicker[open]')?.close();
@@ -129,7 +129,8 @@ function switchVoice(index) {
   });
 }
 
-function guardVoice(next, editor = viewState.desk) {
+function guardVoice(next) {
+  const editor = viewState.desk;
   if (!editor?.changed) return next();
   const leave = $('#leaveVoice');
   if (leave.open) return;
@@ -609,7 +610,7 @@ function bindDialogPreview(read, draft) {
       return;
     }
     note.classList.remove('preview-failed');
-    let v = read();
+    const v = read();
     if (!v) return fail($('#error')?.textContent || '请检查声音参数。');
     if (force) endSample(false);
     const gen = ++viewState.generation;
@@ -619,37 +620,20 @@ function bindDialogPreview(read, draft) {
     button.innerHTML = icon('stop') + '停止等待';
     note.textContent = replayOnly ? '正在回放…' : v.tts_provider_id ? '正在核对托管服务…' : '正在生成试听音频…';
     startWaveLoop();
+    const valid = () => gen === viewState.generation && words.isConnected;
     try {
-      if (v.tts_provider_id) {
-        v = await hostedPreviewVoice(v);
-        if (gen !== viewState.generation || !words.isConnected) return;
-      }
-      const res = await previewAudio(row, row.language, previewPayload(v, spoken(row)), { force, replayOnly });
-      if (gen !== viewState.generation || !words.isConnected) return;
-      if (loaded !== res || !sampleUrl) setSample(res, v, player, row.language);
+      const batch = await previewBatch(v, [row], { valid, force, replayOnly });
+      if (!batch || !valid()) return;
+      const [res] = batch.parts;
+      if (loaded !== res || !sampleUrl) setSample(res, batch.voice, player, row.language);
       loaded = res;
       render();
       note.textContent = '';
-    } catch (e) {
-      if (gen === viewState.generation) {
+    } catch (err) {
+      if (valid()) {
         endSample();
         render();
-        const reason = String(
-          e?.response?.data?.message || e?.message || e?.error?.message || e?.error || e || '未收到有效结果'
-        );
-        if (/bearer |api[_-]?key|https?:|data:audio|sk-[a-z0-9]{8}/i.test(reason)) {
-          fail('连接请求失败，请核对语音服务地址和密钥。');
-          return;
-        }
-        if (/timeout|timed out|超时|\b(?:408|504)\b/i.test(reason))
-          fail('请求超时，请检查网络和语音服务响应速度。');
-        else if (
-          /(unsupported|not support).*?(clone|cloning|reference)|(clone|cloning|reference).*?(unsupported|not support)/i.test(
-            reason
-          )
-        )
-          fail('当前模型或接口不支持参考音频克隆，请更换模型或使用音色 ID。');
-        else fail(reason.replace(/^试听(合成)?失败[：:]?\s*/, '').slice(0, 220) || '请检查模型和音色。');
+        fail(previewError(err));
       }
       return;
     }
@@ -657,7 +641,7 @@ function bindDialogPreview(read, draft) {
       player.currentTime = 0;
       await bounded(player.play(), 8000);
     } catch {
-      if (gen === viewState.generation) {
+      if (valid()) {
         endSample(false);
         fail('浏览器无法播放，请检查格式或下载当前。');
       }

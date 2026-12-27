@@ -15,7 +15,6 @@ function sharedModel(v) {
   return (
     modelFor(v)?.model ||
     state.hostModels.get(v.tts_provider_id) ||
-    v.model_id ||
     host?.model ||
     ''
   );
@@ -44,25 +43,15 @@ const outputs = {
   },
 };
 const languages = ['跟随正文', '中文', '日语', '英语', '韩语', '粤语'];
-const fresh = (legacy) => ({
+const fresh = () => ({
   voice_language: '中文',
   output_mode: 'text_then_voice',
-  speak_tendency: 50,
-  speak_probability: legacy?.enable_smart_judge === false ? normalizeProb(legacy.speak_probability) : 50,
-  enable_smart_judge: legacy?.enable_smart_judge !== false,
-  enable_custom_judge: false,
-  custom_judge_rules: '',
+  threshold: 3,
+  speak_probability: 50,
+  enable_smart_judge: true,
   enable_advanced_tts: true,
-  single_round_tool: true,
-  advanced: {
-    max_voice_length: 200,
-    group_cooldown: 0,
-    enable_text_clean: true,
-    custom_clean_rules: '',
-    skip_code_and_url: true,
-    skip_regex_rules: '',
-    custom_prompt_template: '',
-  },
+  max_voice_length: 200,
+  group_cooldown: 0,
 });
 const hasTargets = p => Boolean(p.personas.length || p.sessions.length || p.users.length);
 // Groups intersect. Inside each group, adding an alternative can widen the
@@ -74,7 +63,7 @@ export function broadensTargets(before, after) {
     const was = before[key], next = after[key];
     const unrestricted = items => !items.length || (key === 'sessions' && items.includes(''));
     if (unrestricted(was)) {
-      // A legacy unscoped sender ID also works outside OneBot once scoped to a chat.
+      // A manually entered unscoped sender ID also works outside OneBot once scoped to a chat.
       if (key === 'sessions' && !unrestricted(next) && before.users.length &&
           after.users.some(id => !(id.startsWith('@') && id.includes('/')))) return true;
       continue;
@@ -100,7 +89,7 @@ const modelFor = (v) => state.models.find((m) => m.id === v?.active_custom_tts_i
 const providerFor = (v) =>
   v?.tts_provider_id ? state.providers.find((p) => p.id === v.tts_provider_id) : null;
 export function supportedService(service) {
-  const protocol = service?.protocol === 'nimo' ? 'mimo' : service?.protocol;
+  const protocol = service?.protocol;
   return Object.hasOwn(protocols, protocol) && Object.hasOwn(state.audioProfiles, protocol);
 }
 function controlsFor(v) {
@@ -109,107 +98,42 @@ function controlsFor(v) {
   return supportedService(service) ? service : null;
 }
 
-function effectiveProfile(v) {
-  const c = controlsFor(v);
-  if (!c) return null;
-  const proto = c.protocol === 'nimo' ? 'mimo' : c.protocol;
-  const base = state.audioProfiles[proto];
+// Model-specific overrides come from the same capability data used for synthesis.
+export function serviceProfile(protocol, model = '') {
+  const base = state.audioProfiles[protocol];
   if (!base) return null;
-  const prof = { ...base };
-  const model = sharedModel(v);
-  const low = String(model || '').trim().toLowerCase();
-  if (proto === 'openai') {
-    if (model === CTTS_PRESETS.siliconflow.model) {
-      prof.cloning = 'instant';
-    } else if (low.startsWith('tts-1')) {
-      prof.emotion = false;
-    }
-  } else if (proto === 'elevenlabs') {
-    if (low.startsWith('eleven_v4')) {
-      prof.speed = false;
-    } else if (low && !low.startsWith('eleven_v3') && !low.startsWith('eleven_v4')) {
-      prof.emotion = false;
-    }
-  } else if (proto === 'dashscope' && low.startsWith('qwen') && !low.startsWith('qwen-audio')) {
-    prof.formats = ['wav'];
-    prof.rates = [0];
-    prof.format_rates = {};
-    prof.fixed = [];
-    prof.speed = false;
-    prof.volume = false;
-    prof.pitch = false;
-    prof.emotion = false;
-    prof.cloning = 'none';
-  }
-  return prof;
+  const override = state.audioOverrides?.find(o => o.protocol === protocol && o.pattern.test(model.trim()));
+  return override ? { ...base, ...override.values } : base;
+}
+function effectiveProfile(v) {
+  const service = controlsFor(v);
+  return service ? serviceProfile(service.protocol, sharedModel(v)) : null;
 }
 
-const voiceDefaults = (m) => {
-  const base = state.audioProfiles[m?.protocol];
-  const min = base?.speed_min ?? 0.25;
-  const max = base?.speed_max ?? 2;
-  return {
-    voice_id: '',
-    speed: Math.min(max, Math.max(min, m.speed ?? 1)),
-    volume: m.volume ?? 0,
-  };
-};
-function syncModels() {
-  for (const m of state.models) {
-    if (!supportedService(m)) continue;
-    const users = modelUsers(m);
-    if (!users.length) continue;
-    // A legacy connection can supply tuning to several voices independently.
-    // Tone selection always belongs to the voice, including the default tone.
-    for (const key of ['speed', 'volume']) {
-      if (m[key] != null) {
-        for (const voice of users) voice[key] ??= m[key];
-      }
-      delete m[key];
-    }
-    delete m.voice_id;
-  }
-  for (const v of state.voices)
-    v.model = v.active_custom_tts_id
-      ? modelFor(v)?.name || '语音服务已失效'
-      : providerFor(v)?.id || '请选择语音服务';
-}
-function normalizeTendency(value) {
-  if (value == null || value === '' || !Number.isFinite(Number(value))) return 50;
-  // Match the server's nearest tier, including ties to the even index.
-  const scaled = Math.max(0, Math.min(100, Number(value))) / 25;
-  const lower = Math.floor(scaled);
-  return 25 * (scaled - lower === 0.5 && lower % 2 === 0 ? lower : Math.round(scaled));
-}
-function normalizeProb(value, fallback = 50) {
-  if (value == null || value === '' || !Number.isFinite(Number(value))) return fallback;
-  return Math.max(0, Math.min(100, Math.round(Number(value))));
-}
+export const serviceLabel = v => v.active_custom_tts_id
+  ? modelFor(v)?.name || '语音服务已失效'
+  : providerFor(v)?.id || '请选择语音服务';
+
 function makePlan(row, id) {
   const s = row.settings;
-  const draft = Object.hasOwn(row, 'draft') && row.draft !== false;
-  const tendency = normalizeTendency(s.speak_tendency);
-  const prob = normalizeProb(s.speak_probability, normalizeProb(s.speak_tendency));
   return {
     id,
     name: row.name,
-    planId: row.plan_id || uid(),
-    ruleId: row.rule_id || '',
-    settings: s,
+    planId: row.plan_id,
+    ruleId: row.rule_id,
     voice: state.voices.findIndex((v) => v.id === row.preset_id),
     personas: [...row.personas],
     sessions: row.all_sessions ? ['', ...row.sessions] : [...row.sessions],
-    users: [...(row.users || [])],
-    draft,
-    enabled: !draft && row.enabled === true,
+    users: [...row.users],
+    status: row.status,
     lang: s.voice_language,
-    advanced: s.enable_advanced_tts !== false,
-    smart: s.enable_smart_judge !== false,
-    tendency,
-    prob,
-    out: Object.hasOwn(outputs, s.output_mode) ? s.output_mode : 'text_then_voice',
-    limit: s.advanced.max_voice_length,
-    cooldown: s.advanced.group_cooldown,
+    advanced: s.enable_advanced_tts,
+    smart: s.enable_smart_judge,
+    threshold: s.threshold,
+    prob: s.speak_probability,
+    out: s.output_mode,
+    limit: s.max_voice_length,
+    cooldown: s.group_cooldown,
   };
 }
 export function serializePlan(p) {
@@ -217,24 +141,21 @@ export function serializePlan(p) {
     name: p.name,
     rule_id: ruleFor(p)?.id || '',
     plan_id: p.planId,
-    draft: p.draft,
-    enabled: !p.draft && p.enabled,
+    status: p.status,
     preset_id: state.voices[p.voice]?.id || '',
-    target_mode: 'and',
     users: p.users,
     personas: p.personas,
     sessions: p.sessions.filter(Boolean),
     all_sessions: p.sessions.includes(''),
     settings: {
-      ...p.settings,
       voice_language: p.lang,
       output_mode: p.out,
       enable_smart_judge: p.smart,
       enable_advanced_tts: p.advanced,
-      single_round_tool: true,
-      speak_tendency: p.tendency,
+      threshold: p.threshold,
       speak_probability: p.prob,
-      advanced: { ...p.settings.advanced, max_voice_length: p.limit, group_cooldown: p.cooldown },
+      max_voice_length: p.limit,
+      group_cooldown: p.cooldown,
     },
   };
 }
@@ -419,16 +340,11 @@ function needsTone(v) {
   return !!v.sample_id && !state.library.some((t) => t.mime && t.id === v.sample_id);
 }
 const isCosy = (v) =>
-  controlsFor(v)?.protocol === 'openai' && sharedModel(v) === CTTS_PRESETS.siliconflow.model;
+  controlsFor(v)?.protocol === 'openai' && effectiveProfile(v).cloning === 'instant';
 const cloneProtocol = (d) => (isCosy(d) ? 'cosy' : controlsFor(d)?.protocol);
 const usesText = (p) => ['fish_audio', 'cosy'].includes(p);
-function clipText(t, d) {
-  if (t.transcript != null) return t.transcript;
-  if (t.id === d.sample_id && d.sample_text) return d.sample_text;
-  const old = new Set(
-    state.voices.filter((v) => v.sample_id === t.id && v.sample_text).map((v) => v.sample_text)
-  );
-  return old.size === 1 ? [...old][0] : '';
+function clipText(item, draft) {
+  return item.transcript ?? (item.id === draft.sample_id ? draft.sample_text || '' : '');
 }
 const ruleFor = (p) => state.rules.find((r) => r.id === p.ruleId);
 const ruleUsers = (r) => state.plans.filter((p) => p.ruleId === r.id);
@@ -437,8 +353,6 @@ export {
   sharedModel,
   modelFor,
   effectiveProfile,
-  voiceDefaults,
-  syncModels,
   makePlan,
   mergeTargets,
   addSession,
@@ -464,5 +378,4 @@ export {
   isCosy,
   ruleUsers,
   fresh,
-  normalizeProb,
 };

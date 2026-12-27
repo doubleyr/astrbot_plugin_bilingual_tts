@@ -12,8 +12,7 @@ import {
   modelUsers,
   impactedPlans,
   protocols,
-  sharedModel,
-  syncModels,
+  serviceProfile,
   uid,
 } from './models.js';
 import { bounded, bridge } from './bridge.js';
@@ -33,11 +32,9 @@ export function serviceInfo({ model, host }) {
   const voices = model ? modelUsers(model) : state.voices.filter(v => v.tts_provider_id === host.id);
   const protocol = (model || host).protocol;
   const supported = supportedService(model || host);
-  const models = model ? [model.model] : [...new Set(voices.map(sharedModel).filter(Boolean))];
-  const current = models[0] || state.hostModels.get(host?.id) || host?.model;
-  const conflict = models.length > 1;
-  const summary = [supported ? protocols[protocol] : '需重选协议', conflict ? '多个模型' : current].filter(Boolean).join(' · ');
-  return { voices, supported, summary, current, conflict };
+  const current = model ? model.model : state.hostModels.get(host.id) || host.model;
+  const summary = [supported ? protocols[protocol] : '需重选协议', current].filter(Boolean).join(' · ');
+  return { voices, supported, summary, current };
 }
 function openConnectionPicker({
   current = '',
@@ -308,9 +305,9 @@ function detachTones(key, voices, draft, samplesOnly = false) {
   return true;
 }
 function editHost(host, v, back) {
-  const { voices: used, current, conflict } = serviceInfo({ host });
+  const { voices: used, current } = serviceInfo({ host });
   const hostNotice = renderNoticeHtml(protocolNotice(host.protocol));
-  const inherited = !state.hostModels.has(host.id) && !used.some(voice => voice.model_id);
+  const inherited = !state.hostModels.has(host.id);
   popup(
     '语音服务设置',
     `<p>${esc(host.label || host.id)} · ${esc(protocols[host.protocol])}</p>
@@ -318,8 +315,7 @@ function editHost(host, v, back) {
   ${hostNotice}
   <label class="key-reset"><input type="checkbox" id="followHost" ${inherited ? 'checked' : ''}>
     跟随 AstrBot 的模型${host.model ? '（' + esc(host.model) + '）' : ''}</label>
-  ${modelFields(v?.tts_provider_id === host.id ? sharedModel(v) : conflict ? host.model : current)}
-  ${conflict ? '<small class="usage">旧声音使用了不同模型。确认后将统一模型。</small>' : ''}
+  ${modelFields(current)}
   ${serviceImpact(used, !!v)}${errorBox}`,
     '<button class="btn soft" id="ping">测试连接</button>' + ok('保存共享服务'),
     back
@@ -335,10 +331,9 @@ function editHost(host, v, back) {
   dialog.querySelector('[data-a=ok]').onclick = () => {
     const value = selected();
     if (!value && !follow.checked) return warn('请选择模型或输入模型 ID');
-    if (follow.checked === inherited && (inherited || (!conflict && value === current))) return back();
+    if (follow.checked === inherited && (inherited || value === current)) return back();
     if (
-      host.protocol === 'openai' &&
-      value !== CTTS_PRESETS.siliconflow.model &&
+      serviceProfile(host.protocol, value)?.cloning !== 'instant' &&
       !detachTones('p:' + host.id, used, v, true)
     )
       return;
@@ -346,12 +341,6 @@ function editHost(host, v, back) {
     // the formats supported by the selected model without erasing them.
     if (follow.checked) state.hostModels.delete(host.id);
     else state.hostModels.set(host.id, value);
-    // Retire per-voice model overrides only after an explicit shared selection.
-    const hostKey = 'p:' + host.id;
-    for (const voice of [...used, v]) {
-      if (voice && sourceKey(voice) === hostKey) delete voice.model_id;
-    }
-    if (v?.drafts?.has(hostKey)) delete v.drafts.get(hostKey).model_id;
     impactedPlans(used).forEach(refresh);
     flushChanges();
     back();
@@ -392,7 +381,7 @@ function editModel(existing, done, back, draft) {
      ${Object.entries(protocols).map(([id, label]) => opt(id, label, id === m.protocol)).join('')}
    </select>${icon('down')}</div></label>
    <div class="field" id="urlField">
-    <div class="conn-url-head"><label for="url">API 地址 / 转发反代地址</label><button type="button" class="link conn-guide-link" data-jump-about="about-no-api">没有 API？</button></div>
+    <div class="conn-url-head"><label for="url">API 地址 / 转发反代地址</label><a class="link conn-guide-link" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/refactor/README.md#没有-api语音服务选型" target="_blank" rel="noopener noreferrer">没有 API？↗</a></div>
     <input autocomplete="off" type="url" maxlength="500" id="url" value="${esc(m.base_url)}">
    </div>
   </div>
@@ -540,7 +529,7 @@ function editModel(existing, done, back, draft) {
       const endpointChanged =
         o.protocol !== existing.protocol ||
         o.base_url.replace(/\/+$/, '') !== existing.base_url.replace(/\/+$/, '');
-      const incompatible = o.protocol === 'openai' && o.model !== existing.model;
+      const incompatible = o.model !== existing.model && serviceProfile(o.protocol, o.model)?.cloning !== 'instant';
       if (
         (endpointChanged || incompatible) &&
         !detachTones('m:' + existing.id, modelUsers(existing), draft, !endpointChanged)
@@ -560,7 +549,6 @@ function editModel(existing, done, back, draft) {
       invalidateServicePreviews(existing.id);
     if (existing) Object.assign(existing, o);
     else state.models.push(o);
-    syncModels();
     endSample();
     displayVoice();
     state.plans.forEach(refresh);

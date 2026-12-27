@@ -72,7 +72,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         url = f"{base}/v1beta/models/{urllib.parse.quote(model, safe='')}:generateContent"
 
     extra = req.extra or {}
-    prompt = f"{req.emotion}: {req.text}" if req.emotion else req.text
+    prompt = req.text
     multi = _parse_multi_speakers(extra.get("multi_speakers", ""))
     speech_cfg: dict[str, Any] = {}
     if len(multi) == 2:

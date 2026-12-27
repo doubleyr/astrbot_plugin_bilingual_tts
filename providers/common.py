@@ -15,7 +15,6 @@ class SpeechInput(NamedTuple):
     format: str
     speed: float
     volume: float
-    emotion: str
     pitch: int
     transcript: str
     sample: Callable[..., Any] | None

@@ -24,7 +24,6 @@ from .core.diagnostics import model_done
 from .core.files import AudioFiles
 from .core.http import Transport
 from .core.library import VoiceLibrary
-from .core.migration import LegacyMigration
 from .core.plans import VoicePlans
 from .core.preview import Preview
 from .core.prompts import PromptBuilder
@@ -34,6 +33,7 @@ from .core.settings import Settings
 from .core.synthesis import Synthesizer
 from .core.tools import SpeechTool
 from .core.turn import reply_state
+from .core.validation import validate_config
 from .defaults import (
     PLUGIN_DISPLAY_NAME,
     PLUGIN_NAME,
@@ -52,7 +52,7 @@ class BetterTTSPlugin(Star):
         super().__init__(context)
         self.config = config
         self._cleanup: asyncio.Task | None = None
-        LegacyMigration(config=config).migrate_legacy_config()
+        validate_config(config)
         self.files = AudioFiles(config=self.config)
         self.catalog = ProviderCatalog(context=self.context)
         self.http = Transport()
@@ -90,7 +90,6 @@ class BetterTTSPlugin(Star):
         )
         self.preview = Preview(
             catalog=self.catalog,
-            cleaning=self.cleaning,
             http=self.http,
             plans=self.plans,
             settings=self.settings,
@@ -161,10 +160,7 @@ class BetterTTSPlugin(Star):
             ("config", self.settings.api_get_config, ["GET"], "Get configuration"),
             ("config/save", self.settings.api_save_config, ["POST"], "Save configuration"),
             ("tts/preview", self.preview.api_preview_tts, ["POST"], "Preview audio"),
-            # New pages use only this route. An old plugin that still tries
-            # synthesis on ping must fail closed until the host reloads it.
-            ("tts/catalog", self.preview.api_ping_custom_tts, ["POST"], "Query service catalog"),
-            ("tts/ping", self.preview.api_ping_custom_tts, ["POST"], "Legacy catalog query"),
+            ("tts/catalog", self.preview.api_catalog, ["POST"], "Query service catalog"),
             ("library", self.cloning.api_library, ["POST"], "Manage voices"),
             ("sessions", self.sessions.api_get_sessions, ["GET"], "List sessions"),
         )

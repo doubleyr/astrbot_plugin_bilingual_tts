@@ -98,8 +98,7 @@ function cloneManager(box, d, choices, visit, show) {
       }
     }
   }
-  const rawProto = controlsFor(d)?.protocol || '';
-  const serviceProto = rawProto === 'nimo' ? 'mimo' : rawProto;
+  const serviceProto = controlsFor(d)?.protocol || '';
   const DISCOVERY_CFG = {
     fish_audio: {
       tabLabel: '在线搜索',

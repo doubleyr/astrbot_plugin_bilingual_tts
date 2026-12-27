@@ -23,32 +23,33 @@ TEXT_REQUIRED = {
     "code": "打开 `config.ini`。",
     "table": "| 时间 | 地点 |\n| --- | --- |\n| 明天 | 公园 |",
     "steps": "一、关闭窗口\n二、重新打开",
-    "summary": "从地铁站往南走到红绿灯路口，再左转就能看到邮局了。",
     "number": "请于 18:45 前到达。",
 }
 
 
 def voice_config(mode, *, tool, smart, probability=100):
+    defaults = import_module(ROOT.name + ".defaults")
     settings = dict(
         enable_advanced_tts=tool,
         enable_smart_judge=smart,
-        speak_tendency=50,
+        threshold=3,
         speak_probability=probability,
-        enable_custom_judge=False,
-        custom_judge_rules="",
         voice_language="日语",
-        advanced={},
         output_mode=mode,
+        max_voice_length=200,
+        group_cooldown=0,
     )
     return dict(
+        config_version=4,
         enable=True,
-        persona_config_version=2,
-        speak_probability=probability,
-        voice_rules=[dict(id="r")],
-        custom_tts_models=[dict(id="service", protocol="edge_tts")],
-        voice_presets=[dict(id="p", active_custom_tts_id="service", tts_provider_id="", voice_id="voice")],
+        tts_concurrency=4,
+        provider_models=[],
+        voice_rules=[dict(id="r", name="规则", **defaults.RULE_DEFAULTS)],
+        custom_tts_models=[dict(id="service", name="本地服务", protocol="edge_tts", model="", base_url="", api_key="")],
+        voice_presets=[dict(id="p", name="示例", active_custom_tts_id="service", tts_provider_id="", voice_id="voice")],
         voice_plans=[
-            dict(name="本地", enabled=True, all_sessions=True, preset_id="p", rule_id="r", settings=settings)
+            dict(plan_id="plan", name="本地", status="enabled", all_sessions=True, sessions=[], personas=[],
+                 users=[], preset_id="p", rule_id="r", settings=settings)
         ],
     )
 
@@ -85,6 +86,8 @@ async def replay(
     script = "また明日ね。ゆっくり休んでね。" if mode == "voice_only" else "おやすみ"
     if problem in TEXT_REQUIRED:
         script = "わかった"
+    if problem == "short_translation":
+        body, script = "お誕生日おめでとうございます。", "生日快乐！"
     supplied = script
     if problem in ("code_only", "mixed_code"):
         supplied = '    print("demo")' + ("\n" + script if problem == "mixed_code" else "")
@@ -96,6 +99,8 @@ async def replay(
     if not smart or problem == "missing_score":
         score = None
     config = voice_config(mode, tool=tool, smart=smart, probability=0 if problem == "zero_probability" else 100)
+    if problem == "short_translation":
+        config["voice_plans"][0]["settings"]["voice_language"] = "中文"
     host = dict(astrbot_config)
     host["platform_settings"] = copy.deepcopy(host["platform_settings"])
     host["platform_settings"].update(reply_with_mention=False, reply_with_quote=False)
@@ -110,10 +115,10 @@ async def replay(
     )
     context.register_web_api = lambda *args: context.registered_web_apis.append(args)
     plugin = plugin_type(context, config)
-    assert len(context.registered_web_apis) == 8
+    assert len(context.registered_web_apis) == 7
     routes = {path: (handler, methods) for path, handler, methods, _ in context.registered_web_apis}
-    for route in ("catalog", "ping"):
-        assert routes[f"/astrbot_plugin_bilingual_tts/tts/{route}"] == (plugin.preview.api_ping_custom_tts, ["POST"])
+    assert routes["/astrbot_plugin_bilingual_tts/tts/catalog"] == (plugin.preview.api_catalog, ["POST"])
+    assert "/astrbot_plugin_bilingual_tts/tts/ping" not in routes
     assert routes["/astrbot_plugin_bilingual_tts/tts/preview"] == (plugin.preview.api_preview_tts, ["POST"])
     webchat = problem.startswith("webchat_")
     adapter = WebChatMessageEvent if webchat else AstrMessageEvent
@@ -233,11 +238,13 @@ async def replay(
             first = "audio"
         elif problem in ("body_error", "rejected", "cancel_hook"):
             first = "cancel"
+    if tool and problem == "fallback":
+        first = ""  # Unsolicited tags are stripped without scheduling speech.
     started, ready = asyncio.Event(), asyncio.Event()
     body_ack, cancelled, voice_sent = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def synth(model, line, **kwargs):
-        assert set(kwargs) == {"max_retries", "total_timeout"}
+        assert set(kwargs) == {"total_timeout"}
         timeline.append("synth")
         spoken.append(line)
         started.set()
@@ -421,6 +428,7 @@ async def replay(
     assert timeline.count("model") == 1 + int(problem == "query"), label
     silent = problem in ("low_score", "missing_score", "zero_probability", "text", "missing_script", "code_only")
     silent |= problem in ("record_text", "record_mid_turn")
+    silent |= tool and problem == "fallback"
     silent |= mode == "voice_only" and problem in TEXT_REQUIRED
     assert timeline.count("synth") == int(not silent), label
     assert spoken == ([] if silent else [script]), (label, spoken)
@@ -479,47 +487,54 @@ async def replay(
             assert timeline.index("voice") < timeline.index("body"), label
 
 
-async def check_old_settings():
-    # Load through the host: it removes keys outside the current schema before plugin startup.
+async def check_settings():
     from astrbot.api import AstrBotConfig
     from astrbot.core import astrbot_config
 
-    migrate = import_module(ROOT.name + ".core.migration").LegacyMigration
     schema = json.loads((ROOT / "_conf_schema.json").read_text())
-    for percent in (0, 37):
-        path = Path.cwd() / "old.json"
-        path.write_text(json.dumps(dict(enable=False, trigger_mode="probability", trigger_probability=percent / 100)))
-        for _ in range(2):
-            config = AstrBotConfig(config_path=str(path), schema=schema)
-            migrate(config=config).migrate_legacy_config()
-            assert not config["enable"] and not config["enable_smart_judge"]
-            assert config["speak_probability"] == percent and not config["voice_plans"]
-
-    # The old first plan used a shared voice. Clearing its selection must
-    # neither activate the catch-all for this group nor edit the shared voice.
     plugin_type = import_module(ROOT.name + ".main").BetterTTSPlugin
-    old = voice_config("text_then_voice", tool=True, smart=True)
-    default = old["voice_plans"][0]
-    scoped = dict(default, name="旧方案", all_sessions=False, sessions=["offline:GroupMessage:7"])
-    old["voice_plans"] = [dict(scoped, muted=True), dict(default, muted=False)]
-    path = Path.cwd() / "old_plans.json"
-    path.write_text(json.dumps(old))
-    for _ in range(3):
-        config = AstrBotConfig(config_path=str(path), schema=schema)
-        plugin = plugin_type(NS(get_config=lambda **kw: astrbot_config), config)
-        try:
-            assert config["voice_plans"] == [dict(scoped, preset_id=""), default]
-            assert config["voice_presets"] == old["voice_presets"]
-            for group, enabled in (("7", False), ("8", True)):
-                event = NS(unified_msg_origin=f"offline:GroupMessage:{group}")
-                assert plugin.plans._plan_voice("default", event)["_enabled"] is enabled
-            config.save_config()
-        finally:
-            await plugin.terminate()
+    path = Path.cwd() / "settings.json"
+    context = NS(get_config=lambda **kw: astrbot_config)
+
+    def load():
+        return AstrBotConfig(config_path=str(path), schema=schema)
+
+    config = load()
+    assert set(config) == set(schema) and len(config) == 8 and config["config_version"] == 4
+    assert not config["voice_plans"] and config["voice_rules"][0]["id"] == "default"
+    plugin = plugin_type(context, config)
+    await plugin.terminate()
+    config["voice_rules"] = []
+    config.save_config()
+    assert load()["voice_rules"] == []
+
+    current = voice_config("text_then_voice", tool=True, smart=True)
+    path.write_text(json.dumps(current))
+    config = load()
+    plugin = plugin_type(context, config)
+    try:
+        assert config == current
+        assert plugin.plans._plan_voice("default", NS(unified_msg_origin="offline:GroupMessage:7"))["_enabled"]
+    finally:
+        await plugin.terminate()
+
+    # The host can insert the current schema version into old settings.
+    # A stale muted row must never silently become an active route.
+    del current["config_version"]
+    current["voice_plans"][0].update(enabled=True, muted=True)
+    path.write_text(json.dumps(current))
+    config = load()
+    try:
+        plugin = plugin_type(context, config)
+    except ValueError as exc:
+        assert "配置" in str(exc)
+    else:
+        await plugin.terminate()
+        raise AssertionError("accepted incompatible settings")
 
 
 async def main():
-    await check_old_settings()
+    await check_settings()
     cases = 0
     for mode in ("text_then_voice", "voice_then_text", "voice_only", "text_async_voice"):
         for tool in (True, False):
@@ -567,6 +582,7 @@ async def main():
                     "text",
                     "webchat_body",
                     "webchat_voice",
+                    "short_translation",
                     *TEXT_REQUIRED,
                 ):
                     await replay(

@@ -19,12 +19,11 @@ from ..compat import (
 from ..defaults import PLUGIN_DISPLAY_NAME
 from .diagnostics import content, model_done, step
 from .synthesis import DeferredSpeech
-from .tags import parse_reply, tool_script
+from .tags import tool_script
 from .turn import (
     FinalBody,
     VoiceTurn,
     body_text,
-    conflicting_voice,
     narration_of,
     reply_state,
     voice_decision,
@@ -81,27 +80,17 @@ class SpeechTool:
                     SpeechTool._replace_text(message, clean)
             break
 
-    @staticmethod
-    def _prepare_single_round(event, reply_text, speech_text) -> VoiceTurn | None:
+    def _prepare_single_round(self, event, body) -> VoiceTurn | None:
         state = reply_state(event).native
         if state is None or state.turn.cancellation_requested or event.is_stopped():
             return None
-        decision = voice_decision(state.run)
+        decision, conflict = voice_decision(state.run, smart=self.plans.get_enable_smart_judge())
         if decision is None:
             return None
         state.decision = decision
+        state.conflicting_voice = conflict
         state.narration = narration_of(decision)
-        # reply_text is the complete answer. Narration can be a preamble, a
-        # translation or even just [voice]. Never promote a marker to an answer.
-        state.body = body_text(reply_text)
-        if not state.body:
-            # A legacy inline pair or the spoken text itself can supply the
-            # missing answer. Unrelated narration alone is not sufficient.
-            answer = parse_reply(state.narration)
-            if answer.script or answer.body.strip() == str(speech_text or "").strip():
-                state.body = answer.body.strip()
-        if not state.body:
-            return None
+        state.body = body
         return state
 
     @staticmethod
@@ -201,18 +190,22 @@ class SpeechTool:
 
         if reply.attempted:
             return "本轮已尝试处理语音，请勿重复调用。"
+        # A preamble or a translation cannot stand in for the final answer.
+        body = body_text(reply_text)
         try:
-            plan = self._prepare_single_round(event, reply_text, text)
+            plan = self._prepare_single_round(event, body) if body else None
         except Exception as exc:
             logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 单轮能力检查失败，沿用原流程 ({type(exc).__name__})")
             plan = None
 
         state = reply.native
-        if state is not None and plan is None:
+        if not body or (state is not None and plan is None):
             # The same decision still has work to do, or supplied no answer.
             # Do not spend the voice attempt or hide the later, actual reply.
             reply.unfinished_tool = True
             step(event, "mode", "unfinished", outcome="unfinished")
+            if state is None:
+                return "请先完成任务并提交完整正文。"
             self._clean_tool_narration(state)
             if state.extra and not state.turn.cancellation_requested and not event.is_stopped():
                 self._emit(state, event, "")
@@ -222,7 +215,6 @@ class SpeechTool:
             state.notice = None
             return "当前任务尚未完成，未发送语音。"
 
-        body = plan.body if plan else body_text(reply_text)
         output_mode = self.plans.get_output_mode()
 
         def finish(status_text: str, *, spoke: bool = False) -> str | None:
@@ -239,7 +231,7 @@ class SpeechTool:
             return None
 
         content(event, "body", body)
-        if plan and conflicting_voice(plan.decision, smart=self.plans.get_enable_smart_judge()):
+        if plan and plan.conflicting_voice:
             reply.attempted = True
             self.rhythm.skip(event, "conflicting_voice")
             return finish("同一正文的语音参数冲突，保留文字。")

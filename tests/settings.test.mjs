@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  addSession, connectionKey, controlsFor, fresh, hasTargets, makePlan, mergeTargets, selectSession, syncModels,
-  audioValues, broadensTargets, effectiveProfile, sameKeyTarget,
+  addSession, connectionKey, controlsFor, fresh, hasTargets, makePlan, mergeTargets, selectSession, serviceLabel, serviceProfile,
+  audioValues, broadensTargets, clipText, effectiveProfile, sameKeyTarget,
   missingFields, outputs, serializePlan, sharedModel, suggestPreviewLanguage,
 } from '../views/settings/models.js';
 import { loadState, targetIndex } from '../views/settings/store.js';
@@ -12,28 +12,21 @@ import { builtinVoiceName, builtinVoicesFor } from '../views/settings/presets.js
 function savedPlan() {
   loadState({ voices: [{ id: 'voice' }], rules: [{ id: 'rule' }] });
   return {
-    name: '会话方案', plan_id: 'plan-1', enabled: true, draft: false, target_mode: 'and',
+    name: '会话方案', plan_id: 'plan-1', status: 'enabled',
     preset_id: 'voice', rule_id: 'rule',
     personas: ['qq:GroupMessage:12', '旧人格'], sessions: ['qq:GroupMessage:12'],
     users: ['@qq/123'], all_sessions: false, settings: fresh(),
   };
 }
 
-test('previously published plans keep their identity when incomplete, drafts cannot join routing', () => {
-  const legacy = { ...savedPlan(), preset_id: '', expression: { mode: 'unused' } };
-  delete legacy.draft;
-  const plan = makePlan(legacy, 9);
-  assert.equal(plan.draft, false);
-  assert.equal(plan.enabled, true);
-  assert.deepEqual(missingFields(plan), ['声音']);
-  assert.equal(serializePlan(plan).plan_id, 'plan-1');
-  assert.equal(Object.hasOwn(serializePlan(plan), 'expression'), false);
-  const draft = makePlan({ ...legacy, draft: true }, 0);
-  assert.equal(draft.enabled, false);
-  draft.enabled = true;
-  assert.equal(serializePlan(draft).enabled, false);
-  assert.equal(serializePlan(draft).draft, true);
-  assert.equal(makePlan({ ...legacy, draft: 'false' }, 3).enabled, false);
+test('one status field represents drafts, enabled and disabled plans even when missing a voice', () => {
+  for (const status of ['draft', 'enabled', 'disabled']) {
+    const row = { ...savedPlan(), status, preset_id: '' };
+    const plan = makePlan(row, 9);
+    assert.equal(plan.status, status);
+    assert.deepEqual(missingFields(plan), ['声音']);
+    assert.deepEqual(serializePlan(plan), row);
+  }
 });
 
 test('readiness checks service, exactly one usable tone, a target and a rule', () => {
@@ -83,7 +76,7 @@ test('audience expansion uses AND across groups and OR within a group', () => {
   assert.ok(broadensTargets(none, all));
   assert.ok(broadensTargets(scoped, { ...scoped, sessions: [''] }));
   assert.ok(!broadensTargets({ ...scoped, sessions: [] }, { ...scoped, sessions: [''] }));
-  // In a specific chat the legacy sender fallback can newly match outside OneBot.
+  // In a specific chat an unscoped sender can newly match outside OneBot.
   assert.ok(broadensTargets({ ...none, users: ['123'] }, { ...none, users: ['123'], sessions: ['chat'] }));
   assert.ok(!broadensTargets(all, { ...none, users: ['123'], sessions: ['chat'] }));
 });
@@ -135,28 +128,29 @@ test('an unassigned plan keeps its scope and needs a voice in every output mode'
   }
 });
 
-test('legacy probability survives switching modes and saving unrelated fields', () => {
-  const row = savedPlan();
-  delete row.settings.speak_probability;
-  row.settings.speak_tendency = 37;
-  row.settings.enable_smart_judge = false;
-  const plan = makePlan(row, 0);
-  plan.smart = true;
-  plan.lang = '英语';
-  const settings = serializePlan(plan).settings;
-  assert.equal(settings.speak_tendency, 25);
-  assert.equal(settings.speak_probability, 37);
-  assert.equal(settings.voice_language, '英语');
+test('plans contain only local choices, with independent score threshold and probability', () => {
+  assert.deepEqual(fresh(), {
+    voice_language: '中文', output_mode: 'text_then_voice', threshold: 3,
+    speak_probability: 50, enable_smart_judge: true, enable_advanced_tts: true,
+    max_voice_length: 200, group_cooldown: 0,
+  });
+  for (const threshold of [5, 4, 3, 2, 1]) for (const speak_probability of [0, 37, 100]) {
+    const row = savedPlan();
+    Object.assign(row.settings, { threshold, speak_probability, enable_smart_judge: false });
+    const plan = makePlan(row, 0);
+    plan.smart = true;
+    assert.deepEqual(serializePlan(plan).settings, { ...row.settings, enable_smart_judge: true });
+    assert.equal(serializePlan(plan).rule_id, 'rule');
+  }
 });
 
-test('the first manually created plan can inherit an old probability, including zero', () => {
-  for (const probability of [0, 37]) {
-    const first = fresh({ enable_smart_judge: false, speak_probability: probability });
-    assert.equal(first.enable_smart_judge, false);
-    assert.equal(first.speak_probability, probability);
-  }
-  assert.equal(fresh().enable_smart_judge, true);
-  assert.equal(fresh({ enable_smart_judge: true, speak_probability: 37 }).speak_probability, 50);
+test('a clip can use its own transcript or the current voice text without borrowing from another voice', () => {
+  loadState({ voices: [{ sample_id: 'clip', sample_text: '别的声音' }] });
+  const draft = { sample_id: 'clip', sample_text: '当前声音' };
+  assert.equal(clipText({ id: 'clip' }, {}), '');
+  assert.equal(clipText({ id: 'clip' }, draft), draft.sample_text);
+  assert.equal(clipText({ id: 'clip', transcript: '' }, draft), '');
+  assert.equal(clipText({ id: 'clip', transcript: '库内原文' }, draft), '库内原文');
 });
 
 test('preview examples follow the plan until the user edits a script or chooses a language', () => {
@@ -195,13 +189,10 @@ test('a hosted connection uses its actual model unless the user chose a differen
   const voice = { tts_provider_id: provider.id };
   const hostModels = new Map();
   loadState({ providers: [provider], models: [], voices: [voice], hostModels });
-  syncModels();
   assert.equal(sharedModel(voice), 'tts-1');
   assert.equal(hostModels.size, 0);
   delete provider.model;
   assert.equal(sharedModel(voice), '');
-  voice.model_id = 'tts-1-hd';
-  assert.equal(sharedModel(voice), 'tts-1-hd');
   hostModels.set(provider.id, 'gpt-4o-mini-tts');
   assert.equal(sharedModel(voice), 'gpt-4o-mini-tts');
 });
@@ -213,7 +204,9 @@ test('switching a hosted model projects its format without erasing saved or draf
   const draft = { ...voice, format: 'wav', sample_rate: 24000 };
   const audioProfiles = { dashscope: { formats: ['mp3', 'wav'], rates: [16000, 22050, 24000] } };
   const hostModels = new Map();
-  loadState({ providers: [host], models: [], voices: [voice, unrelated], hostModels, audioProfiles });
+  loadState({ providers: [host], models: [], voices: [voice, unrelated], hostModels, audioProfiles,
+    audioOverrides: [{ protocol: 'dashscope', pattern: /^qwen(?!-audio)/i, values: { formats: ['wav'], rates: [0] } }],
+  });
   hostModels.set(host.id, 'qwen3-tts-flash');
   for (const v of [voice, draft]) {
     assert.deepEqual(audioValues(effectiveProfile(v), v), { format: 'wav', sample_rate: 0 });
@@ -242,36 +235,23 @@ test('an open connection editor cannot reuse a pending key at another target', (
   assert.deepEqual(connectionKey(original, target, 'newer', true), { api_key: '', has_api_key: false });
 });
 
-test('legacy tuning follows each voice on first use, retaining explicit values and tone selection', () => {
-  const model = { id: 'old', protocol: 'openai', name: '旧服务', speed: 1.2, volume: -3, voice_id: 'old' };
-  const unused = { ...model, id: 'other' };
-  const before = { ...unused };
-  const voices = [
-    { active_custom_tts_id: model.id, use_default_tone: true },
-    { active_custom_tts_id: model.id, voice_id: 'kept', speed: 1 },
-    { active_custom_tts_id: model.id, sample_id: 'file', volume: 0 },
-    { tts_provider_id: model.id },
-  ];
-  loadState({ models: [model, unused], voices, providers: [], audioProfiles: { openai: {} } });
-  syncModels();
-  assert.deepEqual(voices.map(v => [v.speed, v.volume]), [[1.2, -3], [1, -3], [1.2, 0], [undefined, undefined]]);
-  assert.deepEqual(voices.map(v => v.voice_id), [undefined, 'kept', undefined, undefined]);
-  assert.deepEqual(model, { id: 'old', protocol: 'openai', name: '旧服务' });
-  assert.deepEqual(unused, before);
-  const migrated = structuredClone(voices);
-  syncModels();
-  assert.deepEqual(voices, migrated);
+test('model capabilities follow the server table without changing other models', () => {
+  loadState({ audioProfiles: { openai: { speed: true, cloning: 'none' }, another: { speed: true } },
+    audioOverrides: [{ protocol: 'openai', pattern: /^future-model$/i, values: { speed: false, cloning: 'instant' } }],
+  });
+  assert.deepEqual(serviceProfile('openai', ' Future-Model '), { speed: false, cloning: 'instant' });
+  assert.deepEqual(serviceProfile('openai', 'future-model-2'), { speed: true, cloning: 'none' });
+  assert.deepEqual(serviceProfile('another', 'future-model'), { speed: true });
 });
 
 test('unknown services stay editable without enabling preview or erasing their settings', () => {
-  const model = { id: 'old', protocol: 'other', name: '旧服务', speed: 1.2, voice_id: 'abc' };
+  const model = { id: 'old', protocol: 'other', name: '待检查服务' };
   const voice = { active_custom_tts_id: model.id };
   loadState({ models: [model], voices: [voice], audioProfiles: { edge_tts: {} } });
   const before = { ...model };
-  syncModels();
   assert.deepEqual(model, before);
   assert.equal(controlsFor(voice), null);
-  assert.equal(voice.model, '旧服务');
+  assert.equal(serviceLabel(voice), '待检查服务');
   model.protocol = 'edge_tts';
   assert.equal(controlsFor(voice), model);
 });

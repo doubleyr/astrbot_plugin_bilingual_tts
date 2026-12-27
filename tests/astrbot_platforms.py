@@ -422,7 +422,7 @@ async def check_chats(event, path, platform):
     @asynccontextmanager
     async def chat(target, mode, *, tool=False, body="明天见"):
         config = Config(voice_config(mode, tool=tool, smart=False))
-        config["voice_plans"][0]["settings"]["advanced"]["group_cooldown"] = 60
+        config["voice_plans"][0]["settings"]["group_cooldown"] = 60
         plugin = plugin_type(NS(get_config=lambda **kw: astrbot_config), config)
         try:
             plugin.synthesis.synthesize_with_custom_tts = AsyncMock(return_value=str(path))

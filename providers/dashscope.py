@@ -117,8 +117,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         "volume": vol,
         "pitch": pitch,
     }
-    if req.emotion:
-        inp["instruction"] = req.emotion
     if extra.get("language_hints"):
         hints = [h.strip() for h in re.split(r"[,，\s]+", str(extra["language_hints"])) if h.strip()]
         if hints:

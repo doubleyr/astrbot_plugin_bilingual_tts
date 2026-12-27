@@ -29,9 +29,7 @@ import {
   providerFor,
   sharedModel,
   sourceKey,
-  syncModels,
   uid,
-  voiceDefaults,
   voiceUsers,
 } from './models.js';
 import { state, syncState, viewState } from './store.js';
@@ -45,7 +43,6 @@ import { audioFields, bindAudio } from './audio.js';
 import { editHost, editModel, openConnectionPicker, serviceEntries } from './connections.js';
 function editVoice(p, i, draft, back) {
   const inline = viewState.page === 'studio';
-  viewState.restoreDialogVoice = null;
   const keepY = inline ? (viewState.studioScrollY !== null ? viewState.studioScrollY : window.scrollY) : 0;
   if (inline) {
     viewState.studioScrollY = null;
@@ -145,26 +142,11 @@ function editVoice(p, i, draft, back) {
    </div>
   </div>`;
   };
-  // A provider-specific fixed value on an existing voice remains editable.
-  const fixedEmotion = String(v.emotion || '').trim();
-  const fixedControl = fixedEmotion
-    ? `<div class="field">
-        <div class="param-head"><label for="fixedEmotion">服务固定语气</label>
-          <button type="button" class="link" id="releaseEmotion">清除</button></div>
-        <textarea id="fixedEmotion" rows="2" maxlength="120">${esc(fixedEmotion)}</textarea>
-        <small>${profile?.emotion ? '按当前服务要求填写。' : '当前模型不支持此参数。'}清空并保存后恢复服务默认值。</small>
-      </div>` : '';
   const extraSchema = controls ? state.extraSchemas?.[controls.protocol] || [] : [];
   const activeModelLow = String(sharedModel(v) || '').trim().toLowerCase();
   const activeFmt = audioValues(profile, v)?.format || '';
   const extraDisabled = (spec, fmt) => {
-    if (
-      spec.non_qwen3 &&
-      controls?.protocol === 'dashscope' &&
-      activeModelLow.startsWith('qwen') &&
-      !activeModelLow.startsWith('qwen-audio')
-    )
-      return true;
+    if (spec.non_qwen3 && profile.qwen_multimodal) return true;
     if (spec.only_models && !spec.only_models.includes(activeModelLow)) return true;
     if (spec.only_prefixes && !spec.only_prefixes.some((pf) => activeModelLow.startsWith(pf))) return true;
     if (spec.exclude_prefixes && spec.exclude_prefixes.some((pf) => activeModelLow.startsWith(pf))) return true;
@@ -209,7 +191,6 @@ function editVoice(p, i, draft, back) {
   <details class="extra-params voice-advanced">
     <summary>高级设置<small></small></summary>
     <div class="voice-options-extra">
-     ${fixedControl}
      ${audioFields(profile, v)}
      ${extraSection}
     </div>
@@ -360,12 +341,6 @@ function editVoice(p, i, draft, back) {
         input.dispatchEvent(new Event('input', { bubbles: true }));
       };
   });
-  const release = root.querySelector('#releaseEmotion');
-  if (release) release.onclick = () => {
-    const input = root.querySelector('#fixedEmotion');
-    input.value = '';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  };
   $('#voice-name').placeholder = '留空使用' + numbered('声音', state.voices, state.voices[i]);
   let useDefault = !!v.use_default_tone,
     missingTone = !!v.tone_missing,
@@ -463,7 +438,6 @@ function editVoice(p, i, draft, back) {
       if (badge) badge.textContent = count ? '已设 ' + count + ' 项' : '全部默认';
       advanced.querySelector('summary small').textContent = [
         (advanced.querySelector('#audioFormat')?.value || activeFmt).toUpperCase(),
-        advanced.querySelector('#fixedEmotion')?.value.trim() && '固定语气',
         count && '自定义参数',
       ].filter(Boolean).join(' · ');
     };
@@ -475,7 +449,6 @@ function editVoice(p, i, draft, back) {
     name: $('#voice-name').value,
     ...(controls
       ? {
-          emotion: root.querySelector('#fixedEmotion')?.value.trim() || '',
           pitch: profile.pitch ? $('#pitch')?.value : undefined,
           tone_missing: missingTone,
           use_default_tone: useDefault,
@@ -513,14 +486,6 @@ function editVoice(p, i, draft, back) {
   }
   const readDraft = () => retainPreferences(read(), v);
   const resume = (d) => editVoice(p, i, d, back);
-  const connectionDraft = () => {
-    const d = readDraft();
-    // Service dialogs replace the controls. A guide link may leave the entire
-    // dialog stack, so keep a direct way to reconstruct this exact draft.
-    if (inline) viewState.desk.restoreDraft = () => resume(d);
-    else viewState.restoreDialogVoice = () => resume(d);
-    return d;
-  };
   const initial = inline && viewState.desk?.id === v.id ? viewState.desk.initial : original || v;
   const normNum = (val, def) => {
     if (val === '' || val == null) return String(def);
@@ -548,7 +513,6 @@ function editVoice(p, i, draft, back) {
       caps?.speed ? normNum(o.speed, 1) : '',
       caps?.volume ? normNum(o.volume, 0) : '',
       caps?.pitch ? normNum(o.pitch, 0) : '',
-      String(o.emotion ?? '').trim(),
       normExtra(o.extra),
     ]);
   };
@@ -558,9 +522,7 @@ function editVoice(p, i, draft, back) {
     drafts.set(sourceKey(d), {
       tone_missing: d.tone_missing,
       use_default_tone: d.use_default_tone,
-      emotion: d.emotion,
       pitch: d.pitch,
-      model_id: d.model_id,
       voice_id: d.voice_id,
       sample_id: d.sample_id,
       sample_text: d.sample_text,
@@ -570,7 +532,6 @@ function editVoice(p, i, draft, back) {
       volume: d.volume,
       extra: d.extra ? { ...d.extra } : {},
     });
-    const defaults = model ? voiceDefaults(model) : { voice_id: '', speed: undefined, volume: undefined };
     resume({
       ...d,
       drafts,
@@ -578,13 +539,11 @@ function editVoice(p, i, draft, back) {
       use_default_tone: false,
       sample_id: '',
       sample_text: '',
-      emotion: '',
       pitch: undefined,
-      model_id: undefined,
       format: undefined,
       sample_rate: undefined,
       extra: {},
-      ...defaults,
+      voice_id: '', speed: undefined, volume: undefined,
       ...drafts.get(key),
       active_custom_tts_id: model?.id || '',
       tts_provider_id: key.startsWith('p:') ? key.slice(2) : '',
@@ -620,7 +579,7 @@ function editVoice(p, i, draft, back) {
     });
   };
   $('#model').onclick = () => {
-    const draft = connectionDraft();
+    const draft = readDraft();
     if (connections.length) chooseConnection(draft);
     else addConnection(draft, () => resume(draft));
   };
@@ -634,16 +593,16 @@ function editVoice(p, i, draft, back) {
   );
   if (host) {
     root.querySelector('[data-a=modify]').onclick = () => {
-      const d = connectionDraft();
+      const d = readDraft();
       editHost(host, d, () => resume(d));
     };
   }
   if (m) {
     root.querySelector('[data-a=modify]').onclick = () => {
-      const d = connectionDraft();
+      const d = readDraft();
       editModel(
         m,
-        () => resume({ ...d, volume: d.volume ?? 0 }),
+        () => resume(d),
         () => resume(d),
         d
       );
@@ -679,13 +638,11 @@ function editVoice(p, i, draft, back) {
       name: d.name.trim() || numbered('声音', state.voices, state.voices[i]),
       active_custom_tts_id: m ? m.id : '',
       tts_provider_id: m ? '' : d.tts_provider_id,
-      voice_id: controls ? d.voice_id.trim() : '',
+      voice_id: d.voice_id.trim(),
       ...(d.use_default_tone ? { use_default_tone: true } : {}),
       ...(d.sample_id
         ? { sample_id: d.sample_id, ...(d.sample_text ? { sample_text: d.sample_text } : {}) }
         : {}),
-      ...(!m && d.model_id && !state.hostModels.has(d.tts_provider_id) ? { model_id: d.model_id } : {}),
-      ...(d.emotion.trim() ? { emotion: d.emotion.trim() } : {}),
       ...(profile.pitch && d.pitch ? { pitch: Number(d.pitch) } : {}),
       format: d.format,
       sample_rate: d.sample_rate,
@@ -714,7 +671,6 @@ function editVoice(p, i, draft, back) {
     }
     const index = scope.fork || !original ? state.voices.length : i;
     state.voices[index] = voice;
-    syncModels();
     if (p) p.voice = index;
     voiceUsers(index).forEach(refresh);
     viewState.desk = null;

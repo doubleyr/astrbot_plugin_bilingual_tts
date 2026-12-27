@@ -1,5 +1,5 @@
 import { bounded, bridge } from './bridge.js';
-import { audioValues, effectiveProfile, modelFor, providerFor, sharedModel } from './models.js';
+import { audioValues, effectiveProfile, modelFor, providerFor, serviceProfile } from './models.js';
 import { state } from './store.js';
 
 // The modal and the one-line studio editor own the very same draft. Once a
@@ -16,9 +16,9 @@ export async function hostedPreviewVoice(voice) {
   const { tts_providers } = await bounded(bridge.apiGet('config', { providers_only: '1' }));
   const live = tts_providers?.find(p => p.id === voice.tts_provider_id);
   if (!live || live.protocol !== provider?.protocol) throw Error('托管服务已停用或协议已变更，请刷新设置页');
-  const model_id = state.hostModels.get(live.id) || voice.model_id || live.model;
+  const model_id = state.hostModels.get(live.id) || live.model;
   const result = { ...voice, model_id, host_revision: live.revision };
-  const profile = effectiveProfile(result);
+  const profile = serviceProfile(live.protocol, model_id);
   const saved = state.voices.find(v => v.id === voice.id && v.tts_provider_id === live.id);
   const displayed = saved && audioValues(previous, saved);
   const unchanged = displayed && displayed.format === voice.format && displayed.sample_rate === voice.sample_rate;
@@ -41,23 +41,40 @@ export function previewPayload(v, text) {
     sample_text: (v.sample_id && v.sample_text) || undefined,
     speed: v.speed != null && v.speed !== '' ? Number(v.speed) : undefined,
     volume: v.volume != null && v.volume !== '' ? Number(v.volume) : undefined,
+    pitch: Number(v.pitch || 0),
     extra: v.extra || {},
   };
+  if (model) return { text, custom_tts_model: model, voice_options: options };
   return {
-    text,
-    voice_language: '跟随正文',
-    advanced: {},
-    enable_advanced_tts: !!model,
-    ...(model ? {
-      custom_tts_id: model.id,
-      custom_tts_model: { ...model, ...options },
-    } : {
-      tts_provider_id: v.tts_provider_id,
-      voice_options: { model_id: sharedModel(v), host_revision: v.host_revision, ...options },
-    }),
-    emotion: v.emotion || '',
-    pitch: Number(v.pitch || 0),
+    text, tts_provider_id: v.tts_provider_id,
+    voice_options: { model_id: v.model_id, host_revision: v.host_revision, ...options },
   };
+}
+
+// Both editors check a hosted connection once per play, then use the same
+// cache and cancellation checks. Never submit the next row after an edit.
+export async function previewBatch(draft, rows, { valid, force, replayOnly, onPart }) {
+  const voice = draft.tts_provider_id ? await hostedPreviewVoice(draft) : draft;
+  const parts = [];
+  for (const row of rows) {
+    if (!valid()) return;
+    onPart?.(row);
+    const body = previewPayload(voice, spoken(row));
+    parts.push(await previewAudio(row, body, { force, replayOnly }));
+  }
+  if (valid()) return { voice, parts };
+}
+
+export function previewError(err) {
+  const reason = String(err?.response?.data?.message || err?.message || err?.error?.message ||
+    err?.error || err || '未收到有效结果');
+  if (/bearer |api[_-]?key|https?:|data:audio|sk-[a-z0-9]{8}/i.test(reason))
+    return '连接请求失败，请核对语音服务地址和密钥。';
+  if (/timeout|timed out|超时|\b(?:408|504)\b/i.test(reason))
+    return '请求超时，请检查网络和语音服务响应速度。';
+  if (/(unsupported|not support).*?(clone|cloning|reference)|(clone|cloning|reference).*?(unsupported|not support)/i.test(reason))
+    return '当前模型或接口不支持参考音频克隆，请更换模型或使用音色 ID。';
+  return reason.replace(/^试听(合成)?失败[：:]?\s*/, '').slice(0, 220) || '请检查模型和音色。';
 }
 
 // The voice dialog and up to four script rows can share the same line.
@@ -94,7 +111,7 @@ export function canReplay(voice, row) {
   if (!modelFor(voice)) return false;
   return !!lookup(row, requestKey(previewPayload(voice, spoken(row))))?.ready;
 }
-export async function previewAudio(row, _exampleLanguage, body, { force = false, replayOnly = false } = {}) {
+export async function previewAudio(row, body, { force = false, replayOnly = false } = {}) {
   // The example language selects placeholder text. It does not change how a
   // custom line is spoken and must not incur another charge for that line.
   const line = body.text;

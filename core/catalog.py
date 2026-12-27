@@ -40,15 +40,15 @@ def connection_identity(service):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def hosted_model(config, host, preset, default):
-    """Chat and cloud cloning must target the same model, including legacy voice overrides."""
+def hosted_model(config, host, default):
+    """All voices on a hosted service use the same selected or inherited model."""
     return next(
         (
             row["model"]
             for row in config.get("provider_models") or ()
             if isinstance(row, dict) and row.get("id") == host and row.get("model")
         ),
-        preset.get("model_id") or default,
+        default,
     )
 
 

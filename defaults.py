@@ -27,7 +27,6 @@ MD_EMPHASIS_PATTERN = re.compile(r"[*_~]+")
 WHITESPACE_PATTERN = re.compile(r"\s+")
 
 SAME_LANG_LABEL = "跟随正文"
-SAME_LANG_ALIASES = frozenset({"跟随正文", "跟随正文（不翻译）", "不翻译", "原语言", "same", "none"})
 
 VALID_OUTPUT_MODES = ("text_then_voice", "voice_then_text", "text_async_voice", "voice_only")
 
@@ -45,13 +44,6 @@ SAVE_FAILED = "保存失败，已恢复原设置。请检查配置目录权限�
 TTS_TIMEOUT_SEC = 15.0
 VOICE_SEND_TIMEOUT_SEC = 15.0
 PLATFORM_UPLOAD_SEND_TIMEOUT_SEC = 25.0
-TTS_VOICE_ONLY_TIMEOUT_SEC = 30.0
-TTS_PER_ATTEMPT_TIMEOUT_SEC = 12.0
-TTS_VOICE_ONLY_RETRY_COUNT = 2
-TTS_RETRY_BACKOFF_SEC = 0.8
-TTS_TRANSIENT_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
-
-VALID_CUSTOM_FORMATS = ("mp3", "wav", "opus", "flac", "pcm16", "ogg", "aac")
 
 AUDIO_MIME_MAP = {
     ".mp3": "audio/mpeg",
@@ -101,15 +93,13 @@ PREVIEW_SAMPLES = {
 }
 
 # Ordered from the strictest tier to the most permissive one.
-SPEAK_TENDENCY_TIERS = (
-    (0, "极少", "强烈情绪或撒娇"),
-    (25, "偶尔", "明显情绪、关心、安慰、撒娇或吐槽"),
-    (50, "日常", "问候、闲聊和情绪互动"),
-    (75, "主动", "包括简短问答和确认在内的大多数对话"),
-    (100, "频繁", "包括信息说明和长回答在内的各类场景"),
-)
-
-VALID_TENDENCY_LEVELS = tuple(tier[0] for tier in SPEAK_TENDENCY_TIERS)
+SPEAK_TENDENCY_TIERS = {
+    5: ("极少", "强烈情绪或撒娇"),
+    4: ("偶尔", "明显情绪、关心、安慰、撒娇或吐槽"),
+    3: ("日常", "问候、闲聊和情绪互动"),
+    2: ("主动", "包括简短问答和确认在内的大多数对话"),
+    1: ("频繁", "包括信息说明和长回答在内的各类场景"),
+}
 
 VOICE_RUBRIC = (
     "按完整回复选一档。1=信息说明或长回答，2=简短问答或确认，3=问候或日常闲聊，"
@@ -141,64 +131,19 @@ TOOL_CALLING_PROMPT_TEMPLATE = """
 """.strip()
 
 
-# v1.2 的顶层语音字段继续存放 default。复制时只取人格字段，不复制模型库、密钥和名单。
-VOICE_FIELDS = (
-    "tts_provider_id",
-    "voice_language",
-    "enable_smart_judge",
-    "speak_tendency",
-    "speak_probability",
-    "enable_custom_judge",
-    "custom_judge_rules",
-    "enable_advanced_tts",
-    "single_round_tool",
-    "active_custom_tts_id",
-    "voice_id",
-    "output_mode",
-)
-VOICE_ADVANCED = (
-    "enable_text_clean",
-    "custom_clean_rules",
-    "skip_code_and_url",
-    "skip_regex_rules",
-    "max_voice_length",
-    "group_cooldown",
-    "custom_prompt_template",
-)
-
-
+CONFIG_VERSION = 4
+PLAN_STATUSES = ("draft", "enabled", "disabled")
+PLAN_FIELDS = frozenset({
+    "voice_language", "enable_smart_judge", "threshold", "speak_probability",
+    "enable_advanced_tts", "output_mode", "max_voice_length", "group_cooldown",
+})
+SOUND_FIELDS = ("tts_provider_id", "active_custom_tts_id", "voice_id")
+TUNING_FIELDS = ("format", "sample_rate", "speed", "volume", "pitch", "sample_id", "sample_text", "extra")
 RULE_DEFAULTS = {
     "enable_custom_judge": False,
     "custom_judge_rules": "",
     "enable_text_clean": True,
     "custom_clean_rules": "",
     "skip_code_and_url": True,
-    "skip_regex_rules": "",
     "custom_prompt_template": "",
 }
-
-
-def _rule_values(settings):
-    advanced = settings.get("advanced")
-    advanced = dict(advanced) if isinstance(advanced, dict) else {}
-    # Earlier top-level cleanup fields are fallbacks only.
-    for key in ("enable_text_clean", "custom_clean_rules"):
-        if key in settings:
-            advanced.setdefault(key, settings[key])
-    return {
-        k: (advanced if k in VOICE_ADVANCED else settings).get(k, default)
-        for k, default in RULE_DEFAULTS.items()
-    }
-
-
-def _with_rule(settings, values):
-    merged = {**settings, "advanced": dict(settings.get("advanced", {}))}
-    for k in RULE_DEFAULTS:
-        dest = merged["advanced"] if k in VOICE_ADVANCED else merged
-        dest[k] = values[k]
-    return merged
-
-
-SOUND_FIELDS = ("tts_provider_id", "active_custom_tts_id", "voice_id")
-PLAN_FIELDS = frozenset(VOICE_FIELDS).difference(SOUND_FIELDS) | {"advanced"}
-REQUIRED_PLAN_FIELDS = PLAN_FIELDS - {"single_round_tool", "speak_probability"}

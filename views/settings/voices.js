@@ -8,9 +8,8 @@ import {
   modelUsers,
   providerFor,
   sourceKey,
-  syncModels,
+  serviceLabel,
   uid,
-  voiceDefaults,
   voiceUsers,
 } from './models.js';
 import { flushChanges } from './sync.js';
@@ -28,9 +27,8 @@ function detachConnection(model, draft) {
     if (v.active_custom_tts_id !== model.id) continue;
     v.active_custom_tts_id = '';
     v.voice_id = '';
-    for (const k of ['sample_id', 'sample_text', 'tone_missing', 'use_default_tone', 'format', 'sample_rate', 'speed', 'volume', 'model_id']) delete v[k];
+    for (const k of ['sample_id', 'sample_text', 'tone_missing', 'use_default_tone', 'format', 'sample_rate', 'speed', 'volume', 'pitch', 'extra']) delete v[k];
   }
-  syncModels();
   renderShelf();
   impactedPlans(affected).forEach(refresh);
   flushChanges();
@@ -68,9 +66,7 @@ function addFromSource(p, v, back) {
       name: '',
       active_custom_tts_id: m?.id || '',
       tts_provider_id: m ? '' : v.tts_provider_id,
-      model_id: v.model_id,
       voice_id: '',
-      ...(m ? voiceDefaults(m) : {}),
     },
     back
   );
@@ -88,7 +84,7 @@ function chooseSound(p) {
     const first = indices[0],
       v = state.voices[first],
       m = modelFor(v);
-    const title = m ? connectionName(m) : v.model;
+    const title = m ? connectionName(m) : serviceLabel(v);
     return `<section class="voice-group">
    <div class="source-label"><strong class="cut" title="${esc(title)}">${esc(title)}</strong>
    </div>

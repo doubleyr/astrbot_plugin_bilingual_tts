@@ -20,12 +20,12 @@ test('response times come from the last required text and the actual voice inter
     assert.deepEqual(turnReport({ status, steps: incomplete }).times,
       { text: undefined, voice: undefined, callbackGap: undefined });
   }
-  const legacy = [{ stage: 'body', status: 'returned', at: 900, parts: 1, required: 1 }];
-  assert.equal(turnReport({ steps: legacy }).times.text, undefined);
-  legacy.push({ stage: 'body', status: 'confirmed', at: 960 });
-  assert.equal(turnReport({ steps: legacy }).times.text, 900);
-  legacy[0].required = 2;
-  assert.equal(turnReport({ steps: legacy }).times.text, undefined);
+  const missing = [
+    { stage: 'body', status: 'returned', at: 900, parts: 1, required: 1 },
+    { stage: 'body', status: 'confirmed', at: 960 },
+  ];
+  assert.deepEqual(turnReport({ steps: missing }).times,
+    { text: undefined, voice: undefined, callbackGap: undefined });
 });
 
 test('filtered response statistics count actual returns, including zero, once per channel', () => {
@@ -81,7 +81,7 @@ test('a plain reply has no inferred score or fault, but explicit delivery failur
     const steps = [{ stage: 'decision', threshold: 3 }, { stage: 'skip', status }];
     const plain = turnReport({ status, steps });
     assert.equal(plain.group, 'text');
-    assert.match(plain.reason, /未收到语音台词.*无评分/);
+    assert.equal(plain.reason, status === 'no_tool' ? '未调用语音工具，无评分' : '未提供有效语音标签，无评分');
     assert.doesNotMatch(plain.reason, /未达到|低于|失败/);
     assert.equal(plain.hint, '');
     const random = turnReport({ status, steps: [{ stage: 'decision', probability: 100 }] });
@@ -119,7 +119,7 @@ test('do not confuse missing model evidence with an ordinary skip', () => {
   assert.doesNotMatch(score(null, 3).reason, /未达到/);
 });
 
-test('reasons use the turn evidence even at the 0% boundary and with older records', () => {
+test('reasons use the turn evidence even at 0% or where a measurement is unavailable', () => {
   const skipped = probability => turnReport({ status: 'probability', steps: [{ stage: 'decision', probability }] });
   assert.match(skipped(0).reason, /0%.*只发文字/);
   assert.match(skipped(37).reason, /37%.*未抽中/);

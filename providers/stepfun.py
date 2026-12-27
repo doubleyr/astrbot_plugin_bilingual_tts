@@ -20,32 +20,6 @@ NEEDS_TRANSCRIPT = False
 SUPPORTS_PITCH = False
 USES_V1_PREFIX = True
 
-_LEGACY_EMOTIONS = frozenset({"高兴", "生气", "悲伤", "惊讶", "恐惧", "厌恶", "平静"})
-_LEGACY_ALIAS = {
-    "happy": "高兴",
-    "cheerful": "高兴",
-    "excited": "高兴",
-    "joyful": "高兴",
-    "开心": "高兴",
-    "兴奋": "高兴",
-    "angry": "生气",
-    "愤怒": "生气",
-    "sad": "悲伤",
-    "难过": "悲伤",
-    "低落": "悲伤",
-    "surprised": "惊讶",
-    "吃惊": "惊讶",
-    "fearful": "恐惧",
-    "害怕": "恐惧",
-    "紧张": "恐惧",
-    "disgusted": "厌恶",
-    "嫌弃": "厌恶",
-    "calm": "平静",
-    "neutral": "平静",
-    "gentle": "平静",
-    "温柔": "平静",
-}
-
 
 def supports_sample(model: str) -> bool:
     return False
@@ -54,21 +28,6 @@ def supports_sample(model: str) -> bool:
 def uses_instruction(model: str) -> bool:
     low = (model or "").strip().lower()
     return low.startswith(("stepaudio-2.5", "stepaudio-3"))
-
-
-def map_legacy_emotion(emotion: str) -> str:
-    raw = (emotion or "").strip()
-    if not raw:
-        return ""
-    if raw in _LEGACY_EMOTIONS:
-        return raw
-    low = raw.lower()
-    if low in _LEGACY_ALIAS:
-        return _LEGACY_ALIAS[low]
-    for token, mapped in _LEGACY_ALIAS.items():
-        if token in low:
-            return mapped
-    return ""
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
@@ -89,17 +48,9 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     if req.sample_rate:
         body["sample_rate"] = req.sample_rate
 
-    if uses_instruction(model):
-        # Official StepFun docs warn voice_label causes errors on stepaudio-2.5/3; use instruction.
-        if req.emotion:
-            limit = 500 if "stepaudio-3" in model.lower() else 200
-            body["instruction"] = req.emotion[:limit]
-    else:
-        # Official docs: voice_label.language / emotion / style are mutually exclusive (at most 1).
-        mapped = map_legacy_emotion(req.emotion)
-        if mapped:
-            body["voice_label"] = {"emotion": mapped}
-        elif extra.get("voice_label_language"):
+    # Newer models do not accept voice_label.
+    if not uses_instruction(model):
+        if extra.get("voice_label_language"):
             body["voice_label"] = {"language": str(extra["voice_label_language"]).strip()}
         elif extra.get("voice_label_style"):
             body["voice_label"] = {"style": str(extra["voice_label_style"]).strip()}

@@ -8,7 +8,7 @@ import { detachConnection } from './voices.js';
 // used from a voice, where they have an explicit draft to return to.
 function serviceCard(entry) {
   const { key, name, host, model } = entry;
-  const { voices, supported, summary, current, conflict } = serviceInfo(entry);
+  const { voices, supported, summary, current } = serviceInfo(entry);
   const node = document.createElement('div');
   node.className = 'service-card';
   node.dataset.service = key;
@@ -41,7 +41,7 @@ function serviceCard(entry) {
     status.textContent = '正在查询服务目录…';
     try {
       const result = await probeService(host
-        ? { tts_provider_id: host.id, model_id: conflict ? host.model : current }
+        ? { tts_provider_id: host.id, model_id: current }
         : { custom_tts_model: model });
       status.textContent = result.detail;
     } catch (err) {

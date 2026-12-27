@@ -50,50 +50,40 @@ def voice_score(raw) -> int | None:
     return int(raw) if type(raw) in (int, float) and raw in (1, 2, 3, 4, 5) else None
 
 
-def _voice_args(call, *, smart=False):
+def _voice_args(call, smart):
     args = _field(_field(call, "function"), "arguments")
-    try:
-        if isinstance(args, str):
+    if isinstance(args, str):
+        try:
             args = json.loads(args)
-        if isinstance(args, dict) and args:
-            # Normalize omitted tool defaults without rewriting the host's tool history.
-            values = {"text": args.get("text", ""), "reply_text": args.get("reply_text", "")}
-            if smart:
-                values["score"] = voice_score(args.get("score"))
-            return values
-    except (TypeError, ValueError, RecursionError):
-        pass
-    return None
+        except (ValueError, RecursionError):
+            return None
+    if not isinstance(args, dict):
+        return None
+    return args.get("reply_text"), args.get("text", ""), voice_score(args.get("score")) if smart else None
 
 
-def voice_decision(run):
-    """Only the current decision must be independent. Earlier tools may have finished."""
+def voice_decision(run, *, smart=False):
+    """Return the current complete decision and whether its speech options conflict."""
     messages = run.messages
     if len(messages) < 2 or getattr(messages[-2], "role", None) not in ("user", "tool"):
-        return None
+        return None, False
     decision = messages[-1]
     calls = getattr(decision, "tool_calls", None) or ()
     if getattr(decision, "role", None) != "assistant" or not calls or not all(map(_voice_call, calls)):
-        return None
-    # Voice options cannot make a shared, complete answer unfinished.
+        return None, False
+    # Distinct answers must go back to the agent. A single shared answer is
+    # usable even if the calls disagree on what to speak.
+    conflict = False
     if len(calls) > 1:
-        first = _voice_args(calls[0])
-        if not first:
-            return None
-        answer = body_text(first.get("reply_text"))
+        first = _voice_args(calls[0], smart)
+        if not first or not (answer := body_text(first[0])):
+            return None, False
         for call in calls[1:]:
-            other = _voice_args(call)
-            if not other or (other != first and (not answer or body_text(other.get("reply_text")) != answer)):
-                return None
-    return decision
-
-
-def conflicting_voice(decision, *, smart):
-    calls = decision.tool_calls
-    if len(calls) < 2:
-        return False
-    first = _voice_args(calls[0], smart=smart)
-    return any(_voice_args(call, smart=smart) != first for call in calls[1:])
+            other = _voice_args(call, smart)
+            if not other or body_text(other[0]) != answer:
+                return None, False
+            conflict |= other != first
+    return decision, conflict
 
 
 def plain_text(result) -> str:
@@ -120,6 +110,7 @@ class VoiceTurn:
     run: Any
     turn: Any
     decision: Any = None
+    conflicting_voice: bool = False
     narration: str = ""
     body: str = ""
     held_result: Any = None
@@ -148,7 +139,7 @@ class VoiceTurn:
             and ResultContentType is not None
             and getattr(result, "result_content_type", None) == ResultContentType.GENERAL_RESULT
             and result is not self.sent_result and result is not self.presenting
-            and voice_decision(self.run) is not None
+            and voice_decision(self.run)[0] is not None
         ):
             self.notice = result
 
@@ -172,7 +163,7 @@ class VoiceTurn:
         # return but before on_agent_done. Never wait here for the producer.
         if self.held_result is not None or not getattr(result, "chain", None):
             return False
-        decision = self.decision or voice_decision(self.run)
+        decision = self.decision or voice_decision(self.run)[0]
         if decision is None:
             return False
         narration = narration_of(decision)

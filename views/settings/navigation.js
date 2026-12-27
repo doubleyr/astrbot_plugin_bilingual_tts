@@ -31,11 +31,8 @@ async function showPage() {
     return;
   }
   if (viewState.page === 'studio' && viewState.desk?.changed) {
-    const pendingAbout = viewState.aboutTarget;
-    viewState.aboutTarget = '';
     location.replace('#/studio');
     voiceTools.guardVoice(() => {
-      if (nextPage === 'about' && pendingAbout) viewState.aboutTarget = pendingAbout;
       location.hash = '/' + nextPage;
     });
     return;
@@ -70,44 +67,11 @@ async function showPage() {
     tools.displayVoice();
     updateNotices();
   }
-  const targetId = viewState.page === 'about' ? viewState.aboutTarget : '';
-  viewState.aboutTarget = '';
-  if (targetId) {
-    requestAnimationFrame(() => {
-      window.dispatchEvent(new CustomEvent('btts:about-jump', { detail: targetId }));
-    });
-  } else {
-    window.scrollTo(0, 0);
-  }
+  window.scrollTo(0, 0);
   updateBackTop();
-}
-function jumpToAbout(chapterId = 'about-no-api') {
-  const overlay = $('#cloneManager');
-  if (overlay) {
-    if (overlay.dataset.busy === 'true') return;
-    overlay.close();
-  }
-  // Restore before close/hashchange can rebuild the studio from saved data.
-  if (dialog.open && viewState.page === 'studio') viewState.desk?.restoreDraft?.();
-  if (dialog.open && viewState.restoreDialogVoice) {
-    const restore = viewState.restoreDialogVoice;
-    viewState.restoreDialogVoice = null;
-    voiceTools.guardVoice(() => jumpToAbout(chapterId), restore());
-    return;
-  }
-  if (dialog.open) {
-    dialog.close();
-    dialog.replaceChildren();
-  }
-  if (viewState.page === 'about') {
-    window.dispatchEvent(new CustomEvent('btts:about-jump', { detail: chapterId }));
-    return;
-  }
-  viewState.aboutTarget = chapterId;
-  location.hash = '#/about';
 }
 window.addEventListener('hashchange', () => {
   if (syncState.baseline) showPage();
 });
 
-export { showPage, jumpToAbout };
+export { showPage };
