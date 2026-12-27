@@ -49,7 +49,8 @@ from .tags import ReplyText, join_fragments, may_have_code, parse_reply, trim_bo
 from .turn import FinalBody, reply_state, voice_allowed, voice_score
 
 
-_CIRCLED_NUMBER = re.compile(r"[①-⑳㉑-㉟㊱-㊿❶-❿]")
+# Enclosed digits, dingbats and CJK numerals, including double and dark circles.
+_CIRCLED_NUMBER = re.compile(r"[①-⑳⓪-⓿❶-➓㉈-㉏㉑-㉟㊀-㊉㊱-㊿🄋🄌]")
 _LIST_ITEM = re.compile(r"^[\s>]*(?:[-*+•]\s+|\(?[0-9一二三四五六七八九十]+[)、]|\d+\.(?!\d))")
 
 

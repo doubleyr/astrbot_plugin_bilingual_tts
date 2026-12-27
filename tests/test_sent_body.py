@@ -1386,6 +1386,10 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
             ("1. 备份\n2. 安装", "1. 备份，2. 安装"),
             ("① 备份\n② 安装", "先备份再安装"),
             ("①备份\n②安装", "先备份再安装"),
+            ("➀ 备份\n➁ 安装", "先备份再安装"),
+            ("⓵备份\n⓶安装", "先备份再安装"),
+            ("⓫备份\n⓬安装", "先备份再安装"),
+            ("> ㊀备份\n> ㊁安装", "先备份再安装"),
             ("> - 备份\n> - 安装", "先备份再安装"),
             ("> > １．备份\n> > ２．安装", "先备份再安装"),
         )
@@ -1413,7 +1417,8 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                     delivery.synthesis.provider_audio.assert_not_awaited()
 
     async def test_voice_only_preserves_list_components_across_attachments(self):
-        for first, second in (("- 备份", "- 安装"), ("①备份", "②安装"), ("> - 备份", "> - 安装")):
+        for first, second in (("- 备份", "- 安装"), ("①备份", "②安装"),
+                              ("➊备份", "➋安装"), ("> - 备份", "> - 安装")):
             with self.subTest(first=first):
                 _, rhythm, _, _, delivery, event = self.stack(output="voice_only")
                 reply_state(event).mode = "simple"
