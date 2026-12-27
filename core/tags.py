@@ -43,8 +43,8 @@ def requires_text(body: str) -> bool:
 
 
 def has_rows(body: str) -> bool:
-    rows = body.splitlines()
-    return (sum(bool(_LIST_ITEM.match(_normalize(row))) for row in rows) >= 2
+    rows = _normalize(body).splitlines()
+    return (sum(bool(_LIST_ITEM.match(row)) for row in rows) >= 2
             or sum("|" in row for row in rows) >= 2)
 
 

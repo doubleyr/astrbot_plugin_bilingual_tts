@@ -1423,6 +1423,7 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
             ("打开 `settings.ini`", "设置文件"),
             ("示例\n```sh\npwd\n```", "请看示例"),
             ("日期 | 星期\n--- | ---\n今天 | 周一", "周一"),
+            ("日期 ｜ 星期\n--- ｜ ---\n今天 ｜ 周一", "周一"),
             ("- 备份\n- 安装", "请安装"),
             ("•备份\n•安装", "先备份再安装"),
             ("> ●备份\n> ●安装", "先备份再安装"),
@@ -1462,7 +1463,8 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_voice_only_preserves_list_components_across_attachments(self):
         for first, second in (("- 备份", "- 安装"), ("•备份", "•安装"), ("①备份", "②安装"),
-                              ("➊备份", "➋安装"), ("> - 备份", "> - 安装")):
+                              ("➊备份", "➋安装"), ("> - 备份", "> - 安装"),
+                              ("日期 ｜ 星期", "今天 ｜ 周一")):
             with self.subTest(first=first):
                 _, rhythm, _, _, delivery, event = self.stack(output="voice_only")
                 reply_state(event).mode = "simple"
