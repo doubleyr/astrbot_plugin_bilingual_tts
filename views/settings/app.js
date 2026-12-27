@@ -109,7 +109,7 @@ function loadData(data) {
     rules: r.voice_rules,
     template: r.rule_template,
     samples: data.preview_samples,
-    test: { voice: r.voice_presets.length ? 0 : -1, words: '', language: '日语' },
+    test: { voice: r.voice_presets.length ? 0 : -1, language: '日语' },
   });
   syncModels();
   state.plans = r.voice_plans.map(makePlan);

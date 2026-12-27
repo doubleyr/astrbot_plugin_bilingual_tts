@@ -66,9 +66,9 @@ const select = (label, key, choices, value, display = x => x) =>
 let timer;
 const info = {
   language: ['语音语言', [['', '可与正文不同语种，由同一模型单轮直出，无需翻译模型。']]],
-  tone: ['参考音频或音色 ID', [
+  tone: ['选择音色', [
     ['音色 ID', '可选官方内置音色，或从服务商官网复制音色 ID 填入。'],
-    ['参考音频', '上传清晰单人录音即可克隆声音（部分服务会先创建云端音色）。'],
+    ['参考音频', '上传的录音会保存在 AstrBot 主机。支持克隆的服务可在合成时使用录音，或另行创建云端音色。'],
   ]],
   mode: ['语音模式', [['', '未调用语音工具时，若回复中含语音标签，自动切到简单模式。']]],
   output: ['输出方式', Object.values(outputs).map(({ label, hint }) => [label, hint])],
@@ -94,10 +94,10 @@ dialog.addEventListener('cancel', (e) => {
   }
 });
 function popup(title, content, footer = '', back = null) {
-  if (viewState.page === 'studio') {
-    const slot = $('#previewSlot');
+  const slot = $('#previewSlot');
+  if (viewState.page === 'studio' && slot) {
     if (viewState.studioScrollY === null) viewState.studioScrollY = window.scrollY;
-    if (slot && slot.offsetHeight) slot.style.minHeight = slot.offsetHeight + 'px';
+    if (slot.offsetHeight) slot.style.minHeight = slot.offsetHeight + 'px';
   }
   beforeDialog();
   $('#previewSlot')?.replaceChildren();
@@ -185,7 +185,7 @@ function updateBackTop() {
   const show = window.scrollY > 140 && !dialog.open && !$('#leaveVoice').open;
   backTopBtn.hidden = !show;
   if (show) {
-    const label = viewState.page === 'studio' ? '回顶试听' : '回到顶部';
+    const label = viewState.page === 'studio' && !$('#serviceDesk') ? '回顶试听' : '回到顶部';
     if (backTopBtn.dataset.label !== label) {
       backTopBtn.dataset.label = label;
       backTopBtn.setAttribute('aria-label', label);

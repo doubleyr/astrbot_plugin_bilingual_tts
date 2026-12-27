@@ -491,65 +491,6 @@
   #cloneManager .action .btn { height: 36px; padding: 0 14px; font-size: 13px; flex: none; }
   #cloneManager .tone-fine { font-size: 12px; }
 }
-.runtime {
-  margin-top: 22px; padding: 18px 20px; border-radius: var(--r-lg);
-  border: 1px solid var(--border); background: var(--paper);
-  font-variant-numeric: tabular-nums; box-shadow: var(--shadow-sm);
-}
-.runtime .heading { margin-bottom: 14px; }
-.runtime h3, .runtime h4 { margin: 0; }
-.runtime h3 { font-size: 17px; }
-.runtime .btn { min-height: 34px; padding: 5px 13px; color: var(--strong); }
-.runtimeValues, .distributions { display: grid; gap: 10px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.runtimeValues + .runtimeValues { margin-top: 10px; }
-.runtimeEnv > div:first-child { grid-column: span 2; }
-.runtimeValues > div { padding: 12px; background: var(--field); border-radius: var(--r-md); }
-.runtimeValues strong { display: block; font-size: 19px; margin-top: 4px; overflow-wrap: anywhere; }
-.runtimeValues > div:first-child { background: var(--tint); color: var(--strong); }
-.runtime small, .runtime p { color: var(--dim); font-size: 12px; line-height: 1.65; font-weight: 400; }
-.distributions { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; margin: 20px 0 14px; }
-.dist h4, .runtime li { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.dist h4 { font-size: 14px; margin-bottom: 8px; }
-.distRow { display: grid; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px;
-  grid-template-columns: 7em 1fr minmax(2em, auto); }
-.distRow b { text-align: right; font-weight: 550; }
-.distRow span:nth-child(2), .distRow i { display: block; height: 6px; border-radius: 5px; background: var(--line); }
-.distRow i { background: var(--brand); }
-.dist:last-child i { background: var(--chat); }
-.runtime details { margin-top: 12px; border-top: 1px solid var(--line); }
-.runtime summary { cursor: pointer; color: var(--strong); padding-top: 14px; font-size: 13px; }
-.runtime ol { padding: 0; max-height: 220px; overflow: auto; }
-.runtime li { font-size: 13px; padding: 7px 4px; border-bottom: 1px solid var(--line); }
-.runtime [role=status]:not(:empty) { display: block; margin-top: 10px; }
-@media (max-width: 640px) {
-  .runtime { padding: 14px; }
-  .runtimeValues { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .runtimeValues > div { padding: 10px; }
-  .runtimeValues strong { font-size: 17px; }
-  .distributions { grid-template-columns: 1fr; gap: 18px; }
-}
-
 
 .historyTitle { display: flex; justify-content: space-between; align-items: center; margin: 22px 0 6px; }
 .historyTitle select { width: auto; height: 34px; font-size: 13px; }
-.runtime ol { max-height: 370px; margin: 8px 0; }
-.runtime li { display: block; }
-.runtime li details { margin: 0; border: 0; }
-.runtime li summary { padding: 5px 0; display: flex; align-items: center; gap: 10px; color: var(--ink); }
-.runtime li summary::after { content: '⌄'; color: var(--dim); }
-.runtime li details[open] summary::after { transform: rotate(180deg); }
-.runtime li b { margin-left: auto; white-space: nowrap; }
-.runtime li time { color: var(--dim); font-size: 12px; }
-.runtime li p { margin: 4px 0; }
-.runtime .good { color: var(--chat); }
-
-.runtime .logActions, .runtime .logDebug, .runtime .logFilters {
-  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0 6px;
-}
-.runtime .logActions h4 { margin-right: auto; }
-.runtime .logFilters select { flex: 1 1 135px; min-width: 0; max-width: 100%; }
-.runtime .logDebug { font-size: 13px; cursor: pointer; }
-.runtime .logDebug input { width: 16px; height: 16px; }
-.runtime .runtimeValues input { margin-top: 4px; max-width: 100%; }
-.runtime li span, .runtime pre { overflow-wrap: anywhere; }
-.runtime pre { white-space: pre-wrap; font: 12px/1.8 monospace; user-select: text; color: var(--ink); }

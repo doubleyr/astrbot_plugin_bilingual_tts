@@ -1,20 +1,38 @@
-import { hostedPreviewVoice, previewAudio, previewPayload } from './preview-audio.js';
+import { canReplay, example, hostedPreviewVoice, previewAudio, previewPayload, singleLine, spoken } from './preview-audio.js';
 import { montage } from './montage.js';
 import { makeClip, decodeClip, endSample } from './player.js';
 import { $, esc, icon, message, opt } from './components.js';
 import { state } from './store.js';
-import { controlsFor, languages, needsTone } from './models.js';
+import { languages } from './models.js';
 
 function fmtTime(sec) {
   if (!Number.isFinite(sec) || sec <= 0) return '0.0s';
   return sec.toFixed(1) + 's';
 }
 
-export function mountInlineAudition(stage, getDraft, { buildVoice, previewHint, onStateChange }) {
+// Do not replace or dismiss an open plan editor to confirm a paid rerun.
+export function bindRegenerate(container, start) {
+  const details = document.createElement('details');
+  details.className = 'preview-regenerate';
+  details.hidden = true;
+  details.innerHTML = `<summary>重新合成</summary><div>
+    <small>将按当前设置重新请求合成，可能产生费用。</small>
+    <button type="button" class="btn soft">确认重新合成</button>
+  </div>`;
+  container.append(details);
+  details.querySelector('button').onclick = () => {
+    details.open = false;
+    start();
+  };
+  return show => {
+    if (!show) details.open = false;
+    details.hidden = !show;
+  };
+}
+
+export function mountInlineAudition(stage, getDraft, { buildVoice, previewAction, onStateChange }) {
   const fresh = language => ({ language, text: '', pause: 300 });
-  const example = row => state.samples[row.language] || state.samples.中文 || '';
-  const spoken = row => row.text.trim() || example(row);
-  const script = state.test.script ??= { index: 0, rows: [fresh(state.test.language)] };
+  const script = state.test.script ??= { index: 0, rows: [singleLine()] };
   const { rows } = script;
   let pending = false;
   const phone = matchMedia('(max-width: 860px)');
@@ -37,7 +55,7 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewHint, 
     <div id="partList" aria-label="选择编辑片段"></div>
     <div class="script-editor">
       <div id="scriptHeader"><label for="language">示例语言</label>
-        <div class="select-wrap"><select id="language" aria-label="试听语言">${languages.map(l => opt(l, l, l === state.test.language)).join('')}</select>${icon('down')}</div>
+        <div class="select-wrap"><select id="language" aria-label="试听语言">${languages.map(l => opt(l, l, l === rows[script.index].language)).join('')}</select>${icon('down')}</div>
       </div>
       <textarea id="scriptText" aria-label="试听台词" maxlength="300" rows="2"></textarea>
       <div id="partTools">
@@ -50,13 +68,28 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewHint, 
       <small id="scriptHint"></small>
     </div>
     <div id="scriptStatus" role="status"></div>
-    <section id="takeHistory" aria-label="A/B 对比">
-      <div class="take-heading"><strong>A/B 对比</strong><small id="takeHint" role="status">生成试听后可在这里对比</small></div>
-      <div id="takes"></div>
+    <section id="takeHistory" aria-label="试听结果" hidden>
+      <div class="take-heading">
+        <button type="button" id="toggleTakes" aria-controls="takeComparison" aria-expanded="false">A/B 对比${icon('down')}</button>
+        <a id="resultDownload" class="btn soft" download>${icon('download')}下载</a>
+      </div>
+      <div id="takeComparison" hidden>
+        <small id="takeHint" role="status"></small>
+        <div id="takes"></div>
+      </div>
     </section>`;
 
   const history = root.querySelector('#takeHistory');
   const tray = history.querySelector('#takes');
+  const compare = history.querySelector('#takeComparison');
+  const toggle = history.querySelector('#toggleTakes');
+  const download = history.querySelector('#resultDownload');
+  const showRegenerate = bindRegenerate(history, () => generate(false, true));
+  const expandComparison = open => {
+    toggle.setAttribute('aria-expanded', String(open));
+    compare.hidden = !open;
+  };
+  toggle.onclick = () => expandComparison(compare.hidden);
   const textArea = root.querySelector('#scriptText');
   const playBtn = stage.querySelector('#scriptPlay');
   const statusEl = root.querySelector('#scriptStatus');
@@ -86,16 +119,22 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewHint, 
     pause.value = rows[i].pause;
     root.querySelector('#pauseLabel').textContent = (rows[i].pause / 1000).toFixed(2) + ' 秒';
     const voice = getDraft();
-    root.querySelector('#scriptHint').textContent = previewHint(voice) ||
-      (many ? '只合成有变化的段落，可能逐段计费。' : '台词和声音设置不变时直接回放。');
-    if (!pending) playBtn.innerHTML = icon('logo') + (many ? '试听全段' : '播放试听');
-    playBtn.disabled = partPlay.disabled = pending || !controlsFor(voice) || needsTone(voice);
+    const action = previewAction(voice, rows);
+    root.querySelector('#scriptHint').textContent = action.hint;
+    if (!pending) {
+      playBtn.dataset.replay = String(action.replay);
+      playBtn.innerHTML = icon('logo') + action.label;
+      partPlay.dataset.replay = String(canReplay(voice, rows[i]));
+      partPlay.textContent = partPlay.dataset.replay === 'true' ? '回放本段' : '试听本段';
+    }
+    playBtn.disabled = partPlay.disabled = pending || action.disabled;
+    showRegenerate(!pending && !many && (action.replay || (voice.tts_provider_id && takes.length)));
   }
   function loadPart(index) {
     script.index = index;
     const row = rows[index];
     textArea.value = row.text;
-    languageSelect.value = state.test.language = row.language;
+    languageSelect.value = row.language;
     refreshDraft();
   }
   list.onclick = event => {
@@ -104,6 +143,7 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewHint, 
   };
   root.querySelector('#addPart').onclick = () => {
     if (rows.length >= 4 || pending) return;
+    if (rows.length === 1) rows[0] = { ...rows[0] };
     rows.splice(script.index + 1, 0, fresh(rows[script.index].language));
     loadPart(script.index + 1);
     textArea.blur();
@@ -120,6 +160,7 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewHint, 
     if (rows.length <= 1 || pending) return;
     const index = script.index;
     rows.splice(index, 1);
+    if (rows.length === 1) state.test.single = rows[0];
     loadPart(Math.min(index, rows.length - 1));
   };
   pause.oninput = () => {
@@ -131,6 +172,7 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewHint, 
     if (!active()) return;
     edit++;
     if (!pending) statusEl.textContent = '';
+    showRegenerate(false);
     if (activeAudio) stopTakes();
     renderScript();
     onStateChange();
@@ -206,7 +248,16 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewHint, 
     });
   }
 
+  // The most recent result remains downloadable without opening comparison.
+  function currentTake(idx) {
+    const link = tray.children[idx].querySelector('.take-download');
+    download.href = link.href;
+    download.download = link.download;
+    download.innerHTML = icon('download') + '下载 ' + (idx ? 'B' : 'A');
+  }
+
   function renderTakes() {
+    history.hidden = false;
     tray.replaceChildren();
     takes.forEach((t, idx) => {
       const label = idx === 0 ? 'A' : 'B';
@@ -286,6 +337,7 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewHint, 
       };
 
       pBtn.onclick = () => {
+        currentTake(idx);
         if (!audio.paused) {
           audio.pause();
         } else {
@@ -308,18 +360,19 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewHint, 
   }
 
   languageSelect.onchange = () => {
-    state.test.languageChosen = true;
-    rows[script.index].language = state.test.language = languageSelect.value;
+    rows[script.index].languageChosen = true;
+    rows[script.index].language = languageSelect.value;
     refreshDraft();
   };
   textArea.oninput = () => {
     rows[script.index].text = textArea.value;
     refreshDraft();
   };
-  async function generate(single) {
-    if (pending) return;
+  async function generate(single, force = false) {
+    if (pending || !active()) return;
     const many = rows.length > 1;
     const batch = single ? [rows[script.index]] : rows.slice();
+    const replayOnly = !force && (single ? partPlay : playBtn).dataset.replay === 'true';
     let v = buildVoice();
     if (!v) return tell($('#error')?.textContent || '请先选好语音服务和音色。');
     stopTakes();
@@ -329,7 +382,7 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewHint, 
     const valid = () => active() && seq === edit;
     pending = true;
     renderScript();
-    playBtn.innerHTML = icon('stop') + '正在合成…';
+    playBtn.textContent = v.tts_provider_id ? '核对托管服务…' : replayOnly ? '正在回放…' : '正在合成…';
     onStateChange();
     let step = '';
     try {
@@ -341,8 +394,8 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewHint, 
       for (const row of batch) {
         const text = spoken(row);
         step = many ? '第 ' + (rows.indexOf(row) + 1) + ' 段' : '';
-        statusEl.textContent = '正在合成' + step + '…';
-        const result = await previewAudio(row, row.language, previewPayload(v, text));
+        statusEl.textContent = replayOnly ? '' : '正在准备' + step + '…';
+        const result = await previewAudio(row, row.language, previewPayload(v, text), { force, replayOnly });
         if (!valid()) return;
         parts.push(result);
       }
@@ -353,7 +406,7 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewHint, 
         const card = tray.children[prior];
         card.querySelector('audio').currentTime = 0;
         card.querySelector('.take-play-btn').click();
-        statusEl.textContent = '';
+        statusEl.textContent = '已回放，无需重新合成。';
         return;
       }
       step = '拼接';
@@ -413,6 +466,7 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewHint, 
       stopTakes();
     },
     refreshDraft,
+    expandComparison,
     stopTakes,
     isPlaying: () => !!(activeAudio && !activeAudio.paused),
     isPending: () => pending,

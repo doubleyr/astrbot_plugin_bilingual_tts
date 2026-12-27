@@ -342,11 +342,12 @@ class ReplyDelivery:
             return ""
         content(event, "script", text)
         content(event, "spoken", line)
+        max_length = self.plans.get_max_voice_length()
         step(event, "clean", "changed" if line != text else "unchanged", start=start,
-             before=len(text), after=len(line))
+             before=len(text), after=len(line), max_length=max_length)
         if not MEANINGFUL_SPEECH_PATTERN.search(line):
             self.rhythm.skip(event, "short")
-        elif len(line) > self.plans.get_max_voice_length():
+        elif len(line) > max_length:
             self.rhythm.skip(event, "long")
         else:
             return line

@@ -1,6 +1,7 @@
+import { groups, turnReport } from './turn-report.js';
 import { outputs } from './models.js';
 import { esc } from './components.js';
-import { state } from './store.js';
+import { state, targetIndex } from './store.js';
 import { flushChanges } from './sync.js';
 import { bridge, bounded } from './bridge.js';
 
@@ -49,7 +50,7 @@ const stages = {
 };
 const fields = {
   score: '评分', threshold: '门槛', probability: '概率 %', draw: '抽样值', emotion: '固定语气',
-  speed: '语速', before: '原字数', after: '处理后', service: '连接',
+  speed: '语速', before: '原字数', after: '处理后', max_length: '字数上限', service: '连接',
   http: 'HTTP', wait_ms: '等待毫秒', limit: '并发上限', budget: '超时秒数', retries: '允许重试', attempt: '第几次', protocol: '协议',
   model: '模型', voice: '音色', notes: '说明', platform: '平台', message_id: '消息编号',
   parts: '本次文字段数', required: '总段数', error: '异常', detail: '详情',
@@ -58,7 +59,8 @@ const label = key => Object.hasOwn(labels, key) ? labels[key] : key;
 function describe(row) {
   const lines = [
     '#' + row.id + '  ' + new Date(row.at).toLocaleString() + '  ' + label(row.status) + '  总耗时 ' + duration(row.ms),
-    ['Bot ' + row.bot, row.chat, row.plan, row.preset, label(row.mode), label(row.output)].filter(Boolean).join(' · '),
+    ['Bot ' + row.bot, row.chat, row.persona, row.plan, row.preset_name, row.preset,
+      label(row.mode), row.tier, label(row.output)].filter(Boolean).join(' · '),
   ];
   for (const s of row.steps) {
     const values = Object.entries(s).filter(([k, v]) => fields[k] && v != null && v !== '' &&
@@ -79,25 +81,80 @@ function describe(row) {
 function environmentHtml(env) {
   if (!env || typeof env !== 'object') return '';
   const platforms = Array.isArray(env.platforms) ? env.platforms : [];
-  const warnings = Array.isArray(env.warnings) ? env.warnings : [];
   const platText = platforms.length
     ? platforms.map((p) => p.label || p.name || p.id).join('、')
     : '未检测到或由宿主托管';
-  const warnHtml = warnings.length
-    ? `<div class="notice"><div><b>平台转码环境提醒</b>${warnings.map((w) => `<p>${esc(w)}</p>`).join('')}</div></div>`
-    : '';
   return `<div class="runtimeValues runtimeEnv">
     <div><small>已启用平台</small><strong>${esc(platText)}</strong></div>
     <div><small>FFmpeg 转码</small><strong>${env.ffmpeg ? '已就绪' : '未检测到'}</strong></div>
     <div><small>SILK 编码（QQ 官方）</small><strong>${env.silk ? '已就绪' : '未安装'}</strong></div>
-  </div>${warnHtml}`;
+  </div>`;
 }
+
+// Compare measured phases, not nested request attempts or the end-to-end
+// delivery timer. Parallel phases need not add up to the reported total.
+function longestPhase(steps) {
+  let longest;
+  for (const step of steps) {
+    if (['model', 'clean', 'queue', 'synthesis', 'body', 'send'].includes(step.stage)
+        && step.ms >= 1000 && (!longest || step.ms > longest.ms)) longest = step;
+  }
+  return longest ? `${stages[longest.stage]} ${duration(longest.ms)}` : '';
+}
+const clock = new Intl.DateTimeFormat('zh-CN', { hour12: false, timeStyle: 'medium' });
+const chatName = id => (id && targetIndex.sessions.get(id)?.label) || id;
+function turnHtml(row, index, report) {
+  const { group, reason, hint } = report;
+  const time = clock.format(row.at);
+  const persona = row.persona === 'default' ? '默认人格' : row.persona;
+  const chat = [chatName(row.chat), persona].filter(Boolean).join(' · ') || '未记录会话';
+  const selected = [row.plan, row.preset_name || row.preset].filter(Boolean).join(' · ');
+  const phase = longestPhase(row.steps);
+  return `<li><details data-index="${index}"><summary>
+    <span class="turn-time"><time>${time}</time><small>#${esc(row.id)}</small></span>
+    <span class="turn-info">
+      <span class="turn-context"><strong class="cut" title="${esc(row.chat || chat)}">${esc(chat)}</strong>
+        <span class="cut" title="${esc(selected)}">${esc(selected)}</span></span>
+      <span class="turn-result"><b data-group="${group}">${groups[group]}</b>${esc(reason)}</span>
+      ${hint ? `<small>${esc(hint)}</small>` : ''}
+    </span>
+    <span class="turn-duration">${duration(row.ms)}${phase ? `<small>${phase}</small>` : ''}</span>
+    <span class="turn-more">详情</span>
+    </summary><button class="btn soft" type="button">复制本轮</button></details></li>`;
+}
+function panels(data) {
+  const warnings = data.environment?.warnings || [];
+  return `<details data-panel="stats"><summary>运行统计</summary>
+    <div class="runtimeValues">
+      <div><small>后台处理 / 等候</small><strong>${number(data.active)} / ${number(data.waiting)}</strong></div>
+      <div><small>本次加载已运行</small><strong>${Math.floor(number(data.uptime)/60)} 分钟</strong></div>
+      <div><small>语音接口正常返回</small><strong>${number(data.counts.sent)} 次</strong></div>
+    </div>
+    <div class="distributions">${distribution('发声判断', decisions, data.decisions)}
+      ${distribution('语音处理', results, data.counts)}
+      ${distribution('合成前跳过', { ...decisions, ...skips, blocked: results.blocked }, data.skips)}</div>
+    <p>本次加载以来每轮只统计一次判断。最近接口正常返回的对话总耗时中位数 ${duration(data.median)}，P95 ${duration(data.p95)}。并行步骤会重叠。</p>
+    </details>
+    <details data-panel="environment"><summary>环境检查${warnings.length ? `<b>${warnings.length} 项提醒</b>` : ''}</summary>
+      ${environmentHtml(data.environment)}
+      ${warnings.map(w => `<p class="env-warning">${esc(w)}</p>`).join('')}
+    </details>
+    <details data-panel="settings"><summary>高级运行设置${data.debug ? '<b>正在记录正文和台词</b>' : ''}</summary>
+      <label class="logLimit">每个连接并发上限<input type="number" min="1" max="32" step="1"
+        value="${number(state.cfg.tts_concurrency) || 4}" aria-label="每个连接并发上限"></label>
+      <small>适用所有连接。每个连接独立排队，最长 30 秒。修改后下次有任务加入或结束时生效。</small>
+      <label class="logDebug"><input type="checkbox" ${data.debug ? 'checked' : ''}> 从下一轮起记录正文和台词（仅本次加载）</label>
+      <small>关闭后已记录的内容仍会保留到清空或重载。清空对所有会话生效，不重置统计。</small>
+      <button class="btn" data-clear>清空全部记录</button>
+    </details>`;
+}
+
 export function mountDiagnostics(parent) {
   const section = document.createElement('section');
   section.className = 'runtime';
   section.innerHTML = `<div class="heading"><h3>运行诊断</h3>
-    <button type="button" class="btn" aria-label="刷新运行诊断">刷新</button></div>
-    <div class="runtimeBody"></div><small role="status"></small>`;
+    <small role="status"></small><button type="button" class="btn" aria-label="刷新运行诊断">刷新</button></div>
+    <div class="runtimeBody"></div>`;
   parent.replaceChildren(section);
   const root = section.querySelector('.runtimeBody'), refresh = section.querySelector('button');
   const status = section.querySelector('[role=status]');
@@ -105,38 +162,42 @@ export function mountDiagnostics(parent) {
   const selected = {};
   function render(data) {
     const rows = data.recent;
+    const reports = new Map(rows.map(row => [row, turnReport(row)]));
+    const open = [...root.querySelectorAll('[data-panel][open]')].map(el => el.dataset.panel);
     const selects = Object.entries(filters).map(([key, title]) => {
       const values = [...new Set(rows.map(r => r[key]).filter(Boolean))];
-      if (!values.includes(selected[key])) selected[key] = '';
-      return `<select aria-label="${title}" data-filter="${key}"><option value="">${title}</option>${
-        values.map(v => `<option value="${esc(v)}" ${selected[key] === v ? 'selected' : ''}>${
-          esc(key === 'status' ? label(v) : v)}</option>`).join('')}</select>`;
+      const option = (value, text) => `<option value="${esc(value)}" ${selected[key] === value ? 'selected' : ''}>${esc(text)}</option>`;
+      const reasons = values.map(v => {
+        if (key === 'chat' && chatName(v) !== v) return option(v, chatName(v) + ' · ' + v);
+        return option(v, key === 'status' ? label(v) : v);
+      }).join('');
+      const categories = key === 'status' ? [...new Set(rows.map(r => reports.get(r).group))] : [];
+      const choices = categories.length
+        ? `<optgroup label="按分类">${categories.map(g => option('group-' + g, groups[g])).join('')}</optgroup>
+           <optgroup label="按具体结果">${reasons}</optgroup>` : reasons;
+      if (!values.includes(selected[key]) && !categories.some(g => selected[key] === 'group-' + g)) selected[key] = '';
+      return `<select aria-label="${title}" data-filter="${key}"><option value="">${title}</option>${choices}</select>`;
     });
-    root.innerHTML = `${environmentHtml(data.environment)}
-      <div class="runtimeValues">
-        <div><small>后台处理 / 等候</small><strong>${number(data.active)} / ${number(data.waiting)}</strong></div>
-        <div><small>本次加载已运行</small><strong>${Math.floor(number(data.uptime)/60)} 分钟</strong></div>
-        <div><small>语音接口正常返回</small><strong>${number(data.counts.sent)} 次</strong></div>
-        <div><label><small>每个连接并发上限</small><input type="number" min="1" max="32"
-          value="${number(state.cfg.tts_concurrency) || 4}" aria-label="每个连接并发上限"></label></div>
-      </div>
-      <details><summary>本次加载统计</summary><div class="distributions">${distribution('发声判断', decisions, data.decisions)}
-        ${distribution('语音处理', results, data.counts)}${distribution('合成前跳过', { ...decisions, ...skips, blocked: results.blocked }, data.skips)}</div>
-        <p>最近接口正常返回的对话总耗时中位数 ${duration(data.median)}，P95 ${duration(data.p95)}。</p>
-        <p>每轮只统计一次判断。每个连接独立排队，最长 30 秒。修改上限后，下次有任务加入或结束时生效。</p></details>
-      <div class="logActions"><h4>最近对话</h4><button class="btn soft" data-export>导出全部日志</button>
-        <button class="btn" data-clear>清空记录</button></div>
-      <small>保留最近 200 轮，重载清空。总耗时从本轮判断算起，并行步骤会重叠。接口返回无法证明客户端收到。</small>
-      <label class="logDebug"><input type="checkbox" ${data.debug ? 'checked' : ''}> 从下一轮起记录正文和台词（仅本次加载）</label>
-      <div class="logFilters">${selects.join('')}</div><ol></ol>`;
+    root.innerHTML = `<div class="logActions"><h4>最近对话 <small data-count></small></h4>
+      <button class="btn soft" data-export>导出全部日志</button></div>
+      <small>保留最近 200 轮，重载清空。接口返回无法证明客户端收到。${data.debug ? '正在记录正文和台词。' : ''}</small>
+      <div class="logFilters">${selects.join('')}</div>
+      <small data-sensitive hidden>当前记录含正文或台词，复制和导出时请注意隐私。</small>
+      <ol></ol>${panels(data)}`;
+    for (const el of root.querySelectorAll('[data-panel]')) el.open = open.includes(el.dataset.panel);
     root.querySelector('input[type=number]').onchange = e => {
-      const n = Math.round(Number(e.target.value));
-      state.cfg.tts_concurrency = Math.min(32, Math.max(1, n || 4));
-      e.target.value = state.cfg.tts_concurrency;
+      const n = e.target.valueAsNumber;
+      if (!Number.isInteger(n) || !e.target.validity.valid) {
+        e.target.value = state.cfg.tts_concurrency || 4;
+        status.textContent = '请输入 1 到 32 之间的整数。';
+        return;
+      }
+      state.cfg.tts_concurrency = n;
       flushChanges();
     };
     const list = root.querySelector('ol');
-    let shown;
+    const exportButton = root.querySelector('[data-export]');
+    let shown, filtered;
     // Expanded debug records may contain 30,000 characters each. Materialize
     // one at a time. Copy and export always use the complete record.
     function detailFor(item) {
@@ -150,12 +211,14 @@ export function mountDiagnostics(parent) {
       if (e.target.open) detailFor(e.target);
     }, true);
     function filter() {
-      shown = rows.filter(r => Object.entries(selected).every(([k, v]) => !v || r[k] === v));
-      list.innerHTML = shown.map((r, i) => `<li><details data-index="${i}"><summary><time>${new Date(r.at).toLocaleTimeString('zh-CN', { hour12: false })}</time>
-        <span>#${esc(r.id)} · ${esc(r.plan || r.chat)} · ${esc(label(r.status))}</span>
-        <b class="${r.status === 'sent' ? 'good' : ''}">${duration(r.ms)}</b></summary>
-        <button class="btn soft" type="button">复制本轮</button></details></li>`
-      ).join('') || '<p>暂无匹配记录。</p>';
+      filtered = Object.values(selected).some(Boolean);
+      shown = rows.filter(row => Object.entries(selected).every(([k, v]) =>
+        !v || row[k] === v || (k === 'status' && v === 'group-' + reports.get(row).group)));
+      exportButton.textContent = filtered ? '导出筛选记录' : '导出全部日志';
+      root.querySelector('[data-count]').textContent = shown.length + ' 轮';
+      root.querySelector('[data-sensitive]').hidden = !shown.some(row => row.content && Object.keys(row.content).length);
+      list.innerHTML = shown.map((row, i) => turnHtml(row, i, reports.get(row))).join('')
+        || `<li>${rows.length ? '暂无匹配记录。' : '还没有对话记录。发送消息后，点刷新查看。'}</li>`;
     }
     filter();
     root.querySelectorAll('select').forEach(el => {
@@ -172,8 +235,9 @@ export function mountDiagnostics(parent) {
         status.textContent = '浏览器限制剪贴板，已选中本轮日志，请手动复制。';
       }
     };
-    root.querySelector('[data-export]').onclick = () => {
-      const file = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    exportButton.onclick = () => {
+      const snapshot = filtered ? { recent: shown } : data;
+      const file = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
       const link = document.createElement('a');
       link.href = URL.createObjectURL(file);
       link.download = 'tts-' + Date.now() + '.json';
@@ -201,7 +265,7 @@ export function mountDiagnostics(parent) {
       render(data);
       status.textContent = payload?.debug != null && payload.debug !== data.debug
         ? '修改未生效，已显示当前记录状态，请重试。'
-        : '已更新 · ' + new Date().toLocaleTimeString();
+        : '已更新 ' + clock.format(Date.now());
     } catch {
       if (payload?.debug != null) root.replaceChildren();
       status.textContent = payload?.debug != null

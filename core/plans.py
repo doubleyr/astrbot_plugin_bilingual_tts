@@ -20,8 +20,8 @@ from ..defaults import (
     SPEAK_TENDENCY_TIERS,
     VALID_OUTPUT_MODES,
 )
-from ..providers import AUDIO_PROFILES, audio_options, effective_profile
-from .catalog import ProviderCatalog, connection_identity
+from ..providers import AUDIO_PROFILES, effective_profile
+from .catalog import ProviderCatalog, connection_identity, hosted_model, saved_audio_options
 from .platforms import extract_platform_name
 from .sessions import SessionDirectory, event_text, scoped_sender
 from .turn import reply_state
@@ -228,11 +228,11 @@ class VoicePlans:
                     return {**off, "_source": name + " · 语音服务待选择"}
                 protocol = result["_protocol"] = self.catalog.provider_protocol(provider)
                 result["_connection"] = self.catalog.provider_identity(provider)
-                result.update(self.catalog.saved_host_options(self.config, provider, preset))
-                model = result["model_id"]
+                model = hosted_model(self.config, host, preset, self.catalog.provider_model_name(provider))
+                result["model_id"] = model
             # Canonicalize omitted defaults when choosing the voice, before
             # freezing it. Materializing them on first save is not a change.
-            result.update(audio_options(protocol, result, model))
+            result.update(saved_audio_options(protocol, result, model))
             profile = effective_profile(protocol, model)
             for key, default in (("speed", 1), ("volume", 0)):
                 if profile.get(key):

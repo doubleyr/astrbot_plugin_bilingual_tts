@@ -161,7 +161,10 @@ class BetterTTSPlugin(Star):
             ("config", self.settings.api_get_config, ["GET"], "Get configuration"),
             ("config/save", self.settings.api_save_config, ["POST"], "Save configuration"),
             ("tts/preview", self.preview.api_preview_tts, ["POST"], "Preview audio"),
-            ("tts/ping", self.preview.api_ping_custom_tts, ["POST"], "Test connectivity"),
+            # New pages use only this route. An old plugin that still tries
+            # synthesis on ping must fail closed until the host reloads it.
+            ("tts/catalog", self.preview.api_ping_custom_tts, ["POST"], "Query service catalog"),
+            ("tts/ping", self.preview.api_ping_custom_tts, ["POST"], "Legacy catalog query"),
             ("library", self.cloning.api_library, ["POST"], "Manage voices"),
             ("sessions", self.sessions.api_get_sessions, ["GET"], "List sessions"),
         )

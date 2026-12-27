@@ -228,9 +228,8 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.syn._slots)
 
     async def test_preview_and_ping_do_not_write_output_files(self):
-        self.http.request = AsyncMock(return_value=(200, MP3))
+        self.http.request = AsyncMock(side_effect=[(200, MP3), (200, b'{"data":[]}')])
         payload = {"custom_tts_model": MODEL, "text": "你好"}
-        self.preview._discover_models = AsyncMock(return_value=[])
         with patch.object(preview, "web_request", NS(json=AsyncMock(return_value=payload))):
             self.assertEqual(
                 await self.preview.api_preview_tts(),
@@ -240,8 +239,11 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
                     "mime": "audio/mpeg",
                 },
             )
-            self.assertTrue((await self.preview.api_ping_custom_tts())["ok"])
+            result = await self.preview.api_ping_custom_tts()
+            self.assertTrue(result["ok"])
+            self.assertEqual((result["scope"], result["models"]), ("models", []))
         self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertIsNone(self.http.request.await_args.kwargs["data"])
         self.assertEqual(self.http.request.await_count, 2)
 
     async def test_connection_uses_directory_without_synthesis_and_explains_redirects(self):
@@ -259,8 +261,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("secret", message)
 
     async def test_host_ping_uses_chat_limit(self):
-        self.http.request = AsyncMock(return_value=(200, MP3))
-        self.preview._discover_models = AsyncMock(return_value=[])
+        self.http.request = AsyncMock(return_value=(200, b'{"data":[{"id":"tts-1"}]}'))
         payload = {"tts_provider_id": "A"}
         with patch.object(preview, "web_request", NS(json=AsyncMock(return_value=payload))):
             async with self.syn.speech_slot():
@@ -268,6 +269,122 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(self._wait_until(lambda: len(self.syn._slots[("host", "A")]) == 2), 1)
                 self.http.request.assert_not_called()
             self.assertTrue((await task)["ok"])
+
+    async def _probe(self, **cfg):
+        request = {"custom_tts_model": dict(MODEL, **cfg), "text": "不应提交", "sample_id": "a" * 32}
+        with patch.object(preview, "web_request", NS(json=AsyncMock(return_value=request))):
+            return await self.preview.api_ping_custom_tts()
+
+    async def test_read_only_catalog_probes_never_send_text_audio_or_generate_speech(self):
+        self.syn.render_audio = AsyncMock()
+        models = b'{"data":[{"id":"tts-A"},{"id":"Bearer secret"}]}'
+        voices = b'[{"ShortName":"zh-CN-Test"}]'
+        for protocol, path, auth, response, scope in (
+            ("openai", "/v1/models", "Authorization", models, "models"),
+            ("stepfun", "/v1/models", "Authorization", models, "models"),
+            ("deepseek", "/v1/models", "Authorization", models, "models"),
+            ("mimo", "/v1/models", "api-key", models, "models"),
+            ("elevenlabs", "/v1/models", "xi-api-key", b'[{"model_id":"tts-A"}]', "models"),
+            ("gemini", "/v1beta/models", "x-goog-api-key",
+             b'{"models":[{"name":"models/tts-A"},{"name":"models/chat"}]}', "models"),
+            ("fish_audio", "/model?self=true&page_size=1", "Authorization", b'{"items":[]}', "voices"),
+            ("azure", "/cognitiveservices/voices/list", "Ocp-Apim-Subscription-Key", voices, "voices"),
+            ("edge_tts", "/voices/list?", None, voices, "voices"),
+        ):
+            with self.subTest(protocol=protocol):
+                self.http.request = AsyncMock(return_value=(200, response))
+                result = await self._probe(protocol=protocol)
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["scope"], scope)
+                self.assertEqual(result["models"], ["tts-A"] if scope == "models" else [])
+                self.assertIn("尚未验证", result["detail"])
+                self.assertNotIn("secret", str(result))
+                self.http.request.assert_awaited_once()
+                call = self.http.request.await_args
+                self.assertIsNone(call.kwargs["data"])
+                self.assertTrue(call.kwargs["before_send"])
+                if auth:
+                    self.assertEqual(call.args[0], MODEL["base_url"] + path)
+                    self.assertIn("secret", call.kwargs["headers"][auth])
+                else:
+                    self.assertIn(path, call.args[0])
+                    self.assertNotIn("secret", str(call))
+        self.syn.render_audio.assert_not_called()
+
+    async def test_unsupported_connections_require_explicit_audition_without_submission(self):
+        self.http.request = AsyncMock()
+        self.syn.render_audio = AsyncMock()
+        for cfg in (
+            {"protocol": "volcengine"}, {"protocol": "dashscope"}, {"protocol": "gpt_sovits"},
+            {"protocol": "minimax", "base_url": "https://example.invalid/v1/t2a_v2?group=1"},
+        ):
+            result = await self._probe(**cfg)
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["scope"], "preview_required")
+            self.assertIn("可能产生费用", result["detail"])
+        self.http.request.assert_not_called()
+        self.syn.render_audio.assert_not_called()
+
+    async def test_catalog_failure_never_falls_back_to_speech_or_echoes_upstream_data(self):
+        self.syn.render_audio = AsyncMock()
+        for error, expected in (
+            (network.HTTPStatusError(401), "鉴权"), (network.HTTPStatusError(403), "权限"),
+            (network.HTTPStatusError(429), "受限"), (TimeoutError(), "超时"),
+            (network.HTTPStatusError(402), "目录查询失败"), (b'{"data":[{"error":"secret"}]}', "目录"),
+            (ConnectionError("secret"), "网络"), (b"secret", "目录"),
+            (b'{"error":{"message":"secret"}}', "拒绝"), (MP3, "目录"),
+        ):
+            self.http.request = (AsyncMock(return_value=(200, error)) if isinstance(error, bytes)
+                                 else AsyncMock(side_effect=error))
+            message, code = await self._probe()
+            self.assertGreaterEqual(code, 400)
+            self.assertIn(expected, message)
+            self.assertNotIn("secret", message)
+            self.http.request.assert_awaited_once()
+        for code in (404, 405, 501):
+            self.http.request = AsyncMock(side_effect=network.HTTPStatusError(code))
+            result = await self._probe()
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["scope"], "preview_required")
+            self.http.request.assert_awaited_once()
+        self.syn.render_audio.assert_not_called()
+        self.assertFalse(self.syn._slots)
+
+    async def test_host_catalog_uses_only_the_registered_endpoint_proxy_and_key(self):
+        cfg = self._host()
+        body = dict(tts_provider_id="A", custom_tts_model=dict(
+            MODEL, base_url="https://other.invalid", protocol="minimax", api_key="client",
+        ))
+        self.http.request = AsyncMock(return_value=(200, b'{"data":[{"id":"tts-1"}]}'))
+        with patch.object(preview, "web_request", NS(json=AsyncMock(return_value=body))):
+            result = await self.preview.api_ping_custom_tts()
+        self.assertEqual(result["scope"], "models")
+        call = self.http.request.await_args
+        self.assertEqual(call.args[0], cfg["api_base"] + "/models")
+        self.assertEqual(call.kwargs["proxy"], cfg["proxy"])
+        self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer " + cfg["api_key"])
+        self.assertIsNone(call.kwargs["data"])
+        self.assertNotIn("secret", str(result))
+
+    async def test_host_probe_does_not_report_a_stale_or_replaced_connection(self):
+        cfg = self._host()
+        request = NS(json=AsyncMock(return_value={"tts_provider_id": "A"}))
+        self.http.request = AsyncMock()
+        with patch.object(preview, "web_request", request):
+            async with self.syn.speech_slot():
+                work = asyncio.create_task(self.preview.api_ping_custom_tts())
+                await asyncio.wait_for(self._wait_until(lambda: len(self.syn._slots[("host", "A")]) == 2), 1)
+                cfg["api_key"] = "rotated"
+            self.assertIn("停用或变更", (await work)[0])
+            self.http.request.assert_not_called()
+
+            async def respond(*args, **kwargs):
+                cfg["enable"] = False
+                return 200, b'{"data":[{"id":"tts-1"}]}'
+
+            self.http.request.side_effect = respond
+            self.assertIn("停用或变更", (await self.preview.api_ping_custom_tts())[0])
+            self.http.request.assert_awaited_once()
 
     def _host(self):
         cfg = dict(id="A", type="openai_tts_api", api_base="https://example.invalid/v1",
@@ -342,7 +459,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await task)[1], 400)
         self.http.request.assert_not_called()
 
-    async def test_ping_uses_model_default_format_and_rejects_minimax_error(self):
+    async def test_explicit_preview_uses_model_default_format(self):
         b64 = base64.b64encode(WAV).decode()
         for protocol, model, response in (
             ("deepseek", "", WAV),
@@ -350,12 +467,15 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             ("gemini", "", b'{"candidates":[{"content":{"parts":[{"inlineData":{"data":"AQACAA=="}}]}}]}'),
         ):
             with self.subTest(protocol=protocol):
-                payload = {"custom_tts_model": dict(MODEL, protocol=protocol, model=model)}
-                self.preview._discover_models = AsyncMock(return_value=[])
+                payload = {"custom_tts_model": dict(MODEL, protocol=protocol, model=model), "text": "你好"}
                 self.http.request = AsyncMock(return_value=(200, response))
                 with patch.object(preview, "web_request", NS(json=AsyncMock(return_value=payload))):
-                    self.assertTrue((await self.preview.api_ping_custom_tts())["ok"])
+                    result = await self.preview.api_preview_tts()
+                self.assertEqual(result["text_used"], "你好")
+                self.assertTrue(result["audio_base64"])
                 self.http.request.assert_awaited_once()
+
+    async def test_ping_rejects_minimax_error_and_only_queries_voices(self):
         payload = {"custom_tts_model": dict(MODEL, protocol="minimax")}
         self.http.request = AsyncMock(return_value=(200, b'{"error":{"message":"secret"}}'))
         with patch.object(preview, "web_request", NS(json=AsyncMock(return_value=payload))):
@@ -363,7 +483,14 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status, 400)
             self.assertNotIn("secret", message)
             self.http.request.return_value = (200, b'{"base_resp":{"status_code":0},"system_voice":[]}')
-            self.assertTrue((await self.preview.api_ping_custom_tts())["ok"])
+            result = await self.preview.api_ping_custom_tts()
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["scope"], "voices")
+            self.assertIn("尚未验证", result["detail"])
+        self.assertEqual(self.http.request.await_count, 2)
+        for call in self.http.request.await_args_list:
+            self.assertEqual(call.args[0], "https://example.invalid/v1/get_voice")
+            self.assertEqual(json.loads(call.kwargs["data"]), {"voice_type": "all"})
 
     async def test_preview_uses_original_text_or_local_example_only(self):
         self.http.request = AsyncMock(return_value=(200, MP3))

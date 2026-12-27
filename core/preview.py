@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import json
 import re
 import time
-from typing import Any
 
 from ..compat import (
     error_response,
@@ -23,18 +21,13 @@ from ..defaults import (
     TTS_QUEUE_SEC,
     TTS_TIMEOUT_SEC,
 )
-from ..providers import (
-    audio_options,
-    effective_profile,
-    endpoint,
-    minimax,
-)
-from ..providers.common import response_object
+from ..providers import audio_options, effective_profile
 from .catalog import ProviderCatalog, connection_identity
 from .cleaning import SpeechCleaner
 from .errors import SpeechQueueFull, preview_error
 from .http import HTTPStatusError, Transport
 from .plans import VoicePlans
+from .probe import catalog_request, catalog_result, preview_required
 from .settings import Settings
 from .synthesis import Synthesizer
 from .validation import (
@@ -83,68 +76,9 @@ class Preview:
 
         return check
 
-    async def _ping_minimax_async(self, model_cfg: dict[str, Any], check_service) -> dict[str, Any]:
-        url, headers, payload = minimax.ping_params(model_cfg)
-        _, raw = await self.http.request(
-            url, headers=headers, data=payload, timeout=10,
-            proxy=normalize_proxy_url(model_cfg.get("proxy")), before_send=check_service,
-        )
-        return minimax.ping_result(response_object(raw))
-
-    async def _discover_models(self, cfg, check_service):
-        """只查询提供兼容模型目录的协议。目录成功不代表具备合成权限。"""
-        proto = cfg.get("protocol")
-        if proto not in ("openai", "mimo", "stepfun", "elevenlabs", "gemini"):
-            return []
-        address = endpoint(cfg["base_url"], proto)
-        headers = {"Accept": "application/json"}
-        key = cfg.get("api_key")
-        if proto == "elevenlabs":
-            url = address.removesuffix("/text-to-speech") + "/models"
-            if key:
-                headers["xi-api-key"] = key
-        elif proto == "gemini":
-            url = address.split(":generateContent")[0]
-            if not url.endswith("/models"):
-                url = url.rstrip("/") + "/v1beta/models"
-            if key:
-                headers["x-goog-api-key"] = key
-        else:
-            url = address.rsplit("/", 2)[0] + "/models"
-            if key:
-                headers["Authorization"] = "Bearer " + key
-                if proto == "mimo":
-                    headers["api-key"] = key
-        try:
-            _, raw = await self.http.request(
-                url, headers=headers, timeout=5, proxy=normalize_proxy_url(cfg.get("proxy")),
-                max_bytes=2 * 1024 * 1024, before_send=check_service,
-            )
-        except HTTPStatusError:
-            return []  # A synthesis endpoint may not provide a model directory.
-        data = json.loads(raw)
-        rows = data.get("data", data.get("models")) if isinstance(data, dict) else data
-        if not isinstance(rows, list):
-            return []
-        ids = {}
-        for row in rows:
-            if isinstance(row, dict):
-                name = row.get("id") or row.get("model_id") or row.get("name")
-            else:
-                name = row
-            if isinstance(name, str):
-                name = name.strip().removeprefix("models/")
-                if 0 < len(name) <= 120 and name != key:
-                    if proto == "gemini" and "tts" not in name.lower():
-                        continue
-                    ids[name] = None
-        return sorted(
-            ids, key=lambda n: (not re.search(r"tts|speech|voice|cosy|audio|eleven", n, re.I), n.lower())
-        )[:500]
-
     async def api_ping_custom_tts(self):
         try:
-            return await asyncio.wait_for(self._test_connection(), timeout=TTS_QUEUE_SEC + 19)
+            return await asyncio.wait_for(self._test_connection(), timeout=TTS_QUEUE_SEC + 12)
         except asyncio.TimeoutError:
             return error_response("连接测试超时，请稍后重试", status_code=504)
 
@@ -180,52 +114,58 @@ class Preview:
 
         service = ("host", hosted) if hosted else ("direct", model_cfg["id"])
         check_service = self._service_guard(service)
-        t0 = time.monotonic()
         try:
-            try:
-                models = await asyncio.wait_for(self._discover_models(model_cfg, check_service), timeout=5)
-            except _ServiceChanged:
-                raise
-            except Exception:
-                models = []
-            await check_service()
-            if models:
-                return json_response(
-                    {"ok": True, "models": models, "latency_ms": int((time.monotonic() - t0) * 1000)}
-                )
-            if model_cfg.get("protocol") == "minimax":
-                if not model_cfg.get("api_key"):
-                    return error_response("MiniMax 需要填写 API Key", status_code=400)
-                info = await asyncio.wait_for(
-                    self._ping_minimax_async(model_cfg, check_service),
-                    timeout=12.0,
-                )
-                latency_ms = int((time.monotonic() - t0) * 1000)
-                return json_response({"ok": True, "latency_ms": latency_ms, **info})
+            request = catalog_request(model_cfg)
+        except ValueError:
+            if model_cfg["protocol"] == "minimax" and not model_cfg.get("api_key"):
+                return error_response("MiniMax 需要填写 API Key", status_code=400)
+            return error_response("请检查语音服务地址和协议", status_code=400)
+        if request is None:
+            return json_response(preview_required("当前配置不支持单独查询目录，未发送请求"))
 
-            async with self.synthesis.speech_slot(13.0, service=service) as remaining:
-                audio, _ = await asyncio.wait_for(
-                    self.synthesis.render_audio(
-                        model_cfg, "你好", total_timeout=min(12.0, remaining), check_service=check_service
+        url, headers, data = request
+        timeout = 10 if model_cfg["protocol"] == "minimax" else 5
+        try:
+            # Bound provider traffic using the same per-service queue as an
+            # audition, with the same revocation checks and no synthesis path.
+            async with self.synthesis.speech_slot(timeout, service=service) as remaining:
+                await check_service()
+                start = time.monotonic()
+                _, raw = await asyncio.wait_for(
+                    self.http.request(
+                        url, headers=headers, data=data, timeout=remaining, max_bytes=2 * 1024 * 1024,
+                        proxy=normalize_proxy_url(model_cfg.get("proxy")), before_send=check_service,
                     ),
                     timeout=remaining,
                 )
-            latency_ms = int((time.monotonic() - t0) * 1000)
-            return json_response(
-                {"ok": True, "latency_ms": latency_ms, "detail": f"已返回 {len(audio) / 1024:.1f} KB 音频"}
-            )
+                await check_service()
+                latency_ms = int((time.monotonic() - start) * 1000)
         except SpeechQueueFull:
             return error_response("语音服务繁忙，请稍后再试", status_code=503)
         except asyncio.TimeoutError:
-            return error_response("连通测试超时（>12s），请检查接口地址、代理或网络", status_code=504)
+            return error_response("目录查询超时，请检查接口地址、代理或网络", status_code=504)
         except _ServiceChanged as exc:
             return error_response(str(exc), status_code=400)
-        except (ValueError, RuntimeError) as exc:
-            return error_response(preview_error(exc).replace("试听", "连接测试"), status_code=400)
+        except HTTPStatusError as exc:
+            if exc.status in (404, 405, 501):
+                return json_response(preview_required(f"目录接口不可用（HTTP {exc.status}），请检查地址"))
+            if exc.status in (401, 403):
+                if model_cfg["protocol"] == "edge_tts":
+                    return error_response("Edge TTS 音色目录访问受限，请检查网络和代理", status_code=400)
+                return error_response("目录鉴权失败或访问受限，请检查密钥和目录权限", status_code=400)
+            if 300 <= exc.status < 400 or exc.status == 429:
+                return error_response(preview_error(exc), status_code=400)
+            return error_response(f"目录查询失败（HTTP {exc.status}），请检查地址和协议或稍后重试", status_code=400)
         except Exception as exc:
             if model_cfg.get("proxy") or re.search(r"proxy|tunnel connection failed", str(exc), re.I):
-                return error_response("连接测试失败，请检查代理地址、端口、接口地址及密钥", status_code=500)
-            return error_response("连接测试失败，请检查地址、密钥及模型 ID", status_code=500)
+                return error_response("目录查询失败，请检查代理、接口地址及网络", status_code=500)
+            return error_response("目录查询失败，请检查网络、接口地址及协议", status_code=500)
+
+        try:
+            result = catalog_result(model_cfg, raw)
+        except ValueError as exc:
+            return error_response(str(exc), status_code=400)
+        return json_response({**result, "latency_ms": latency_ms})
 
     async def api_preview_tts(self):
         try:

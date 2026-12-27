@@ -26,9 +26,9 @@ export function audioValues(profile, v) {
   if (!profile) return {};
   const format = profile.formats.includes(v.format) ? v.format : profile.formats[0];
   const rates = ratesFor(profile, format);
-  // The host fallback is a complete pair, including when moving from
+  // The fallback is a complete pair, including when moving from
   // Qwen's automatic WAV rate back to a model that also offers WAV.
-  if (v.tts_provider_id && v.sample_rate != null && !rates.includes(v.sample_rate)) {
+  if (v.sample_rate != null && !rates.includes(v.sample_rate)) {
     const first = profile.formats[0];
     return { format: first, sample_rate: ratesFor(profile, first)[0] };
   }
@@ -239,15 +239,13 @@ export function serializePlan(p) {
   };
 }
 
-// Use a matching example until the user starts a script or chooses a language.
+// A plan may suggest an example for an empty single line, never for a script.
 export function suggestPreviewLanguage(language) {
   const test = state.test;
-  if (test.languageChosen || test.words || !languages.includes(language)) return;
   const rows = test.script?.rows;
-  if (rows) {
-    if (rows.length !== 1 || rows[0].text) return;
-    rows[0].language = language;
-  }
+  const line = test.single || (rows?.length === 1 && rows[0]);
+  if (line?.text || line?.languageChosen || test.languageChosen || !languages.includes(language)) return;
+  if (line) line.language = language;
   test.language = language;
 }
 

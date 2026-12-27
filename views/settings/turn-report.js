@@ -1,0 +1,105 @@
+// The summary and its filter both use the recorded turn. Editing a plan later
+// must never change the explanation of an earlier decision.
+export const groups = {
+  returned: '接口已返回',
+  skipped: '正常跳过',
+  attention: '需要关注',
+  error: '发生错误',
+  progress: '处理中',
+};
+
+const progress = {
+  'decision.eligible': '正在等待模型回复',
+  'queue.submitted': '语音已进入队列',
+  'synthesis.started': '正在合成语音',
+  'parameters.resolved': '已确定声音参数，等待合成结果',
+  'request.synthesize': '正在请求合成',
+  'request.download': '正在下载语音',
+  'request.retry': '正在等待重试',
+  'send.started': '正在等待语音发送接口返回',
+};
+
+const outcomes = {
+
+  disabled: ['skipped', '全局语音已关闭'],
+  cooldown: ['skipped', '本群正在处理语音或还没到下次发声时间'],
+  text_required: ['skipped', '台词可能遗漏信息，已保留完整文字'],
+  unmatched: ['attention', '没有匹配到启用的方案', '检查人格、会话和发言人是否同时满足所选目标。'],
+  incomplete: ['attention', '命中的方案配置不完整', '检查该方案的声音、服务、音色和规则。'],
+  unsupported_platform: ['attention', '当前平台或会话不支持语音', '用 /btts status 查看当前环境提示。'],
+  changed: ['skipped', '设置已变更，本轮停止发声'],
+  blocked: ['attention', '本轮已停止发声', '检查方案、服务或会话权限是否变更。'],
+  cancelled: ['attention', '语音任务已取消'],
+  short: ['attention', '台词为空或清洗后没有可朗读内容', '检查语音规则中的清洗和跳过条件。'],
+  no_tool: ['attention', '模型没有调用语音工具，也没有提供台词', '若连续出现，检查聊天模型是否支持工具调用。'],
+  no_tag: ['attention', '没有找到语音台词', '检查聊天模型是否按简单模式输出语音标签。'],
+  unfinished: ['attention', '正文尚不完整或仍有其他工具任务'],
+  conflicting_voice: ['attention', '语音参数冲突，已保留文字', '检查模型是否重复提交了不同的台词。'],
+  streaming_order: ['attention', '流式输出无法保证所选顺序', '检查聊天模型的流式输出设置。'],
+  unconfirmed: ['attention', '未确认全部正文发送，语音未发出', '检查文字发送结果和平台回调。'],
+  no_hook: ['attention', '超过一分钟未收到正文回调', '核对聊天中的文字，稍后刷新查看进展。'],
+  incomplete_turn: ['attention', '超过一分钟没有后续记录', '核对聊天和 AstrBot 日志，稍后刷新查看进展。'],
+  unknown: ['attention', '语音发送结果未知', '为避免重复发送，本轮没有重发。请在聊天端核对。'],
+  body_expired: ['error', '等待正文回调超时，语音任务已过期', '检查文字发送结果和平台回调。'],
+  invalid_rule: ['error', '台词清洗失败', '检查语音规则中的替换内容和正则表达式。'],
+  busy: ['error', '语音任务已满', '查看运行统计中的等候数量，稍后再试。'],
+  expired: ['error', '语音排队超时', '查看运行统计中的等候数量和服务响应速度。'],
+};
+
+export function turnReport(row) {
+  const step = stage => row.steps.find(s => s.stage === stage);
+  let result = Object.hasOwn(outcomes, row.status)
+    ? outcomes[row.status] : ['attention', '暂无明确结果', '展开查看本轮记录。'];
+  switch (row.status) {
+    case 'pending':
+    case 'waiting_body': {
+      const last = row.steps.at(-1);
+      const fallback = row.status === 'waiting_body' ? '正在等正文发送确认' : '本轮尚未结束';
+      result = ['progress', progress[last?.stage + '.' + last?.status] || fallback];
+      break;
+    }
+    case 'probability': {
+      const chance = step('decision')?.probability;
+      const reason = chance === 0 ? '发声概率为 0%，只发文字'
+        : Number.isFinite(chance) ? `发声概率为 ${chance}%，本轮未抽中` : '本轮未抽中';
+      result = ['skipped', reason];
+      break;
+    }
+    case 'score': {
+      const score = step('mode')?.score, threshold = step('decision')?.threshold;
+      if (!Number.isFinite(score)) {
+        result = ['attention', '模型没有提供有效评分', '检查聊天模型是否按语音规则提交评分。'];
+      } else if (Number.isFinite(threshold) && score < threshold) {
+        const tier = row.tier ? `「${row.tier}」` : '智能判断';
+        result = ['skipped', `本轮评分未达到${tier}的发声要求`];
+      } else {
+        result = ['attention', '无法确认本轮评分要求', '展开查看评分记录。'];
+      }
+      break;
+    }
+    case 'long': {
+      const clean = step('clean');
+      const reason = Number.isFinite(clean?.after) && Number.isFinite(clean.max_length)
+        ? `清洗后台词 ${clean.after} 字，超过本轮 ${clean.max_length} 字的上限` : '台词超过本轮字数上限';
+      result = ['attention', reason, '请缩短台词或调整方案高级设置中的字数上限。'];
+      break;
+    }
+    case 'synthesis':
+    case 'send': {
+      const detail = row.steps.find(s => s.stage === 'delivery' && s.status === row.status)?.detail;
+      const synthesis = row.status === 'synthesis';
+      result = ['error', synthesis ? '合成失败' : '语音发送异常',
+        detail || (synthesis ? '在声音库试听同一声音，检查语音服务。' : '检查平台权限和发送记录。')];
+      break;
+    }
+    case 'sent': {
+      const hasReceipt = row.steps.some(s => s.stage === 'send' && s.status === 'receipt');
+      result = ['returned', hasReceipt ? '已取得语音消息编号' : '语音已提交，请在聊天端核对'];
+      if (row.steps.some(s => s.stage === 'body' && ['failed', 'rejected', 'unknown'].includes(s.status)))
+        result = ['attention', '语音接口已返回，文字发送有异常', '请在聊天端核对正文。'];
+      break;
+    }
+  }
+  const [group, reason, hint = ''] = result;
+  return { group, reason, hint };
+}

@@ -260,6 +260,37 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.save(self.copy_voice_for_first_plan(speed=0.85)))["code"], 400)
         self.assertEqual(self.config, before)
 
+    async def test_direct_model_switch_adapts_playback_and_preserves_saved_tuning(self):
+        self.config["custom_tts_models"][0].update(protocol="dashscope", model="cosyvoice-v3-flash")
+        self.config["voice_presets"][0].update(
+            format="opus", sample_rate=24000, speed=1.6, volume=7, pitch=3, extra={"bit_rate": 96},
+        )
+        first, _ = self.share_voice_and_rule()
+        self.assertTrue((await self.save(self.payload()))["saved"])
+        original = deepcopy(self.config["voice_presets"][0])
+        request = self.payload()
+        request["custom_tts_models"][0]["model"] = "qwen3-tts-flash"
+        self.assertTrue((await self.save(request))["saved"])
+        self.assertEqual(self.config["voice_presets"], [original])
+        async with self.plans.voice_scope(first):
+            active = self.plans.get_active_custom_tts_model()
+            self.assertEqual((active["format"], active["sample_rate"]), ("wav", 0))
+        for changes in (dict(sample_rate=16000), dict(copy_from_id="missing")):
+            payload = self.copy_voice_for_first_plan(**{"copy_from_id": "one", **changes})
+            self.assertEqual((await self.save(payload))["code"], 400)
+        request = self.copy_voice_for_first_plan(copy_from_id="one", voice_id="new")
+        self.assertTrue((await self.save(request))["saved"])
+        self.assertEqual(self.config["voice_presets"], [
+            original, dict(original, id="copy", name="甲的声音", voice_id="new"),
+        ])
+        restore = self.payload()
+        restore["custom_tts_models"][0]["model"] = "cosyvoice-v3-flash"
+        self.assertTrue((await self.save(restore))["saved"])
+        for persona, vid in (("甲", "new"), ("乙", "a")):
+            voice = self.plans._plan_voice(persona, event())
+            self.assertEqual((voice["format"], voice["sample_rate"], voice["voice_id"]), ("opus", 24000, vid))
+            self.assertEqual((voice["speed"], voice["volume"], voice["pitch"]), (1.6, 7, 3))
+
     async def test_local_copy_keeps_host_preferences_only_when_inherited_unchanged(self):
         self.share_voice_and_rule()
         cfg = dict(type="dashscope_tts", id="host", model="cosyvoice-v3-flash")

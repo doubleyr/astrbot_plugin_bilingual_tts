@@ -19,7 +19,6 @@ import {
 } from './components.js';
 import {
   audioValues,
-  connectionName,
   controlsFor,
   effectiveProfile,
   isCosy,
@@ -43,7 +42,7 @@ import { endSample } from './player.js';
 import { addFromSource, deleteVoice, detachConnection } from './voices.js';
 import { openLibrary } from './library.js';
 import { audioFields, bindAudio } from './audio.js';
-import { editHost, editModel, openConnectionPicker } from './connections.js';
+import { editHost, editModel, openConnectionPicker, serviceEntries } from './connections.js';
 function editVoice(p, i, draft, back) {
   const inline = viewState.page === 'studio';
   viewState.restoreDialogVoice = null;
@@ -71,10 +70,7 @@ function editVoice(p, i, draft, back) {
   const volumeSupported = !!profile?.volume;
   const current = sourceKey(v);
   const missing = current && !controls;
-  const connections = [
-    ...state.models.map((model) => ({ key: 'm:' + model.id, name: connectionName(model), model })),
-    ...state.providers.filter((o) => o.protocol).map((o) => ({ key: 'p:' + o.id, name: o.label || o.id })),
-  ];
+  const connections = serviceEntries();
   const count = state.voices.filter((o) => sourceKey(o) === current).length;
   const host = providerFor(v);
   const currentObj = connections.find((o) => o.key === current);
@@ -120,13 +116,13 @@ function editVoice(p, i, draft, back) {
   const numeric = (label, id, lo, hi, step, unit) => {
     const cfg = snapMap[id],
       def = cfg.def;
-    const disabled = !profile[id];
-    const raw = disabled ? def : v[id];
+    if (!profile[id]) return '';
+    const raw = v[id];
     const cur = raw === '' || raw == null || !Number.isFinite(Number(raw)) ? def : Number(raw);
     const display = cur === def ? '' : cur;
-    if (!inline) return `<label class="field plan-num" aria-disabled="${disabled}">${label}
+    if (!inline) return `<label class="field plan-num">${label}
       <span class="numeric"><input id="${id}" type="number" inputmode="decimal"
-        ${disabled ? 'disabled' : ''} min="${lo}" max="${hi}" step="${step}"
+        min="${lo}" max="${hi}" step="${step}"
         placeholder="${def}" value="${esc(display)}"><small>${unit}</small></span>
     </label>`;
     const sMin = cfg.sym ? -100 : lo,
@@ -136,16 +132,16 @@ function editVoice(p, i, draft, back) {
     const pct = cfg.sym ? '50.00' : (((def - lo) / (hi - lo)) * 100).toFixed(2);
     const valPct = (((sVal - sMin) / (sMax - sMin)) * 100).toFixed(2);
     const atDef = Math.abs(cur - def) < 1e-6;
-    return `<div class="field parameter" aria-disabled="${disabled}">
+    return `<div class="field parameter">
    <div class="param-head">
-    <div class="gather"><label for="${id}">${label}</label>${disabled ? '<small>不支持</small>' : ''}
-     <button type="button" class="snap-reset" title="恢复默认" aria-label="恢复${label}默认值" ${disabled ? 'disabled' : ''} data-reset="${id}"  data-def="${def}" ${atDef ? 'hidden' : ''}>${icon('reset')}</button>
+    <div class="gather"><label for="${id}">${label}</label>
+     <button type="button" class="snap-reset" title="恢复默认" aria-label="恢复${label}默认值" data-reset="${id}"  data-def="${def}" ${atDef ? 'hidden' : ''}>${icon('reset')}</button>
     </div>
-    <span class="numeric"><input id="${id}" ${disabled ? 'disabled' : ''} type="number"  inputmode="decimal" step="${step}" min="${lo}" max="${hi}" placeholder="${def}" value="${esc(display)}"><small>${unit}</small></span>
+    <span class="numeric"><input id="${id}" type="number"  inputmode="decimal" step="${step}" min="${lo}" max="${hi}" placeholder="${def}" value="${esc(display)}"><small>${unit}</small></span>
    </div>
    <div class="slider-wrap ${atDef ? 'at-default' : ''}" style="--def:${pct}%;--val:${valPct}%">
     <span class="snap-tick" aria-hidden="true" title="默认值 ${def}${unit}"></span>
-    <input class="slider" type="range" aria-label="调节${label}" ${disabled ? 'disabled' : ''} data-range="${id}"  min="${sMin}" max="${sMax}" step="${sStep}" value="${esc(sVal)}">
+    <input class="slider" type="range" aria-label="调节${label}" data-range="${id}"  min="${sMin}" max="${sMax}" step="${sStep}" value="${esc(sVal)}">
    </div>
   </div>`;
   };
@@ -176,9 +172,6 @@ function editVoice(p, i, draft, back) {
     return false;
   };
   const vExtra = v.extra && typeof v.extra === 'object' ? v.extra : {};
-  const filledExtraCount = extraSchema.filter(
-    (sp) => !extraDisabled(sp, activeFmt) && vExtra[sp.key] !== undefined && vExtra[sp.key] !== ''
-  ).length;
   const renderExtraField = (spec) => {
     const dis = extraDisabled(spec, activeFmt);
     const val = vExtra[spec.key] ?? '';
@@ -201,22 +194,26 @@ function editVoice(p, i, draft, back) {
     return `<div class="field extra-field${spec.type === 'textarea' || spec.full ? ' full' : ''}" aria-disabled="${dis}"${fmtAttr}>${head}${ctrl}${spec.hint ? `<small>${esc(spec.hint)}</small>` : ''}</div>`;
   };
   const extraSection = extraSchema.length
-    ? `<details class="extra-params" ${filledExtraCount ? 'open' : ''}>
-   <summary><span>高级协议参数 · ${esc(protocols[controls.protocol] || controls.protocol)}</span><small class="extra-badge">${filledExtraCount ? '已设 ' + filledExtraCount + ' 项' : '全部默认'}</small></summary>
-   <div class="extra-grid">${extraSchema.map(renderExtraField).join('')}</div>
-  </details>`
+    ? `<div class="protocol-options"><div class="gather"><strong>${esc(protocols[controls.protocol] || controls.protocol)} 参数</strong>
+      <small class="extra-badge"></small></div>
+      <div class="extra-grid">${extraSchema.map(renderExtraField).join('')}</div></div>`
     : '';
   const params = controls
     ? `<div id="direct">
-  <div class="voice-params">
+  ${profile.speed || profile.volume || profile.pitch ? `<div class="voice-params">
    ${numeric('语速', 'speed', min, max, '.01', '×')}
    ${numeric('音量', 'volume', -20, 20, '.1', 'dB')}
    ${numeric('音调', 'pitch', -12, 12, 1, '')}
-  </div>
-  ${fixedControl}
+  </div>` : '<small>当前模型使用固定语速、音量和音调。</small>'}
   ${inline ? '<div id="phonePreview"></div>' : ''}
-  ${audioFields(profile, v)}
-  ${extraSection}
+  <details class="extra-params voice-advanced">
+    <summary>高级设置<small></small></summary>
+    <div class="voice-options-extra">
+     ${fixedControl}
+     ${audioFields(profile, v)}
+     ${extraSection}
+    </div>
+  </details>
  </div>`
     : '';
   const fields = `<section class="voice-fields">${scope.note}
@@ -229,7 +226,7 @@ function editVoice(p, i, draft, back) {
    </div></div>` : field('声音名称', 'voice-name', v.name, 255)}
  ${source}
  <div class="voice-identity">
- <div class="field"><div class="gather"><label for="toneSelect">参考音频或音色 ID</label>${help('tone')}</div>
+ <div class="field"><div class="gather"><label for="toneSelect">音色</label>${help('tone')}</div>
     <button class="select" type="button" id="toneSelect" aria-haspopup="dialog" ${controls ? '' : 'disabled'}><span class="cut"></span>${icon('down')}</button></div></div></div>
  ${
    controls
@@ -458,6 +455,21 @@ function editVoice(p, i, draft, back) {
     });
     return out;
   };
+  const advanced = root.querySelector('.voice-advanced');
+  if (advanced) {
+    const describe = () => {
+      const count = Object.keys(readExtra()).length;
+      const badge = advanced.querySelector('.extra-badge');
+      if (badge) badge.textContent = count ? '已设 ' + count + ' 项' : '全部默认';
+      advanced.querySelector('summary small').textContent = [
+        (advanced.querySelector('#audioFormat')?.value || activeFmt).toUpperCase(),
+        advanced.querySelector('#fixedEmotion')?.value.trim() && '固定语气',
+        count && '自定义参数',
+      ].filter(Boolean).join(' · ');
+    };
+    advanced.addEventListener('input', describe);
+    describe();
+  }
   const read = () => ({
     ...v,
     name: $('#voice-name').value,
@@ -488,12 +500,11 @@ function editVoice(p, i, draft, back) {
       const key = el.dataset.extra;
       if (saved.extra?.[key] != null) (voice.extra ??= {})[key] = saved.extra[key];
     }
-    if (!host) return voice;
     const effective = audioValues(profile, saved);
     if (voice.format === effective.format && voice.sample_rate === effective.sample_rate) {
       for (const key of ['format', 'sample_rate']) {
         if (saved[key] != null) voice[key] = saved[key];
-        else delete voice[key];
+        else if (host) delete voice[key];
       }
     }
     for (const key of ['speed', 'volume', 'pitch'])
@@ -580,7 +591,7 @@ function editVoice(p, i, draft, back) {
     });
   };
   const addConnection = (d, cancel) =>
-    editModel(null, model => choose(d, 'm:' + model.id, model), cancel);
+    editModel(null, model => choose(d, 'm:' + model.id, model), cancel, d);
   const chooseConnection = (d) => {
     openConnectionPicker({
       current: sourceKey(d),
@@ -657,6 +668,7 @@ function editVoice(p, i, draft, back) {
     if (profile.pitch && $('#pitch') && !$('#pitch').checkValidity()) return warn('音调应为 -12 到 12 的整数');
     for (const el of root.querySelectorAll('[data-extra]')) {
       if (!el.disabled && !el.checkValidity()) {
+        root.querySelector('.voice-advanced').open = true;
         const spec = extraSchema.find((s) => s.key === el.dataset.extra);
         return warn('请检查高级参数「' + (spec?.label || el.dataset.extra) + '」的取值范围');
       }
@@ -684,16 +696,21 @@ function editVoice(p, i, draft, back) {
     return saving ? retainPreferences(voice, state.voices[i]) : voice;
   };
   bindStudio(buildVoice, read);
-  if (!inline) $('#play').disabled = !controls;
   const changed = () => i == null || signature(readDraft()) !== signature(initial) || !!root.querySelector(':invalid');
   const commit = () => {
     if (!changed()) return;
     const voice = buildVoice(true);
     if (!voice) return false;
     if (original) Object.assign(voice, scope.identity(voice.name));
-    if (voice.tts_provider_id && voice.tts_provider_id === original?.tts_provider_id) {
+    if (original && sourceKey(voice) === sourceKey(original)) {
+      // A model may temporarily hide previously accepted tuning. Only
+      // reference the source when its saved preferences are needed.
+      const fmt = audioValues(profile, original);
+      const adapted = (original.format && original.format !== fmt.format) ||
+        (original.sample_rate != null && original.sample_rate !== fmt.sample_rate) ||
+        ['speed', 'volume'].some(k => !profile[k] && original[k] != null);
       const source = scope.fork ? copyOrigin(original) : original.copy_from_id;
-      if (source) voice.copy_from_id = source;
+      if (source && (voice.tts_provider_id || adapted)) voice.copy_from_id = source;
     }
     const index = scope.fork || !original ? state.voices.length : i;
     state.voices[index] = voice;
@@ -733,11 +750,6 @@ function editVoice(p, i, draft, back) {
       $('#resetVoice').hidden = i != null && !viewState.desk.changed;
       $('#saveVoice').disabled = !controls || (!viewState.desk.changed && i != null);
       if ($('#continueVoice')) $('#continueVoice').disabled = !controls;
-      const badge = root.querySelector('.extra-badge');
-      if (badge) {
-        const cnt = Object.keys(readExtra()).length;
-        badge.textContent = cnt ? '已设 ' + cnt + ' 项' : '全部默认';
-      }
       viewState.syncDock?.();
     };
     viewState.desk.update = update;

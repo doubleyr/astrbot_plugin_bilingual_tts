@@ -1,3 +1,5 @@
+import { mountServices } from './services.js';
+import { updateFirstPlan } from './sync.js';
 import { editVoice } from './editor.js';
 import { addFromSource, deleteVoice } from './voices.js';
 import { matchesVoice, toneName, voiceSearch } from './voice-search.js';
@@ -14,8 +16,8 @@ import {
   usesText,
 } from './models.js';
 import { bounded } from './bridge.js';
-import { mountInlineAudition } from './audition.js';
-import { hostedPreviewVoice, previewAudio, previewPayload } from './preview-audio.js';
+import { bindRegenerate, mountInlineAudition } from './audition.js';
+import { canReplay, example, hostedPreviewVoice, previewAudio, previewPayload, singleLine, spoken } from './preview-audio.js';
 const compact = matchMedia('(max-width: 860px)');
 compact.addEventListener('change', () => {
   $('#studioPicker[open]')?.close();
@@ -163,10 +165,49 @@ function guardVoice(next, editor = viewState.desk) {
     next();
   };
 }
+// Remove inactive readers and phone controls. A service dialog must never
+// accidentally resume a hidden voice editor.
+export function closeStudio() {
+  viewState.audition?.dispose();
+  viewState.audition = null;
+  viewState.syncDock = null;
+  viewState.refreshServices = null;
+  viewState.desk = null;
+  viewState.studioAdding = false;
+  viewState.dockExpanded = false;
+  studio.oninput = studio.onchange = null;
+  studio.replaceChildren();
+  endSample();
+}
+function studioTabs(services) {
+  return `<div class="segments studio-tabs" role="group" aria-label="声音库视图">
+    <button id="myVoices" class="${services ? '' : 'on'}" aria-pressed="${!services}">我的声音</button>
+    <button id="myServices" class="${services ? 'on' : ''}" aria-pressed="${services}">语音服务</button>
+  </div>`;
+}
+function showServices() {
+  closeStudio();
+  studio.innerHTML = `<div class="studio-wrap">
+    <div class="heading" id="studioHead">
+      ${studioTabs(true)}
+      <button class="btn primary" id="newService">${icon('plus')}添加服务</button>
+    </div>
+    <div id="serviceDesk"></div>
+  </div>`;
+  $('#myVoices').onclick = () => {
+    closeStudio();
+    displayVoice();
+    updateFirstPlan();
+    $('#myVoices').focus({ preventScroll: true });
+  };
+  viewState.refreshServices = mountServices;
+  mountServices();
+  $('#myServices').focus({ preventScroll: true });
+}
 function setupStudio() {
   studio.innerHTML = `<div class="studio-wrap">
    <div class="heading" id="studioHead">
-    <div class="gather"><h2>声音库</h2><span class="count" id="voiceCount"></span></div>
+    ${studioTabs(false)}
     <div class="gather">
     <button class="btn primary" id="another" data-a="another">${icon('plus')}新建声音</button></div>
    </div>
@@ -177,6 +218,7 @@ function setupStudio() {
     <div id="previewSlot"></div>
    </div>
   </div>`;
+  $('#myServices').onclick = () => guardVoice(showServices);
   $('#quickSave').onclick = () => $('#saveVoice')?.click();
 }
 function voiceCard(v, i, used) {
@@ -214,6 +256,7 @@ function requestVoiceRemoval(i) {
 function renderShelf() {
   if (viewState.page !== 'studio') return;
   const shelf = $('#voiceShelf');
+  if (!shelf) return;
   const total = state.voices.length;
   const hasAny = total > 0 || viewState.studioAdding;
   shelf.hidden = !hasAny;
@@ -243,7 +286,7 @@ function renderShelf() {
   </div>` : '';
   const hiddenCount = total - visibleIndices.length;
   shelf.innerHTML = `<div class="roster-head">
-   <div class="gather"><strong>全部声音</strong></div>
+   <div class="gather"><strong>全部声音</strong><span class="count">${total}</span></div>
    ${voiceSearch}
    ${collapsible ? `<button type="button" class="link" id="toggleRoster">${expanded ? '收起列表' : `展开全部 ${total} 个（还有 ${hiddenCount} 个）`}</button>` : ''}
   </div>
@@ -287,15 +330,14 @@ function discardDraft() {
 function displayVoice() {
   if (state.voices.length && !state.voices[state.test.voice]) state.test.voice = 0;
   if (!state.voices.length) state.test.voice = -1;
-  if (viewState.page !== 'studio') return;
+  if (viewState.page !== 'studio' || $('#serviceDesk')) return;
   if (!$('#previewSlot')) setupStudio();
-  $('#voiceCount').textContent = state.voices.length;
   $('#another').hidden = viewState.studioAdding;
   renderShelf();
   inlineStudio();
 }
 function inlineStudio() {
-  if (viewState.page !== 'studio' || dialog.open) return;
+  if (viewState.page !== 'studio' || dialog.open || $('#serviceDesk')) return;
   const slot = $('#previewSlot'),
     stage = $('#auditionStage');
   if (!state.voices.length && !viewState.studioAdding) {
@@ -355,26 +397,38 @@ function studioPanel(hero = false, voiceInfo = null) {
     <button type="button" class="btn primary" id="scriptPlay">${icon('play')}播放试听</button>
    </div>`;
   }
+  const line = singleLine();
   return `<section class="audition">
   <div class="monitor"><div class="ribbon" aria-hidden="true">${soundArt()}</div></div>
-  <div class="script-title"><label for="words" class="lab">试听文本</label>
-   <div class="select-wrap"><select id="language" aria-label="试听语言">${languages.map((l) => opt(l, l, l === state.test.language)).join('')}</select>${icon('down')}</div></div>
-  <textarea id="words" rows="4" placeholder="${esc(state.samples[state.test.language] || '')}" maxlength="300"></textarea>
+  <div class="script-title"><label for="words" class="lab">试听台词</label>
+   <div class="select-wrap"><select id="language" aria-label="示例语言">${languages.map((l) => opt(l, l, l === line.language)).join('')}</select>${icon('down')}</div></div>
+  <textarea id="words" rows="4" placeholder="${esc(example(line))}" maxlength="300"></textarea>
   <div class="playback"><button id="play" class="btn primary">${icon('play')}播放试听</button>
    <a id="download" class="btn soft" hidden download>${icon('download')}下载</a>
    </div>
+  <small id="dialogHint"></small>
   <small id="playerNote" role="status"></small>
  </section>`;
 }
-function previewHint(v) {
-  const service = controlsFor(v);
-  if (!service) return '选择语音服务后即可试听。';
-  if (needsTone(v)) return '尚未选择有效音色。';
-  if (service.protocol === 'minimax')
-    return '试听调用正式合成接口。首次使用克隆音色可能收取克隆费。';
-  if (v.sample_id)
-    return '试听会把参考音频' + (usesText(cloneProtocol(v)) ? '和原文' : '') + '发给当前接口，可能产生费用。';
-  return '';
+function previewAction(voice, rows) {
+  const service = controlsFor(voice);
+  if (!service || needsTone(voice)) return {
+    disabled: true, replay: false, label: '试听',
+    hint: service ? '请先选择音色。' : '选择语音服务后即可试听。',
+  };
+  const many = rows.length > 1;
+  const replay = rows.every(row => canReplay(voice, row));
+  const host = voice.tts_provider_id;
+  const action = replay ? '回放' : host ? '核对并试听' : many ? '试听' : '生成试听';
+  const hints = ['留空读示例，输入的台词按原文朗读，不翻译。'];
+  if (replay) hints.push('回放无需合成。');
+  if (host) hints.push('先核对托管服务，参数相同时优先回放。');
+  if (voice.sample_id)
+    hints.push('合成会将参考音频' + (usesText(cloneProtocol(voice)) ? '和原文' : '') + '发给当前服务。');
+  if (service.protocol === 'minimax') hints.push('首次使用克隆音色可能收取克隆费。');
+  if (!replay && service.protocol !== 'edge_tts')
+    hints.push(many ? '只合成有变化的段落，可能逐段计费。' : '合成可能计费。');
+  return { replay, label: many ? action + '全段' : action, hint: hints.join(''), disabled: false };
 }
 function bindStudio(read, draft) {
   if (viewState.page === 'studio' && !dialog.open) bindInlineStudio(read, draft);
@@ -404,7 +458,9 @@ function bindInlineStudio(read, draft) {
       dock.hidden = true;
       return;
     }
-    const open = viewState.dockExpanded;
+    const available = history && !history.hidden;
+    $('#dockToggle').disabled = !available;
+    const open = viewState.dockExpanded && available;
     dock.hidden = !open;
     $('#dockToggle').setAttribute('aria-expanded', String(open));
     $('#dockToggle').setAttribute('aria-label', open ? '收起试听面板' : '展开试听面板');
@@ -423,7 +479,8 @@ function bindInlineStudio(read, draft) {
     const playing = viewState.audition?.isPlaying();
     const miniPlay = $('#dockMiniPlay');
     const pending = viewState.audition?.isPending();
-    const text = pending ? '合成中' : playing ? '停止' : t.script.rows.length > 1 ? '试听全段' : '试听';
+    const text = pending ? '准备中' : playing ? '停止'
+      : play.dataset.replay === 'true' ? '回放' : t.script.rows.length > 1 ? '试听全段' : '试听';
     miniPlay.innerHTML = icon(playing ? 'stop' : 'logo') + text;
     miniPlay.disabled = !playing && play.disabled;
     miniPlay.setAttribute('aria-label', playing ? '停止试听' : text);
@@ -440,7 +497,9 @@ function bindInlineStudio(read, draft) {
   picker.onclick = () => showVoices(current, draft());
   const toggle = $('#dockToggle');
   const expand = (open) => {
+    if (toggle.disabled) return;
     viewState.dockExpanded = open;
+    if (open) viewState.audition?.expandComparison(true);
     syncLayout();
     if (!open) toggle.focus({ preventScroll: true });
   };
@@ -472,7 +531,7 @@ function bindInlineStudio(read, draft) {
   };
   viewState.syncDock = syncDock;
   viewState.audition = mountInlineAudition(stage, draft, {
-    buildVoice: read, previewHint, onStateChange: syncDock,
+    buildVoice: read, previewAction, onStateChange: syncDock,
   });
   $('#dockMiniPlay').onclick = () => {
     if (viewState.audition.isPlaying()) viewState.audition.stopTakes();
@@ -486,15 +545,28 @@ function bindInlineStudio(read, draft) {
 }
 
 function bindDialogPreview(read, draft) {
-  const t = state.test;
+  const row = singleLine();
   const words = $('#words');
   const note = $('#playerNote');
-  words.value = t.words;
-  note.textContent = previewHint(draft());
+  const button = $('#play');
+  const showRegenerate = bindRegenerate(dialog.querySelector('.audition'), () => start(true));
+  words.value = row.text;
+  const render = () => {
+    const action = previewAction(draft(), [row]);
+    $('#dialogHint').textContent = action.hint;
+    button.disabled = action.disabled;
+    button.dataset.replay = String(action.replay);
+    button.dataset.idle = action.label;
+    button.innerHTML = icon('play') + action.label;
+    showRegenerate(action.replay || sampleUrl);
+  };
+  render();
   const reset = () => {
     endSample();
     note.classList.remove('preview-failed');
-    note.textContent = previewHint(draft());
+    note.textContent = '';
+    showRegenerate(false);
+    render();
   };
   const fail = (reason) => {
     if (!note.isConnected) return;
@@ -513,13 +585,13 @@ function bindDialogPreview(read, draft) {
     drawWave();
   };
   scope.oninput = scope.onchange = (e) => {
-    if (e.target === words) t.words = words.value;
+    if (e.target === words) row.text = words.value;
     if (e.target.id !== 'voice-name') reset();
   };
   $('#language').onchange = (e) => {
-    t.languageChosen = true;
-    t.language = e.target.value;
-    words.placeholder = state.samples[t.language] || '';
+    row.languageChosen = true;
+    row.language = e.target.value;
+    words.placeholder = example(row);
   };
   words.onkeydown = (e) => {
     if (!compact.matches && e.key === 'Enter' && !e.isComposing && !e.shiftKey) {
@@ -527,52 +599,59 @@ function bindDialogPreview(read, draft) {
       $('#play').click();
     }
   };
-  $('#play').onclick = async () => {
-    if (viewState.speaking) {
+  let loaded;
+  button.onclick = () => start(false);
+  async function start(force) {
+    if (viewState.speaking && !force) {
       endSample(false);
       note.textContent = '已停止';
+      render();
       return;
     }
     note.classList.remove('preview-failed');
     let v = read();
     if (!v) return fail($('#error')?.textContent || '请检查声音参数。');
+    if (force) endSample(false);
     const gen = ++viewState.generation;
     viewState.speaking = 'pending';
-    if (!sampleUrl || v.tts_provider_id) {
-      $('#play').innerHTML = icon('stop') + '停止等待';
-      note.textContent = '正在生成试听音频…';
-      startWaveLoop();
-      try {
-        if (v.tts_provider_id) {
-          v = await hostedPreviewVoice(v);
-          if (gen !== viewState.generation || !words.isConnected) return;
-        }
-        const res = await previewAudio(t, t.language, previewPayload(v, words.value.trim() || words.placeholder));
+    const replayOnly = !force && button.dataset.replay === 'true';
+    showRegenerate(false);
+    button.innerHTML = icon('stop') + '停止等待';
+    note.textContent = replayOnly ? '正在回放…' : v.tts_provider_id ? '正在核对托管服务…' : '正在生成试听音频…';
+    startWaveLoop();
+    try {
+      if (v.tts_provider_id) {
+        v = await hostedPreviewVoice(v);
         if (gen !== viewState.generation || !words.isConnected) return;
-        setSample(res, v);
-        note.textContent = '';
-      } catch (e) {
-        if (gen === viewState.generation) {
-          endSample();
-          const reason = String(
-            e?.response?.data?.message || e?.message || e?.error?.message || e?.error || e || '未收到有效结果'
-          );
-          if (/bearer |api[_-]?key|https?:|data:audio|sk-[a-z0-9]{8}/i.test(reason)) {
-            fail('连接请求失败，请核对语音服务地址和密钥。');
-            return;
-          }
-          if (/timeout|timed out|超时|\b(?:408|504)\b/i.test(reason))
-            fail('请求超时，请检查网络和语音服务响应速度。');
-          else if (
-            /(unsupported|not support).*?(clone|cloning|reference)|(clone|cloning|reference).*?(unsupported|not support)/i.test(
-              reason
-            )
-          )
-            fail('当前模型或接口不支持参考音频克隆，请更换模型或使用音色 ID。');
-          else fail(reason.replace(/^试听(合成)?失败[：:]?\s*/, '').slice(0, 220) || '请检查模型和音色。');
-        }
-        return;
       }
+      const res = await previewAudio(row, row.language, previewPayload(v, spoken(row)), { force, replayOnly });
+      if (gen !== viewState.generation || !words.isConnected) return;
+      if (loaded !== res || !sampleUrl) setSample(res, v, player, row.language);
+      loaded = res;
+      render();
+      note.textContent = '';
+    } catch (e) {
+      if (gen === viewState.generation) {
+        endSample();
+        render();
+        const reason = String(
+          e?.response?.data?.message || e?.message || e?.error?.message || e?.error || e || '未收到有效结果'
+        );
+        if (/bearer |api[_-]?key|https?:|data:audio|sk-[a-z0-9]{8}/i.test(reason)) {
+          fail('连接请求失败，请核对语音服务地址和密钥。');
+          return;
+        }
+        if (/timeout|timed out|超时|\b(?:408|504)\b/i.test(reason))
+          fail('请求超时，请检查网络和语音服务响应速度。');
+        else if (
+          /(unsupported|not support).*?(clone|cloning|reference)|(clone|cloning|reference).*?(unsupported|not support)/i.test(
+            reason
+          )
+        )
+          fail('当前模型或接口不支持参考音频克隆，请更换模型或使用音色 ID。');
+        else fail(reason.replace(/^试听(合成)?失败[：:]?\s*/, '').slice(0, 220) || '请检查模型和音色。');
+      }
+      return;
     }
     try {
       player.currentTime = 0;
@@ -583,7 +662,7 @@ function bindDialogPreview(read, draft) {
         fail('浏览器无法播放，请检查格式或下载当前。');
       }
     }
-  };
+  }
 }
 function addVoice() {
   guardVoice(() => {

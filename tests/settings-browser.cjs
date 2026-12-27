@@ -1,65 +1,8 @@
 // Optional offline UI regression. Run with Playwright and Chromium available:
 // CHROMIUM_PATH=/usr/bin/chromium node --test tests/settings-browser.cjs
 const assert = require('node:assert/strict');
-const { existsSync } = require('node:fs');
-const { basename, join } = require('node:path');
 const test = require('node:test');
-const { chromium } = require('playwright');
-
-const root = join(__dirname, '../views/settings');
-const data = {
-  version: 'test', revision: { body: 'plans', access: 'on' },
-  config: {
-    enable: true,
-    custom_tts_models: [{ id: 'direct', name: '服务', protocol: 'openai',
-      base_url: 'https://one.invalid', model: 'tts-1', has_api_key: true }],
-  },
-  routing: {
-    voice_plans: [], voice_rules: [], rule_template: {},
-    voice_presets: [{ id: 'one', name: '声音', active_custom_tts_id: 'direct', voice_id: 'a' }],
-  },
-  audio_profiles: { openai: { formats: ['mp3'], rates: [0], speed: true } },
-  preview_samples: { 中文: '你好', 日语: 'テスト' }, tts_providers: [], personas: [], sessions: [],
-};
-
-async function openSettings(t, init, hosted = false) {
-  const { fresh } = await import('../views/settings/models.js');
-  const fixture = structuredClone(data);
-  fixture.routing.voice_rules = [{ id: 'rule', name: '默认规则' }];
-  fixture.routing.voice_plans = [{
-    name: '方案', plan_id: 'plan', enabled: true, draft: false, preset_id: 'one', rule_id: 'rule', settings: fresh(),
-    personas: [], users: [], sessions: [], all_sessions: true,
-  }];
-  if (hosted) {
-    fixture.audio_profiles.dashscope = {
-      formats: ['mp3', 'wav', 'opus'], rates: [22050, 24000], speed: true, volume: true,
-    };
-    fixture.tts_providers = [{ id: 'host', label: '百炼', protocol: 'dashscope', model: 'cosyvoice-v3-flash' }];
-    fixture.routing.voice_presets = [{
-      id: 'one', name: '声音', tts_provider_id: 'host', voice_id: 'a',
-      format: 'opus', sample_rate: 24000, speed: 1.6, volume: 7,
-    }];
-  }
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ reducedMotion: 'reduce' });
-  page.setDefaultTimeout(5000);
-  const errors = [];
-  page.on('pageerror', err => {
-    errors.push(err.message);
-    t.diagnostic(err.stack);
-  });
-  await page.route('**/*', route => {
-    const url = new URL(route.request().url());
-    const path = join(root, basename(url.pathname));
-    return url.origin === 'https://ui.invalid' && existsSync(path) ? route.fulfill({ path }) : route.abort();
-  });
-  await page.addInitScript(init, fixture);
-  await page.goto('https://ui.invalid/index.html');
-  await page.waitForSelector('main');
-  t.after(() => assert.deepEqual(errors, []));
-  return page;
-}
+const { openSettings } = require('./settings-fixture.cjs');
 
 test('service dialogs isolate pending credentials and restore the studio before leaving', async t => {
   const page = await openSettings(t, config => {
@@ -216,6 +159,8 @@ test('fixed voice settings survive editing and can be cleared without invoking t
     };
   });
   await page.click('[data-page=studio]');
+  assert.equal(await page.isVisible('#fixedEmotion'), false);
+  await page.click('.voice-advanced summary');
   assert.equal(await page.inputValue('#fixedEmotion'), 'cheerful');
   assert.doesNotMatch(await page.innerText('#studio'), /演绎|情绪参数|语速倍率|情绪强度/);
   assert.equal(await page.locator('#phoneScene, #exFineTune, #exEffect').count(), 0);
@@ -242,6 +187,7 @@ test('fixed voice settings survive editing and can be cleared without invoking t
   assert.equal(voice.pitch, 3);
   assert.deepEqual(voice.extra, { styledegree: 1.25 });
   assert.equal(Object.hasOwn(voice, 'emotion_tuning'), false);
+  await page.click('.voice-advanced summary');
   await page.click('#releaseEmotion');
   await page.click('#saveVoice');
   await page.waitForFunction(() => saved.length === 2);
@@ -249,27 +195,35 @@ test('fixed voice settings survive editing and can be cleared without invoking t
   assert.equal(await page.locator('#fixedEmotion').count(), 0);
 });
 
+function previewFixture(config) {
+  const header = atob('UklGRmQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUADAAA=');
+  const audio_base64 = btoa(header + '\\0'.repeat(832));
+  window.previews = [];
+  window.host = config.tts_providers[0];
+  if (host) host.revision = 'v1';
+  window.AstrBotPluginView = {
+    ready: async () => {},
+    apiGet: async () => structuredClone(config),
+    apiPost: async (path, body) => {
+      if (path !== 'tts/preview') throw Error('仅允许试听');
+      previews.push(body);
+      return { mime: 'audio/wav', audio_base64 };
+    },
+  };
+}
+
 test('ordinary auditions reuse unchanged segments and keep pinned A/B clips on mobile', async t => {
-  const page = await openSettings(t, config => {
-    // A short silent 8 kHz mono WAV exercises browser decoding and concatenation offline.
-    const header = atob('UklGRmQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUADAAA=');
-    const audio_base64 = btoa(header + '\0'.repeat(832));
-    window.previews = [];
-    window.AstrBotPluginView = {
-      ready: async () => {},
-      apiGet: async () => structuredClone(config),
-      apiPost: async (path, body) => {
-        if (path !== 'tts/preview') throw Error('仅允许试听');
-        previews.push(body);
-        return { mime: 'audio/wav', audio_base64 };
-      },
-    };
-  });
+  const page = await openSettings(t, previewFixture);
   await page.click('[data-page=studio]');
+  assert.equal(await page.isVisible('#takeHistory'), false);
   await page.fill('#scriptText', '第一段');
   await page.click('#addPart');
   await page.selectOption('#language', '日语');
   await page.click('#scriptPlay');
+  await page.waitForSelector('#resultDownload[href]');
+  assert.equal(await page.isVisible('.take-card'), false);
+  assert.equal(await page.getAttribute('#toggleTakes', 'aria-expanded'), 'false');
+  await page.click('#toggleTakes');
   await page.waitForSelector('.take-card');
   await page.click('.take-pin');
   const pinned = await page.getAttribute('.take-download', 'href');
@@ -325,4 +279,103 @@ test('editing a pending script prevents stale playback and further billed reques
   assert.deepEqual(await page.evaluate(() => previews), ['一']);
   assert.match(await page.innerText('#scriptStatus'), /已停止/);
   assert.equal(await page.locator('.take-card').count(), 0);
+});
+
+test('one line follows plan and studio in both directions without changing the voice or billing twice', async t => {
+  const page = await openSettings(t, previewFixture);
+  await page.click('[data-a=audition]');
+  await page.selectOption('#language', '日语');
+  await page.fill('#words', '按这句原文朗读');
+  assert.match(await page.innerText('#dialogHint'), /不翻译.*计费/);
+  await page.click('#play');
+  await page.waitForSelector('#download[href]');
+  await page.click('#dialog .action [data-a=cancel]');
+  await page.click('[data-page=studio]');
+  assert.equal(await page.inputValue('#scriptText'), '按这句原文朗读');
+  assert.equal(await page.inputValue('#language'), '日语');
+  assert.match(await page.innerText('#scriptPlay'), /回放/);
+  await page.click('#scriptPlay');
+  await page.waitForSelector('#resultDownload[href]');
+  await page.selectOption('#language', '中文');
+  assert.match(await page.innerText('#scriptPlay'), /回放/);
+  await page.click('#scriptPlay');
+  await page.fill('#scriptText', '第二句');
+  assert.match(await page.innerText('#scriptPlay'), /生成/);
+  await page.click('#scriptPlay');
+  await page.waitForSelector('#takes .take-card:nth-child(2)', { state: 'attached' });
+  assert.equal(await page.isDisabled('#saveVoice'), true);
+  await page.click('[data-page=plans]');
+  await page.click('[data-a=audition]');
+  assert.equal(await page.inputValue('#words'), '第二句');
+  assert.equal(await page.inputValue('#language'), '中文');
+  assert.match(await page.innerText('#play'), /回放/);
+  await page.click('#play');
+  await page.waitForSelector('#download[href]');
+  assert.deepEqual(await page.evaluate(() => previews.map(p => p.text)), ['按这句原文朗读', '第二句']);
+});
+
+test('multi-line scripts and the plan single line keep independent text, language, order and pauses', async t => {
+  const page = await openSettings(t, previewFixture);
+  await page.click('[data-page=studio]');
+  await page.fill('#scriptText', '单句');
+  await page.click('#addPart');
+  await page.fill('#scriptText', '第二段');
+  await page.selectOption('#language', '日语');
+  await page.click('[data-part="0"]');
+  await page.fill('#scriptText', '剧本开场');
+  await page.locator('#pauseMs').press('ArrowRight');
+  await page.click('[data-page=plans]');
+  await page.click('[data-a=audition]');
+  assert.equal(await page.inputValue('#words'), '单句');
+  assert.equal(await page.inputValue('#language'), '中文');
+  await page.fill('#words', '修改的单句');
+  await page.selectOption('#language', '英语');
+  await page.click('#dialog .action [data-a=cancel]');
+  await page.click('[data-page=studio]');
+  assert.equal(await page.inputValue('#scriptText'), '剧本开场');
+  assert.equal(await page.inputValue('#language'), '中文');
+  assert.equal(await page.inputValue('#pauseMs'), '350');
+  await page.click('[data-part="1"]');
+  assert.equal(await page.inputValue('#scriptText'), '第二段');
+  assert.equal(await page.inputValue('#language'), '日语');
+  assert.equal(await page.evaluate(() => previews.length), 0);
+});
+
+test('paid regeneration requires an explicit action and keeps A/B history', async t => {
+  const page = await openSettings(t, previewFixture);
+  await page.click('[data-page=studio]');
+  await page.click('#scriptPlay');
+  await page.waitForSelector('#resultDownload[href]');
+  const original = await page.getAttribute('#resultDownload', 'href');
+  await page.click('.preview-regenerate summary');
+  assert.match(await page.innerText('.preview-regenerate'), /可能产生费用/);
+  assert.equal(await page.evaluate(() => previews.length), 1);
+  await page.click('.preview-regenerate button');
+  await page.waitForFunction(url => document.querySelector('#resultDownload').href !== url, original);
+  await page.click('#toggleTakes');
+  assert.equal(await page.getAttribute('.take-card:nth-child(2) .take-download', 'href'), original);
+  assert.equal(await page.evaluate(() => previews.length), 2);
+  await page.click('[data-page=plans]');
+  await page.click('[data-a=audition]');
+  await page.click('.preview-regenerate summary');
+  await page.click('.preview-regenerate button');
+  await page.waitForSelector('#download[href]');
+  assert.equal(await page.evaluate(() => previews.length), 3);
+});
+
+test('host recheck happens before cache reuse and a new revision cannot replay an earlier result', async t => {
+  const page = await openSettings(t, previewFixture, true);
+  await page.click('[data-a=audition]');
+  assert.match(await page.innerText('#dialogHint'), /核对托管服务.*计费/);
+  await page.click('#play');
+  await page.waitForSelector('#download[href]');
+  await page.click('#dialog .action [data-a=cancel]');
+  await page.click('[data-page=studio]');
+  await page.click('#scriptPlay');
+  await page.waitForSelector('#resultDownload[href]');
+  assert.equal(await page.evaluate(() => previews.length), 1);
+  await page.evaluate(() => { host.revision = 'v2'; });
+  await page.click('#scriptPlay');
+  await page.waitForSelector('#takes .take-card:nth-child(2)', { state: 'attached' });
+  assert.deepEqual(await page.evaluate(() => previews.map(p => p.voice_options.host_revision)), ['v1', 'v2']);
 });

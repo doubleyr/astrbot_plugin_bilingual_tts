@@ -10,6 +10,7 @@ import {
   sourceKey,
   supportedService,
   modelUsers,
+  impactedPlans,
   protocols,
   sharedModel,
   syncModels,
@@ -20,6 +21,24 @@ import { refresh } from './plans.js';
 import { displayVoice } from './studio.js';
 import { endSample } from './player.js';
 import { invalidateServicePreviews } from './preview-audio.js';
+// Both entry points group exactly the same services. IDs from the two
+// registries can coincide, so keep their namespaces separate.
+export function serviceEntries() {
+  return [
+    ...state.models.map(model => ({ key: 'm:' + model.id, name: connectionName(model), model })),
+    ...state.providers.filter(o => o.protocol).map(host => ({ key: 'p:' + host.id, name: host.label || host.id, host })),
+  ];
+}
+export function serviceInfo({ model, host }) {
+  const voices = model ? modelUsers(model) : state.voices.filter(v => v.tts_provider_id === host.id);
+  const protocol = (model || host).protocol;
+  const supported = supportedService(model || host);
+  const models = model ? [model.model] : [...new Set(voices.map(sharedModel).filter(Boolean))];
+  const current = models[0] || state.hostModels.get(host?.id) || host?.model;
+  const conflict = models.length > 1;
+  const summary = [supported ? protocols[protocol] : '需重选协议', conflict ? '多个模型' : current].filter(Boolean).join(' · ');
+  return { voices, supported, summary, current, conflict };
+}
 function openConnectionPicker({
   current = '',
   onSelect,
@@ -29,54 +48,27 @@ function openConnectionPicker({
   onEditHost,
   back = null,
 }) {
-  const customRows = state.models
-    .map((model) => {
-      const key = 'm:' + model.id,
-        sel = current === key,
-        users = modelUsers(model).length;
-      const sub = [supportedService(model) ? protocols[model.protocol] : '需重选协议', model.model, users ? users + ' 个声音共用' : '暂未绑定声音']
-        .filter(Boolean)
-        .join(' · ');
-      return `<div class="option-row ${sel ? 'selected' : ''}">
-   <button type="button" class="option-main" data-conn="${esc(key)}" aria-pressed="${sel}">
-    <span class="tile">${icon('server')}</span>
-    <span class="option-copy"><strong class="cut">${esc(connectionName(model))}</strong><small class="cut">${esc(sub)}</small></span>
-   </button>
-   <div class="option-tools">
-    ${action('editConn', 'pen', '编辑语音服务')}
-    ${action('delConn', 'bin', '删除语音服务', 'icon trash')}
-   </div></div>`;
-    })
-    .join('');
-  const hostList = state.providers.filter((o) => o.protocol);
-  const hostRows = hostList
-    .map((h) => {
-      const key = 'p:' + h.id,
-        sel = current === key;
-      const users = state.voices.filter((o) => o.tts_provider_id === h.id).length;
-      const hModel = state.hostModels.get(h.id) || h.model;
-      const sub = [protocols[h.protocol], hModel, users ? users + ' 个声音共用' : '', 'AstrBot 托管']
-        .filter(Boolean)
-        .join(' · ');
-      return `<div class="option-row ${sel ? 'selected' : ''}">
-   <button type="button" class="option-main" data-conn="${esc(key)}" aria-pressed="${sel}">
-    <span class="tile hosted">${icon('layers')}</span>
-    <span class="option-copy"><strong class="cut">${esc(h.label || h.id)}</strong><small class="cut">${esc(sub)}</small></span>
-   </button>
-   <div class="option-tools">
-    ${action('editHostConn', 'pen', '设置语音服务模型')}
-   </div></div>`;
-    })
-    .join('');
+  const entries = serviceEntries();
   const sections = [];
-  if (customRows)
-    sections.push(
-      `<div class="conn-group"><small class="conn-title">插件直连</small>${customRows}</div>`
-    );
-  if (hostRows)
-    sections.push(
-      `<div class="conn-group"><small class="conn-title">AstrBot 后台语音服务（请在 AstrBot 后台增删）</small>${hostRows}</div>`
-    );
+  for (const hosted of [false, true]) {
+    const rows = entries.filter(e => !!e.host === hosted).map(entry => {
+      const { key, name } = entry;
+      const { voices, summary } = serviceInfo(entry);
+      const selected = key === current;
+      const label = [summary, voices.length ? voices.length + ' 个声音共用' : '暂未绑定声音'].join(' · ');
+      return `<div class="option-row ${selected ? 'selected' : ''}">
+        <button type="button" class="option-main" data-conn="${esc(key)}" aria-pressed="${selected}">
+          <span class="tile ${hosted ? 'hosted' : ''}">${icon(hosted ? 'layers' : 'server')}</span>
+          <span class="option-copy"><strong class="cut">${esc(name)}</strong><small class="cut">${esc(label)}</small></span>
+        </button>
+        <div class="option-tools">${hosted
+          ? action('editHostConn', 'pen', '设置语音服务模型')
+          : action('editConn', 'pen', '编辑语音服务') + action('delConn', 'bin', '删除语音服务', 'icon trash')}
+        </div></div>`;
+    });
+    if (rows.length) sections.push(`<div class="conn-group"><small class="conn-title">${hosted
+      ? 'AstrBot 托管（请在 AstrBot 后台增删）' : '插件直连'}</small>${rows.join('')}</div>`);
+  }
   popup(
     '选择语音服务',
     sections.join('') ||
@@ -86,10 +78,8 @@ function openConnectionPicker({
   );
   $('#connAdd').onclick = () => onAdd();
   dialog.querySelectorAll('[data-conn]').forEach((btn) => {
-    const key = btn.dataset.conn,
-      row = btn.parentElement;
-    const cm = key.startsWith('m:') ? state.models.find((o) => 'm:' + o.id === key) : null;
-    const ch = key.startsWith('p:') ? hostList.find((o) => 'p:' + o.id === key) : null;
+    const key = btn.dataset.conn, row = btn.parentElement;
+    const { model: cm, host: ch } = entries.find(e => e.key === key);
     btn.onclick = () => cm && !supportedService(cm) ? onEditModel(cm) : onSelect(key, cm, ch);
     const eBtn = row.querySelector('[data-a=editConn]');
     if (eBtn && cm) eBtn.onclick = () => onEditModel(cm);
@@ -138,7 +128,7 @@ const protocolHints = {
   volcengine: 'Key 填单密钥或「AppID:AccessKey」；旧版 v1 地址改填 .../api/v1/tts。',
   dashscope: '填阿里云百炼 Key；CosyVoice / Qwen-Audio 支持调参与复刻，Qwen3-TTS 固定 WAV。',
   gpt_sovits: '对接 GPT-SoVITS api_v2.py（默认本机 9880），本地部署一般无需 Key。',
-  edge_tts: '免费免 Key，无需填地址；直连异常时可在下方填代理（留空自动跟随系统代理）。',
+  edge_tts: '免费免 Key，无需填地址。直连异常时可在高级设置里填代理，留空跟随系统代理。',
   azure: '把地址中的 eastus 改为你的资源区域，Key 填订阅密钥。',
   gemini: '填 Google AI Studio Key，固定输出 24 kHz WAV，高级参数支持双人对话。',
   stepfun: '填阶跃星辰 Key；Step Plan 订阅地址改填 https://api.stepfun.com/step_plan/v1。',
@@ -226,12 +216,18 @@ function renderNoticeHtml(notice) {
   if (!notice) return '';
   return `<div class="conn-warn${notice.warn ? ' is-warn' : ''}" role="${notice.warn ? 'alert' : 'status'}"><strong>${esc(notice.title)}</strong><span>${esc(notice.body)}</span></div>`;
 }
-const probeHint = '可手填模型 ID，或点「测试连接」获取列表。测试时可能会试读“你好”并产生费用。';
+const probeHint = '测试只查询目录，不合成语音。音色是否可用请到「我的声音」试听。';
+export async function probeService(body) {
+  const result = await bounded(bridge.apiPost('tts/catalog', body), 52000);
+  if (!['models', 'voices', 'preview_required'].includes(result?.scope) || !result.detail)
+    throw Error('未取得可验证的目录结果，请刷新设置页。');
+  return result;
+}
 function modelFields(value = '') {
-  return `<div class="field"><label for="catalog">语音模型</label>
+  return `<div class="field" id="modelField"><label for="catalog">语音模型</label>
   <div class="select-wrap"><select id="catalog"></select>${icon('down')}</div>
   <input id="modelId" aria-label="自定义模型 ID" maxlength="120" placeholder="输入模型 ID" value="${esc(value)}">
-  <small id="probeStatus" role="status">${probeHint}</small></div>`;
+  </div><small id="probeStatus" role="status">${probeHint}</small>`;
 }
 function bindCatalog(protocol, request) {
   const picker = $('#catalog'),
@@ -257,6 +253,7 @@ function bindCatalog(protocol, request) {
     generation++;
     btn.disabled = false;
     status.textContent = probeHint;
+    status.classList.remove('danger');
     fill();
   };
   for (const el of dialog.querySelectorAll('#url,#key,#proxy,#preset,#protocol,#clearKey')) {
@@ -268,19 +265,21 @@ function bindCatalog(protocol, request) {
     if (!body) return;
     const ticket = ++generation;
     btn.disabled = true;
-    status.textContent = '正在测试连接…';
+    status.textContent = '正在查询服务目录…';
+    status.classList.remove('danger');
     $('#error').textContent = '';
     try {
-      const result = await bounded(bridge.apiPost('tts/ping', body), 52000);
+      const result = await probeService(body);
       if (!btn.isConnected || ticket !== generation) return;
-      const ids = result.models || [];
-      fill(ids);
-      status.textContent = ids.length
-        ? '已获取 ' + ids.length + ' 个模型，语音相关项优先。请试听确认支持。'
-        : '连接成功' + (result.detail ? '（' + result.detail + '）' : '，可选预设或手填模型。');
-      picker.scrollIntoView({ block: 'nearest' });
+      if (result.scope === 'models') fill(result.models || []);
+      status.textContent = result.detail;
+      status.scrollIntoView({ block: 'nearest' });
     } catch (err) {
-      if (ticket === generation) status.textContent = err.message || '连接失败';
+      if (ticket === generation && status.isConnected) {
+        status.classList.add('danger');
+        status.textContent = err.message || '查询失败';
+        status.scrollIntoView({ block: 'nearest' });
+      }
     } finally {
       if (ticket === generation) btn.disabled = false;
     }
@@ -309,27 +308,34 @@ function detachTones(key, voices, draft, samplesOnly = false) {
   return true;
 }
 function editHost(host, v, back) {
-  const used = state.voices.filter((o) => o.tts_provider_id === host.id);
-  const conflict = new Set(used.map(sharedModel)).size > 1;
+  const { voices: used, current, conflict } = serviceInfo({ host });
   const hostNotice = renderNoticeHtml(protocolNotice(host.protocol));
+  const inherited = !state.hostModels.has(host.id) && !used.some(voice => voice.model_id);
   popup(
     '语音服务设置',
     `<p>${esc(host.label || host.id)} · ${esc(protocols[host.protocol])}</p>
   <small>API 地址和 Key 由 AstrBot 管理。</small>
   ${hostNotice}
-  ${modelFields(v.tts_provider_id === host.id ? sharedModel(v) : state.hostModels.get(host.id) || host.model)}
+  <label class="key-reset"><input type="checkbox" id="followHost" ${inherited ? 'checked' : ''}>
+    跟随 AstrBot 的模型${host.model ? '（' + esc(host.model) + '）' : ''}</label>
+  ${modelFields(v?.tts_provider_id === host.id ? sharedModel(v) : conflict ? host.model : current)}
   ${conflict ? '<small class="usage">旧声音使用了不同模型。确认后将统一模型。</small>' : ''}
-  ${serviceImpact(used)}${errorBox}`,
+  ${serviceImpact(used, !!v)}${errorBox}`,
     '<button class="btn soft" id="ping">测试连接</button>' + ok('保存共享服务'),
     back
   );
+  const follow = $('#followHost');
+  const selected = () => follow.checked ? host.model || '' : $('#modelId').value.trim();
+  follow.onchange = () => { $('#modelField').hidden = follow.checked; };
+  follow.onchange();
   bindCatalog(
     () => host.protocol,
-    () => ({ tts_provider_id: host.id, model_id: $('#modelId').value.trim() })
+    () => ({ tts_provider_id: host.id, model_id: selected() })
   );
   dialog.querySelector('[data-a=ok]').onclick = () => {
-    const value = $('#modelId').value.trim();
-    if (!value) return warn('请选择模型或输入模型 ID');
+    const value = selected();
+    if (!value && !follow.checked) return warn('请选择模型或输入模型 ID');
+    if (follow.checked === inherited && (inherited || (!conflict && value === current))) return back();
     if (
       host.protocol === 'openai' &&
       value !== CTTS_PRESETS.siliconflow.model &&
@@ -338,7 +344,15 @@ function editHost(host, v, back) {
       return;
     // Audio preferences stay on the voice. The editor and request resolve
     // the formats supported by the selected model without erasing them.
-    state.hostModels.set(host.id, value);
+    if (follow.checked) state.hostModels.delete(host.id);
+    else state.hostModels.set(host.id, value);
+    // Retire per-voice model overrides only after an explicit shared selection.
+    const hostKey = 'p:' + host.id;
+    for (const voice of [...used, v]) {
+      if (voice && sourceKey(voice) === hostKey) delete voice.model_id;
+    }
+    if (v?.drafts?.has(hostKey)) delete v.drafts.get(hostKey).model_id;
+    impactedPlans(used).forEach(refresh);
     flushChanges();
     back();
   };
@@ -346,13 +360,16 @@ function editHost(host, v, back) {
 function editModel(existing, done, back, draft) {
   const m = existing || { ...CTTS_PRESETS.edge_tts, id: uid(), api_key: '' };
   const hasKey = !!(m.has_api_key || m.api_key);
+  const knownAddress = Object.values(CTTS_PRESETS).some(o =>
+    o.protocol === m.protocol && o.base_url === m.base_url && o !== CTTS_PRESETS.relay
+  );
   popup(
     existing ? '编辑语音服务' : '添加语音服务',
     `
  ${
    existing
      ? ''
-     : '<label class="field">接口预设<div class="select-wrap"><select id="preset">' +
+     : '<label class="field">服务商或接口类型<div class="select-wrap"><select id="preset">' +
        Object.entries(CTTS_PRESETS)
          .map(([id, o]) => opt(id, presetOptionLabels[id] || o.name, id === 'edge_tts'))
          .join('') +
@@ -360,25 +377,29 @@ function editModel(existing, done, back, draft) {
        icon('down') +
        '</div></label>'
  }
+ ${field('服务名称', 'm-name', m.name, 80)}
  <small id="connHint" class="conn-hint"></small>
- <div class="conn-row">
-  ${field('服务名称', 'm-name', m.name, 80)}
-  <label class="field">协议<div class="select-wrap"><select id="protocol">
-    ${supportedService(m) ? '' : `<option value="" disabled selected>${esc(m.protocol)}（暂不支持）</option>`}
-    ${Object.entries(protocols)
-    .map(([id, label]) => opt(id, label, id === m.protocol))
-    .join('')}</select>${icon('down')}</div></label>
- </div>
- <div class="field" id="urlField">
-  <div class="conn-url-head"><label for="url">API 地址 / 转发反代地址</label><button type="button" class="link conn-guide-link" data-jump-about="about-no-api">没有 API？</button></div>
-  <input autocomplete="off" type="url" maxlength="500" id="url" value="${esc(m.base_url)}">
- </div>
+ <div id="serverFields"></div>
+ <small id="officialAddress"></small>
  ${field('API Key', 'key', '', 500, 'password')}
  ${hasKey ? '<label class="key-reset"><input type="checkbox" id="clearKey"> 清除原密钥</label>' : ''}
  ${modelFields(m.model)}
- ${field('代理地址（选填，留空自动跟随系统代理）', 'proxy', m.proxy || '', 300, 'url')}
+ <details class="service-advanced" ${m.proxy || !supportedService(m) ? 'open' : ''}>
+  <summary>高级设置</summary>
+  <div id="connectionFields">
+   <label class="field">协议<div class="select-wrap"><select id="protocol">
+     ${supportedService(m) ? '' : `<option value="" disabled selected>${esc(m.protocol)}（暂不支持）</option>`}
+     ${Object.entries(protocols).map(([id, label]) => opt(id, label, id === m.protocol)).join('')}
+   </select>${icon('down')}</div></label>
+   <div class="field" id="urlField">
+    <div class="conn-url-head"><label for="url">API 地址 / 转发反代地址</label><button type="button" class="link conn-guide-link" data-jump-about="about-no-api">没有 API？</button></div>
+    <input autocomplete="off" type="url" maxlength="500" id="url" value="${esc(m.base_url)}">
+   </div>
+  </div>
+  ${field('代理地址（选填，留空自动跟随系统代理）', 'proxy', m.proxy || '', 300, 'url')}
+ </details>
  <div id="connWarnSlot"></div>
- ${existing ? serviceImpact(modelUsers(m)) : ''}
+ ${existing ? serviceImpact(modelUsers(m), !!draft) : draft ? serviceImpact([]) : ''}
  ${errorBox}`,
     '<button class="btn soft" id="ping">测试连接</button>' + ok(existing ? '保存共享服务' : '添加服务'),
     back
@@ -390,6 +411,23 @@ function editModel(existing, done, back, draft) {
     proxy: $('#proxy').value.trim(),
   });
   let previousTarget = target();
+  const layout = () => {
+    const proto = $('#protocol').value;
+    const preset = $('#preset')?.value;
+    const edge = proto === 'edge_tts';
+    const advanced = dialog.querySelector('.service-advanced');
+    const custom = !proto || preset === 'relay' || (existing && (!knownAddress || proto !== m.protocol));
+    const addressRequired = custom || ['azure', 'gpt_sovits'].includes(proto);
+    const fields = $('#connectionFields');
+    if (addressRequired) $('#serverFields').append(fields);
+    else advanced.querySelector('summary').after(fields);
+    $('#urlField').hidden = edge;
+    $('#key').closest('.field').hidden = edge;
+    $('#modelField').hidden = edge;
+    $('#officialAddress').hidden = addressRequired || edge;
+    $('#protocol').closest('.field').hidden = !existing && !custom;
+    $('#serverFields').hidden = !addressRequired;
+  };
   const syncProtoUI = () => {
     const proto = $('#protocol').value;
     const isEdge = proto === 'edge_tts';
@@ -406,6 +444,8 @@ function editModel(existing, done, back, draft) {
       : proto === 'fish_audio'
         ? '默认 https://api.fish.audio，或填 Worker 地址并加 /fish'
         : '官方地址或兼容中转/反代地址';
+    // Show the destination before a key is entered, even when its URL field is folded.
+    $('#officialAddress').textContent = '服务地址 · ' + urlInput.value.trim();
     const keyDisabled = isEdge || !!$('#clearKey')?.checked;
     const current = target();
     if (keyDisabled || !sameKeyTarget(previousTarget, current)) keyInput.value = '';
@@ -440,11 +480,12 @@ function editModel(existing, done, back, draft) {
     $('#modelId').value = (knownModels[proto] || [''])[0];
     if (!existing) {
       const preset = CTTS_PRESETS[proto] || Object.values(CTTS_PRESETS).find((o) => o.protocol === proto);
-      if (preset && $('#url').value !== preset.base_url) {
+      if (preset && $('#preset')?.value !== 'relay' && $('#url').value !== preset.base_url) {
         $('#url').value = preset.base_url;
         $('#key').value = '';
       }
     }
+    layout();
     syncProtoUI();
   };
   if ($('#preset'))
@@ -455,8 +496,10 @@ function editModel(existing, done, back, draft) {
       $('#url').value = o.base_url;
       $('#modelId').value = o.model;
       $('#key').value = '';
+      layout();
       syncProtoUI();
     };
+  layout();
   syncProtoUI();
   const read = () => {
     const current = target();
@@ -505,18 +548,12 @@ function editModel(existing, done, back, draft) {
         return;
     }
     if (!existing && state.models.length >= 30) return warn('最多可添加 30 个语音服务');
-    if (existing && (existing.protocol !== o.protocol || existing.model !== o.model)) {
+    if (existing && existing.protocol !== o.protocol) {
       const key = 'm:' + existing.id;
       const saved = draft?.drafts?.get(key);
       for (const v of [...modelUsers(existing), sourceKey(draft) === key && draft, saved]) {
         if (!v) continue;
-        if (existing.protocol !== o.protocol) {
-          for (const k of ['format', 'sample_rate', 'volume', 'speed', 'pitch', 'extra']) delete v[k];
-        } else {
-          // Model changed within the same protocol (e.g. DashScope CosyVoice -> Qwen3-TTS): clear format/rate so they re-snap cleanly.
-          delete v.format;
-          delete v.sample_rate;
-        }
+        for (const k of ['format', 'sample_rate', 'volume', 'speed', 'pitch', 'extra']) delete v[k];
       }
     }
     if (existing && ((existing.api_key || '') !== o.api_key || !!existing.has_api_key !== o.has_api_key))

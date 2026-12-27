@@ -38,7 +38,7 @@ from ..providers import (
     effective_profile,
     sanitize_extra,
 )
-from .catalog import ProviderCatalog, hosted_audio_options
+from .catalog import ProviderCatalog, saved_audio_options
 from .cleaning import SpeechCleaner
 from .files import AudioFiles
 from .library import VoiceLibrary
@@ -272,14 +272,21 @@ class Settings:
             if ref in presets or (mid and provider) or (vid and not (mid or provider)):
                 raise ValueError(f"请检查声音「{name}」的语音服务和音色 ID")
             previous = self.plans.routes.presets.get(ref, {})
-            tuning = previous
-            if "copy_from_id" in v:
-                # Only an existing voice on this live host can supply preferences
-                # hidden by its current model. Never inherit IDs, clips or keys.
-                source = check_text(v["copy_from_id"], 64, True)
-                tuning = self.plans.routes.presets.get(source, {})
-                if previous or not provider or tuning.get("tts_provider_id") != provider:
-                    raise ValueError("只能从同一托管服务的已有声音另存")
+            # Only inherit hidden tuning from an existing voice on the same
+            # service. The client still supplies its own tone, clip and IDs.
+            source = check_text(v["copy_from_id"], 64, True) if "copy_from_id" in v else None
+            tuning = self.plans.routes.presets.get(source, {}) if source else previous
+            if provider:
+                same_service = tuning.get("tts_provider_id") == provider
+            else:
+                protocol = by_id.get(mid, {}).get("protocol")
+                same_service = (
+                    protocol in AUDIO_PROFILES
+                    and tuning.get("active_custom_tts_id") == mid
+                    and self.plans.routes.models.get(mid, {}).get("protocol") == protocol
+                )
+            if source and (previous or not same_service):
+                raise ValueError("只能从同一语音服务的已有声音另存")
             if mid and mid not in by_id:
                 # The service was removed. Keep the sound without rebinding it.
                 mid = vid = ""
@@ -307,7 +314,7 @@ class Settings:
                 host = self.catalog.connected_provider(provider)
                 protocol = self.catalog.provider_protocol(host) if host else None
                 model_name = shared.get(provider) or check_text(v.get("model_id") or "", 120).strip()
-                if "copy_from_id" in v and protocol not in AUDIO_PROFILES:
+                if source and protocol not in AUDIO_PROFILES:
                     raise ValueError("请先恢复原声音的托管服务")
                 if not host and previous.get("tts_provider_id") == provider and previous.get("extra"):
                     preset["extra"] = previous["extra"]
@@ -336,7 +343,7 @@ class Settings:
 
             if "emotion_tuning" in previous:
                 preset["emotion_tuning"] = previous["emotion_tuning"]
-            self._apply_tuning(preset, v, legacy, protocol, model_name, profile, tuning)
+            self._apply_tuning(preset, v, legacy, protocol, model_name, profile, tuning if same_service else {})
             presets[ref] = preset
         return presets
 
@@ -351,16 +358,15 @@ class Settings:
             preset["pitch"] = v["pitch"]
         if not (mid or provider):
             return
-        same_host = provider and old.get("tts_provider_id") == provider
         if profile:
-            # A temporary host model switch must not overwrite the preferred
+            # A temporary model switch must not overwrite the preferred
             # format on an unrelated save. Validate it, adapt only at playback.
-            unchanged = same_host and all(
+            unchanged = old and (provider or "format" in old or "sample_rate" in old) and all(
                 v.get(k) == old.get(k) and type(v.get(k)) is type(old.get(k))
                 for k in ("format", "sample_rate")
             )
             if unchanged:
-                hosted_audio_options(protocol, old, model_name)
+                saved_audio_options(protocol, old, model_name)
                 preset.update({k: old[k] for k in ("format", "sample_rate") if k in old})
             else:
                 preset.update(audio_options(protocol, v, model_name))
@@ -375,7 +381,7 @@ class Settings:
             ("volume", "音量", -20, 20, 0, 1),
         ):
             if profile and not profile.get(key):
-                if same_host and key in old:
+                if key in old:
                     preset[key] = old[key]
                 continue
             if not mid and key not in v:

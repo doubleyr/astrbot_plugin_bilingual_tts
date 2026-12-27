@@ -7,9 +7,9 @@ function impact(label, rows) {
   return `<div class="rule-users"><small>${label}（${rows.length}）</small><div class="tags">${names.join('')}</div></div>`;
 }
 
-export function serviceImpact(voices) {
-  return '<small class="builtin-note">服务单独保存。取消声音编辑不会撤销服务修改。</small>' +
-    impact('受影响的声音', voices) + impact('受影响的方案', impactedPlans(voices));
+export function serviceImpact(voices, inVoice = true) {
+  const note = inVoice ? '<small class="builtin-note">服务单独保存。取消声音编辑不会撤销服务修改。</small>' : '';
+  return note + impact('受影响的声音', voices) + impact('受影响的方案', impactedPlans(voices));
 }
 
 // A plan owns a resource only when it is its sole user. Count drafts and

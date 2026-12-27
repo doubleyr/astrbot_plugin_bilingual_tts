@@ -24,7 +24,7 @@ _ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,120}$")
 _FISH_HEX_ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 _MAX_DISCOVERY_BYTES = 4 * 1024 * 1024
 _MAX_SAMPLE_BYTES = 4 * 1024 * 1024
-_EDGE_VOICES_URL = (
+EDGE_VOICES_URL = (
     "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list"
     "?trustedclienttoken=6A5AA1D4EAFF4E9FB37E23D68491D6F4"
 )
@@ -803,7 +803,7 @@ class VoiceDiscovery:
         if not isinstance(raw_list, list) or not raw_list:
             raw_list = await self._request_json(
                 "GET",
-                _EDGE_VOICES_URL,
+                EDGE_VOICES_URL,
                 headers={},
                 proxy=proxy,
                 timeout_sec=15.0,

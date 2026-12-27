@@ -52,8 +52,8 @@ def hosted_model(config, host, preset, default):
     )
 
 
-def hosted_audio_options(protocol, opts, model):
-    """Adapt a saved voice after a host model change, never a newly supplied format."""
+def saved_audio_options(protocol, opts, model):
+    """Adapt a saved voice after a model change, never a newly supplied format."""
     try:
         return audio_options(protocol, opts, model)
     except ValueError:
@@ -293,14 +293,6 @@ class ProviderCatalog:
             model=self.provider_model_name(provider),
             voice_id=self._provider_default_voice(provider, proto),
         )
-
-    def saved_host_options(self, config, provider, preset):
-        """Resolve a persisted voice against the current host for chat and preview."""
-        model = hosted_model(config, preset["tts_provider_id"], preset, self.provider_model_name(provider))
-        options = {"model_id": model}
-        if self.provider_protocol(provider) == "dashscope":
-            options.update(hosted_audio_options("dashscope", preset, model))
-        return options
 
     def connection_request(self, provider, opts):
         service = self._connection(provider)

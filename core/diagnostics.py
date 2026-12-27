@@ -61,9 +61,17 @@ class TurnLogs:
         row = dict(id=next(self.seq), at=round(time.time() * 1000) - elapsed(start), _start=start,
                    bot=str(getattr(event, "get_self_id", lambda: "")() or ""),
                    chat=str(getattr(event, "unified_msg_origin", "") or ""),
+                   persona=voice.get("_persona_id", ""),
                    plan=voice.get("_source", ""), preset=voice.get("_preset_id", ""),
                    mode="tool" if plans.get_enable_advanced_tts() else "simple",
                    output=plans.get_output_mode(), status="pending", ms=0, steps=[])
+        # Keep display labels with their turn. Looking up the live library on
+        # export could attribute an old reply to a renamed or deleted voice.
+        if voice.get("_plan"):
+            preset = plans.routes.presets.get(row["preset"], {})
+            row["preset_name"] = preset.get("name", "")
+            if plans.get_enable_smart_judge():
+                row["tier"] = plans.get_tendency_tier(plans.get_speak_tendency())[0]
         if self.debug:
             row["content"] = {}
         self.rows.appendleft(row)

@@ -1,4 +1,4 @@
-import { controlsFor, needsTone, sameKeyTarget, serializePlan, uid } from './models.js';
+import { controlsFor, needsTone, sameKeyTarget, serializePlan, sourceKey, uid } from './models.js';
 import { state, syncState, textDrafts, viewState } from './store.js';
 import { $, dialog, message } from './components.js';
 import { bounded, bridge } from './bridge.js';
@@ -23,14 +23,14 @@ function snapshot() {
   return JSON.stringify(payload());
 }
 let confirmedPlans = new Set();
-let confirmedHosts = new Map();
+let confirmedSources = new Map();
 export function copyOrigin(voice) {
   const source = voice.copy_from_id || voice.id;
-  return confirmedHosts.get(source) === voice.tts_provider_id ? source : null;
+  return confirmedSources.get(source) === sourceKey(voice) ? source : null;
 }
 export function setBaseline(saved = payload()) {
   syncState.baseline = JSON.stringify(saved);
-  confirmedHosts = new Map(saved.voice_presets.map(v => [v.id, v.tts_provider_id]));
+  confirmedSources = new Map(saved.voice_presets.map(v => [v.id, sourceKey(v)]));
   confirmedPlans = new Set(saved.voice_plans.filter(p => p.enabled).map(p => p.plan_id));
 }
 function dirty() {
@@ -179,7 +179,7 @@ function adoptHostedAudio(sent, values) {
   const accepted = new Map((values || []).filter(v => v.tts_provider_id).map(v => [v.id, v]));
   const models = new Map(sent.provider_models.map(m => [m.id, m.model]));
   for (const v of sent.voice_presets) {
-    // The source is only valid while creating a hosted preset. A confirmed
+    // The source is only valid while creating a preset. A confirmed
     // copy has its own saved preferences, including on subsequent queued saves.
     if (v.copy_from_id) {
       const live = state.voices.find(x => x.id === v.id);
@@ -234,8 +234,11 @@ async function flushChanges() {
     syncState.confirmedEnable = result.access.enable;
     adoptHostedAudio(sent, result.hosted_audio);
     if (Array.isArray(result.tts_providers)) {
+      const previous = state.providers;
       state.providers = result.tts_providers;
       viewState.desk?.refreshHost?.();
+      if (viewState.refreshServices && JSON.stringify(previous) !== JSON.stringify(state.providers))
+        viewState.refreshServices();
     }
     // An API key entered in this tab is only needed until the server acknowledges it.
     for (const m of sent.custom_tts_models) {

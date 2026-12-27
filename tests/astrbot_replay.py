@@ -108,7 +108,11 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
     )
     context.register_web_api = lambda *args: context.registered_web_apis.append(args)
     plugin = plugin_type(context, config)
-    assert len(context.registered_web_apis) == 7
+    assert len(context.registered_web_apis) == 8
+    routes = {path: (handler, methods) for path, handler, methods, _ in context.registered_web_apis}
+    for route in ("catalog", "ping"):
+        assert routes[f"/astrbot_plugin_bilingual_tts/tts/{route}"] == (plugin.preview.api_ping_custom_tts, ["POST"])
+    assert routes["/astrbot_plugin_bilingual_tts/tts/preview"] == (plugin.preview.api_preview_tts, ["POST"])
     webchat = problem.startswith("webchat_")
     adapter = WebChatMessageEvent if webchat else AstrMessageEvent
     event = adapter(

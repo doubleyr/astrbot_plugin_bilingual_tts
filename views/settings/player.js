@@ -237,7 +237,7 @@ function endSample(clear = true) {
   if (bar) bar.style.width = '0%';
   if ($('#play')) {
     $('#play').style.removeProperty('--progress');
-    $('#play').innerHTML = icon('play') + (sampleUrl ? '重新播放' : '播放试听');
+    $('#play').innerHTML = icon('play') + ($('#play').dataset.idle || '试听');
   }
   viewState.syncDock?.();
 }

@@ -34,6 +34,7 @@ export const viewState = {
   rosterExpanded: false,
   dockExpanded: false,
   syncDock: null,
+  refreshServices: null,
   audition: null,
   aboutTarget: '',
   desk: null,

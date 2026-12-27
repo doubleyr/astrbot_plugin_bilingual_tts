@@ -40,20 +40,12 @@ async function showPage() {
     });
     return;
   }
-  if (viewState.page === 'studio') {
-    viewState.studioAdding = false;
-    viewState.dockExpanded = false;
-    viewState.audition?.dispose();
-    viewState.audition = null;
-    viewState.syncDock = null;
-    studio.oninput = studio.onchange = null;
-    studio.replaceChildren();
-  }
+  if (viewState.page === 'studio') voiceTools?.closeStudio();
   cancelAnimationFrame(viewState.studioScrollRaf);
   viewState.studioScrollY = null;
   viewState.desk = null;
   drop(true);
-  voiceTools?.endSample();
+  if (viewState.page !== 'studio') voiceTools?.endSample();
   if (dialog.open) dialog.close();
   if (viewState.page === 'general') $('#general .runtimeBody').replaceChildren();
   viewState.page = nextPage;
