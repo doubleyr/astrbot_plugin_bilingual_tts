@@ -37,6 +37,7 @@ async function openSettings(t, init, hosted = false, prepare) {
   if (hosted) {
     fixture.audio_profiles.dashscope = {
       formats: ['mp3', 'wav', 'opus'], rates: [22050, 24000], speed: true, volume: true,
+      volume_max: 6, volume_scale: 50,
     };
     fixture.tts_providers = [{ id: 'host', label: '百炼', protocol: 'dashscope', model: 'cosyvoice-v3-flash' }];
     fixture.routing.voice_presets = [{

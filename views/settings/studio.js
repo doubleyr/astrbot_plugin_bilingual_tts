@@ -12,6 +12,7 @@ import {
   effectiveProfile,
   languages,
   needsTone,
+  playbackVolume,
   protocols,
   usesText,
 } from './models.js';
@@ -227,6 +228,7 @@ function voiceCard(v, i, used) {
     prof = effectiveProfile(v),
     sel = !viewState.studioAdding && state.test.voice === i;
   const protoLabel = c ? protocols[c.protocol] || c.protocol : '';
+  const volume = playbackVolume(prof, v.volume);
   const warn = !c || needsTone(v);
   const meta = !c
     ? '需选语音服务'
@@ -235,7 +237,7 @@ function voiceCard(v, i, used) {
       : [
           protoLabel,
           ...(prof?.speed ? [esc(v.speed ?? 1) + '×'] : [esc((v.format || prof?.formats?.[0] || 'wav').toUpperCase())]),
-          ...(prof?.volume ? [(Number(v.volume ?? 0) > 0 ? '+' : '') + esc(v.volume ?? 0) + ' dB'] : []),
+          ...(prof?.volume ? [(volume > 0 ? '+' : '') + volume + ' dB'] : []),
         ]
           .filter(Boolean)
           .join(' · ');

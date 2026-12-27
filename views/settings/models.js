@@ -21,6 +21,13 @@ function sharedModel(v) {
 }
 export const ratesFor = (profile, format) =>
   profile.format_rates?.[format] ?? (profile.fixed?.includes(format) ? [0] : profile.rates);
+export function volumeRange(profile) {
+  return [profile?.volume_min ?? -20, profile?.volume_max ?? 20];
+}
+export function playbackVolume(profile, value) {
+  const [min, max] = volumeRange(profile);
+  return Math.max(min, Math.min(max, Number(value ?? 0)));
+}
 export function audioValues(profile, v) {
   if (!profile) return {};
   const format = profile.formats.includes(v.format) ? v.format : profile.formats[0];

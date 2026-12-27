@@ -20,7 +20,7 @@ from ..defaults import (
     SPEAK_TENDENCY_TIERS,
     TUNING_FIELDS,
 )
-from ..providers import AUDIO_PROFILES, effective_profile
+from ..providers import AUDIO_PROFILES, effective_profile, playback_volume
 from .catalog import ProviderCatalog, connection_identity, hosted_model, saved_audio_options
 from .platforms import extract_platform_name
 from .sessions import SessionDirectory, event_text, scoped_sender
@@ -198,9 +198,9 @@ class VoicePlans:
             # freezing it. Materializing them on first save is not a change.
             result.update(saved_audio_options(protocol, result, model))
             profile = effective_profile(protocol, model)
-            for key, default in (("speed", 1), ("volume", 0)):
-                if profile.get(key):
-                    result.setdefault(key, default)
+            if profile.get("speed"):
+                result.setdefault("speed", 1)
+            result["volume"] = playback_volume(profile, result.get("volume"))
             if profile.get("pitch"):
                 result.setdefault("pitch", 0)
         except ValueError:

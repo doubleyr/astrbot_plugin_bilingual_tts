@@ -129,7 +129,7 @@ test('a hosted model change affects previews without overwriting the original se
   assert.deepEqual(values, [
     ['', 'opus', 24000, 1.6, 7],
     ['qwen3-tts-flash', 'wav', 0, 1, 0],
-    ['cosyvoice-v3-flash', 'opus', 24000, 1.6, 7],
+    ['cosyvoice-v3-flash', 'opus', 24000, 1.6, 6],
   ]);
 });
 

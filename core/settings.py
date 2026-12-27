@@ -33,6 +33,7 @@ from ..providers import (
     codec,
     effective_profile,
     sanitize_extra,
+    volume_bounds,
 )
 from .catalog import ProviderCatalog, saved_audio_options
 from .cleaning import SpeechCleaner
@@ -318,6 +319,10 @@ class Settings:
             if not mid and key not in v:
                 continue
             value = v.get(key, default)
+            # A saved preference may exceed this service's effective range.
+            # Only the unchanged value on the same service can retain it.
+            if key == "volume" and profile and value != old.get(key):
+                low, high = volume_bounds(profile)
             if type(value) not in (int, float) or not low <= value <= high:
                 raise ValueError(f"声音「{name}」的{label}必须在 {low} 到 {high} 之间")
             preset[key] = round(value, digits)

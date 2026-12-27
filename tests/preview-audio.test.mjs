@@ -5,7 +5,7 @@ import { loadState } from '../views/settings/store.js';
 
 globalThis.window ??= {};
 const bridge = window.AstrBotPluginView ??= {};
-const { previewAudio, previewPayload, previewBatch, hostedPreviewVoice, invalidateServicePreviews } = await import('../views/settings/preview-audio.js');
+const { canReplay, previewAudio, previewPayload, previewBatch, hostedPreviewVoice, invalidateServicePreviews } = await import('../views/settings/preview-audio.js');
 
 function mockPreview() {
   const calls = [];
@@ -105,17 +105,54 @@ const audioOverrides = [
   { protocol: 'dashscope', pattern: /^qwen(?!-audio)/i, values: { formats: ['wav'], rates: [0], speed: false, volume: false } },
 ];
 
+test('ordinary previews compare the encoded volume while sending dB to the service', async () => {
+  const row = { text: '同一句' };
+  const models = ['dashscope', 'minimax', 'azure'].map(protocol => ({ id: protocol, protocol }));
+  loadState({ models, audioProfiles: {
+    dashscope: { volume: true, volume_max: 6, volume_scale: 50 },
+    minimax: { volume: true, volume_scale: 100 },
+    azure: { volume: true },
+  } });
+  const calls = [];
+  bridge.apiPost = async (_, body) => {
+    calls.push(body.voice_options.volume);
+    return { audio_base64: 'YQ==' };
+  };
+  const voice = (volume, id = 'dashscope') => ({ active_custom_tts_id: id, volume });
+  const play = (db, id) => previewAudio(row, previewPayload(voice(db, id), row.text));
+  const max = await play(8);
+  assert.equal(await play(20), max);
+  assert.equal(canReplay(voice(6), row), true);
+  assert.equal(canReplay(voice(5.9), row), false);
+  const low = await play(-20);
+  assert.equal(await play(-19.9), low);
+  assert.notEqual(await play(-19), low);
+  assert.notEqual(await play(8, 'minimax'), await play(20, 'minimax'));
+  assert.notEqual(await play(-20, 'azure'), await play(-19.9, 'azure'));
+  assert.deepEqual(calls, [6, -20, -19, 8, 20, -20, -19.9]);
+});
+
 test('live hosted playback restores preferred tuning and respects explicit model choices', async () => {
   const provider = { id: 'host', protocol: 'dashscope', model: 'qwen3-tts-flash' };
   const saved = { id: 'one', tts_provider_id: 'host', format: 'opus', sample_rate: 24000, speed: 1.6, volume: 7 };
   const draft = { id: 'one', tts_provider_id: 'host', format: 'wav', sample_rate: 0 };
   const hostModels = new Map();
   loadState({ providers: [provider], models: [], hostModels, voices: [saved], audioOverrides, audioProfiles: {
-    dashscope: { formats: ['mp3', 'wav', 'opus'], rates: [22050, 24000], speed: true, volume: true },
+    dashscope: { formats: ['mp3', 'wav', 'opus'], rates: [22050, 24000], speed: true, volume: true,
+      volume_max: 6, volume_scale: 50 },
   } });
   bridge.apiGet = async () => ({ tts_providers: [{ ...provider, model: 'cosyvoice-v3-flash', revision: 'live' }] });
   const live = await hostedPreviewVoice(draft);
-  assert.deepEqual(live, { ...saved, model_id: 'cosyvoice-v3-flash', host_revision: 'live' });
+  assert.deepEqual(live, { ...saved, volume: 6, model_id: 'cosyvoice-v3-flash', host_revision: 'live' });
+  assert.equal(saved.volume, 7);
+  const calls = mockPreview();
+  const row = { text: '试听' };
+  const play = volume => previewBatch({ ...draft, volume }, [row], { valid: () => true });
+  provider.model = 'cosyvoice-v3-flash';
+  await play(-20);
+  await play(-19.9);
+  await play(-19);
+  assert.equal(calls.length, 2);
   hostModels.set('host', 'qwen3-tts-flash');
   assert.deepEqual(await hostedPreviewVoice(draft), { ...draft, model_id: 'qwen3-tts-flash', host_revision: 'live' });
   bridge.apiGet = async () => ({ tts_providers: [] });

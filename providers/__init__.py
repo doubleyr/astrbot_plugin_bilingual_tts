@@ -40,6 +40,8 @@ _CODECS = {
 
 # The first format and rate are the recommendations shown in the editor.
 # Zero means the service chooses the rate and the wire field is omitted.
+# Volume defaults to -20..20 dB. For linear gain controls, the panel can
+# compare round(volume_scale * 10 ** (dB / 20)) to reuse equivalent previews.
 AUDIO_PROFILES = {
     "minimax": dict(
         formats=["mp3", "wav", "flac"],
@@ -48,6 +50,7 @@ AUDIO_PROFILES = {
         speed_min=0.5,
         speed_max=2.0,
         volume=True,
+        volume_scale=100,
         pitch=True,
         cloning="cloud",
     ),
@@ -104,6 +107,9 @@ AUDIO_PROFILES = {
         speed_min=0.5,
         speed_max=2.0,
         volume=True,
+        volume_min=-6,
+        volume_max=6,
+        volume_scale=100,
         pitch=False,
         cloning="none",
     ),
@@ -115,6 +121,8 @@ AUDIO_PROFILES = {
         speed_min=0.5,
         speed_max=2.0,
         volume=True,
+        volume_max=6,
+        volume_scale=50,
         pitch=True,
         cloning="cloud",
     ),
@@ -136,6 +144,8 @@ AUDIO_PROFILES = {
         speed_min=0.5,
         speed_max=2.0,
         volume=True,
+        volume_max=6,
+        volume_scale=100,
         pitch=True,
         no_api_key=True,
         cloning="none",
@@ -171,6 +181,8 @@ AUDIO_PROFILES = {
         speed_min=0.5,
         speed_max=2.0,
         volume=True,
+        volume_max=6,
+        volume_scale=100,
         pitch=False,
         cloning="cloud",
     ),
@@ -203,6 +215,18 @@ def effective_profile(protocol: str, model: str = "") -> dict:
         if rule["protocol"] == protocol and re.search(rule["pattern"], (model or "").strip(), re.I):
             return {**base, **rule["values"]}
     return dict(base)
+
+
+def volume_bounds(profile):
+    return profile.get("volume_min", -20), profile.get("volume_max", 20)
+
+
+def playback_volume(profile, value):
+    """Limit the effective dB value without rewriting a saved preference."""
+    if not profile.get("volume") or value is None:
+        return 0.0
+    low, high = volume_bounds(profile)
+    return min(max(float(value), low), high)
 
 
 def audio_options(protocol, opts, model: str = ""):
