@@ -30,6 +30,7 @@ function dirty() {
 }
 function showConflict() {
   syncState.conflict = syncState.failed = true;
+  syncState.confirmedEnable = null;
   $('#toast').hidden = true;
   $('#sync').textContent = '保存暂停';
   $('#sync').dataset.state = 'error';
@@ -79,7 +80,7 @@ function updateNotices() {
   if (box.textContent !== content) box.textContent = content;
   box.hidden = !content;
   $('#masterOff').hidden = state.enabled;
-  $('#masterOff span').textContent = confirmed
+  $('#masterOff span').textContent = syncState.confirmedEnable === false
     ? '全局语音已关闭'
     : '本页已选择关闭语音，尚未确认生效';
 }
@@ -115,15 +116,19 @@ async function checkSave() {
     throw Error('未能读取当前设置');
   if (data.last_save_id === pending.id)
     return { revision: data.revision, access: data.config, native_tts_enabled: data.native_tts_enabled,
-      hosted_audio: data.routing?.voice_presets };
-  if (data.revision.body !== syncState.revision.body || data.revision.access !== syncState.revision.access)
-    return { conflict: true };
-  // The GET can overtake a write. Only the server can settle or cancel it.
+      hosted_audio: data.routing?.voice_presets, tts_providers: data.tts_providers };
+  const changed = data.revision.body !== syncState.revision.body ||
+    data.revision.access !== syncState.revision.access ||
+    data.revision.access_version !== syncState.revision.access_version;
+  // The GET can overtake a write. Even an access-only conflict must settle
+  // the request, or its body could still merge after this tab has paused.
   const result = await bounded(bridge.apiPost('config/save', {
     revision: syncState.revision, cancel_save_id: pending.id,
   }));
   if (result?.conflict || isReceipt(result)) return result;
   if (result?.cancelled !== pending.id) throw Error('无法确认原保存请求是否已取消');
+  if (changed) return { conflict: true };
+  syncState.confirmedEnable = data.config.enable;
   pending = null;
 }
 async function saveOrCheck(snap) {
@@ -133,6 +138,7 @@ async function saveOrCheck(snap) {
   // Turning speech off must succeed even with an invalid voice. Unrelated
   // edits remain queued and are validated separately against the new revision.
   const disable = baseline.enable && !sent.enable;
+  if (sent.enable !== baseline.enable) syncState.confirmedEnable = null;
   pending = {
     id: uid(),
     sent: disable ? { ...baseline, enable: false } : sent,
@@ -181,6 +187,8 @@ async function flushChanges() {
     return;
   }
   syncState.saving = true;
+  const wasEnabled = pending ? pending.sent.enable : state.enabled;
+  let queuedDisable = false;
   updateNotices();
   $('#sync').textContent = '保存中';
   $('#sync').dataset.state = 'saving';
@@ -200,7 +208,12 @@ async function flushChanges() {
       return;
     }
     syncState.revision = result.revision;
+    syncState.confirmedEnable = result.access.enable;
     adoptHostedAudio(sent, result.hosted_audio);
+    if (Array.isArray(result.tts_providers)) {
+      state.providers = result.tts_providers;
+      viewState.desk?.refreshHost?.();
+    }
     // An API key entered in this tab is only needed until the server acknowledges it.
     for (const m of sent.custom_tts_models) {
       if (!m.api_key) continue;
@@ -225,6 +238,9 @@ async function flushChanges() {
       if (viewState.page === 'studio') message('声音已保存');
     }
   } catch (e) {
+    // If a regular save was definitively rejected while the user switched
+    // speech off, process that independent request before retrying edits.
+    queuedDisable = !pending && wasEnabled && !state.enabled && syncState.confirmedEnable === true;
     syncState.failed = true;
     $('#sync').textContent = pending ? '保存未确认' : '保存失败';
     $('#sync').dataset.state = 'error';
@@ -238,7 +254,8 @@ async function flushChanges() {
   } finally {
     syncState.saving = false;
     updateNotices();
-    if (!syncState.failed && snapshot() !== syncState.baseline) await flushChanges();
+    if (queuedDisable) await retryChanges();
+    else if (!syncState.failed && snapshot() !== syncState.baseline) await flushChanges();
   }
 }
 export { snapshot, updateNotices, flushChanges, showConflict, dirty };

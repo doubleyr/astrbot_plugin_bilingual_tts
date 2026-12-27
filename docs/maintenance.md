@@ -40,15 +40,26 @@ python tests/astrbot_platforms.py
 
 平台检查还需要 AstrBot 的 Discord、Slack、QQ 和 WebChat 依赖以及 ffmpeg。当前核对版本为 AstrBot 4.30.5 和 qq-botpy 1.2.1。升级时要复查 QQ 最终投递不会自动重试、Discord 和 Slack 附件拒收后保留正文、WebChat 最后关闭回复通道。
 
-平台检查还覆盖 Satori 的底层发送回执，以及 LINE 的一次性回复令牌和转码时撤销权限。回放中的查询场景会将前言和台词拆成多个文本组件，分别验证开启和关闭中间消息缓冲的行为。
+平台检查还覆盖 Satori 和 LINE 的正文拒收、语音超时、一次性回复令牌、长正文以及转码期间撤销权限。核对发送次序时，以进入发送接口的时间为准，另外记录回执时间。查询进度可以先发，查询后的最终答案仍需按所选方式交付。回放将前言、台词和缩进的结束标记拆成多个文本组件，分别验证开启和关闭中间消息缓冲的行为。
 
-如果本地已安装 Playwright 和 Chromium，可额外运行设置页浏览器测试。测试只使用本地文件、模拟回执和假密钥，检查重开服务弹窗时的密钥隔离、离开调音页前的保存与取消。使用 Playwright 自带的 Chromium 时可省略环境变量。
+如果本地已安装 Playwright 和 Chromium，可额外运行设置页浏览器测试。测试只使用本地文件、模拟回执和假密钥，检查密钥隔离、调音草稿、托管模型变化和保存失败时的停用操作。使用 Playwright 自带的 Chromium 时可省略环境变量。
 
 ```sh
 CHROMIUM_PATH=/usr/bin/chromium node --test tests/settings-browser.cjs
 ```
 
 回放会故意模拟超时和拒收。以退出状态和末尾的通过数量判定结果。检查覆盖工具与简单模式、正文缓冲、分段、查询、WebChat 拒收等情况。模型、外部语音服务和消息目的地均由测试替代。
+
+## 检查安装包
+
+从已验证的提交生成 ZIP，保留隐藏文件。以下命令在仓库根目录执行。
+
+```sh
+git archive --format=zip --prefix=astrbot_plugin_bilingual_tts/ --output=../tts-plugin.zip HEAD -- . ':(exclude).github'
+python -m zipfile -t ../tts-plugin.zip
+```
+
+确认包内只有一个插件根目录，包含 `.gitignore`、`LICENSE`、256×256 的 `logo.png`、`metadata.yaml`、`main.py` 和设置页资源。使用 AstrBot 安装器检查并解压到临时目录，从解压后的插件重新运行上述测试。
 
 ## 在测试机器人上复核
 

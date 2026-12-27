@@ -17,9 +17,12 @@ sys.path.insert(0, str(ROOT.parent))
 
 async def check_satori_and_line(event, path, platform):
     from astrbot.api.event import ResultContentType
+    from astrbot.api.message_components import Image, Plain
     from astrbot.api.provider import LLMResponse, ProviderRequest
     from astrbot.core import astrbot_config, file_token_service
+    from astrbot.core.platform.sources.line.line_api import LineAPIClient
     from astrbot.core.platform.sources.line.line_event import LineMessageEvent
+    from astrbot.core.platform.sources.satori.satori_adapter import SatoriPlatformAdapter
     from astrbot.core.platform.sources.satori.satori_event import SatoriPlatformEvent
     from astrbot.core.utils import media_utils
     from astrbot_replay import voice_config
@@ -31,15 +34,30 @@ async def check_satori_and_line(event, path, platform):
             pass
 
     @asynccontextmanager
-    async def chat(target, mode):
-        config = Config(voice_config(mode, tool=False, smart=False))
+    async def chat(target, mode, *, tool=False, body="明天见"):
+        config = Config(voice_config(mode, tool=tool, smart=False))
         plugin = plugin_type(NS(get_config=lambda **kw: astrbot_config), config)
         try:
             plugin.synthesis.synthesize_with_custom_tts = AsyncMock(return_value=str(path))
             await plugin.inject_voice_prompt(target, ProviderRequest(prompt="晚安"))
-            response = LLMResponse(role="assistant", completion_text="明天见<voice>おやすみ</voice>")
-            await plugin.strip_voice_tags_from_llm_response(target, response)
-            result = target.plain_result(response.completion_text)
+            if tool:
+                turn = NS(input=NS(event=target), emit=lambda _: None, cancellation_requested=False)
+                run = NS(
+                    context=NS(_output_turn=turn, send_to_user=True),
+                    run_end_reason="completed",
+                    messages=[NS(role="user"), NS(
+                        role="assistant", content="过场白",
+                        tool_calls=[{"function": {"name": "send_voice_message"}}],
+                    )],
+                )
+                await plugin.begin_voice_turn(target, run)
+                assert await plugin.send_voice_message_tool(target, text="おやすみ", reply_text=body) is None
+                await plugin.finish_voice_turn(target, run, None)
+                result = target.plain_result("过场白")
+            else:
+                response = LLMResponse(role="assistant", completion_text=body + "<voice>おやすみ</voice>")
+                await plugin.strip_voice_tags_from_llm_response(target, response)
+                result = target.plain_result(response.completion_text)
             target.set_result(result.set_result_content_type(ResultContentType.LLM_RESULT))
             yield plugin
         finally:
@@ -50,10 +68,37 @@ async def check_satori_and_line(event, path, platform):
         if target.get_result().chain:
             await target.send(target.get_result())
             await plugin.on_after_message_sent(target)
+            await plugin.on_after_message_sent(target)
         await asyncio.wait_for(plugin.delivery.queue.idle.wait(), 2)
         return platform.reply_state(target).log["status"]
 
-    for receipt in (None, {}, [], [{"id": "s1"}]):
+    class Http:
+        """Observe the actual HTTP payload after the host has split/converted it."""
+
+        closed = False
+
+        def __init__(self, *statuses):
+            self.calls = []
+            self.statuses = iter(statuses)
+
+        @asynccontextmanager
+        async def request(self, method, url, *, json, headers):
+            self.calls.append((url.rsplit("/", 1)[-1], json))
+            status = next(self.statuses, 200)
+            if status is None:
+                raise TimeoutError()
+            yield NS(
+                status=status, text=AsyncMock(return_value="error"),
+                json=AsyncMock(return_value=[{"id": "out"}]),
+            )
+
+        def post(self, url, **kwargs):
+            return self.request("POST", url, **kwargs)
+
+    for receipt, expected in (
+        (None, "unknown"), ({}, "unknown"), ([], "unknown"), ([None], "unknown"),
+        ({"error": "failed"}, "send"), ([{"id": "s1"}], "sent"),
+    ):
         request = AsyncMock(side_effect=[receipt, [{"id": "s2"}]])
         target = event(
             SatoriPlatformEvent, "satori", group="G1", adapter=NS(send_http_request=request),
@@ -61,14 +106,49 @@ async def check_satori_and_line(event, path, platform):
         )
         async with chat(target, "voice_only") as plugin:
             status = await deliver(plugin, target)
-            assert status == ("sent" if receipt else "send")
+            assert status == expected
             calls = [call.args for call in request.await_args_list]
             assert calls[0][:2] == ("POST", "/message.create")
             assert calls[0][2]["channel_id"] == "G1" and calls[0][3:] == ("qq", "bot")
             assert calls[0][2]["content"].startswith('<audio src="data:audio/')
-            assert [args[2]["content"] for args in calls[1:]] == ([] if receipt else ["明天见"])
+            assert [args[2]["content"] for args in calls[1:]] == ([] if expected == "sent" else ["明天见"])
+
+    for mode, first, expected in (
+        ("voice_only", None, "unknown"), ("voice_only", 403, "send"),
+        ("text_then_voice", 403, "unconfirmed"), ("text_then_voice", None, "unconfirmed"),
+        ("text_async_voice", 403, "sent"),
+    ):
+        http = Http(first)
+        adapter = SatoriPlatformAdapter({"id": "offline"}, {}, asyncio.Queue())
+        adapter.session = http
+        target = event(
+            SatoriPlatformEvent, "satori", group="G1", adapter=adapter,
+            source={"login": {"platform": "qq", "user": {"id": "bot"}}},
+        )
+        async with chat(target, mode, tool=True) as plugin:
+            assert await deliver(plugin, target) == expected
+            content = [msg["content"] for _, msg in http.calls]
+            assert content.count("明天见") == 1
+            assert sum(item.startswith("<audio ") for item in content) == int(expected != "unconfirmed")
+            assert adapter.session is http
+
+    target = event(
+        SatoriPlatformEvent, "satori", adapter=NS(send_http_request=AsyncMock()),
+        source={"login": {"platform": "qq", "user": {"id": "bot"}}},
+    )
+    target.session_id = ""
+    async with chat(target, "voice_only") as plugin:
+        assert await deliver(plugin, target) == "unsupported_platform"
+        plugin.synthesis.synthesize_with_custom_tts.assert_not_awaited()
+        target.adapter.send_http_request.assert_not_awaited()
 
     source = dict(replyToken="once", source=dict(type="group", groupId="G1", userId="U7"))
+
+    def make_line(*statuses):
+        api = LineAPIClient(channel_access_token="", channel_secret="")
+        api._session = http = Http(*statuses)
+        return event(LineMessageEvent, "line", group="G1", source=source, line_api=api), http
+
     with patch.object(platform, "line_base", return_value="https://unused.invalid"):
         for mode in ("text_async_voice", "text_then_voice"):
             # Keep the text request in progress until audio has been accepted.
@@ -95,6 +175,84 @@ async def check_satori_and_line(event, path, platform):
                 clip = Path(await file_token_service.handle_file(token))
                 assert clip.stat().st_size > 0
             assert not clip.exists()
+
+        for mode, statuses, expected, channels in (
+            ("text_then_voice", (403, 403), "unconfirmed", ["reply", "push"]),
+            ("text_then_voice", (None,), "unconfirmed", ["reply"]),
+            ("text_then_voice", (400, 200), "sent", ["reply", "push", "push"]),
+            ("voice_then_text", (200,), "sent", ["reply", "push"]),
+            ("voice_only", (None,), "unknown", ["reply", "push"]),
+            ("voice_only", (403,), "send", ["reply", "push"]),
+            ("text_async_voice", (403, 403), "sent", ["reply", "push", "push"]),
+        ):
+            target, http = make_line(*statuses)
+            async with chat(target, mode, tool=True) as plugin:
+                assert await deliver(plugin, target) == expected
+                assert [op for op, _ in http.calls] == channels
+                kinds = [msg["messages"][0]["type"] for _, msg in http.calls]
+                assert kinds.count("audio") == int(expected != "unconfirmed")
+                assert [msg["messages"][0]["text"] for _, msg in http.calls
+                        if msg["messages"][0]["type"] == "text"] == ["明天见"] * kinds.count("text")
+                assert target.line_api._session is http
+                assert all(data.get("replyToken") == "once" if op == "reply" else data["to"] == "G1"
+                           for op, data in http.calls)
+
+        # Voice push may finish before the first body call. Still reserve reply
+        # for the first text and push all subsequent components, even after failure.
+        target, http = make_line(200, None, 200, 200)
+        async with chat(target, "text_async_voice", tool=True) as plugin:
+            await asyncio.wait_for(plugin.delivery.queue.idle.wait(), 2)
+            assert [op for op, _ in http.calls] == ["push"]
+            await plugin.handle_bilingual_tts(target)
+            result = target.get_result()
+            result.chain = [Plain("明天"), Plain("见"), Image.fromURL("https://unused.invalid/a.jpg")]
+            for item in result.chain:
+                await target.send(result.derive([item]))
+            await plugin.on_after_message_sent(target)
+            assert [op for op, _ in http.calls] == ["push", "reply", "push", "push"]
+            assert [msg["messages"][0]["type"] for _, msg in http.calls] == ["audio", "text", "text", "image"]
+            assert target.send.__func__ is LineMessageEvent.send
+
+        # Only an attachment remains after a successful voice-only reply.
+        # Missing callbacks must not leak a stale observer into the next result.
+        for tool in (True, False):
+            target, http = make_line()
+            async with chat(target, "voice_only", tool=tool) as plugin:
+                result = target.get_result()
+                result.chain.append(Image.fromURL("https://unused.invalid/first.jpg"))
+                await plugin.handle_bilingual_tts(target)
+                assert len(result.chain) == 1 and isinstance(result.chain[0], Image)
+                await target.send(result)
+                notice = target.plain_result("通知").set_result_content_type(ResultContentType.GENERAL_RESULT)
+                target.set_result(notice)
+                await plugin.handle_bilingual_tts(target)
+                await target.send(notice)
+                await plugin.on_after_message_sent(target)
+                assert [op for op, _ in http.calls] == ["reply", "push", "push"]
+                assert [msg["messages"][0]["type"] for _, msg in http.calls] == ["audio", "image", "text"]
+                assert target.send.__func__ is LineMessageEvent.send
+
+        for body, status, expected in (
+            ("文" * 5000 + "尾", 200, "sent"),
+            ("文" * 4999 + "😀" + "文" * 20000, 200, "sent"),
+            ("文" * 25000 + "尾", 403, "unconfirmed"),
+        ):
+            target, http = make_line(200, status)
+            async with chat(target, "text_then_voice", body=body) as plugin:
+                assert await deliver(plugin, target) == expected
+                chunks = [msg for _, payload in http.calls for msg in payload["messages"]]
+                texts = [msg["text"] for msg in chunks if msg["type"] == "text"]
+                assert "".join(texts) == body
+                assert all(len(text.encode("utf-16-le")) <= 10000 for text in texts)
+                assert all(1 <= len(payload["messages"]) <= 5 for _, payload in http.calls)
+                assert [msg["type"] for msg in chunks] == ["text"] * len(texts) + ["audio"] * (expected == "sent")
+
+        target, http = make_line()
+        target.message_obj.raw_message = dict(replyToken="once", source=dict(type="user"))
+        async with chat(target, "text_async_voice") as plugin:
+            assert await deliver(plugin, target) == "unsupported_platform"
+            plugin.synthesis.synthesize_with_custom_tts.assert_not_awaited()
+            assert [op for op, _ in http.calls] == ["reply"]
 
         for stage in ("conversion", "message"):
             api = NS(reply_message=AsyncMock(return_value=True), push_message=AsyncMock())

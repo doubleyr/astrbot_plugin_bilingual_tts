@@ -194,24 +194,105 @@ def _m4a_has_audio(data: bytes) -> bool:
     return False
 
 
+def _ogg_has_packet(data: bytes) -> bool:
+    # The granule position alone says nothing about how much of the page
+    # arrived. Segments of 255 bytes continue the packet, even across pages.
+    offset = packet = pre_skip = 0
+    headers = 1
+    while offset + 27 <= len(data):
+        if not data.startswith(b"OggS\0", offset) or bool(data[offset + 5] & 1) != bool(packet):
+            return False
+        payload = offset + 27 + data[offset + 26]
+        sizes = data[offset + 27 : payload]
+        end = payload + sum(sizes)
+        if end > len(data):
+            return False
+        if offset == 0:
+            if data.startswith(b"OpusHead", payload, end):
+                if end - payload < 19:
+                    return False
+                pre_skip = struct.unpack_from("<H", data, payload + 10)[0]
+                headers = 2  # OpusHead and OpusTags
+            elif data.startswith(b"\x01vorbis", payload, end):
+                headers = 3  # identification, comments and setup
+        granule = struct.unpack_from("<q", data, offset + 6)[0]
+        for size in sizes:
+            packet += size
+            if size < 255:
+                if headers:
+                    headers -= 1
+                elif packet and granule > pre_skip:
+                    return True
+                packet = 0
+        offset = end
+    return False
+
+
+def _flac_crc_entry(value: int) -> int:
+    # FLAC frame CRC-16, polynomial x^16 + x^15 + x^2 + 1.
+    crc = value << 8
+    for _ in range(8):
+        crc = ((crc << 1) ^ (0x8005 if crc & 0x8000 else 0)) & 0xFFFF
+    return crc
+
+
+_FLAC_CRC = tuple(_flac_crc_entry(i) for i in range(256))
+
+
+def _flac_has_frame(data: bytes) -> bool:
+    # STREAMINFO may omit frame sizes and sample count in unseekable output.
+    if len(data) < 42 or data[4] & 0x7F or data[5:8] != b"\0\0\x22":
+        return False
+    minimum = max(10, int.from_bytes(data[12:15], "big"))
+    maximum = int.from_bytes(data[15:18], "big") or len(data)
+    offset = 4
+    for _ in range(256):
+        if offset + 4 > len(data):
+            return False
+        block = data[offset]
+        offset += 4 + int.from_bytes(data[offset + 1 : offset + 4], "big")
+        if block & 0x80:
+            break
+    else:
+        return False
+    sync = data[offset : offset + 2]
+    if sync not in (b"\xff\xf8", b"\xff\xf9") or offset + minimum > len(data):
+        return False
+    spec, channels = data[offset + 2 : offset + 4]
+    if spec < 16 or spec & 15 == 15 or channels >> 4 > 10 or channels & 1:
+        return False
+    # A frame includes its own CRC. At the next frame boundary (or EOF)
+    # its remainder must be zero. Check just the first frame, not the recording.
+    crc = 0
+    for i in range(offset, min(offset + maximum, len(data))):
+        crc = ((crc << 8) & 0xFFFF) ^ _FLAC_CRC[(crc >> 8) ^ data[i]]
+        if not crc and i + 1 >= offset + minimum and (i + 1 == len(data) or data.startswith(sync, i + 1)):
+            return True
+    return False
+
+
+def _adts_has_frame(data: bytes, offset: int) -> bool:
+    if offset + 7 > len(data):
+        return False
+    sync, flags, profile, a, b, c, last = data[offset : offset + 7]
+    if sync != 0xFF or flags & 0xF6 != 0xF0 or ((profile >> 2) & 15) > 12:
+        return False
+    size = ((a & 3) << 11) | (b << 3) | (c >> 5)
+    blocks = (last & 3) + 1
+    # The 13-bit length includes the header, optional CRC, and (when
+    # protected) positions and separate CRCs for multiple raw data blocks.
+    overhead = 7
+    if not flags & 1:
+        overhead += 2 if blocks == 1 else 4 * blocks
+    return overhead + blocks <= size <= len(data) - offset
+
+
 def compressed_audio_format(data: bytes) -> str:
     """Identify a compressed stream, skipping metadata-only files without decoding audio."""
     if data.startswith(b"OggS"):
-        # Ogg Vorbis and Opus headers have zero playback position.
-        last = data.rfind(b"OggS")
-        if len(data) > last + 28 and struct.unpack_from("<q", data, last + 6)[0] > 0:
-            return "ogg"
-        return ""
+        return "ogg" if _ogg_has_packet(data) else ""
     if data.startswith(b"fLaC"):
-        offset = 4
-        for _ in range(256):
-            if offset + 4 > len(data):
-                return ""
-            block = data[offset]
-            offset += 4 + int.from_bytes(data[offset + 1 : offset + 4], "big")
-            if block & 0x80:
-                return "flac" if data[offset : offset + 2] in (b"\xff\xf8", b"\xff\xf9") else ""
-        return ""
+        return "flac" if _flac_has_frame(data) else ""
     if data[4:8] == b"ftyp":
         return "m4a" if _m4a_has_audio(data) else ""
     offset = 0
@@ -223,7 +304,6 @@ def compressed_audio_format(data: bytes) -> str:
         return ""
     if _mp3_has_frame(data, offset):
         return "mp3"
-    a, b = data[offset : offset + 2]
-    if a == 255 and b & 0xF6 == 0xF0 and len(data) > offset + 7:
+    if _adts_has_frame(data, offset):
         return "aac"
     return ""

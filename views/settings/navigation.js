@@ -97,6 +97,12 @@ function jumpToAbout(chapterId = 'about-no-api') {
   }
   // Restore before close/hashchange can rebuild the studio from saved data.
   if (dialog.open && viewState.page === 'studio') viewState.desk?.restoreDraft?.();
+  if (dialog.open && viewState.restoreDialogVoice) {
+    const restore = viewState.restoreDialogVoice;
+    viewState.restoreDialogVoice = null;
+    voiceTools.guardVoice(() => jumpToAbout(chapterId), restore());
+    return;
+  }
   if (dialog.open) {
     dialog.close();
     dialog.replaceChildren();

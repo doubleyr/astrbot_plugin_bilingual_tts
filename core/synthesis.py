@@ -325,7 +325,10 @@ class Synthesizer:
             else:
                 data = await self._request_audio(prepared, provider, max_retries, total_timeout, check_service)
                 extension = prepared.encoded.extension
-            actual = self._check_audio_result(data)
+            if len(data) > 256 * 1024:
+                actual = await asyncio.to_thread(self._check_audio_result, data)
+            else:
+                actual = self._check_audio_result(data)
             self._check_open()
             # Some relays ignore the requested format. Keep the .opus alias for Ogg Opus.
             return data, "opus" if actual == "ogg" and extension == "opus" else actual

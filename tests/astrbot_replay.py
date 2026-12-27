@@ -43,7 +43,7 @@ def voice_config(mode, *, tool, smart, probability=100):
     )
 
 
-async def replay(mode, *, tool, buffer, problem="", narration="", split=False, fragmented=False):
+async def replay(mode, *, tool, buffer, problem="", narration="", split=False, fragmented=False, indent=""):
     from astrbot.api.event import AstrMessageEvent, ResultContentType
     from astrbot.api.message_components import Plain, Record
     from astrbot.api.provider import LLMResponse, ProviderRequest
@@ -70,6 +70,9 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
     plugin_type = import_module(ROOT.name + ".main").BetterTTSPlugin
     timeline, texts, history, spoken = [], [], [], []
     body, script = "明天见。好好休息。", "おやすみ"
+    supplied = script
+    if problem in ("code_only", "mixed_code"):
+        supplied = '    print("demo")' + ("\n" + script if problem == "mixed_code" else "")
     if fragmented and not tool:
         body = "明天见。 好好休息。"
     prompt = "请发语音" if problem in ("low_score", "zero_probability", "text") else "晚安"
@@ -155,7 +158,7 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
             return LLMResponse(
                 role="assistant",
                 result_chain=event.chain_result([
-                    Plain('明天见。<voice score="5">'), Plain(script), Plain("</voice>好好休息。")
+                    Plain('明天见。<voice score="5">'), Plain(script), Plain(indent + "</voice>好好休息。")
                 ]),
             )
         if tool and problem != "fallback":
@@ -163,7 +166,7 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
             if score is not None:
                 args["score"] = score
             if problem != "missing_script":
-                args["text"] = script
+                args["text"] = supplied
             if fragmented:
                 return LLMResponse(
                     role="assistant",
@@ -182,7 +185,8 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
         if problem == "missing_script":
             return LLMResponse(role="assistant", completion_text=body + "<voice></voice>")
         attrs = f' score="{score}"' if score is not None else ""
-        return LLMResponse(role="assistant", completion_text=body + f"<voice{attrs}>{script}</voice>")
+        line = f"\n{supplied}\n" if problem in ("code_only", "mixed_code") else supplied
+        return LLMResponse(role="assistant", completion_text=body + f"<voice{attrs}>{line}</voice>")
 
     async def synth(model, line, **kwargs):
         timeline.append("synth")
@@ -195,15 +199,21 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
             return ""
         return str(path)
 
+    def start_body(text):
+        # Progress can precede synthesis or share a message with the final answer.
+        if problem != "query" or body in text:
+            timeline.append("body_start")
+
     async def send(message):
         if any(isinstance(x, Record) for x in message.chain):
             timeline.append("voice")
             if problem == "send":
                 raise TimeoutError()
             return {"message_id": "out"}
+        text = message.get_plain_text()
+        start_body(text)
         if problem == "slow":
             await asyncio.sleep(0.04)
-        text = message.get_plain_text()
         timeline.append("body")
         texts.append(text)
         if problem == "body_error":
@@ -220,6 +230,7 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
         if data["type"] == "record":
             timeline.append("voice")
             return problem != "webchat_voice"
+        start_body(data["data"])
         timeline.append("body")
         texts.append(data["data"])
         return problem != "webchat_body"
@@ -298,7 +309,7 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
 
     label = (mode, tool, buffer, problem, split, timeline, texts)
     assert timeline.count("model") == 1 + int(problem == "query"), label
-    silent = problem in ("low_score", "missing_score", "zero_probability", "text", "missing_script")
+    silent = problem in ("low_score", "missing_score", "zero_probability", "text", "missing_script", "code_only")
     assert timeline.count("synth") == int(not silent), label
     assert spoken == ([] if silent else [script]), (label, spoken)
     unconfirmed = problem in ("rejected", "missing_hook", "body_error", "webchat_body")
@@ -308,6 +319,7 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
     assert timeline.count("voice") == int(voice), label
     visible = mode != "voice_only" or not voice or problem in ("send", "webchat_voice")
     assert "".join(texts).count(body) == int(visible), label
+    assert ("body_start" in timeline) == visible, label
     if fragmented:
         assert not any("要不" in text or "等等" in text for text in texts), label
     assert not any("<voice" in text or script in text or narration and narration in text for text in texts), (
@@ -317,14 +329,15 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
         [row.get("content") for row in history if row["role"] == "assistant"], ensure_ascii=False
     )
     assert assistant.count(body) == 1 and "<voice" not in assistant, (label, assistant)
-    if mode != "text_async_voice" and not silent and problem != "query":
-        assert timeline.index("ready") < min(timeline.index(x) for x in ("body", "voice") if x in timeline), (
-            label
-        )
-    if voice and "body" in timeline and problem != "query":
+    if mode != "text_async_voice" and not silent:
+        first_send = min(timeline.index(x) for x in ("body_start", "voice") if x in timeline)
+        assert timeline.index("ready") < first_send, label
+    if voice and visible:
         if mode == "text_then_voice":
             assert timeline[-1] == "voice", label
-        if mode == "voice_then_text" or mode == "text_async_voice" and problem == "slow":
+        if mode == "voice_then_text":
+            assert timeline.index("voice") < timeline.index("body_start"), label
+        if mode == "text_async_voice" and problem == "slow":
             assert timeline.index("voice") < timeline.index("body"), label
 
 
@@ -375,6 +388,10 @@ async def main():
             for buffer in (False, True):
                 await replay(mode, tool=tool, buffer=buffer, problem="query", fragmented=True)
                 cases += 1
+                if not tool:
+                    for indent in ("    ", "\t"):
+                        await replay(mode, tool=False, buffer=buffer, problem="query", fragmented=True, indent=indent)
+                        cases += 1
                 for problem in (
                     "",
                     "low_score",
@@ -382,6 +399,8 @@ async def main():
                     "zero_probability",
                     "full_probability",
                     "missing_script",
+                    "code_only",
+                    "mixed_code",
                     "synth",
                     "empty",
                     "send",

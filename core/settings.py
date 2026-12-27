@@ -92,6 +92,7 @@ class Settings:
         self.sessions = sessions
         self._last_write = None
         self._write_epoch = secrets.token_hex(16)
+        self._access_version = 0
         self._cancelled_writes = set()
 
     def _profiles(self):
@@ -290,15 +291,19 @@ class Settings:
             preset["pitch"] = v["pitch"]
         if not (mid or provider):
             return
+        same_host = provider and old.get("tts_provider_id") == provider
         if profile:
-            # A host may have changed models since the voice was saved. Only
-            # its unchanged, previously valid audio pair is eligible for repair.
-            unchanged = provider and old.get("tts_provider_id") == provider and all(
+            # A temporary host model switch must not overwrite the preferred
+            # format on an unrelated save. Validate it, adapt only at playback.
+            unchanged = same_host and all(
                 v.get(k) == old.get(k) and type(v.get(k)) is type(old.get(k))
                 for k in ("format", "sample_rate")
             )
-            options = hosted_audio_options if unchanged else audio_options
-            preset.update(options(protocol, v, model_name))
+            if unchanged:
+                hosted_audio_options(protocol, old, model_name)
+                preset.update({k: old[k] for k in ("format", "sample_rate") if k in old})
+            else:
+                preset.update(audio_options(protocol, v, model_name))
         elif provider:
             # Preserve settings for a temporarily offline host without guessing its protocol.
             if "format" in v:
@@ -310,6 +315,8 @@ class Settings:
             ("volume", "音量", -20, 20, 0, 1),
         ):
             if profile and not profile.get(key):
+                if same_host and key in old:
+                    preset[key] = old[key]
                 continue
             if not mid and key not in v:
                 continue
@@ -430,20 +437,29 @@ class Settings:
         return {"enable": bool(self.config.get("enable", True))}
 
     def revision(self):
-        # Hash live state, including changes made by chat commands, without adding a counter to user config.
+        # A switch can change twice while a save is in flight. Keep a separate
+        # generation so stale forms can still merge unrelated edits safely.
         body = {k: v for k, v in self.config.items() if k not in ACCESS_KEYS}
         return {
             "body": self._digest((self._write_epoch, body)),
             "access": self._digest(self._access_values()),
+            "access_version": self._access_version,
         }
 
-    def _persist(self, previous):
+    def _persist(self, previous, *, nested=False):
         try:
             self.config.save_config()
         except Exception:
             self.config.clear()
             self.config.update(previous)
             return False
+        if bool(previous.get("enable", True)) != self._access_values()["enable"]:
+            self._access_version += 1
+        if nested or {k: v for k, v in previous.items() if k not in ACCESS_KEYS} != {
+            k: v for k, v in self.config.items() if k not in ACCESS_KEYS
+        }:
+            self._write_epoch = secrets.token_hex(16)
+            self._cancelled_writes.clear()
         self.plans.settings_changed()
         self._last_write = None
         return True
@@ -458,13 +474,21 @@ class Settings:
         previous = dict(self.config)
         old_target = dict(target)
         target.update(changes)
-        if self._persist(previous):
+        if self._persist(previous, nested=target is not self.config):
             return True
         target.clear()
         target.update(old_target)
         return False
 
     async def api_get_config(self):
+        # One lightweight local check per hosted audition, including cache hits.
+        # Direct calls during host startup have no web request context.
+        try:
+            query = getattr(web_request, "query", None)
+        except RuntimeError:
+            query = None
+        if query and query.get("providers_only") == "1":
+            return json_response({"tts_providers": self.catalog.list_tts_providers()})
         personas = await self.plans.persona_ids()
         unavailable = False
         try:
@@ -663,7 +687,8 @@ class Settings:
             parsed = self.parse_config(
                 {**payload, "custom_tts_models": [self.resolve_saved_key(m) for m in raw_models]}
             )
-            if expected.get("access") != current["access"]:
+            if (expected.get("access") != current["access"]
+                    or expected.get("access_version") != current["access_version"]):
                 # A stale editor may change a voice or plan but never restore stale access settings.
                 proposed = self._digest({k: parsed[k] for k in ACCESS_KEYS})
                 if proposed != expected.get("access"):
@@ -703,6 +728,7 @@ class Settings:
                 "saved": True,
                 "revision": revision,
                 "access": self._access_values(),
+                "tts_providers": self.catalog.list_tts_providers(),
                 "hosted_audio": [
                     {k: v[k] for k in ("id", "tts_provider_id", "format", "sample_rate")}
                     for v in self.config.get("voice_presets") or ()

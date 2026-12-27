@@ -17,6 +17,7 @@ import {
   popup,
 } from './components.js';
 import {
+  audioValues,
   connectionName,
   controlsFor,
   effectiveProfile,
@@ -40,10 +41,11 @@ import { bindStudio, displayVoice, guardVoice, renderShelf, studioPanel } from '
 import { endSample } from './player.js';
 import { addFromSource, deleteVoice, detachConnection } from './voices.js';
 import { openLibrary } from './library.js';
-import { audioFields, audioValues, bindAudio } from './audio.js';
+import { audioFields, bindAudio } from './audio.js';
 import { editHost, editModel, openConnectionPicker } from './connections.js';
 function editVoice(p, i, draft, back) {
   const inline = viewState.page === 'studio';
+  viewState.restoreDialogVoice = null;
   const keepY = inline ? (viewState.studioScrollY !== null ? viewState.studioScrollY : window.scrollY) : 0;
   if (inline) {
     viewState.studioScrollY = null;
@@ -265,7 +267,10 @@ function editVoice(p, i, draft, back) {
       viewState.desk = null;
       displayVoice();
     };
-    if ($('#deleteVoice')) $('#deleteVoice').onclick = () => deleteVoice(i, () => dialog.close());
+    if ($('#deleteVoice')) $('#deleteVoice').onclick = () => {
+      const d = readDraft();
+      deleteVoice(i, () => resume(d), () => dialog.close());
+    };
     $('#another').hidden = i == null;
   } else {
     popup(
@@ -468,12 +473,33 @@ function editVoice(p, i, draft, back) {
         }
       : {}),
   });
+  // A fixed format or disabled slider is an effective playback value.
+  // Keep its original preference when moving the draft between dialogs.
+  function retainPreferences(voice, saved) {
+    if (!host || !profile || saved?.tts_provider_id !== host.id) return voice;
+    const effective = audioValues(profile, saved);
+    if (voice.format === effective.format && voice.sample_rate === effective.sample_rate) {
+      for (const key of ['format', 'sample_rate']) {
+        if (saved[key] != null) voice[key] = saved[key];
+        else delete voice[key];
+      }
+    }
+    for (const key of ['speed', 'volume', 'pitch'])
+      if (!profile[key] && saved[key] != null) voice[key] = saved[key];
+    for (const el of root.querySelectorAll('[data-extra]:disabled')) {
+      const key = el.dataset.extra;
+      if (saved.extra?.[key] != null) (voice.extra ??= {})[key] = saved.extra[key];
+    }
+    return voice;
+  }
+  const readDraft = () => retainPreferences(read(), v);
   const resume = (d) => editVoice(p, i, d, back);
   const connectionDraft = () => {
-    const d = read();
+    const d = readDraft();
     // Service dialogs replace the controls. A guide link may leave the entire
     // dialog stack, so keep a direct way to reconstruct this exact draft.
     if (inline) viewState.desk.restoreDraft = () => resume(d);
+    else viewState.restoreDialogVoice = () => resume(d);
     return d;
   };
   const initial = inline && viewState.desk?.id === v.id ? viewState.desk.initial : state.voices[i] || v;
@@ -585,7 +611,7 @@ function editVoice(p, i, draft, back) {
     (btn) =>
       (btn.onclick = () => {
         const { key, model } = connections[btn.dataset.api];
-        choose(read(), key, model);
+        choose(readDraft(), key, model);
         if (!mobile.matches) $('#voice-name').focus({ preventScroll: true });
       })
   );
@@ -630,7 +656,7 @@ function editVoice(p, i, draft, back) {
       }
     }
     $('#error').textContent = '';
-    return {
+    const voice = {
       id: d.id,
       emotion_tuning: d.emotion_tuning,
       name: d.name.trim() || numbered('声音', state.voices, state.voices[i]),
@@ -650,6 +676,7 @@ function editVoice(p, i, draft, back) {
       ...(volumeSupported && d.volume !== '' ? { volume: Number(d.volume) } : {}),
       ...(d.extra && Object.keys(d.extra).length ? { extra: d.extra } : {}),
     };
+    return saving ? retainPreferences(voice, state.voices[i]) : voice;
   };
   bindStudio(buildVoice, read, (key, fields) => {
     tuning = { ...tuning };
@@ -659,7 +686,7 @@ function editVoice(p, i, draft, back) {
   });
   $('#play').disabled = !controls;
   if (!controls) $('#playerNote').textContent = '选择语音服务后即可试听。';
-  const commit = () => {
+  const commit = (leaving = false) => {
     const voice = buildVoice(true);
     if (!voice) return false;
     const index = i ?? state.voices.length;
@@ -674,13 +701,19 @@ function editVoice(p, i, draft, back) {
     state.test.voice = index;
     displayVoice();
     flushChanges();
-    if (back && i != null) {
+    if (back && i != null && leaving !== true) {
       back();
       return false;
     }
   };
   if (inline) {
     viewState.desk = { id: v.id, i, isNew: i == null, initial, commit, read, applyTone, changed: i == null };
+    if (host) viewState.desk.refreshHost = () => {
+      const live = providerFor(v);
+      if (!dialog.open && root.isConnected && (
+        live?.model !== host.model || live?.protocol !== host.protocol || live?.default_voice !== host.default_voice
+      )) resume(viewState.desk.changed ? readDraft() : v);
+    };
     const update = () => {
       viewState.desk.changed = i == null || signature(read()) !== signature(initial) || !!root.querySelector(':invalid');
       updateFirstPlan();
@@ -712,7 +745,14 @@ function editVoice(p, i, draft, back) {
     };
     $('#saveVoice').onclick = commit;
     update();
-  } else finish(commit);
+  } else {
+    finish(commit);
+    return {
+      isNew: i == null,
+      changed: i == null || signature(read()) !== signature(initial) || !!root.querySelector(':invalid'),
+      commit: () => commit(true),
+    };
+  }
   if ($('#continueVoice'))
     $('#continueVoice').onclick = () => {
       if (commit() === false) return;

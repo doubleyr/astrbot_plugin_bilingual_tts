@@ -6,7 +6,6 @@ import {
   connectionKey,
   connectionName,
   sameKeyTarget,
-  setHostedModel,
   sourceKey,
   supportedService,
   modelUsers,
@@ -335,7 +334,9 @@ function editHost(host, v, back) {
       !detachTones('p:' + host.id, used, v, true)
     )
       return;
-    setHostedModel(host, value, v);
+    // Audio preferences stay on the voice. The editor and request resolve
+    // the formats supported by the selected model without erasing them.
+    state.hostModels.set(host.id, value);
     flushChanges();
     back();
   };

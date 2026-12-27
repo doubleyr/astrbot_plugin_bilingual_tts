@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   addSession, connectionKey, controlsFor, fresh, hasTargets, makePlan, mergeTargets, selectSession, syncModels,
-  sameKeyTarget, setHostedModel,
+  audioValues, effectiveProfile, sameKeyTarget,
   missingFields, outputs, serializePlan, sharedModel, suggestPreviewLanguage,
 } from '../views/settings/models.js';
 import { loadState, targetIndex } from '../views/settings/store.js';
@@ -135,23 +135,22 @@ test('a hosted connection uses its actual model unless the user chose a differen
   assert.equal(sharedModel(voice), 'gpt-4o-mini-tts');
 });
 
-test('changing a hosted model resets audio only on affected voices and drafts', () => {
+test('switching a hosted model projects its format without erasing saved or draft preferences', () => {
   const host = { id: 'host', protocol: 'dashscope', model: 'cosyvoice-v3-flash' };
   const voice = { tts_provider_id: host.id, format: 'mp3', sample_rate: 22050 };
   const unrelated = { ...voice, tts_provider_id: 'other' };
-  const stored = { format: voice.format, sample_rate: voice.sample_rate };
-  const draft = { ...voice, drafts: new Map([['p:host', stored]]) };
+  const draft = { ...voice, format: 'wav', sample_rate: 24000 };
   const audioProfiles = { dashscope: { formats: ['mp3', 'wav'], rates: [16000, 22050, 24000] } };
-  loadState({ providers: [host], models: [], voices: [voice, unrelated], hostModels: new Map(), audioProfiles });
-  setHostedModel(host, 'cosyvoice-v3-plus', draft);
-  assert.equal(voice.format, 'mp3');
-  assert.equal(voice.sample_rate, 22050);
-  setHostedModel(host, 'qwen3-tts-flash', draft);
-  for (const v of [voice, draft, stored]) {
-    assert.equal(v.format, undefined);
-    assert.equal(v.sample_rate, undefined);
+  const hostModels = new Map();
+  loadState({ providers: [host], models: [], voices: [voice, unrelated], hostModels, audioProfiles });
+  hostModels.set(host.id, 'qwen3-tts-flash');
+  for (const v of [voice, draft]) {
+    assert.deepEqual(audioValues(effectiveProfile(v), v), { format: 'wav', sample_rate: 0 });
   }
   assert.equal(sharedModel(voice), 'qwen3-tts-flash');
+  hostModels.set(host.id, 'cosyvoice-v3-plus');
+  assert.deepEqual(audioValues(effectiveProfile(voice), voice), { format: 'mp3', sample_rate: 22050 });
+  assert.deepEqual(audioValues(effectiveProfile(draft), draft), { format: 'wav', sample_rate: 24000 });
   assert.equal(unrelated.format, 'mp3');
   assert.equal(unrelated.sample_rate, 22050);
 });

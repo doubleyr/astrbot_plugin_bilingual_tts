@@ -16,6 +16,7 @@ function setup() {
   const sent = [];
   bridge.apiPost = async (path, body) => {
     assert.equal(path, 'config/save');
+    if (body.cancel_save_id) return { conflict: true };
     assert.deepEqual(body.revision, server.revision);
     sent.push(body.enable);
     server.last_save_id = body.save_id;
@@ -59,6 +60,55 @@ test('a different administrator’s change is never acknowledged as our own', as
   assert.ok(syncState.conflict);
   assert.ok(dirty());
   assert.deepEqual(sent, [true]);
+});
+
+test('an access-only conflict cancels a pending body save before pausing', async () => {
+  const { server } = setup();
+  let original, cancelled;
+  bridge.apiPost = async (_, body) => {
+    if (body.cancel_save_id) {
+      cancelled = body.cancel_save_id;
+      return { conflict: true };
+    }
+    original = body;
+    server.revision = { ...server.revision, access: 'on' };
+    server.config.enable = true;
+    throw Error('request still in transit');
+  };
+  state.voices.push({ id: 'change' });
+  await flushChanges();
+  assert.ok(original.save_id);
+  assert.equal(cancelled, original.save_id);
+  assert.ok(syncState.conflict);
+  assert.ok(dirty());
+  assert.equal(syncState.confirmedEnable, null);
+});
+
+test('a queued disable survives a rejected edit and its confirmation survives later failures', async () => {
+  const { server } = setup();
+  server.config.enable = state.enabled = true;
+  syncState.baseline = snapshot();
+  syncState.revision.access = 'on';
+  const requests = [];
+  bridge.apiPost = async (_, body) => {
+    if (body.cancel_save_id) return { saved: false, cancelled: body.cancel_save_id };
+    requests.push(body.disable_only ? 'off' : 'edit');
+    if (!body.disable_only) {
+      state.enabled = false;
+      await flushChanges();
+      throw Error('invalid settings');
+    }
+    server.config.enable = false;
+    server.revision = { body: 'plans', access: 'off' };
+    return { saved: true, revision: server.revision, access: server.config };
+  };
+  state.voices.push({ id: 'invalid' });
+  await flushChanges();
+  assert.deepEqual(requests.slice(0, 2), ['edit', 'off']);
+  assert.equal(syncState.confirmedEnable, false);
+  assert.equal(server.config.enable, false);
+  assert.equal(syncState.failed, true);
+  assert.equal(dirty(), true);
 });
 
 test('an unchanged GET cannot retire an unconfirmed write until the server cancels it', async () => {

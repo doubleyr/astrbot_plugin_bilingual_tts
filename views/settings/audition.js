@@ -1,4 +1,4 @@
-import { previewAudio } from './preview-audio.js';
+import { hostedPreviewVoice, previewAudio } from './preview-audio.js';
 import { exampleLine } from './lines.js';
 import { montage } from './montage.js';
 import { makeClip, decodeClip, endSample } from './player.js';
@@ -378,9 +378,12 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
     effect.innerHTML = '<small>核对生效参数中…</small>';
     timer = setTimeout(async () => {
       if (!active()) return;
-      const body = buildPayload(r);
-      if (!body) return;
       try {
+        const draft = getDraft();
+        if (!draft) return;
+        const voice = draft.tts_provider_id ? await hostedPreviewVoice(draft) : draft;
+        if (!active() || revision !== seq) return;
+        const body = buildPayload(r, voice);
         const res = await bounded(bridge.apiPost('tts/preview', body));
         if (!active() || revision !== seq) return;
         const d = res?.delivery;
@@ -615,7 +618,7 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
     if (pending) return;
     const many = rows.length > 1;
     const batch = single ? [rows[script.index]] : rows.slice();
-    const v = buildVoice();
+    let v = buildVoice();
     if (!v) return tell($('#error')?.textContent || '请先选好语音服务和音色。');
     stopTakes();
     endSample();
@@ -629,6 +632,10 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
     onStateChange?.();
     let step = '';
     try {
+      if (v.tts_provider_id) {
+        v = await hostedPreviewVoice(v);
+        if (!valid()) return;
+      }
       const parts = [];
       for (const row of batch) {
         const text = spoken(row);

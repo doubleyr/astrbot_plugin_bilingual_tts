@@ -5,7 +5,7 @@ import { loadState } from '../views/settings/store.js';
 
 globalThis.window ??= {};
 const bridge = window.AstrBotPluginView ??= {};
-const { previewAudio, invalidateServicePreviews } = await import('../views/settings/preview-audio.js');
+const { previewAudio, hostedPreviewVoice, invalidateServicePreviews } = await import('../views/settings/preview-audio.js');
 
 function mockPreview() {
   const calls = [];
@@ -82,4 +82,60 @@ test('repeated lines with three different readings do not evict one another', as
     for (const [index, row] of rows.entries())
       await previewAudio(row, '中文', { text: '真的', expression_test: { emotion: index } });
   assert.equal(calls.length, 3);
+});
+
+test('expression takes share equivalent full drafts, never a different tone or a bare reference', async () => {
+  const calls = mockPreview();
+  const row = {};
+  const play = (id, tone) => previewAudio(row, '中文', {
+    text: '同一句', expression_test: { emotion: 'happy' }, play: true, voice_ref: id,
+    voice_draft: tone ? { id, name: id, voice_id: tone, active_custom_tts_id: 'service' } : undefined,
+  });
+  const first = await play('one', 'tone');
+  assert.equal(await play('two', 'tone'), first);
+  assert.notEqual(await play('two', 'other'), first);
+  assert.notEqual(await play('one'), await play('two'));
+  assert.equal(calls.length, 4);
+});
+
+test('live hosted playback restores preferred tuning and respects explicit model choices', async () => {
+  const provider = { id: 'host', protocol: 'dashscope', model: 'qwen3-tts-flash' };
+  const saved = { id: 'one', tts_provider_id: 'host', format: 'opus', sample_rate: 24000, speed: 1.6, volume: 7 };
+  const draft = { id: 'one', tts_provider_id: 'host', format: 'wav', sample_rate: 0 };
+  const hostModels = new Map();
+  loadState({ providers: [provider], models: [], hostModels, voices: [saved], audioProfiles: {
+    dashscope: { formats: ['mp3', 'wav', 'opus'], rates: [22050, 24000], speed: true, volume: true },
+  } });
+  bridge.apiGet = async () => ({ tts_providers: [{ ...provider, model: 'cosyvoice-v3-flash', revision: 'live' }] });
+  const live = await hostedPreviewVoice(draft);
+  assert.deepEqual(live, { ...saved, model_id: 'cosyvoice-v3-flash', host_revision: 'live' });
+  hostModels.set('host', 'qwen3-tts-flash');
+  assert.deepEqual(await hostedPreviewVoice(draft), { ...draft, model_id: 'qwen3-tts-flash', host_revision: 'live' });
+  bridge.apiGet = async () => ({ tts_providers: [] });
+  await assert.rejects(hostedPreviewVoice(draft), /已停用/);
+});
+
+test('hosted auditions project partial preferences and whole fallback pairs after a host change', async () => {
+  const host = { id: 'host', protocol: 'dashscope', model: 'qwen3-tts-flash' };
+  const draft = { id: 'one', tts_provider_id: host.id, format: 'wav', sample_rate: 0 };
+  const profiles = { dashscope: {
+    formats: ['mp3', 'wav', 'opus'], rates: [22050, 24000], format_rates: { opus: [24000, 16000] },
+  } };
+  for (const [preference, format, sample_rate] of [
+    [{ format: 'opus' }, 'opus', 24000],
+    [{ sample_rate: 24000 }, 'mp3', 24000],
+    [{ format: 'wav', sample_rate: 0 }, 'mp3', 22050],
+    [{ format: 'wav' }, 'wav', 22050],
+  ]) {
+    const saved = { id: draft.id, tts_provider_id: host.id, ...preference };
+    const providers = [host];
+    loadState({ providers, models: [], hostModels: new Map(), voices: [saved], audioProfiles: profiles });
+    bridge.apiGet = async () => {
+      providers[0] = { ...host, model: 'cosyvoice-v3-flash' };
+      return { tts_providers: providers };
+    };
+    const actual = await hostedPreviewVoice(draft);
+    assert.equal(actual.format, format);
+    assert.equal(actual.sample_rate, sample_rate);
+  }
 });

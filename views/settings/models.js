@@ -20,25 +20,20 @@ function sharedModel(v) {
     ''
   );
 }
-export function setHostedModel(host, value, draft) {
-  const key = 'p:' + host.id;
-  const voices = state.voices.filter((v) => v.tts_provider_id === host.id);
-  if (sourceKey(draft) === key) voices.push(draft);
-  const stored = draft?.drafts?.get(key);
-  if (stored) voices.push(stored);
-  state.hostModels.set(host.id, value);
-  const profile = effectiveProfile({ tts_provider_id: host.id });
-  if (!profile) return;
-  for (const v of voices) {
-    const format = v.format || profile.formats[0];
-    if (profile.formats.includes(format) &&
-        (v.sample_rate == null || ratesFor(profile, format).includes(v.sample_rate))) continue;
-    delete v.format;
-    delete v.sample_rate;
-  }
-}
 export const ratesFor = (profile, format) =>
   profile.format_rates?.[format] ?? (profile.fixed?.includes(format) ? [0] : profile.rates);
+export function audioValues(profile, v) {
+  if (!profile) return {};
+  const format = profile.formats.includes(v.format) ? v.format : profile.formats[0];
+  const rates = ratesFor(profile, format);
+  // The host fallback is a complete pair, including when moving from
+  // Qwen's automatic WAV rate back to a model that also offers WAV.
+  if (v.tts_provider_id && v.sample_rate != null && !rates.includes(v.sample_rate)) {
+    const first = profile.formats[0];
+    return { format: first, sample_rate: ratesFor(profile, first)[0] };
+  }
+  return { format, sample_rate: rates.includes(v.sample_rate) ? v.sample_rate : rates[0] };
+}
 const outputs = { 文字在前: 'text_then_voice', 语音在前: 'voice_then_text', 正文不等语音: 'text_async_voice', 仅发语音: 'voice_only' };
 const languages = ['跟随正文', '中文', '日语', '英语', '韩语', '粤语'];
 const fresh = (legacy) => ({

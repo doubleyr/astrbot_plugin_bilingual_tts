@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import secrets
 from typing import Any
 
 from astrbot.api import logger
 from astrbot.api.star import Context
 
 from ..defaults import PLUGIN_DISPLAY_NAME
-from ..providers import audio_options, dashscope
+from ..providers import audio_options, dashscope, effective_profile
 from .validation import normalize_proxy_url
 
 _DEFAULT_MODELS = {
@@ -67,6 +69,7 @@ def hosted_audio_options(protocol, opts, model):
 class ProviderCatalog:
     def __init__(self, *, context: Context):
         self.context = context
+        self._preview_secret = secrets.token_bytes(32)
 
     def is_native_tts_enabled(self) -> bool:
         try:
@@ -114,9 +117,15 @@ class ProviderCatalog:
                 "protocol": protocol,
                 "default_voice": self._provider_default_voice(provider, protocol),
                 "model": self.provider_model_name(provider),
+                "revision": self._preview_revision(self._connection(provider)),
             }
             for pid, protocol, provider in self._tts_providers()
         ]
+
+    def _preview_revision(self, service):
+        # Let the page distinguish cached takes after a host credential or
+        # endpoint change without disclosing either value or a reusable digest.
+        return hmac.digest(self._preview_secret, connection_identity(service).encode(), "sha256").hex()
 
     @staticmethod
     def provider_protocol(provider) -> str:
@@ -295,18 +304,21 @@ class ProviderCatalog:
 
     def connection_request(self, provider, opts):
         service = self._connection(provider)
+        if "host_revision" in opts and opts["host_revision"] != self._preview_revision(service):
+            raise ValueError("托管服务已变更，请重新试听")
         if not service["base_url"].startswith(("http://", "https://")):
             raise ValueError("请在 AstrBot 检查语音服务的 API 地址")
         if service["proxy"] and normalize_proxy_url(service["proxy"]) != service["proxy"]:
             raise ValueError("请在 AstrBot 检查语音服务的代理地址，需要 HTTP 或 HTTPS 代理")
         service["model"] = str(opts.get("model_id") or "").strip()[:120] or service["model"]
         service["voice_id"] = str(opts.get("voice_id") or "").strip()[:200] or service["voice_id"]
+        profile = effective_profile(service["protocol"], service["model"])
         return dict(
             **service,
             **audio_options(service["protocol"], opts, service["model"]),
             sample_id=opts.get("sample_id"),
             sample_text=opts.get("sample_text"),
-            speed=opts.get("speed") if opts.get("speed") is not None else 1.0,
-            volume=opts.get("volume") if opts.get("volume") is not None else 0.0,
+            speed=opts["speed"] if profile.get("speed") and opts.get("speed") is not None else 1.0,
+            volume=opts["volume"] if profile.get("volume") and opts.get("volume") is not None else 0.0,
             extra=opts.get("extra") if isinstance(opts.get("extra"), dict) else {},
         )

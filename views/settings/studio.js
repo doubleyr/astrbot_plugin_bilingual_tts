@@ -17,7 +17,7 @@ import {
 } from './models.js';
 import { bounded } from './bridge.js';
 import { mountInlineAudition } from './audition.js';
-import { previewAudio } from './preview-audio.js';
+import { hostedPreviewVoice, previewAudio } from './preview-audio.js';
 const compact = matchMedia('(max-width: 860px)');
 compact.addEventListener('change', () => {
   $('#studioPicker[open]')?.close();
@@ -129,11 +129,11 @@ function switchVoice(index) {
   });
 }
 
-function guardVoice(next) {
-  if (!viewState.desk?.changed) return next();
+function guardVoice(next, editor = viewState.desk) {
+  if (!editor?.changed) return next();
   const leave = $('#leaveVoice');
   if (leave.open) return;
-  const isNew = !!viewState.desk?.isNew;
+  const isNew = !!editor.isNew;
   const titleEl = leave.querySelector('#leave-title');
   const bodyEl = leave.querySelector('.dialog-body p');
   const discardEl = leave.querySelector('[value="discard"]');
@@ -157,7 +157,7 @@ function guardVoice(next) {
     const choice = leave.returnValue;
     leave.returnValue = '';
     if (choice === 'save') {
-      if (viewState.desk.commit() === false) return;
+      if (editor.commit() === false) return;
     } else if (choice === 'discard') {
       viewState.studioAdding = false;
     } else return;
@@ -416,6 +416,7 @@ function ordinaryPayload(v, text, language) {
       : null,
     voice_options: {
       model_id: sharedModel(v),
+      host_revision: v.host_revision,
       format: v.format,
       sample_rate: v.sample_rate,
       voice_id: v.voice_id,
@@ -672,16 +673,20 @@ function bindStudio(read, draft, setTuning) {
       return;
     }
     note.classList.remove('preview-failed');
-    const v = read();
+    let v = read();
     if (!v) return fail($('#error')?.textContent || '请检查声音参数。');
     const gen = ++viewState.generation;
     viewState.speaking = 'pending';
     syncDock();
-    if (!sampleUrl) {
+    if (!sampleUrl || v.tts_provider_id) {
       $('#play').innerHTML = icon('stop') + '停止等待';
       note.textContent = '正在生成试听音频…';
       startWaveLoop();
       try {
+        if (v.tts_provider_id) {
+          v = await hostedPreviewVoice(v);
+          if (gen !== viewState.generation || !words.isConnected) return;
+        }
         const res = await previewAudio(t, t.language, ordinaryPayload(v, words.value.trim() || words.placeholder, '跟随正文'));
         if (gen !== viewState.generation || !words.isConnected) return;
         setSample(res, v);

@@ -12,8 +12,9 @@ import urllib.parse
 from typing import Any
 
 from ..compat import aiohttp
-from ..defaults import PLUGIN_VERSION
+from ..defaults import AUDIO_MIME_MAP, PLUGIN_VERSION
 from ..providers import minimax
+from ..providers.common import compressed_audio_format, wav_has_frames
 from .http import Transport
 from .validation import normalize_proxy_url
 
@@ -94,25 +95,11 @@ def _gender_label(raw: Any) -> str:
     return _GENDER_ZH.get(key, "")
 
 
-def _detect_audio_mime(raw: bytes, content_type: str = "") -> str:
-    if len(raw) < 16:
-        return ""
+def _detect_audio_mime(raw: bytes) -> str:
+    # A successful CDN response can carry a valid media type but no audio.
     if raw.startswith(b"RIFF") and raw[8:12] == b"WAVE":
-        return "audio/wav"
-    if raw.startswith(b"OggS"):
-        return "audio/ogg"
-    if raw.startswith(b"fLaC"):
-        return "audio/flac"
-    if len(raw) >= 12 and raw[4:8] == b"ftyp":
-        return "audio/mp4"
-    if raw.startswith(b"ID3"):
-        return "audio/mpeg"
-    if raw[0] == 0xFF and (raw[1] & 0xE0) == 0xE0:
-        return "audio/mpeg"
-    ct = (content_type or "").split(";", 1)[0].strip().lower()
-    if ct in ("audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/ogg", "audio/flac", "audio/mp4", "audio/aac"):
-        return "audio/mpeg" if ct == "audio/mp3" else ("audio/wav" if ct == "audio/x-wav" else ct)
-    return ""
+        return "audio/wav" if wav_has_frames(raw) else ""
+    return AUDIO_MIME_MAP.get("." + compressed_audio_format(raw), "")
 
 
 def _host_matches_suffix(host: str, suffixes: tuple[str, ...]) -> bool:
@@ -867,7 +854,7 @@ class VoiceDiscovery:
                     if not 200 <= resp.status < 300:
                         raise ValueError(f"试听音频获取失败（HTTP {resp.status}）")
                     raw = await self.http.read_aiohttp_bytes_limited(resp, _MAX_SAMPLE_BYTES)
-                    mime = _detect_audio_mime(raw, resp.headers.get("Content-Type") or "")
+                    mime = await asyncio.to_thread(_detect_audio_mime, raw)
                     if not mime:
                         raise ValueError("试听链接未返回有效音频内容")
                     return {

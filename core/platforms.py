@@ -15,7 +15,15 @@ from astrbot.api.message_components import Record
 
 from ..defaults import PLATFORM_UPLOAD_SEND_TIMEOUT_SEC, VOICE_SEND_TIMEOUT_SEC
 from .outbound import DeliveryBlocked, is_stock_webchat, rejected, send_webchat
-from .turn import reply_state
+from .platform_receipts import (
+    DeliveryUnknown,
+    line_route,
+    native_sender,
+    satori_route,
+    send_line,
+    send_satori,
+)
+from .turn import existing_reply, reply_state
 
 # Exact official adapter IDs from AstrBot v4.30.5 ADAPTER_NAME_2_TYPE.
 PLATFORM_LABELS: dict[str, str] = {
@@ -265,23 +273,12 @@ def _inspect_qq_official(platform: str, event: Any) -> PlatformCapabilities:
     )
 
 
-def _line_route(event, *, independent=False):
-    raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
-    token = str(raw.get("replyToken") or "").strip() if isinstance(raw, dict) else ""
-    api = getattr(event, "line_api", None)
-    # A concurrent text reply may already own the one-use token. AstrBot only
-    # updates _has_send_oper once that request has returned.
-    if token and not independent and not getattr(event, "_has_send_oper", False):
-        return getattr(api, "reply_message", None), token
-    source = raw.get("source") if isinstance(raw, dict) else None
-    if isinstance(source, dict):
-        key = {"group": "groupId", "room": "roomId", "user": "userId"}.get(source.get("type"))
-        target = str(source.get(key) or "").strip() if key else ""
-    else:
-        group = getattr(event, "get_group_id", None)
-        sender = getattr(event, "get_sender_id", None)
-        target = str((group() if callable(group) else None) or (sender() if callable(sender) else None) or "").strip()
-    return getattr(api, "push_message", None), target
+def _sender(event):
+    sender = getattr(event, "send", None)
+    state = existing_reply(event)
+    if state and state.receipt and sender is state.receipt.observe:
+        return state.receipt.original
+    return sender
 
 
 def inspect_event_platform(event: Any) -> PlatformCapabilities:
@@ -325,10 +322,14 @@ def inspect_event_platform(event: Any) -> PlatformCapabilities:
         getattr(event, "client", None), "enable_file_upload", None
     ) is not True:
         return blocked("no_upload", "Misskey 未启用文件上传")
+    if platform == "satori" and native_sender(_sender(event)) == "satori" and not satori_route(event):
+        return blocked("no_route", "Satori 缺少明确的频道或登录账号")
     if platform == "line":
         if not line_base() or not has_ffmpeg():
             return blocked("no_media", "LINE 需要 HTTPS callback_api_base 和 ffmpeg")
-        send, target = _line_route(event)
+        # Never synthesize on the strength of a one-shot reply token alone.
+        # A separate body, voice or text fallback may need to use push.
+        send, target, _ = line_route(event, push=True)
         if not target or not callable(send) or not callable(getattr(event, "build_line_messages", None)):
             return blocked("no_route", "LINE 缺少有效收件目标或发送接口")
 
@@ -415,31 +416,12 @@ async def _discord_record(event, chain, check):
     return result
 
 
-async def _satori_record(event, chain, check):
-    # SatoriPlatformEvent.send logs HTTP failures and returns None on both
-    # success and failure. Use the same converter, channel and login routing.
-    content = await event._convert_component_to_satori(chain.chain[0])
-    if not content:
-        return False
-    check()
-    response = await event.adapter.send_http_request(
-        "POST", "/message.create", {"channel_id": event.session_id, "content": content},
-        event.platform, event.user_id,
-    )
-    if isinstance(response, list) and len(response) == 1:
-        response = response[0]
-    return response or False
-
-
 async def _stock_send(event, chain, platform, check):
     """Preserve host routing and capture the response before stock send() discards it."""
     from astrbot.api import logger
     from astrbot.api.event import AstrMessageEvent
 
-    sender = event.send
-    observer = reply_state(event).receipt
-    if observer and sender is observer.observe:
-        sender = observer.original
+    sender = _sender(event)
     method = getattr(sender, "__func__", None)
     module = getattr(method, "__module__", "")
     if platform == "aiocqhttp" and module.endswith(".aiocqhttp_message_event"):
@@ -472,13 +454,12 @@ async def _stock_send(event, chain, platform, check):
             return await sender(chain)
         response = await _discord_record(event, chain, check)
     elif platform == "satori":
-        if not module.endswith(".satori_event"):
-            return await sender(chain) or False
-        from astrbot.core.platform.sources.satori.satori_event import SatoriPlatformEvent
-
-        if method is not SatoriPlatformEvent.send:
-            return await sender(chain) or False
-        response = await _satori_record(event, chain, check)
+        if native_sender(sender) == "satori":
+            return await send_satori(event, chain, check)
+        response = await sender(chain)
+        if not response and response is not False:
+            raise DeliveryUnknown
+        return response
     elif platform == "slack" and module.endswith(".slack_event"):
         from astrbot.core.platform.sources.slack.slack_event import SlackMessageEvent
 
@@ -577,8 +558,6 @@ async def send_record(event, record, files, *, can_deliver=None, independent=Fal
             raise RuntimeError("QQ 官方语音转码失败或无发送结果")
         return response
     if caps.platform == "line":
-        from astrbot.api import logger
-        from astrbot.api.event import AstrMessageEvent
         from astrbot.core import file_token_service
         from astrbot.core.utils.media_utils import convert_audio_format
         # LINE fetches the URL later. Only this independent copy outlives fast cleanup.
@@ -595,23 +574,11 @@ async def send_record(event, record, files, *, can_deliver=None, independent=Fal
             if not messages:
                 raise RuntimeError("LINE 未生成语音消息")
             check()
-            send, target = _line_route(event, independent=independent)
-            if not target or not callable(send):
-                raise RuntimeError("LINE 缺少有效收件目标或发送接口")
         except BaseException:
             files.safe_remove_file_sync(path)
             raise
         files.schedule_cache_cleanup(path, delay=310)
-        # AstrBot 4.30.5 LineMessageEvent.send discards both API results.
-        # False also covers network timeouts. Never replay an uncertain reply via push.
-        if await send(target, messages) is not True:
-            reply_state(event).send_unknown = True
-            raise RuntimeError("LINE 未确认语音发送成功")
-        try:
-            await AstrMessageEvent.send(event, chain)
-        except Exception:
-            logger.warning("LINE 已接受语音，但宿主发送记录更新失败。")
-        return None
+        return await send_line(event, chain, messages, independent=independent)
     return await _stock_send(event, chain, caps.platform, check)
 
 

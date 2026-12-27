@@ -7,6 +7,7 @@ from collections import Counter
 from astrbot.api.message_components import Plain
 
 from .diagnostics import step
+from .platform_receipts import DeliveryUnknown, native_sender, send_line_body, send_satori
 from .turn import reply_state
 
 
@@ -99,6 +100,7 @@ class BodyReceipt:
         self.delivered = Counter()
         self.original = getattr(event, "send", None)
         self.local = "send" in vars(event)
+        native = native_sender(self.original)
 
         async def observe(*args, **kwargs):
             message = args[0] if args else kwargs.get("message", kwargs.get("chain"))
@@ -110,27 +112,37 @@ class BodyReceipt:
                 self.required = _plain_ids(result)
             parts = _plain_ids(message)
             started = time.monotonic()
+            unknown = False
             try:
-                if parts and is_stock_webchat(self.original):
+                if native == "line":
+                    response = await send_line_body(event, message)
+                elif parts and native == "satori":
+                    response = await send_satori(event, message)
+                elif parts and is_stock_webchat(self.original):
                     response = await send_webchat(event, message)
                 else:
                     response = await self.original(*args, **kwargs)
+            except DeliveryUnknown:
+                response, unknown = False, True
             except BaseException as exc:
                 if parts:
                     step(event, "body", "failed", start=started, error=type(exc).__name__,
                          outcome="unconfirmed" if self.cancel_voice else None)
-                    self.cancel(event)
+                    self.cancel(event, restore=native != "line")
                 raise
             failed = rejected(response)
             if parts:
-                step(event, "body", "rejected" if failed else "returned", start=started,
+                status = "unknown" if unknown else "rejected" if failed else "returned"
+                step(event, "body", status, start=started,
                      parts=sum(parts.values()), required=sum(self.required.values()),
                      outcome="unconfirmed" if failed and self.cancel_voice else None)
                 if not failed:
                     self.delivered.update(parts)
+            # LINE sends later segments and attachments through the same
+            # one-shot token. Keep observing through the host's final hook.
             if parts and failed:
-                self.cancel(event)
-            elif self.complete() or not self.required:
+                self.cancel(event, restore=native != "line")
+            elif native != "line" and (self.complete() or not self.required):
                 self.restore(event)
             return response
 
@@ -138,9 +150,10 @@ class BodyReceipt:
         if callable(self.original):
             event.send = observe
 
-    def cancel(self, event):
-        # A failed adapter may never run the host's after-send hook.
-        self.restore(event)
+    def cancel(self, event, *, restore=True):
+        # Release pending audio now, even when no host callback follows.
+        if restore:
+            self.restore(event)
         if self.cancel_voice and (speech := reply_state(event).take_pending()):
             self.cancel_voice(speech)
 

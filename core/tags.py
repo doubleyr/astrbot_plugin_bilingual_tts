@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from heapq import merge
 
 from ..defaults import CODE_PATTERN
 
@@ -25,12 +24,11 @@ def may_have_code(text):
 
 def tool_script(text: str) -> str:
     """Tool text is already the script. Keep the words, never the control tokens."""
-    return _CONTROL.sub("", text).strip() if isinstance(text, str) else ""
+    return trim_body(_CONTROL.sub("", text)) if isinstance(text, str) else ""
 
 
 def trim_body(text: str) -> str:
-    # The presenter can parse the same body again. Do not turn the first
-    # indented code example into a live control by removing its indentation.
+    # Both the presenter and the speech filter need the first code line's indent.
     if may_have_code(text) and text[:1].isspace():
         first = text.rfind("\n", 0, len(text) - len(text.lstrip())) + 1
         if CODE_PATTERN.match(text, first):
@@ -38,29 +36,50 @@ def trim_body(text: str) -> str:
     return text.strip()
 
 
+def _intact_examples(text: str):
+    for match in CODE_PATTERN.finditer(text):
+        if match["closed"] or match["ticks"]:
+            yield match
+        elif not match["fence"] and not _CONTROL.search(text, match.start(), match.end()):
+            # Keep a split indented line intact. An appended control can
+            # instead be a separate script following a literal example.
+            yield match
+
+
 def join_fragments(texts: list[str]) -> tuple[str, list[int]]:
     """Preserve Markdown block boundaries without inserting spaces inside controls."""
     compact = "".join(texts)
     markdown = may_have_code(compact)
-    # Keep complete examples intact, including a quote marker separated
-    # from its text. A fence that looks unclosed in the compact form can
-    # still close at a component boundary once line breaks are restored.
-    spans = (m.span() for m in _CONTROL.finditer(compact))
-    if markdown:
-        examples = (m.span() for m in CODE_PATTERN.finditer(compact) if m["closed"] or m["ticks"])
-        spans = merge(spans, examples)
-    span = next(spans, None)
-    separator = "\n" if markdown else " "
+    controls = _CONTROL.finditer(compact)
+    examples = _intact_examples(compact) if markdown else iter(())
+    control = next(controls, None)
+    example = next(examples, None)
+    # Use the original line boundaries for indentation. Do not manufacture
+    # a code line in front of a closing control, even across several parts.
+    last_open = -1
     parts, offsets = [], []
     pos = gaps = 0
     for text in texts:
-        while span and span[1] <= pos:
-            span = next(spans, None)
+        while control and control.end() <= pos:
+            last_open = control.end() if control["name"] and not control["close"] else -1
+            control = next(controls, None)
+        while example and example.end() <= pos:
+            example = next(examples, None)
         # A second newline would terminate a quoted fence. Empty Plain
         # components have no boundary of their own.
         if (pos and text and compact[pos - 1] not in "\r\n" and text[0] not in "\r\n"
-                and not (span and span[0] < pos < span[1])):
-            parts.append(separator)
+                and not (control and control.start() < pos)
+                and not (example and example.start() < pos)):
+            # An inline example may itself be split across Plain components.
+            end = pos + len(text)
+            if example and example["ticks"] and example.start() < end < example.end():
+                end = example.end()
+            padding = (
+                text.startswith(("    ", "\t")) and control and control["close"]
+                and (last_open == pos or control.start() <= end)
+                and "\n" not in text[:control.start() - pos]
+            )
+            parts.append("\n" if markdown and not padding else " ")
             gaps += 1
         offsets.append(pos + gaps)
         parts.append(text)
@@ -100,7 +119,9 @@ def parse_reply(text: str, *, removed: list | None = None) -> ReplyText:
         elif not token["close"]:
             opening = token
         elif opening and opening["name"].lower() == token["name"].lower():
-            line = text[opening.end() : token.start()].strip()
+            # Horizontal padding after the opening tag is inline. Preserve
+            # indentation after a real line break until Markdown filtering.
+            line = trim_body(text[opening.end() : token.start()].lstrip(" \t"))
             attrs = opening["attrs"] or ""
             opening = None
             body.pop()
@@ -117,4 +138,5 @@ def parse_reply(text: str, *, removed: list | None = None) -> ReplyText:
     if not start:
         return ReplyText(text)
     body.append(text[start:])
-    return ReplyText(trim_body("".join(body)), " ".join(lines), score, changed=True)
+    separator = "\n" if any(map(may_have_code, lines)) else " "
+    return ReplyText(trim_body("".join(body)), separator.join(lines), score, changed=True)

@@ -1242,6 +1242,58 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((answer.script, answer.score), ("真台词", 3))
                 self.assertIn(example, answer.body)
 
+    def test_indented_fragment_cannot_turn_a_closing_tag_into_code(self):
+        for name in ("voice", "jp"):
+            for indent in ("    ", "\t"):
+                opener = f'正文<{name} score="5">'
+                closer = f"</{name}>"
+                for first, second in (("晚安", ""), ("", "晚安")):
+                    raw = opener + first + indent + second + closer + "结束"
+                    expected = parse_reply(raw)
+                    self.assertEqual((expected.script, expected.score), ("晚安", 5))
+                    for cut in range(len(closer)):
+                        parts = [Plain(opener + first), Plain(indent + second + closer[:cut]),
+                                 Plain(closer[cut:] + "结束")]
+                        result = NS(chain=parts)
+                        answer = ReplyDelivery._read_chain(result)
+                        self.assertEqual((answer.script, answer.score), ("晚安", 5), parts)
+                        self.assertEqual(result.chain, [Plain("正文"), Plain("结束")])
+                example = indent + opener + "示例" + closer
+                result = NS(chain=[Plain("说明"), Plain(example)])
+                self.assertFalse(ReplyDelivery._read_chain(result).script)
+                self.assertEqual(result.chain[1].text, example)
+
+    def test_script_code_and_padding_at_every_component_boundary(self):
+        cleaner = self.stack()[4].cleaning
+        for script in ("晚安    `说明`", "\n    print(1)\n晚安", "\n\tprint(1)\n晚安"):
+            for cut in range(len(script) + 1):
+                result = NS(chain=[
+                    Plain('正文<voice score="5">'), Plain(script[:cut]), Plain(script[cut:] + "</voice>")
+                ])
+                answer = ReplyDelivery._read_chain(result)
+                self.assertEqual(answer.body, "正文")
+                self.assertEqual(cleaner.prepare_speech(answer.script).replace(" ", ""), "晚安")
+        parts = [Plain("<voice>晚安"), Plain("    `说"), Plain("明`</voice>")]
+        answer = ReplyDelivery._read_chain(NS(chain=parts))
+        self.assertEqual(cleaner.prepare_speech(answer.script), "晚安")
+        for example in ("    <voice>示例</voice>", "\tprint(1)"):
+            result = NS(chain=[Plain(example), Plain("正文<voice>晚安</voice>")])
+            self.assertEqual(ReplyDelivery._read_chain(result).script, "晚安")
+            self.assertEqual(result.chain, [Plain(example), Plain("正文")])
+
+    def test_indented_script_lines_survive_until_code_filtering(self):
+        plans, _, _, _, delivery, _ = self.stack()
+        for indent in ("    ", "\t"):
+            for tail in ("", "晚安"):
+                script = f"\n{indent}print(1)\n{tail}"
+                for prefix in ("", "<jp>早安</jp>"):
+                    answer = parse_reply(f"正文{prefix}<voice>{script}</voice>")
+                    plans.get_skip_code_and_url.return_value = True
+                    expected = ("早安 " if prefix else "") + tail
+                    self.assertEqual(delivery.cleaning.prepare_speech(answer.script), expected.strip())
+                    plans.get_skip_code_and_url.return_value = False
+                    self.assertIn("print(1)", delivery.cleaning.prepare_speech(answer.script))
+
     def test_long_fence_without_newline_does_not_consume_following_controls(self):
         raw = "> " + "~" * 40000
         self.assertEqual(parse_reply(raw + "<voice>真话</voice>").body, raw)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import http.client
 import socket
 import urllib.error
@@ -29,6 +30,28 @@ class ConnectionNotEstablished(ConnectionError):
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
+
+
+class _PostHandler(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
+    """urllib wraps connect and sendall failures alike in URLError."""
+
+    def do_open(self, http_class, req, **options):
+        connected = False
+
+        class TrackedConnection(http_class):
+            def connect(self):
+                nonlocal connected
+                super().connect()
+                connected = True
+
+        try:
+            return super().do_open(TrackedConnection, req, **options)
+        except urllib.error.URLError as exc:
+            # After connect, even a routing error could be a partial POST.
+            # Keep it out of the retryable connect-failure path.
+            if connected and isinstance(exc.reason, OSError):
+                raise exc.reason from None
+            raise
 
 
 def _public_download(data, headers):
@@ -69,6 +92,8 @@ class Transport:
     @staticmethod
     def open_urllib(req_obj: Any, *, timeout: float, proxy: str = ""):
         handlers = []
+        if req_obj.data is not None:
+            handlers.append(_PostHandler())
         if not _public_download(req_obj.data, dict(req_obj.header_items())):
             handlers.append(_NoRedirect())
         if proxy:
@@ -98,6 +123,7 @@ class Transport:
         req = urllib.request.Request(url, data=data)
         for key, value in headers.items():
             req.add_unredirected_header(key, value)
+        resp = None
         try:
             with self.open_urllib(req, timeout=timeout, proxy=proxy) as resp:
                 if expect_pcm:
@@ -109,7 +135,10 @@ class Transport:
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, TimeoutError):
                 raise TimeoutError("语音服务响应超时") from None
-            if isinstance(exc.reason, (socket.gaierror, ConnectionRefusedError)):
+            if resp is None and (
+                isinstance(exc.reason, (socket.gaierror, ConnectionRefusedError))
+                or getattr(exc.reason, "errno", None) in (errno.ENETUNREACH, errno.EHOSTUNREACH)
+            ):
                 raise ConnectionNotEstablished("语音服务连接失败") from None
             raise ConnectionError("语音服务网络请求失败") from None
         except TimeoutError:
@@ -136,6 +165,7 @@ class Transport:
                 asyncio.to_thread(self._request_sync, url, headers, data, timeout, proxy, max_bytes, expect_pcm),
                 timeout,
             )
+        resp = None
         try:
             async with session.request(
                 "GET" if data is None else "POST",
@@ -154,6 +184,8 @@ class Transport:
         except asyncio.TimeoutError:
             raise TimeoutError("语音服务响应超时") from None
         except aiohttp.ClientConnectorError:
+            if resp is not None:
+                raise ConnectionError("语音服务响应中断") from None
             raise ConnectionNotEstablished("语音服务连接失败") from None
         except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError):
             raise ConnectionError("语音服务网络请求失败") from None

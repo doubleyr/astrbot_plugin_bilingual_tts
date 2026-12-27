@@ -2,16 +2,19 @@
 
 import asyncio
 import base64
+import errno
 import gc
 import importlib
 import io
 import json
 import os
+import ssl
 import sys
 import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.request  # Keep handler classes stable across isolated plugin imports.
 import weakref
 from collections import Counter
 from contextlib import asynccontextmanager
@@ -53,6 +56,18 @@ MODEL = {"id": "voice", "protocol": "openai", "base_url": "https://example.inval
 MP3 = b"\xff\xfb\x90\x64" + bytes(413)
 PCM = b"\x01\x00\x02\x00"
 WAV = speech.pcm16_to_wav_bytes(PCM)
+# Short, decodable 24 kHz silent recordings from FFmpeg anullsrc. Keep
+# just one frame for AAC/FLAC and one complete audio page for Opus.
+AAC = bytes.fromhex("fff15840017ffc01182007")
+FLAC = bytes.fromhex(
+    "664c6143800000220900090000000000121505dc00f00000000000000000000000000000000000000000"
+    "fff8470800b2000000cb52"
+)
+OPUS = base64.b64decode(
+    "T2dnUwACAAAAAAAAAAAaWQcCAAAAACE9AVQBE09wdXNIZWFkAQE4AcBdAAAAAABPZ2dTAAAAAAAAAAAAABpZBwIB"
+    "AAAAlNYjKAE9T3B1c1RhZ3MMAAAATGF2ZjYxLjcuMTAzAQAAAB0AAABlbmNvZGVyPUxhdmM2MS4xOS4xMDEgbGli"
+    "b3B1c09nZ1MABPgiAAAAAAAAGlkHAgIAAADhBne4CgMDAwMDAwMDAwPY//7Y//7Y//7Y//7Y//7Y//7Y//7Y//7Y//7Y//4="
+)
 
 
 class AudioTests(unittest.IsolatedAsyncioTestCase):
@@ -413,11 +428,51 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         partial = io.BytesIO(MP3)
         partial.status = 200
         partial.length = 1  # HTTPResponse bytes remaining after EOF
-        for failure in (partial, TimeoutError(), urllib.error.URLError(ConnectionResetError())):
+        interrupted = io.BytesIO()
+        interrupted.status = 200
+        interrupted.read = MagicMock(side_effect=urllib.error.URLError(OSError(errno.EHOSTUNREACH, "offline")))
+        for failure in (partial, interrupted, TimeoutError(), urllib.error.URLError(ConnectionResetError())):
             with patch.object(self.http, "open_urllib", side_effect=[failure]) as calls:
                 with self.assertRaises(OSError):
                     await self.syn.render_audio(MODEL, "好", max_retries=2)
                 calls.assert_called_once()
+
+    async def test_urllib_route_failure_retries_only_before_connect(self):
+        # Exercise urllib's real handlers. They wrap both connect and sendall
+        # failures in URLError, even if the POST headers have already gone out.
+        self.http.get_http_session = lambda: None
+        self.enterContext(patch.object(urllib.request, "getproxies", return_value={}))
+        for scheme in ("http", "https"):
+            model = dict(MODEL, base_url=scheme + "://offline.invalid")
+            for code in (errno.ENETUNREACH, errno.EHOSTUNREACH):
+                for stage in ("connect", "send"):
+                    with self.subTest(scheme=scheme, code=code, stage=stage):
+                        connection = MagicMock()
+                        connection.makefile.return_value = io.BytesIO(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(MP3) + MP3
+                        )
+                        failure = OSError(code, "secret")
+                        sockets = [connection]
+                        if stage == "connect":
+                            sockets.insert(0, failure)
+                        else:
+                            connection.sendall.side_effect = [None, failure]
+                        with (
+                            patch.object(network.socket, "create_connection", side_effect=sockets) as connect,
+                            patch.object(ssl.SSLContext, "wrap_socket", return_value=connection),
+                        ):
+                            if stage == "connect":
+                                audio = await self.syn.render_audio(model, "好", max_retries=2)
+                                self.assertEqual(audio, (MP3, "mp3"))
+                                self.assertEqual(connect.call_count, 2)
+                            else:
+                                with self.assertRaises(ConnectionError) as error:
+                                    await self.syn.render_audio(model, "好", max_retries=2)
+                                self.assertNotIsInstance(error.exception, network.ConnectionNotEstablished)
+                                self.assertNotIn("secret", str(error.exception))
+                                connect.assert_called_once()
+                        self.assertEqual(connection.sendall.call_count, 2)
+                        self.assertTrue(connection.sendall.call_args_list[0].args[0].startswith(b"POST "))
 
     async def test_only_transient_failures_retry_and_stay_within_budget(self):
         for status, retries, budget, expected in (
@@ -524,6 +579,66 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             self.http.request = AsyncMock(return_value=(200, audio))
             self.assertEqual(await self.syn.render_audio(MODEL, "好"), (audio, "m4a"))
 
+    async def test_compressed_audio_requires_a_complete_frame_or_packet(self):
+        for data, extension, cut in (
+            (AAC, "aac", 8),
+            (FLAC, "flac", 44),  # metadata followed by only the sync word
+            (OPUS, "ogg", OPUS.rfind(b"OggS") + 29),
+        ):
+            with self.subTest(extension=extension):
+                self.http.request = AsyncMock(return_value=(200, data))
+                self.assertEqual(await self.syn.render_audio(MODEL, "好"), (data, extension))
+                for n in range(len(data)):
+                    self.assertEqual(speech.compressed_audio_format(data[:n]), "", (extension, n))
+                self.http.request = AsyncMock(return_value=(200, data[:cut]))
+                with self.assertRaisesRegex(RuntimeError, "有效音频"):
+                    await self.syn.synthesize_with_custom_tts(MODEL, "好", max_retries=2)
+                self.http.request.assert_awaited_once()
+                failure = await self.preview._preview_voice({"custom_tts_model": MODEL, "text": "好"})
+                self.assertEqual(failure[1], 502)
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_compressed_metadata_and_frame_boundaries(self):
+        id3 = b"ID3\x04" + bytes(6)
+        self.assertEqual(speech.compressed_audio_format(id3 + AAC), "aac")
+        self.assertEqual(speech.compressed_audio_format(FLAC + FLAC[42:]), "flac")
+        self.assertEqual(speech.compressed_audio_format(FLAC[:-1] + b"\0"), "")
+        self.assertEqual(speech.compressed_audio_format(bytes.fromhex("fff05840013ffc0000")), "")
+        self.assertEqual(speech.compressed_audio_format(bytes.fromhex("fff0584001bffd000000000000")), "")
+        # A page containing only the samples discarded by Opus pre-skip is empty.
+        page = OPUS.rfind(b"OggS")
+        trimmed = OPUS[:page + 6] + (312).to_bytes(8, "little") + OPUS[page + 14:]
+        self.assertEqual(speech.compressed_audio_format(trimmed), "")
+        # A full Ogg page with only an unfinished packet still has no audio.
+        unfinished = OPUS[:page + 26] + b"\x01\xff" + bytes(255)
+        self.assertEqual(speech.compressed_audio_format(unfinished), "")
+        continued = b"OggS\0\x05" + OPUS[page + 6 : page + 26] + b"\x01\x01\0"
+        self.assertEqual(speech.compressed_audio_format(unfinished + continued), "ogg")
+
+    @unittest.skipIf(network.aiohttp is None, "aiohttp unavailable")
+    async def test_online_preview_validates_audio_even_with_media_content_type(self):
+        service = cloning.VoiceDiscovery(http=self.http)
+        cfg = {"protocol": "elevenlabs", "proxy": "http://127.0.0.1:8080"}
+        url = "https://cdn.elevenlabs.io/sound"
+
+        @asynccontextmanager
+        async def get(*args, **kwargs):
+            yield NS(status=200, headers={"Content-Type": "audio/mpeg"})
+
+        self.http.get_http_session = lambda: NS(get=get)
+        for data, mime in (
+            (AAC, "audio/aac"), (FLAC, "audio/flac"), (OPUS, "audio/ogg"),
+            (MP3, "audio/mpeg"), (WAV, "audio/wav"),
+        ):
+            self.http.read_aiohttp_bytes_limited = AsyncMock(return_value=data)
+            result = await service.fetch_preview_audio(cfg, url)
+            self.assertEqual(result["mime"], mime)
+            self.assertEqual(base64.b64decode(result["audio"]), data)
+        for data in (AAC[:8], FLAC[:44], OPUS[:-1], MP3[:-1], WAV[:44], b'{"error":"secret"}'):
+            self.http.read_aiohttp_bytes_limited = AsyncMock(return_value=data)
+            with self.assertRaisesRegex(ValueError, "有效音频"):
+                await service.fetch_preview_audio(cfg, url)
+
     async def test_both_transports_reject_redirect_and_hide_error_body(self):
         @asynccontextmanager
         async def request(*args, **kwargs):
@@ -605,7 +720,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(self._wait_until(lambda: produced and not produced[0].exists()), 1)
 
     async def test_timers_free_context_and_clean_only_owned_files(self):
-        self.http.request = AsyncMock(return_value=(200, b"OggS\0\x04\x01" + bytes(24)))
+        self.http.request = AsyncMock(return_value=(200, OPUS))
         path = Path(await self.syn.synthesize_with_custom_tts(dict(MODEL, format="opus"), "好"))
         self.assertEqual(path.suffix, ".opus")
         foreign = path.with_name("other.opus")

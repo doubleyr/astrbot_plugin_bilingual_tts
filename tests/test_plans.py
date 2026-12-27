@@ -350,33 +350,70 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.config["voice_presets"][0]["extra"], {"styledegree": 0.8})
         self.assertFalse(self.plans._plan_voice("p", event())["_enabled"])
 
-    async def test_host_model_change_repairs_only_unchanged_audio_options(self):
+    async def test_host_model_change_adapts_playback_without_rewriting_preferences(self):
         cfg = dict(type="dashscope_tts", id="host", model="cosyvoice-v3-flash")
         self.context.get_all_tts_providers = lambda: [NS(provider_config=cfg)]
         voices = self.config["voice_presets"]
         voices.append(dict(voices[0], id="direct_voice"))
-        voices[0].update(active_custom_tts_id="", tts_provider_id="host", voice_id="", use_default_tone=True)
+        voices[0].update(active_custom_tts_id="", tts_provider_id="host", voice_id="", use_default_tone=True,
+                         format="opus", sample_rate=24000, speed=1.6, volume=7, pitch=3)
         self.assertTrue((await self.save(self.payload()))["saved"])
-        unrelated = deepcopy(self.config["voice_presets"][1])
+        original = deepcopy(self.config["voice_presets"])
         cfg["model"] = "qwen3-tts-flash"
         live = self.plans._plan_voice("default", event())
         self.assertEqual((live["format"], live["sample_rate"]), ("wav", 0))
         payload = self.payload()
-        self.assertEqual(payload["voice_presets"][0]["format"], "mp3")
+        self.assertEqual(payload["voice_presets"][0]["format"], "opus")
         payload["voice_presets"][0]["sample_rate"] = 16000
         self.assertEqual((await self.save(payload))["code"], 400)
-        result = await self.save(dict(self.payload(), enable=False))
-        self.assertTrue(result["saved"])
-        self.assertFalse(self.config["enable"])
-        self.assertEqual(result["hosted_audio"], [
-            dict(id="one", tts_provider_id="host", format="wav", sample_rate=0)
-        ])
         payload = self.payload()
-        payload["provider_models"] = [dict(id="host", model="cosyvoice-v3-flash")]
+        payload["voice_plans"][0]["name"] = "改名"
+        result = await self.save(payload)
+        self.assertTrue(result["saved"])
+        self.assertEqual(self.config["voice_presets"], original)
+        self.assertEqual(result["tts_providers"][0]["model"], cfg["model"])
+        self.assertEqual(result["hosted_audio"], [
+            dict(id="one", tts_provider_id="host", format="opus", sample_rate=24000)
+        ])
+        cfg["model"] = "cosyvoice-v3-flash"
+        live = self.plans._plan_voice("default", event())
+        self.assertEqual((live["format"], live["sample_rate"], live["speed"], live["volume"]),
+                         ("opus", 24000, 1.6, 7))
+        payload = self.payload()
+        payload["provider_models"] = [dict(id="host", model="qwen3-tts-flash")]
         self.assertTrue((await self.save(payload))["saved"])
-        repaired, other = self.config["voice_presets"]
-        self.assertEqual((repaired["format"], repaired["sample_rate"]), ("mp3", 22050))
-        self.assertEqual(other, unrelated)
+        self.assertEqual(self.config["voice_presets"], original)
+        self.assertEqual(self.plans._plan_voice("default", event())["format"], "wav")
+
+    async def test_host_preview_revision_changes_without_exposing_secrets(self):
+        cfg = dict(type="dashscope_tts", id="host", model="qwen3-tts-flash", api_key="secret")
+        host = NS(provider_config=cfg)
+        self.context.get_all_tts_providers = lambda: [host]
+        with patch.object(module, "web_request", NS(query={"providers_only": "1"})):
+            result = await self.settings.api_get_config()
+        self.assertEqual(set(result), {"tts_providers"})
+        self.assertNotIn("secret", json.dumps(result))
+        opts = dict(host_revision=result["tts_providers"][0]["revision"], speed=1.6, volume=7)
+        actual = self.settings.catalog.connection_request(host, opts)
+        self.assertEqual((actual["format"], actual["sample_rate"], actual["speed"], actual["volume"]),
+                         ("wav", 0, 1.0, 0))
+        cfg["api_key"] = "rotated"
+        with self.assertRaisesRegex(ValueError, "已变更"):
+            self.settings.catalog.connection_request(host, opts)
+
+    async def test_host_switch_keeps_partial_legacy_preferences(self):
+        cfg = dict(type="dashscope_tts", id="host", model="qwen3-tts-flash")
+        self.context.get_all_tts_providers = lambda: [NS(provider_config=cfg)]
+        voice = self.config["voice_presets"][0]
+        voice.update(active_custom_tts_id="", tts_provider_id="host", format="opus")
+        self.config["voice_presets"].append(dict(voice, id="two", sample_rate=24000))
+        del self.config["voice_presets"][1]["format"]
+        self.config["voice_presets"].append(dict(voice, id="three"))
+        del self.config["voice_presets"][2]["format"]
+        original = deepcopy(self.config["voice_presets"])
+        self.assertTrue((await self.save(self.payload()))["saved"])
+        self.assertEqual(self.config["voice_presets"], original)
+        self.assertEqual(self.plans._plan_voice("default", event())["sample_rate"], 0)
 
     async def test_disable_only_keeps_even_invalid_settings_and_checks_revision(self):
         self.config["voice_presets"][0].update(format="invalid")
@@ -642,3 +679,40 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         cancel = dict(revision=payload["revision"], cancel_save_id="received")
         self.assertEqual(await self.save(cancel), result)
         self.assertEqual(self.config.writes, 1)
+
+    async def test_late_enable_after_switch_round_trip_cannot_override_latest_off(self):
+        self.assertTrue(self.settings.command_update(self.config, enable=False))
+        payload = self.payload()
+        late = dict(payload, enable=True, save_id="late")
+        parse = self.settings._parse_routes
+
+        async def interrupted(*args):
+            result = await parse(*args)
+            self.assertTrue(self.settings.command_update(self.config, enable=True))
+            self.assertTrue(self.settings.command_update(self.config, enable=False))
+            return result
+
+        with patch.object(self.settings, "_parse_routes", interrupted):
+            self.assertTrue((await self.save(late))["conflict"])
+        self.assertTrue((await self.save(late))["conflict"])
+        self.assertFalse(self.config["enable"])
+        payload["voice_plans"][0]["name"] = "另一个编辑"
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertFalse(self.config["enable"])
+
+    async def test_stale_writes_cannot_follow_a_body_round_trip(self):
+        stale = self.payload()
+        self.assertTrue(self.settings.command_update(self.row, enabled=False))
+        self.assertTrue(self.settings.command_update(self.row, enabled=True))
+        self.assertTrue((await self.save(stale))["conflict"])
+
+    async def test_cancellation_after_access_change_fences_only_the_inflight_body(self):
+        late = dict(self.payload(), save_id="late")
+        late["voice_plans"][0]["name"] = "迟到"
+        self.assertTrue(self.settings.command_update(self.config, enable=False))
+        cancel = dict(revision=late["revision"], cancel_save_id=late["save_id"])
+        self.assertTrue((await self.save(cancel))["conflict"])
+        self.assertTrue((await self.save(late))["conflict"])
+        self.assertNotEqual(self.config["voice_plans"][0]["name"], "迟到")
+        self.assertTrue((await self.save(dict(late, save_id="new")))["saved"])
+        self.assertFalse(self.config["enable"])

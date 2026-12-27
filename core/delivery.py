@@ -31,6 +31,7 @@ from .errors import SpeechQueueFull, preview_error
 from .files import AudioFiles
 from .outbound import BodyReceipt, DeliveryBlocked, guard_webchat_close, rejected
 from .plans import VoicePlans
+from .platform_receipts import DeliveryUnknown, native_sender
 from .platforms import (
     build_voice_record,
     check_delivery_allowed,
@@ -173,6 +174,19 @@ class ReplyDelivery:
         result = event.get_result()
         if not getattr(result, "chain", None):
             return
+        # An intermediate LINE result can be replaced without a host callback.
+        previous = state.receipt
+        if previous and previous.result is not result and native_sender(previous.original) == "line":
+            previous.cancel(event)
+            state.receipt = None
+        await self._decorate(event, result, state)
+        # LINE also needs a shared token when just an attachment remains, or
+        # an intermediate result is presented outside the normal body path.
+        if (result.chain and state.log and not state.receipt
+                and native_sender(getattr(event, "send", None)) == "line"):
+            state.receipt = BodyReceipt(event, result)
+
+    async def _decorate(self, event, result, state):
         # Capture before the first await. A pending assistant message does not
         # confirm delivery. General notices must not consume the answer.
         if state.native and (state.mode == "tool" or state.blocked):
@@ -453,7 +467,7 @@ class ReplyDelivery:
                 else:
                     detail = preview_error(exc, bool(self.plans.voice.get("sample_id"))).replace("试听", "合成")
             elif status == "send":
-                if isinstance(exc, asyncio.TimeoutError) or reply_state(event).send_unknown:
+                if isinstance(exc, (asyncio.TimeoutError, DeliveryUnknown)) or reply_state(event).send_unknown:
                     reply_state(event).send_unknown = True
                     status, detail = "unknown", "发送结果未知，未重发"
                 else:
@@ -498,7 +512,8 @@ class ReplyDelivery:
             state.receipt = None
             receipt.restore(event)
             confirmed = receipt.complete()
-            step(event, "body", "confirmed" if confirmed else "unconfirmed", start=receipt.start)
+            if receipt.required or receipt.cancel_voice:
+                step(event, "body", "confirmed" if confirmed else "unconfirmed", start=receipt.start)
             if receipt.cancel_voice and state.pending:
                 if confirmed and not self.plans.closing:
                     await self.flush_pending_voice(event)

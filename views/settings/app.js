@@ -153,6 +153,7 @@ dialog.addEventListener('close', () => {
     voiceTools?.endSample();
     dialog.replaceChildren();
     viewState.dialogBack = null;
+    viewState.restoreDialogVoice = null;
     if (viewState.page === 'studio' && $('#previewSlot:empty')) voiceTools.inlineStudio();
     updateBackTop();
   }

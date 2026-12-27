@@ -4,6 +4,7 @@ const pages = { plans: '语音方案', studio: '声音库', general: '运行诊�
 export let state;
 export function loadState(data) {
   state = data;
+  syncState.confirmedEnable = data.enabled;
 }
 // A persona and a session may share a name. Keep their IDs in separate maps.
 export const targetIndex = {
@@ -19,11 +20,13 @@ export const syncState = {
   deleting: false,
   allowReload: false,
   failed: false,
+  confirmedEnable: null,
   pendingVoiceSave: null,
 };
 export const viewState = {
   page: '',
   dialogBack: undefined,
+  restoreDialogVoice: null,
   studioScrollY: null,
   studioScrollRaf: 0,
   speaking: null,
