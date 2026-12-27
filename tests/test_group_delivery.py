@@ -120,6 +120,7 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
                         event.result = NS(chain=[chat.Plain("正文<voice>晚安</voice>")], result_content_type="llm")
                         await delivery.handle_bilingual_tts(event)
                         await event.send(event.result)
+                    await asyncio.gather(*delivery.preparing)
                 self.assertTrue(rhythm.is_group_in_cooldown(event))
                 async with asyncio.timeout(2):
                     while Path(path).exists():
@@ -142,9 +143,120 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 rhythm.finish_group(key, new)
                 self.assertFalse(rhythm.is_group_in_cooldown(event))
 
+    async def test_close_cannot_leave_a_group_reserved_or_cancel_the_presenter(self):
+        for when in ("before_start", "waiting_for_synthesis", "after_body"):
+            with self.subTest(when=when):
+                rhythm, _, delivery, event, path = self.pending_stack()
+                started = asyncio.Event()
+
+                async def paused(*args, **kwargs):
+                    started.set()
+                    await asyncio.Event().wait()
+
+                delivery.synthesis.provider_audio.side_effect = paused
+                delivery.start_ordered(event, Speech("只合成一次"))
+                self.assertTrue(rhythm.in_flight)
+                if when != "before_start":
+                    await asyncio.wait_for(started.wait(), 1)
+                if when == "after_body":
+                    presenter = asyncio.create_task(delivery.flush_pending_voice(event))
+                    await asyncio.sleep(0)
+                    self.assertIsNone(chat.reply_state(event).pending)
+                delivery.plans.closing = True
+                async with asyncio.timeout(1):
+                    await delivery.close()
+                if when == "after_body":
+                    self.assertFalse(await presenter)
+                self.assertFalse(rhythm.in_flight)
+                self.assertFalse(delivery.preparing)
+                self.assertIsNone(chat.reply_state(event).pending)
+                self.assertFalse(rhythm.group_last_voice_ts)
+                self.assertEqual(delivery.synthesis.provider_audio.await_count, int(when != "before_start"))
+
+    async def test_provider_cancellation_does_not_cancel_the_host_callback(self):
+        rhythm, _, delivery, event, _ = self.pending_stack()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def cancel_provider(*args, **kwargs):
+            started.set()
+            await release.wait()
+            raise asyncio.CancelledError
+
+        delivery.synthesis.provider_audio.side_effect = cancel_provider
+        delivery.start_ordered(event, Speech("晚安"))
+        await asyncio.wait_for(started.wait(), 1)
+        asyncio.get_running_loop().call_soon(release.set)
+        self.assertFalse(await delivery.flush_pending_voice(event))
+        self.assertEqual(rhythm.delivery_counts, {"cancelled": 1})
+        self.assertFalse(rhythm.in_flight)
+        self.assertIsNone(chat.reply_state(event).pending)
+
+    async def test_only_one_matching_callback_can_claim_inflight_audio(self):
+        rhythm, _, delivery, event, path = self.pending_stack()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def paused(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return path
+
+        delivery.synthesis.provider_audio.side_effect = paused
+        state = chat.reply_state(event)
+        state.mode = "simple"
+        event.result = NS(chain=[chat.Plain("正文<voice>晚安</voice>")], result_content_type="llm")
+        with patch.object(chat.delivery_module, "send_record", AsyncMock(return_value=True)) as send:
+            await delivery.handle_bilingual_tts(event)
+            await asyncio.wait_for(started.wait(), 1)
+            await event.send(event.result)
+            first = asyncio.create_task(delivery.on_after_message_sent(event))
+            await asyncio.sleep(0)
+            self.assertIsNone(state.pending)
+            self.assertEqual(state.log["status"], "pending")
+            await delivery.on_after_message_sent(event)
+            send.assert_not_called()
+            release.set()
+            await asyncio.wait_for(first, 1)
+            await delivery.on_after_message_sent(event)
+            send.assert_awaited_once()
+        delivery.synthesis.provider_audio.assert_awaited_once()
+        self.assertEqual(state.log["status"], "sent")
+        self.assertEqual(rhythm.delivery_counts, {"sent": 1})
+        self.assertFalse(rhythm.in_flight)
+
+    async def test_unconfirmed_body_discards_a_late_file_even_if_synthesis_ignores_cancellation(self):
+        rhythm, _, delivery, event, path = self.pending_stack()
+        started = asyncio.Event()
+
+        async def late_result(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return path
+
+        delivery.synthesis.provider_audio.side_effect = late_result
+        state = chat.reply_state(event)
+        state.mode = "simple"
+        event.result = NS(chain=[chat.Plain("正文<voice>晚安</voice>")], result_content_type="llm")
+        event.send = AsyncMock(return_value=False)
+        with patch.object(chat.delivery_module, "send_record", AsyncMock()) as send:
+            await delivery.handle_bilingual_tts(event)
+            await asyncio.wait_for(started.wait(), 1)
+            await event.send(event.result)
+            await asyncio.gather(*delivery.preparing, return_exceptions=True)
+            self.assertFalse(rhythm.in_flight)
+            self.assertIsNone(state.pending)
+            self.assertIn(path, delivery.files._timers)
+            await delivery.on_after_message_sent(event)
+            send.assert_not_called()
+        self.assertEqual(state.log["status"], "unconfirmed")
+        self.assertFalse(rhythm.group_last_voice_ts)
+        self.assertFalse(rhythm.delivery_counts["cancelled"])
+
     async def test_late_callback_before_timer_tick_cannot_start_a_send(self):
         rhythm, _, delivery, event, path = self.pending_stack()
-        await delivery.speak(event, Speech("同一句"), wait_body=True)
+        delivery.start_ordered(event, Speech("同一句"))
+        await asyncio.gather(*delivery.preparing)
         chat.reply_state(event).pending.expires_at = 1
         with patch.object(chat.delivery_module, "send_record", AsyncMock()) as send:
             self.assertFalse(await delivery.flush_pending_voice(event))
@@ -156,7 +268,8 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_confirmed_clip_is_owned_by_send_until_it_finishes(self):
         rhythm, _, delivery, event, path = self.pending_stack()
         with patch.object(chat.delivery_module, "DEFERRED_CACHE_DELETE_DELAY_SEC", 0.05):
-            await delivery.speak(event, Speech("同一句"), wait_body=True)
+            delivery.start_ordered(event, Speech("同一句"))
+            await asyncio.gather(*delivery.preparing)
 
         async def slow_send(*args, **kwargs):
             await asyncio.sleep(.08)
@@ -173,7 +286,8 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_timer_never_retains_the_reply(self):
         rhythm, _, delivery, event, path = self.pending_stack()
-        await delivery.speak(event, Speech("同一句"), wait_body=True)
+        delivery.start_ordered(event, Speech("同一句"))
+        await asyncio.gather(*delivery.preparing)
         pending = weakref.ref(chat.reply_state(event).pending)
         for mock in (delivery.plans, delivery.synthesis, rhythm.sessions):
             mock.reset_mock()

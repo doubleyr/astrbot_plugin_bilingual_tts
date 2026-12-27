@@ -53,7 +53,9 @@ def voice_config(mode, *, tool, smart, probability=100):
     )
 
 
-async def replay(mode, *, tool, buffer, problem="", narration="", split=False, fragmented=False, indent=""):
+async def replay(
+    mode, *, tool, buffer, problem="", narration="", split=False, fragmented=False, indent="", first=""
+):
     from astrbot.api.event import AstrMessageEvent, ResultContentType
     from astrbot.api.message_components import Plain, Record
     from astrbot.api.provider import LLMResponse, ProviderRequest
@@ -147,8 +149,23 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
             ),
         ]
     )
+
+    async def recording(enabled):
+        from astrbot.api.web import bind_request_context
+
+        handler, _ = routes["/astrbot_plugin_bilingual_tts/diagnostics"]
+        with bind_request_context(NS(method="POST", json=AsyncMock(return_value={"debug": enabled}))):
+            result = json.loads((await handler()).body)
+        assert result["debug"] is enabled
+        return result["recent"]
+
+    record = problem in ("record_text", "record_voice")
+    if record:
+        await recording(True)
     req = ProviderRequest(prompt=prompt, func_tool=tools, conversation=NS(token_usage=0, cid="x"))
     await plugin.inject_voice_prompt(event, req)
+    if problem == "record_mid_turn":
+        await recording(True)
     assert ("send_voice_message" in req.func_tool.names()) == tool
     if tool:
         schema = req.func_tool.get_tool("send_voice_message").parameters
@@ -170,7 +187,7 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
             )
         if queries > 1 + int(problem == "query"):
             raise AssertionError("extra model request")
-        if problem == "text":
+        if problem in ("text", "record_text", "record_mid_turn"):
             return LLMResponse(role="assistant", completion_text=body)
         if fragmented and not tool:
             return LLMResponse(
@@ -209,33 +226,56 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
         line = f"\n{supplied}\n" if problem in ("code_only", "mixed_code") else supplied
         return LLMResponse(role="assistant", completion_text=body + f"<voice{attrs}>{line}{indent}</voice>")
 
+    # Hold either side of the race until the other actually runs. In the
+    # body-first case neither a serial synthesizer nor a late start can pass.
+    if mode == "text_then_voice":
+        if problem in ("missing_hook", "webchat_body"):
+            first = "audio"
+        elif problem in ("body_error", "rejected", "cancel_hook"):
+            first = "cancel"
+    started, ready = asyncio.Event(), asyncio.Event()
+    body_ack, cancelled, voice_sent = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
     async def synth(model, line, **kwargs):
         assert set(kwargs) == {"max_retries", "total_timeout"}
         timeline.append("synth")
         spoken.append(line)
-        await asyncio.sleep(0.005)
+        started.set()
+        if first in ("body", "cancel"):
+            try:
+                await body_ack.wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
         timeline.append("ready")
+        ready.set()
         if problem == "synth":
             raise TimeoutError()
         if problem == "empty":
             return ""
         return str(path)
 
-    def start_body(text):
+    async def start_body(text):
         # Progress can precede synthesis or share a message with the final answer.
         if problem != "query" or body in text:
             timeline.append("body_start")
+            if first == "audio":
+                await ready.wait()
+                await asyncio.gather(*plugin.delivery.preparing)
+            elif first in ("body", "cancel"):
+                await started.wait()
+            if problem == "slow" and mode == "text_async_voice":
+                await voice_sent.wait()
 
     async def send(message):
         if any(isinstance(x, Record) for x in message.chain):
             timeline.append("voice")
+            voice_sent.set()
             if problem == "send":
                 raise TimeoutError()
             return {"message_id": "out"}
         text = message.get_plain_text()
-        start_body(text)
-        if problem == "slow":
-            await asyncio.sleep(0.04)
+        await start_body(text)
         timeline.append("body")
         texts.append(text)
         if problem == "body_error":
@@ -252,7 +292,7 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
         if data["type"] == "record":
             timeline.append("voice")
             return problem != "webchat_voice"
-        start_body(data["data"])
+        await start_body(data["data"])
         timeline.append("body")
         texts.append(data["data"])
         return problem != "webchat_body"
@@ -268,8 +308,26 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
             EventType.OnUsingLLMToolEvent: plugin.remember_pending_notice,
             EventType.OnAfterMessageSentEvent: plugin.on_after_message_sent,
         }
-        if kind == EventType.OnAfterMessageSentEvent and problem == "missing_hook":
-            return False
+        if kind == EventType.OnAfterMessageSentEvent:
+            if problem == "missing_hook":
+                return False
+            if problem == "cancel_hook":
+                # Interrupt the presenter after its receipt has been claimed
+                # but before our stalled provider returns any audio.
+                task = asyncio.create_task(handlers[kind](event))
+                asyncio.get_running_loop().call_soon(task.cancel)
+                await asyncio.gather(task, return_exceptions=True)
+                assert task.cancelled()
+                return False
+            if problem == "revoke":
+                config["enable"] = False
+                plugin.plans.settings_changed()
+                config["enable"] = True
+                plugin.plans.settings_changed()
+            if problem == "stop":
+                event.stop_event()
+            if first == "body":
+                body_ack.set()
         if kind in handlers:
             await handlers[kind](event, *args)
             if problem == "double_hook" and kind == EventType.OnAfterMessageSentEvent:
@@ -323,6 +381,26 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
         ):
             await asyncio.wait_for(asyncio.gather(run_model(), present()), 4)
             await asyncio.wait_for(plugin.delivery.queue.idle.wait(), 1)
+            if first == "cancel":
+                # A body timeout may have no host hook. Cancellation must not
+                # depend on plugin shutdown or permit a later callback to send.
+                await asyncio.wait_for(cancelled.wait(), 1)
+                await plugin.on_after_message_sent(event)
+            if plugin.delivery.preparing:
+                await asyncio.wait_for(asyncio.gather(*plugin.delivery.preparing, return_exceptions=True), 1)
+            row, = plugin.rhythm.logs.export()
+            if problem == "cancel_hook":
+                assert any(s["stage"] == "body" and s["status"] == "confirmed" for s in row["steps"])
+                assert plugin.rhythm.delivery_counts["cancelled"] == 1
+            if record or problem == "record_mid_turn":
+                row, = await recording(False)
+                assert row["content_enabled"] is record
+                if not record:
+                    assert "content" not in row
+                elif problem == "record_voice":
+                    assert row["content"] == dict(body=body, script=script, spoken=script)
+                else:
+                    assert row["content"] == dict(body=body)
     finally:
         foreign = ("/other-plugin", send, ["GET"], "test")
         context.registered_web_apis.append(foreign)
@@ -332,16 +410,27 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
     label = (mode, tool, buffer, problem, split, timeline, texts)
     assert timeline.count("model") == 1 + int(problem == "query"), label
     silent = problem in ("low_score", "missing_score", "zero_probability", "text", "missing_script", "code_only")
+    silent |= problem in ("record_text", "record_mid_turn")
     silent |= mode == "voice_only" and problem in TEXT_REQUIRED
     assert timeline.count("synth") == int(not silent), label
     assert spoken == ([] if silent else [script]), (label, spoken)
     unconfirmed = problem in ("rejected", "missing_hook", "body_error", "webchat_body")
     voice = (
-        not silent and problem not in ("synth", "empty") and not (unconfirmed and mode == "text_then_voice")
+        not silent and problem not in ("synth", "empty", "revoke", "stop", "cancel_hook")
+        and not (unconfirmed and mode == "text_then_voice")
     )
     assert timeline.count("voice") == int(voice), label
     visible = mode != "voice_only" or not voice or problem in ("send", "webchat_voice")
     assert "".join(texts).count(body) == int(visible), label
+    if split and visible:
+        assert len(texts) >= 2 and "".join(texts) == body, label
+    if mode == "text_then_voice" and not silent:
+        expected = {
+            "missing_hook": "waiting_body", "body_error": "unconfirmed", "rejected": "unconfirmed",
+            "webchat_body": "unconfirmed", "cancel_hook": "cancelled", "stop": "blocked", "revoke": "blocked",
+            "synth": "synthesis", "empty": "synthesis", "send": "unknown", "webchat_voice": "send",
+        }.get(problem, "sent")
+        assert row["status"] == expected, (label, row)
     assert ("body_start" in timeline) == visible, label
     if fragmented:
         assert not any("要不" in text or "等等" in text for text in texts), label
@@ -353,12 +442,19 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
     )
     assert assistant.count(json.dumps(body, ensure_ascii=False)[1:-1]) == 1 and "<voice" not in assistant and "</voice" not in assistant, (label, assistant)
     assert script not in assistant, (label, assistant)
-    if mode != "text_async_voice" and not silent:
+    if mode in ("voice_then_text", "voice_only") and not silent:
         first_send = min(timeline.index(x) for x in ("body_start", "voice") if x in timeline)
         assert timeline.index("ready") < first_send, label
     if voice and visible:
         if mode == "text_then_voice":
-            assert timeline[-1] == "voice", label
+            assert timeline[-1] == "voice" and "ready" in timeline, label
+            stages = [(s["stage"], s["status"]) for s in row["steps"]]
+            sent = stages.index(("send", "started"))
+            confirmed = stages.index(("body", "confirmed"))
+            synthesized = stages.index(("synthesis", "ready"))
+            assert sent > max(confirmed, synthesized), (label, stages)
+            if first:
+                assert (confirmed < synthesized) == (first == "body"), (label, stages)
         if mode == "voice_then_text":
             assert timeline.index("voice") < timeline.index("body_start"), label
         if mode == "text_async_voice" and problem == "slow":
@@ -410,6 +506,17 @@ async def main():
     for mode in ("text_then_voice", "voice_then_text", "voice_only", "text_async_voice"):
         for tool in (True, False):
             for buffer in (False, True):
+                if mode == "text_then_voice":
+                    for first in ("body", "audio"):
+                        for source in (("", "fallback") if tool else ("",)):
+                            await replay(mode, tool=tool, buffer=buffer, problem=source, first=first, split=True)
+                            cases += 1
+                    for problem in ("revoke", "stop"):
+                        await replay(mode, tool=tool, buffer=buffer, problem=problem, first="body")
+                        cases += 1
+                    for problem in ("record_mid_turn", "record_text", "record_voice", "cancel_hook"):
+                        await replay(mode, tool=tool, buffer=buffer, problem=problem)
+                        cases += 1
                 await replay(mode, tool=tool, buffer=buffer, problem="query", fragmented=True)
                 cases += 1
                 for indent in ("\n    ", "\r\n\t"):

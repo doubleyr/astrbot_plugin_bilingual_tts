@@ -35,7 +35,7 @@ export function audioValues(profile, v) {
   return { format, sample_rate: rates.includes(v.sample_rate) ? v.sample_rate : rates[0] };
 }
 const outputs = {
-  text_then_voice: { label: '文字优先', hint: '等语音合成后，先发文字，再发语音。' },
+  text_then_voice: { label: '文字优先', hint: '文字不用等合成，确认发完文字再发语音。' },
   voice_then_text: { label: '语音优先', hint: '等语音合成后，先发语音，再发文字。' },
   text_async_voice: { label: '独立发送', hint: '文字不用等语音，谁先准备好就先发谁。' },
   voice_only: {

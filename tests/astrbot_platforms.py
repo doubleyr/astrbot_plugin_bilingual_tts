@@ -25,7 +25,9 @@ async def check_receipts(event, path, chat, deliver):
     from astrbot.core.platform.sources.weixin_official_account import weixin_offacc_event
 
     for group in ("55", ""):
-        for fault, expected in (("", "sent"), ("disable", "blocked"), ("empty", "unknown"), ("deny", "send")):
+        for fault, expected in (
+            ("", "sent"), ("disable", "blocked"), ("empty", "unknown"), ("deny", "send"), ("no_id", "sent"),
+        ):
             calls = []
             original = Record.convert_to_base64
 
@@ -42,6 +44,8 @@ async def check_receipts(event, path, chat, deliver):
                         return None
                     if fault == "deny":
                         return {"retcode": 1}
+                    if fault == "no_id":
+                        return {"status": "ok", "retcode": 0, "echo": "private"}
                 return {"message_id": 17}
 
             bot = NS(send_group_msg=post, send_private_msg=post)
@@ -50,11 +54,18 @@ async def check_receipts(event, path, chat, deliver):
             async with chat(target, "voice_only") as plugin:
                 with patch.object(Record, "convert_to_base64", convert):
                     assert await deliver(plugin, target) == expected
+                assert "send_message" not in vars(target)
                 kinds = [msg["type"] for _, msg in calls]
                 assert kinds.count("record") == int(fault != "disable")
-                assert [msg["data"]["text"] for _, msg in calls if msg["type"] == "text"] == (["明天见"] if fault else [])
+                assert [msg["data"]["text"] for _, msg in calls if msg["type"] == "text"] == (
+                    [] if expected == "sent" else ["明天见"]
+                )
                 assert all(route == ({"group_id": 55} if group else {"user_id": 7}) for route, _ in calls)
-                assert bool(plugin.rhythm.group_last_voice_ts) == bool(group and not fault)
+                assert bool(plugin.rhythm.group_last_voice_ts) == bool(group and expected == "sent")
+                if fault == "no_id":
+                    row, = plugin.rhythm.logs.export()
+                    assert not plugin.rhythm.voice_transcripts and "private" not in str(row)
+                    assert any("原生接口" in s.get("detail", "") for s in row["steps"])
 
     cases = (
         ("voice_only", "", "sent"), ("voice_only", "upload", "send"), ("voice_only", "refused", "send"),
@@ -184,6 +195,89 @@ async def check_receipts(event, path, chat, deliver):
                         assert data["toRoomId"] == "55" if kind == "room" else data["toUserId"] == "U7"
                 if kind == "room":
                     assert bool(plugin.rhythm.group_last_voice_ts) == (expected == "sent")
+
+
+async def check_onebot(event, path, platform, chat, deliver):
+    from aiocqhttp import Event
+    from astrbot.api.event import MessageChain
+    from astrbot.api.message_components import Plain, Record, Reply
+    from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
+
+    # A wrapping sender still delegates to stock send(), which returns None.
+    # A shared bot can also post a different message while this voice is pending.
+    posted, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def post(message, **route):
+        calls.append((message[0]["type"], route))
+        if message[0]["type"] != "record":
+            return {"message_id": "text"}
+        if "group_id" in route:
+            return {"message_id": -17}
+        posted.set()
+        await release.wait()
+        return {"status": "ok", "retcode": 0, "data": {"message_id": "voice"}, "echo": "private"}
+
+    bot = NS(send_group_msg=post, send_private_msg=post)
+    raw = Event.from_payload({"post_type": "message", "message_type": "private", "self_id": 42, "user_id": 7})
+    target = event(AiocqhttpMessageEvent, "aiocqhttp", bot=bot, source=raw)
+    target.session_id = target.message_obj.sender.user_id = "7"
+    other = event(AiocqhttpMessageEvent, "aiocqhttp", bot=bot, group="55")
+    original = target.send
+    forwarded = []
+
+    async def forward(chain):
+        forwarded.append(type(chain.chain[0]))
+        await original(chain)
+
+    target.send = forward
+    async with chat(target, "text_then_voice", tool=True) as plugin:
+        pending = asyncio.create_task(deliver(plugin, target))
+        try:
+            await asyncio.wait_for(posted.wait(), 2)
+            await original(MessageChain([Plain("额外通知")]))
+            record = platform.build_voice_record(str(path), "另一条语音")
+            assert await platform.send_record(other, record, None) == {"message_id": -17}
+        finally:
+            release.set()
+            status = await pending
+        assert status == "sent" and forwarded == [Plain, Record]
+        assert target.bot is other.bot is bot and target.send is forward
+        assert "send_message" not in vars(target) and "send_message" not in vars(other)
+        assert calls == [
+            ("text", {"user_id": 7, "self_id": 42}), ("record", {"user_id": 7, "self_id": 42}),
+            ("text", {"user_id": 7, "self_id": 42}), ("record", {"group_id": 55}),
+        ]
+        row, = plugin.rhythm.logs.export()
+        assert [s["message_id"] for s in row["steps"] if s.get("message_id")] == ["voice"]
+        for mid, sender in (("1", "42"), ("text", "42"), ("-17", "42"), ("voice", "7"), ("voice", "42")):
+            target.message_obj.message = [Reply(id=mid, sender_id=sender)]
+            expected = "おやすみ" if (mid, sender) == ("voice", "42") else ""
+            assert plugin.rhythm.quoted_transcript(target) == expected
+        target.session_id = "8"
+        assert not plugin.rhythm.quoted_transcript(target)
+
+    # Custom transports retain full ownership. Ignore unrelated IDs and raw
+    # payloads, and don't turn a rejection into success even if it has an ID.
+    for receipt, expected, detail in (
+        (None, "sent", "未返回回执"),
+        ({"echo": "private", "id": 77}, "sent", "没有消息编号"),
+        ({"message_id": 0}, "sent", "编号无效"),
+        ({"message_id": True}, "sent", "编号无效"),
+        ({"retcode": 1, "data": {"message_id": 17}}, "send", ""),
+        ({"status": "failed", "message_id": 17}, "send", ""),
+        ({"status": "pending", "data": {"message_id": 17}}, "unknown", ""),
+    ):
+        target = event(AiocqhttpMessageEvent, "aiocqhttp", bot=NS())
+        target.send = AsyncMock(return_value=receipt)
+        async with chat(target, "voice_only") as plugin:
+            assert await deliver(plugin, target) == expected
+            assert sum(isinstance(call.args[0].chain[0], Record) for call in target.send.await_args_list) == 1
+            assert "send_message" not in vars(target) and not plugin.rhythm.voice_transcripts
+            row, = plugin.rhythm.logs.export()
+            assert "private" not in str(row)
+            if detail:
+                assert any(detail in s.get("detail", "") for s in row["steps"] if s["stage"] == "send")
 
 
 async def check_native_clients(event, path, platform):
@@ -349,6 +443,7 @@ async def check_chats(event, path, platform):
         return platform.reply_state(target).log["status"]
 
     await check_receipts(event, path, chat, deliver)
+    await check_onebot(event, path, platform, chat, deliver)
     await check_enterprise(event, path, platform, chat, deliver)
 
     class Http:

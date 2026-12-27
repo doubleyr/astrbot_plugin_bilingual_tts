@@ -280,6 +280,7 @@ class ReplyState:
     pending: DeferredSpeech | None = None
     receipt: BodyReceipt | None = None
     send_unknown: bool = False
+    receipt_detail: str = ""
     join: Event | None = None
 
     # Diagnostics live only as long as the event or its bounded log entry.

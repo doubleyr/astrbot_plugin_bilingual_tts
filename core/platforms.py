@@ -22,6 +22,7 @@ from .platform_receipts import (
     _record_send,
     line_route,
     native_sender,
+    normalized_message_id,
     satori_route,
     send_line,
     send_satori,
@@ -481,9 +482,86 @@ async def _kook_record(event, record, check):
     return receipt["code"] == 0
 
 
+async def _onebot_record(event, sender, chain, check):
+    """Keep the real send chain, observing only this Record's native OneBot call.
+
+    AstrBot's send() and send_message() both discard the API return. Even an
+    instance-specific sender can delegate to them. Never replace the shared
+    bot or the adapter class, or observe another message as this one's receipt.
+    """
+    dispatch = getattr(event, "send_message", None)
+    observed = None
+    record = chain.chain[0]
+
+    async def observe(*args, **kwargs):
+        nonlocal observed
+        parts = getattr(kwargs.get("message_chain"), "chain", ())
+        if (not args and len(parts) == 1 and parts[0] is record
+                and kwargs.get("bot") is event.bot
+                and kwargs.get("event") is getattr(event.message_obj, "raw_message", None)
+                and kwargs.get("is_group") is bool(event.get_group_id())
+                and kwargs.get("session_id") == (event.get_group_id() or event.get_sender_id())):
+            if observed is not None:
+                raise DeliveryUnknown
+            observed = _CheckedClient(event.bot, check)
+            kwargs["bot"] = observed
+        return await dispatch(*args, **kwargs)
+
+    # The verified adapter passes all five arguments by name. Other transports
+    # own their protocol and can provide an explicit receipt themselves.
+    stock = native_sender(dispatch, "send_message") == "aiocqhttp" and "send_message" not in vars(event)
+    if stock:
+        event.send_message = observe
+    try:
+        result = await sender(chain)
+    finally:
+        if stock and getattr(event, "send_message", None) is observe:
+            del event.send_message
+
+    if rejected(result):
+        return False
+    if observed is not None:
+        result = observed.response
+        if rejected(result):
+            return False
+        if not result:
+            raise DeliveryUnknown
+        source = "OneBot 原生接口" if native_sender(sender) == "aiocqhttp" else "经转发的 OneBot 原生接口"
+    else:
+        source = "OneBot 自定义发送接口"
+
+    return _onebot_receipt(event, result, source)
+
+
+def _onebot_receipt(event, result, source):
+    """Accept aiocqhttp's data object or a successful OneBot v11 envelope."""
+    data = result
+    if isinstance(result, dict) and ("status" in result or "retcode" in result):
+        if result.get("status", "ok") != "ok" or type(result.get("retcode", 0)) not in (str, int):
+            raise DeliveryUnknown
+        data = result.get("data", result)
+        if rejected(data):
+            return False
+    # Only message_id identifies the posted message. Never use echo or event IDs.
+    mid = data.get("message_id") if isinstance(data, dict) else getattr(data, "message_id", None)
+    if normalized_message_id(mid):
+        return {"message_id": mid}
+
+    if result is None:
+        detail = "未返回回执"
+    elif mid is None:
+        detail = "回执中没有消息编号"
+    else:
+        detail = "返回的消息编号无效"
+    reply_state(event).receipt_detail = source + detail
+    return True if result is True else None
+
+
 async def _stock_send(event, chain, platform, check):
     """Keep custom senders intact. Observe native calls before the host discards the result."""
     sender = _sender(event)
+    if platform == "aiocqhttp":
+        return await _onebot_record(event, sender, chain, check)
     if platform == "webchat" and is_stock_webchat(sender):
         return await send_webchat(event, chain, check=check)
     if native_sender(sender) != platform:
@@ -496,13 +574,7 @@ async def _stock_send(event, chain, platform, check):
         return await send_satori(event, chain, check)
     if platform in OBSERVED_SENDERS:
         return await send_observed(platform, event, chain, check)
-    if platform == "aiocqhttp":
-        bot = _CheckedClient(event.bot, check)
-        group = event.get_group_id()
-        await event.send_message(bot=bot, message_chain=chain, event=getattr(event.message_obj, "raw_message", None),
-                                 is_group=bool(group), session_id=group or event.get_sender_id())
-        response = bot.response
-    elif platform == "telegram":
+    if platform == "telegram":
         client = _CheckedClient(event.client, check)
         await event.send_with_client(client, chain, event.get_group_id() or event.get_sender_id())
         response = client.response

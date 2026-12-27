@@ -98,6 +98,15 @@ class ReplyDelivery:
         self.sessions = sessions
         self.synthesis = synthesis
         self.queue = DeliveryQueue(rhythm.delivery_counts)
+        self.preparing: set[asyncio.Task] = set()
+
+    async def close(self):
+        # Only our preparation jobs are cancelled here, never AstrBot's presenter.
+        tasks = list(self.preparing)
+        for task in tasks:
+            task.cancel()
+        await self.queue.close()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     @staticmethod
     def _is_streaming_finish(result) -> bool:
@@ -114,7 +123,7 @@ class ReplyDelivery:
             "median": round(median(completed)) if completed else None,
             "p95": completed[(95 * len(completed) - 1) // 100] if completed else None,
             "counts": dict(self.rhythm.delivery_counts),
-            "active": len(self.queue.active) - waiting, "waiting": self.queue.depth + waiting,
+            "active": len(self.queue.active) + len(self.preparing) - waiting, "waiting": self.queue.depth + waiting,
             "debug": self.rhythm.logs.debug,
             "recent": rows,
             "uptime": max(0, int(time.time() - self.rhythm.started)),
@@ -196,7 +205,7 @@ class ReplyDelivery:
         if state.receipt:
             state.receipt.restore(event)
         state.receipt = BodyReceipt(event, result, cancel_voice=self._abort_deferred)
-        step(event, "body", "waiting_body", outcome="waiting_body")
+        step(event, "body", "waiting_body")
 
     async def handle_bilingual_tts(self, event):
         state = reply_state(event)
@@ -269,8 +278,10 @@ class ReplyDelivery:
         if state.tool_sent:
             # Compatibility with hosts without the native turn hooks.
             if state.pending and shown.body and not state.receipt:
-                if state.pending.audio_path:
-                    self._bind_body(event, result)
+                if state.pending.after_body:
+                    async with self.plans.voice_scope(event):
+                        if self.start_ordered(event, state.pending):
+                            self._bind_body(event, result)
                 else:
                     await self.flush_pending_voice(event)
             return
@@ -296,10 +307,12 @@ class ReplyDelivery:
             if mode == "text_async_voice" and has_body:
                 await self._flush_deferred(event, speech)
                 return
-            sent = await self.speak(event, speech, wait_body=mode == "text_then_voice" and has_body)
-            if state.pending:
-                self._bind_body(event, result)
-            elif sent and (mode == "voice_only" or not has_body):
+            if mode == "text_then_voice" and has_body:
+                if self.start_ordered(event, speech):
+                    self._bind_body(event, result)
+                return
+            sent = await self.speak(event, speech)
+            if sent and (mode == "voice_only" or not has_body):
                 FinalBody(answer.visible, "").apply(result)
 
     def prepare_line(self, event, text, score, *, source, body):
@@ -359,24 +372,38 @@ class ReplyDelivery:
             return
         if state:
             state.take_pending()
-        self.rhythm.finish_group(speech.gkey, speech)
+        self._release(speech)
         self.rhythm.delivery_counts["expired"] += 1
         step_state(state, "delivery", "body_expired", outcome="body_expired")
 
+    def _release(self, speech, sent=False):
+        key, speech.gkey = speech.gkey, None
+        if key is not None:
+            self.rhythm.finish_group(key, speech, sent)
+
+    def _discard_audio(self, speech, *, unknown=False):
+        path, speech.audio_path = speech.audio_path, ""
+        if not path:
+            return
+        if self.plans.closing:
+            self.files.safe_remove_file_sync(path)
+        else:
+            delay = CACHE_DELETE_DELAY_SEC if unknown else AFTER_SENT_DELETE_DELAY_SEC
+            self.files.schedule_cache_cleanup(path, delay=delay)
+
     def _abort_deferred(self, speech):
-        if speech.audio_path:
-            self.rhythm.finish_group(speech.gkey, speech)
-            if self.plans.closing:
-                self.files.safe_remove_file_sync(speech.audio_path)
-            else:
-                self.files.schedule_cache_cleanup(speech.audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
+        # The body can fail before the coroutine even gets its first timeslice.
+        self._release(speech)
+        if speech.preparation:
+            speech.preparation.cancel()
+        self._discard_audio(speech)
 
     def _can_deliver(self, event):
         return voice_allowed(event, self.plans)
 
     async def _flush_deferred(self, event, speech):
-        if speech.audio_path:
-            return await self.speak(event, speech)
+        if speech.after_body:
+            return await self._send(event, speech, time.monotonic())
         if not inspect_event_platform(event).allow_background_async:
             state = reply_state(event)
             state.join = asyncio.Event()
@@ -420,48 +447,125 @@ class ReplyDelivery:
             step(event, "synthesis", "ready", start=start)
             return path
 
-    async def speak(self, event, speech, *, wait_body=False, submitted=None, deadline=None):
-        """Tool and simple replies share admission, synthesis, ordering and failure handling."""
-        started = time.monotonic() if submitted is None else submitted
-        status, detail = "blocked", ""
-        path = speech.audio_path
-        gkey = speech.gkey
-        caps = inspect_event_platform(event)
-        sending = None
+    def _outcome(self, event, status, start=None, detail=""):
+        if not self.plans.closing:
+            self.rhythm.delivery_counts[status] += 1
+            step(event, "delivery", status, start=start, outcome=status, detail=detail)
+
+    def _reserve(self, event, speech):
+        if not self._can_deliver(event):
+            self._outcome(event, "blocked")
+            return False
+        speech.gkey = self.rhythm.reserve_group(event, speech)
+        if speech.gkey is None:
+            self._outcome(event, "cooldown")
+            return False
+        return True
+
+    def start_ordered(self, event, speech):
+        """Start preparing a voice. Only the final body receipt may submit it."""
+        state = reply_state(event)
+        if speech.preparation or speech.audio_path:
+            return state.pending is speech
+        if not self._reserve(event, speech):
+            if state.pending is speech:
+                state.take_pending()
+            return False
+        state.pending = speech
+        speech.after_body = True
+
+        def settled(task):
+            self.preparing.discard(task)
+            # Cancellation before the first coroutine step skips its finally.
+            if task.cancelled() and speech.preparation is task:
+                speech.preparation = None
+                if state.pending is speech:
+                    state.take_pending()
+                if speech.gkey is not None:
+                    self._release(speech)
+                    self._outcome(event, "cancelled")
+
+        task = asyncio.create_task(self._prepare(event, speech, time.monotonic()))
+        if not task.done():
+            speech.preparation = task
+        self.preparing.add(task)
+        task.add_done_callback(settled)
+        return True
+
+    async def _prepare(self, event, speech, started, *, deadline=None):
+        """All modes use one grant and one synthesis. Never wait here for the body."""
+        state = reply_state(event)
+        status, detail = "synthesis", ""
         try:
-            if not self._can_deliver(event):
-                return False
-            if not path:
-                gkey = self.rhythm.reserve_group(event, speech)
-                if gkey is None:
-                    status = "cooldown"
-                    return False
-                status = "synthesis"
-                if submitted is not None:
-                    self.queue.waiting_for_slot.add(id(event))
-                work = self._synthesize(event, speech, time.monotonic() - started)
-                if deadline is None:
-                    path = await work
-                else:
-                    path = await asyncio.wait_for(work, max(0, deadline - time.monotonic()))
-            elif not await asyncio.to_thread(os.path.isfile, path):
-                status, detail = "synthesis", "临时音频已失效"
-                return False
+            if speech.after_body:
+                self.queue.waiting_for_slot.add(id(event))
             if not self._can_deliver(event):
                 status = "blocked"
                 return False
-            if wait_body:
-                # Keep the same owner. The file and outstanding attempt expire together.
-                state = reply_state(event)
-                speech.audio_path, speech.gkey = path, gkey
+            work = self._synthesize(event, speech, time.monotonic() - started)
+            if deadline is None:
+                speech.audio_path = await work
+            else:
+                speech.audio_path = await asyncio.wait_for(work, max(0, deadline - time.monotonic()))
+            if speech.gkey is None or not self._can_deliver(event):
+                status = "blocked"
+                return False
+            # If the presenter has already claimed this attempt it is waiting
+            # on this task. Otherwise retain just the file with a bounded expiry.
+            if speech.after_body and state.pending is speech:
                 speech.expires_at = time.monotonic() + DEFERRED_CACHE_DELETE_DELAY_SEC
                 self.files.schedule_cache_cleanup(
-                    path, delay=DEFERRED_CACHE_DELETE_DELAY_SEC,
+                    speech.audio_path, delay=DEFERRED_CACHE_DELETE_DELAY_SEC,
                     on_expire=partial(self._expire_deferred, ref(state), ref(speech)),
                 )
-                state.pending = speech
-                status = "waiting_body"
-                step(event, "delivery", status, outcome=status)
+                step(event, "delivery", "waiting_body", outcome="waiting_body")
+            status = ""
+            return True
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        except SpeechQueueFull:
+            status = "busy"
+            return False
+        except Exception as exc:
+            if not self._can_deliver(event):
+                status = "blocked"
+            else:
+                detail = preview_error(exc, bool(self.plans.voice.get("sample_id"))).replace("试听", "合成")
+                logger.warning(f"[{PLUGIN_DISPLAY_NAME}] {detail} ({type(exc).__name__})")
+            return False
+        finally:
+            self.queue.waiting_for_slot.discard(id(event))
+            speech.preparation = None
+            if status:
+                if state.pending is speech:
+                    state.take_pending()
+                if speech.gkey is not None:
+                    self._release(speech)
+                    self._outcome(event, status, started, detail)
+                self._discard_audio(speech)
+
+    async def speak(self, event, speech, *, submitted=None, deadline=None):
+        """Immediate modes and independent delivery do not require a body receipt."""
+        started = time.monotonic() if submitted is None else submitted
+        if not self._reserve(event, speech):
+            return False
+        if submitted is not None:
+            self.queue.waiting_for_slot.add(id(event))
+        if not await self._prepare(event, speech, started, deadline=deadline):
+            return False
+        return await self._send(event, speech, started, independent=submitted is not None, deadline=deadline)
+
+    async def _send(self, event, speech, started, *, independent=False, deadline=None):
+        status, detail = "blocked", ""
+        path = speech.audio_path
+        caps = inspect_event_platform(event)
+        sending = None
+        try:
+            if speech.after_body and not await asyncio.to_thread(os.path.isfile, path):
+                status, detail = "synthesis", "临时音频已失效"
+                return False
+            if not self._can_deliver(event):
                 return False
             status = "send"
             record = build_voice_record(path, speech.text)
@@ -473,7 +577,7 @@ class ReplyDelivery:
             receipt = await asyncio.wait_for(
                 send_record(
                     event, record, self.files,
-                    can_deliver=self._can_deliver, independent=submitted is not None,
+                    can_deliver=self._can_deliver, independent=independent,
                 ),
                 send_budget,
             )
@@ -483,7 +587,7 @@ class ReplyDelivery:
             if not self.plans.closing:
                 mid = self.rhythm.record_voice_transcript(event, speech.text, receipt)
                 step(event, "send", "receipt" if mid else "accepted" if receipt is True else "returned",
-                     start=sending, message_id=mid or "")
+                     start=sending, message_id=mid or "", detail=reply_state(event).receipt_detail)
             return True
         except asyncio.CancelledError:
             status = "cancelled"
@@ -492,16 +596,8 @@ class ReplyDelivery:
             status = "blocked"
             step(event, "send", status, start=sending)
             return False
-        except SpeechQueueFull:
-            status = "busy"
-            return False
         except Exception as exc:
-            if status == "synthesis":
-                if not self._can_deliver(event):
-                    status = "blocked"
-                else:
-                    detail = preview_error(exc, bool(self.plans.voice.get("sample_id"))).replace("试听", "合成")
-            elif status == "send":
+            if status == "send":
                 if isinstance(exc, (asyncio.TimeoutError, DeliveryUnknown)) or reply_state(event).send_unknown:
                     reply_state(event).send_unknown = True
                     status, detail = "unknown", "发送结果未知，未重发"
@@ -512,18 +608,9 @@ class ReplyDelivery:
                 logger.warning(f"[{PLUGIN_DISPLAY_NAME}] {detail} ({type(exc).__name__})")
             return False
         finally:
-            self.queue.waiting_for_slot.discard(id(event))
-            if status != "waiting_body":
-                self.rhythm.finish_group(gkey, speech, status == "sent")
-                if not self.plans.closing:
-                    self.rhythm.delivery_counts[status] += 1
-                    step(event, "delivery", status, start=started, outcome=status, detail=detail)
-                if path:
-                    if self.plans.closing:
-                        await asyncio.to_thread(self.files.safe_remove_file_sync, path)
-                    else:
-                        delay = CACHE_DELETE_DELAY_SEC if status == "unknown" else AFTER_SENT_DELETE_DELAY_SEC
-                        self.files.schedule_cache_cleanup(path, delay=delay)
+            self._release(speech, status == "sent")
+            self._outcome(event, status, started, detail)
+            self._discard_audio(speech, unknown=status == "unknown")
 
     async def flush_pending_voice(self, event, spoke=False):
         state = reply_state(event)
@@ -534,15 +621,30 @@ class ReplyDelivery:
             if speech is None:
                 return spoke
             if speech.expires_at and time.monotonic() >= speech.expires_at:
-                # A delayed event loop may present the body before its due timer runs.
                 self._expire_deferred(ref(state), ref(speech))
                 return False
+            # Claim exactly once before waiting. A second callback cannot
+            # submit the file or remove it from under the first sender.
             state.take_pending()
             if not self._can_deliver(event):
                 self._abort_deferred(speech)
-                self.rhythm.delivery_counts["blocked"] += 1
-                step(event, "delivery", "blocked", outcome="blocked")
+                self._outcome(event, "blocked")
                 return False
+            if task := speech.preparation:
+                try:
+                    if not await asyncio.shield(task):
+                        return False
+                except asyncio.CancelledError:
+                    # The caller can be cancelled while the preparation
+                    # belongs to it. Settle that attempt only once.
+                    if speech.gkey is not None:
+                        self._outcome(event, "cancelled")
+                    self._abort_deferred(speech)
+                    # A provider or plugin shutdown may cancel the child.
+                    # Only propagate cancellation requested on this host hook.
+                    if asyncio.current_task().cancelling():
+                        raise
+                    return False
             if speech.audio_path:
                 self.files.cancel_cache_cleanup(speech.audio_path)
             return await self._flush_deferred(event, speech)
@@ -558,7 +660,8 @@ class ReplyDelivery:
             receipt.restore(event)
             confirmed = receipt.complete()
             if receipt.required or receipt.cancel_voice:
-                step(event, "body", "confirmed" if confirmed else "unconfirmed", start=receipt.start)
+                step(event, "body", "confirmed" if confirmed else "unconfirmed", start=receipt.start,
+                     outcome="pending" if confirmed and receipt.cancel_voice and state.pending else None)
             if receipt.cancel_voice and state.pending:
                 if confirmed and not self.plans.closing:
                     await self.flush_pending_voice(event)

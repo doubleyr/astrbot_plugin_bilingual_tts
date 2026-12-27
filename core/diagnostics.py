@@ -72,6 +72,8 @@ class TurnLogs:
             row["preset_name"] = preset.get("name", "")
             if plans.get_enable_smart_judge():
                 row["tier"] = plans.get_tendency_tier(plans.get_speak_tendency())[0]
+        # The presence of this container is the permission for this entire
+        # turn. The live switch only applies when the next turn begins.
         if self.debug:
             row["content"] = {}
         self.rows.appendleft(row)
@@ -83,6 +85,7 @@ class TurnLogs:
     def export(self):
         for row in self.rows:
             data = {k: v for k, v in row.items() if not k.startswith("_")}
+            data["content_enabled"] = "content" in row
             if row["status"] in ("pending", "waiting_body"):
                 data["ms"] = min(elapsed(row["_start"]), row["ms"] + 60000)
                 if data["ms"] - row["ms"] >= 60000:

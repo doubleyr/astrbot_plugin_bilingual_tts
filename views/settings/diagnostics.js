@@ -15,7 +15,7 @@ const skips = {
   invalid_rule: '清洗规则无效', conflicting_voice: '语音参数冲突，已保留正文',
   streaming_order: '流式输出无法保留指定顺序',
   text_required: '仅语音无法完整表达，保留正文',
-  no_tool: '未调用语音工具', no_tag: '未给语音标记', score: '缺少评分或分数不足',
+  no_tool: '无语音工具调用', no_tag: '无语音标签', score: '缺少评分或分数不足',
   cooldown: '群聊发声间隔内', short: '没有可朗读内容', long: '超过字数上限',
 };
 const results = {
@@ -56,11 +56,22 @@ const fields = {
   parts: '本次文字段数', required: '总段数', error: '异常', detail: '详情',
 };
 const label = key => Object.hasOwn(labels, key) ? labels[key] : key;
-function describe(row) {
+function recording(row) {
+  // The page's current switch says nothing about earlier turns. Older
+  // backends also created an empty content object when recording was on.
+  const { body, script, spoken } = row.content || {};
+  if (script || spoken) return body ? '已记录正文和台词' : '已记录台词';
+  if (body) return '已记录正文';
+  if (row.content_enabled ?? !!row.content) return '记录已开，暂无内容';
+  return row.content_enabled === false ? '本轮未开启记录' : '本轮无内容记录';
+}
+function describe(row, report) {
   const lines = [
-    '#' + row.id + '  ' + new Date(row.at).toLocaleString() + '  ' + label(row.status) + '  总耗时 ' + duration(row.ms),
+    '#' + row.id + '  ' + new Date(row.at).toLocaleString() + '  ' + groups[report.group] + '  总耗时 ' + duration(row.ms),
+    report.reason,
     ['Bot ' + row.bot, row.chat, row.persona, row.plan, row.preset_name, row.preset,
       label(row.mode), row.tier, label(row.output)].filter(Boolean).join(' · '),
+    '正文与台词  ' + recording(row),
   ];
   for (const s of row.steps) {
     const values = Object.entries(s).filter(([k, v]) => fields[k] && v != null && v !== '' &&
@@ -114,7 +125,8 @@ function turnHtml(row, index, report) {
     <span class="turn-time"><time>${time}</time><small>#${esc(row.id)}</small></span>
     <span class="turn-info">
       <span class="turn-context"><strong class="cut" title="${esc(row.chat || chat)}">${esc(chat)}</strong>
-        <span class="cut" title="${esc(selected)}">${esc(selected)}</span></span>
+        <span class="cut" title="${esc(selected)}">${esc(selected)}</span>
+        <small>${recording(row)}</small></span>
       <span class="turn-result"><b data-group="${group}">${groups[group]}</b>${esc(reason)}</span>
       ${hint ? `<small>${esc(hint)}</small>` : ''}
     </span>
@@ -144,7 +156,7 @@ function panels(data) {
         value="${number(state.cfg.tts_concurrency) || 4}" aria-label="每个连接并发上限"></label>
       <small>适用所有连接。每个连接独立排队，最长 30 秒。修改后下次有任务加入或结束时生效。</small>
       <label class="logDebug"><input type="checkbox" ${data.debug ? 'checked' : ''}> 从下一轮起记录正文和台词（仅本次加载）</label>
-      <small>关闭后已记录的内容仍会保留到清空或重载。清空对所有会话生效，不重置统计。</small>
+      <small>每轮开始时确定是否记录，纯文字回复也能记录正文。开启后不补录历史，关闭后已有内容保留到清空或重载。清空对所有会话生效，不重置统计。</small>
       <button class="btn" data-clear>清空全部记录</button>
     </details>`;
 }
@@ -175,14 +187,20 @@ export function mountDiagnostics(parent) {
       const choices = categories.length
         ? `<optgroup label="按分类">${categories.map(g => option('group-' + g, groups[g])).join('')}</optgroup>
            <optgroup label="按具体结果">${reasons}</optgroup>` : reasons;
-      if (!values.includes(selected[key]) && !categories.some(g => selected[key] === 'group-' + g)) selected[key] = '';
-      return `<select aria-label="${title}" data-filter="${key}"><option value="">${title}</option>${choices}</select>`;
+      // A selection may disappear from the rolling 200-turn window during
+      // refresh. Dropping it would silently export unrelated conversations.
+      const value = selected[key];
+      const missing = value && !values.includes(value) && !categories.some(g => value === 'group-' + g);
+      const previous = key === 'status' && value?.startsWith('group-') ? groups[value.slice(6)]
+        : key === 'status' ? label(value) : value;
+      return `<select aria-label="${title}" data-filter="${key}"><option value="">${title}</option>
+        ${missing ? option(value, previous + '（无匹配）') : ''}${choices}</select>`;
     });
     root.innerHTML = `<div class="logActions"><h4>最近对话 <small data-count></small></h4>
       <button class="btn soft" data-export>导出全部日志</button></div>
-      <small>保留最近 200 轮，重载清空。接口返回无法证明客户端收到。${data.debug ? '正在记录正文和台词。' : ''}</small>
+      <small>保留最近 200 轮，重载清空。接口返回无法证明客户端收到。导出时自动刷新，分享前请检查隐私。${data.debug ? '正在记录正文和台词。' : ''}</small>
       <div class="logFilters">${selects.join('')}</div>
-      <small data-sensitive hidden>当前记录含正文或台词，复制和导出时请注意隐私。</small>
+      <small data-sensitive hidden>当前记录含正文或台词。</small>
       <ol></ol>${panels(data)}`;
     for (const el of root.querySelectorAll('[data-panel]')) el.open = open.includes(el.dataset.panel);
     root.querySelector('input[type=number]').onchange = e => {
@@ -204,7 +222,8 @@ export function mountDiagnostics(parent) {
       const existing = item.querySelector('pre');
       if (existing) return existing;
       const pre = document.createElement('pre');
-      pre.textContent = describe(shown[item.dataset.index]);
+      const row = shown[item.dataset.index];
+      pre.textContent = describe(row, reports.get(row));
       return item.insertBefore(pre, item.querySelector('button'));
     }
     list.addEventListener('toggle', e => {
@@ -222,7 +241,11 @@ export function mountDiagnostics(parent) {
     }
     filter();
     root.querySelectorAll('select').forEach(el => {
-      el.onchange = () => { selected[el.dataset.filter] = el.value; filter(); };
+      el.onchange = () => {
+        if (root.inert) return;
+        selected[el.dataset.filter] = el.value;
+        filter();
+      };
     });
     list.onclick = async e => {
       if (!e.target.closest('button')) return;
@@ -235,23 +258,17 @@ export function mountDiagnostics(parent) {
         status.textContent = '浏览器限制剪贴板，已选中本轮日志，请手动复制。';
       }
     };
-    exportButton.onclick = () => {
-      const snapshot = filtered ? { recent: shown } : data;
-      const file = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(file);
-      link.download = 'tts-' + Date.now() + '.json';
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-    };
+    exportButton.onclick = () => update(null, exportButton);
     root.querySelector('[data-clear]').onclick = () => update({ clear: true });
     root.querySelector('[type=checkbox]').onchange = e => update({ debug: e.target.checked });
+    if (!filtered) return data;
+    return shown.length ? { recent: shown } : null;
   }
-  async function update(payload) {
+  async function update(payload, exportButton) {
     if (refresh.disabled) return;
     refresh.disabled = true;
     root.inert = true;
-    status.textContent = '正在更新…';
+    status.textContent = exportButton ? '正在获取最新日志…' : '正在更新…';
     try {
       let data;
       try {
@@ -262,7 +279,22 @@ export function mountDiagnostics(parent) {
         data = await bounded(bridge.apiGet('diagnostics'));
       }
       if (!section.isConnected || parent.hidden) return;
-      render(data);
+      // Leaving this tab removes the original button. A later visit may
+      // repaint the same section, but must not resume the old download.
+      const download = exportButton?.isConnected;
+      const snapshot = render(data);
+      if (download) {
+        if (!snapshot) {
+          status.textContent = '没有匹配的最新记录，未导出。';
+          return;
+        }
+        const file = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(file);
+        link.download = 'tts-' + Date.now() + '.json';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      }
       status.textContent = payload?.debug != null && payload.debug !== data.debug
         ? '修改未生效，已显示当前记录状态，请重试。'
         : '已更新 ' + clock.format(Date.now());
@@ -270,7 +302,7 @@ export function mountDiagnostics(parent) {
       if (payload?.debug != null) root.replaceChildren();
       status.textContent = payload?.debug != null
         ? '无法确认是否记录正文和台词，请点击刷新核对。'
-        : '更新失败，请刷新重试。';
+        : exportButton ? '无法导出最新日志，请重试。' : '更新失败，请刷新重试。';
     } finally {
       refresh.disabled = root.inert = false;
     }

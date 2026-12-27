@@ -163,12 +163,17 @@ class SpeechTool:
             return
 
         self._save_body(state, state.body)
+        # Only a completed answer can spend a synthesis request. The presenter
+        # is free to deliver it as soon as the tool hands it back.
+        if reply.pending and reply.pending.after_body:
+            async with self.plans.voice_scope(event):
+                delivery.start_ordered(event, reply.pending)
         if state.already_sent():
             await delivery.flush_pending_voice(event, state.spoke)
             return
 
         speech = reply.pending
-        if speech is not None and not speech.audio_path:
+        if speech is not None and not speech.after_body:
             # Start as soon as the agent accepts this answer, independently of presentation.
             await delivery.flush_pending_voice(event, state.spoke)
             speech = None
@@ -244,20 +249,18 @@ class SpeechTool:
             return finish("本轮只回复文字。")
 
         speech = DeferredSpeech(speech_text)
-        if output_mode == "text_async_voice":
+        if output_mode in ("text_then_voice", "text_async_voice"):
+            speech.after_body = output_mode == "text_then_voice"
             reply.pending = speech
             reply.tool_sent = True
-            return finish("已安排独立发送语音。")
+            return finish("等待正文发送后再发语音。" if speech.after_body else "已安排独立发送语音。")
         # Leave time to return None before the native executor cancels the tool
         # and asks the model to handle an exception. User cancellation still propagates.
         deadline = None
         if plan and plan.tool_timeout and plan.tool_timeout > 0:
             deadline = entered + plan.tool_timeout - min(0.25, plan.tool_timeout * 0.1)
-        sent = await self.delivery.speak(event, speech, wait_body=output_mode == "text_then_voice", deadline=deadline)
+        sent = await self.delivery.speak(event, speech, deadline=deadline)
         if sent:
             reply.tool_sent = True
             return finish("语音已发送。", spoke=True)
-        if reply.pending:
-            reply.tool_sent = True
-            return finish("已合成，等待正文发送。")
         return finish("未确认语音发送，保留正文。")

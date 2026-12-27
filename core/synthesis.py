@@ -49,10 +49,12 @@ from .validation import clamp_int, normalize_proxy_url
 
 @dataclass(eq=False, repr=False)
 class DeferredSpeech:
-    """One attempt owns its group slot from synthesis through body confirmation."""
+    """One owner for the synthesis task, group reservation and resulting file."""
     text: str
+    after_body: bool = False
+    preparation: asyncio.Task[bool] | None = None
     audio_path: str = ""
-    gkey: tuple[str, str] | str = ""
+    gkey: tuple[str, str] | str | None = None
     expires_at: float = 0
 
 

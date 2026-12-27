@@ -139,7 +139,7 @@ class BetterTTSPlugin(Star):
                 if not (isinstance(route, (tuple, list)) and len(route) >= 2 and id(route[1]) in owned)
             ]
         self._web_handlers.clear()
-        await self.delivery.queue.close()
+        await self.delivery.close()
         if self._cleanup:
             await asyncio.gather(self._cleanup, return_exceptions=True)
             self._cleanup = None

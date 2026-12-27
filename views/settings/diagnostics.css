@@ -49,6 +49,7 @@
 .runtime .turn-duration { text-align: right; }
 .turn-context { display: flex; gap: 10px; color: var(--dim); min-width: 0; }
 .turn-context strong { color: var(--ink); font-weight: 600; }
+.turn-context small { margin-left: auto; flex: none; }
 .turn-info { gap: 4px; }
 .turn-result { overflow-wrap: anywhere; }
 .runtime .turn-result b {
@@ -83,6 +84,8 @@
   .runtime .turn-time { grid-area: time; display: flex; gap: 6px; align-items: center; }
   .runtime .turn-duration { grid-area: duration; font-size: 12px; color: var(--dim); }
   .runtime .turn-info { grid-area: info; }
+  .turn-context { display: grid; gap: 0 8px; grid-template-columns: minmax(0, 1fr) auto; }
+  .turn-context span { grid-area: 2 / 1 / auto / -1; }
   .turn-more { grid-area: more; }
   .runtimeValues { grid-template-columns: 1fr; }
   .runtimeValues > div { padding: 10px; }

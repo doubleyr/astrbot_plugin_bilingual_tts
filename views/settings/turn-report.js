@@ -2,6 +2,7 @@
 // must never change the explanation of an earlier decision.
 export const groups = {
   returned: '接口已返回',
+  text: '仅文字',
   skipped: '正常跳过',
   attention: '需要关注',
   error: '发生错误',
@@ -20,7 +21,6 @@ const progress = {
 };
 
 const outcomes = {
-
   disabled: ['skipped', '全局语音已关闭'],
   cooldown: ['skipped', '本群正在处理语音或还没到下次发声时间'],
   text_required: ['skipped', '台词可能遗漏信息，已保留完整文字'],
@@ -31,8 +31,6 @@ const outcomes = {
   blocked: ['attention', '本轮已停止发声', '检查方案、服务或会话权限是否变更。'],
   cancelled: ['attention', '语音任务已取消'],
   short: ['attention', '台词为空或清洗后没有可朗读内容', '检查语音规则中的清洗和跳过条件。'],
-  no_tool: ['attention', '模型没有调用语音工具，也没有提供台词', '若连续出现，检查聊天模型是否支持工具调用。'],
-  no_tag: ['attention', '没有找到语音台词', '检查聊天模型是否按简单模式输出语音标签。'],
   unfinished: ['attention', '正文尚不完整或仍有其他工具任务'],
   conflicting_voice: ['attention', '语音参数冲突，已保留文字', '检查模型是否重复提交了不同的台词。'],
   streaming_order: ['attention', '流式输出无法保证所选顺序', '检查聊天模型的流式输出设置。'],
@@ -53,9 +51,18 @@ export function turnReport(row) {
   switch (row.status) {
     case 'pending':
     case 'waiting_body': {
-      const last = row.steps.at(-1);
+      // A body callback can arrive in the middle of a speech request.
+      const last = row.steps.findLast(s => s.stage !== 'body');
       const fallback = row.status === 'waiting_body' ? '正在等正文发送确认' : '本轮尚未结束';
       result = ['progress', progress[last?.stage + '.' + last?.status] || fallback];
+      break;
+    }
+    case 'no_tool':
+    case 'no_tag': {
+      // Both prompts allow a plain reply. There is no submitted score
+      // from which to infer that the model fell below the threshold.
+      const smart = Number.isFinite(step('decision')?.threshold) || row.tier;
+      result = ['text', smart ? '未收到语音台词，无评分' : '未收到语音台词'];
       break;
     }
     case 'probability': {
@@ -93,12 +100,17 @@ export function turnReport(row) {
       break;
     }
     case 'sent': {
-      const hasReceipt = row.steps.some(s => s.stage === 'send' && s.status === 'receipt');
-      result = ['returned', hasReceipt ? '已取得语音消息编号' : '语音已提交，请在聊天端核对'];
-      if (row.steps.some(s => s.stage === 'body' && ['failed', 'rejected', 'unknown'].includes(s.status)))
-        result = ['attention', '语音接口已返回，文字发送有异常', '请在聊天端核对正文。'];
+      const send = row.steps.findLast(s => s.stage === 'send');
+      result = send?.status === 'receipt'
+        ? ['returned', '已取得语音消息编号']
+        : ['returned', '未取得语音消息编号', send?.detail || '请在聊天端核对是否收到。'];
       break;
     }
+  }
+  if (['returned', 'text', 'skipped'].includes(result[0]) &&
+      row.steps.some(s => s.stage === 'body' && ['failed', 'rejected', 'unknown', 'unconfirmed'].includes(s.status))) {
+    const voice = row.status === 'sent' ? '语音接口已返回' : '本轮未发语音';
+    result = ['attention', voice + '，文字发送有异常', '请在聊天端核对正文。'];
   }
   const [group, reason, hint = ''] = result;
   return { group, reason, hint };

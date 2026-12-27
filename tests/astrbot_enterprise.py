@@ -12,7 +12,7 @@ async def check_enterprise(event, path, platform, chat, deliver):
     from astrbot.core.platform.sources.lark import lark_event
     from astrbot.core.platform.sources.webchat.webchat_event import WebChatMessageEvent, webchat_queue_mgr
 
-    # Every case has one synthesis. Unsuccessful voice-only turns retain their
+    # Unsuccessful voice-only turns retain their
     # body. A negative body receipt must never trigger the waiting voice.
     cases = (
         ("ok", "sent"), ("upload", "send"), ("reject", "send"), ("timeout", "unknown"),
@@ -30,7 +30,12 @@ async def check_enterprise(event, path, platform, chat, deliver):
             status = platform.reply_state(target).log["status"]
             assert status == expected, (target.get_platform_name(), fault, status, calls)
             assert bool(plugin.rhythm.group_last_voice_ts) == (fault == "ok" and bool(target.get_group_id()))
-            plugin.synthesis.synthesize_with_custom_tts.assert_awaited_once()
+            if fault == "text":
+                # A synchronous rejection may precede admission to the service.
+                assert plugin.synthesis.synthesize_with_custom_tts.await_count <= 1
+                assert not platform.reply_state(target).pending
+            else:
+                plugin.synthesis.synthesize_with_custom_tts.assert_awaited_once()
             assert calls == (["body"] if fault == "text" else ["upload"] if fault in ("upload", "disable")
                              else ["upload", "voice"]), (fault, calls)
 

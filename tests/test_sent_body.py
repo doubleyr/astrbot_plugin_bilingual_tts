@@ -150,6 +150,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
 
     async def done(self):
         await self.tool.finish_voice_turn(self.event, self.run, None)
+        await asyncio.gather(*self.delivery.preparing)
 
     async def sent(self, text="正文"):
         self.event.result = NS(chain=[Plain(text=text)], result_content_type="llm")
@@ -548,7 +549,9 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.turn.cancellation_requested = True
         await self.done()
         self.delivery._flush_deferred.assert_not_awaited()
-        self.tool.rhythm.finish_group.assert_called_once()
+        # A cancelled native answer never spends a request or a group slot.
+        self.tool.rhythm.reserve_group.assert_not_called()
+        self.delivery.synthesis.provider_audio.assert_not_awaited()
 
     async def test_no_tool_cleans_history_and_body(self):
         reply_state(self.event).mode = ""
@@ -617,10 +620,32 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.event.result.chain, [Plain("正文")])
         self.tool.rhythm.finish_group.assert_called_once()
 
-    async def test_host_tool_deadline_keeps_original_answer(self):
+    async def test_ordered_voice_does_not_consume_the_host_tool_deadline(self):
         self.tool.before_tool(self.event, NS(name="send_voice_message", execution_timeout=0.05))
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return __file__
+
+        self.delivery.synthesis.provider_audio.side_effect = slow
+        self.assertIsNone(await asyncio.wait_for(self.call(), 0.5))
+        self.delivery.synthesis.provider_audio.assert_not_awaited()
+        await asyncio.wait_for(self.tool.finish_voice_turn(self.event, self.run, None), 0.5)
+        await asyncio.wait_for(started.wait(), 1)
+        self.assertEqual(reply_state(self.event).final.body, "正文")
+        release.set()
+        await asyncio.gather(*self.delivery.preparing)
+        self.delivery.synthesis.provider_audio.assert_awaited_once()
+
+    async def test_voice_first_still_observes_the_host_tool_deadline(self):
+        self.plans.get_output_mode.return_value = "voice_then_text"
+        self.tool.before_tool(self.event, NS(name="send_voice_message", execution_timeout=0.05))
+
         async def slow(*args, **kwargs):
             await asyncio.sleep(2)
+
         self.delivery.synthesis.provider_audio.side_effect = slow
         self.assertIsNone(await asyncio.wait_for(self.call(), 0.5))
         await self.done()
@@ -884,6 +909,7 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
             turn.emit("TURN_FINISHED")
             await pipeline_task
             await delivery.queue.idle.wait()
+            await asyncio.gather(*delivery.preparing)
 
         return {
             "timeline": timeline,
@@ -1046,7 +1072,7 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
             return fn(*args)
 
         for mode, expected in {
-            "text_then_voice": ["synth", "正文", "voice"],
+            "text_then_voice": ["正文", "synth", "voice"],
             "voice_then_text": ["synth", "voice", "正文"],
             "voice_only": ["synth", "voice"],
             "text_async_voice": ["正文", "synth", "voice"],
@@ -1118,12 +1144,16 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
                     await delivery.on_after_message_sent(event)
                     self.assertIs(event.send, sender)
                     self.assertEqual(delivery._flush_deferred.await_count, int(mode == "text_async_voice" or failure in ("none", "image")))
-                    self.assertEqual(delivery.synthesis.provider_audio.await_count, int(mode == "text_then_voice"))
+                    # Synchronous rejection cancels preparation before the
+                    # worker can submit a billable request.
+                    await asyncio.gather(*delivery.preparing, return_exceptions=True)
+                    charged = mode == "text_then_voice" and failure in ("none", "image")
+                    self.assertEqual(delivery.synthesis.provider_audio.await_count, int(charged))
                     self.assertFalse(rhythm.group_last_voice_ts)
 
     async def test_delivery_timeline(self):
         for mode, expected in {
-            "text_then_voice": ["synth_done", "text", "voice"],
+            "text_then_voice": ["text", "synth_done", "voice"],
             "voice_then_text": ["synth_done", "voice", "text"],
             "voice_only": ["synth_done", "voice"],
             "text_async_voice": ["text", "synth_done", "voice"],
@@ -1155,7 +1185,7 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(res["tool_ret"])
                     self.assertEqual(res["sent_texts"], ["正确答案"])
                     self.assertEqual(res["sent_records"], [])
-                    if mode == "text_async_voice":
+                    if mode in ("text_then_voice", "text_async_voice"):
                         self.assertCountEqual(res["timeline"], ["text", "synth_done"])
                     else:
                         self.assertEqual(res["timeline"], ["synth_done", "text"])

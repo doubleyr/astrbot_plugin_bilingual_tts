@@ -1,6 +1,8 @@
 """Exercise turn evidence from the same selection and cleaning code used in chat."""
 import json
 import unittest
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
 
 import test_plans as plan_cases
 import test_sent_body as reply_cases
@@ -52,6 +54,32 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         delivery.clean_line(next_event, "下一轮")
         row, old = rhythm.logs.export()
         self.assertEqual(row["content"]["spoken"], "下一轮")
+        self.assertIs(row["content_enabled"], True)
+        self.assertIs(old["content_enabled"], False)
         self.assertNotIn("content", old)
         rhythm.logs.clear()
         self.assertEqual(list(rhythm.logs.export()), [])
+
+    async def test_plain_replies_use_their_own_recording_permission_despite_later_switches(self):
+        plans, rhythm, prompts, _, delivery, _ = reply_cases.ProductTests().stack(smart=True)
+        for tool in (True, False):
+            plans.get_enable_advanced_tts.return_value = tool
+            rhythm.logs.debug = True
+            event = plan_cases.event()
+            result = NS(chain=[reply_cases.Plain("纯文字答复")], result_content_type="llm")
+            event.get_result = lambda: result
+            event.send = AsyncMock()
+            rhythm.logs.begin(event, plans)
+            await prompts.inject_voice_prompt_scoped(event, NS(system_prompt="", extra_user_content_parts=[]))
+            rhythm.logs.debug = False
+            rhythm.logs.begin(event, plans)
+            await delivery.handle_bilingual_tts(event)
+            await event.send(result)
+            await delivery.on_after_message_sent(event)
+            row = delivery.diagnostics()["recent"][0]
+            self.assertIs(row["content_enabled"], True)
+            self.assertEqual(row["content"], {"body": "纯文字答复"})
+            self.assertEqual(row["status"], "no_tool" if tool else "no_tag")
+            self.assertNotIn("mode", [s["stage"] for s in row["steps"]])
+            self.assertIn("confirmed", [s["status"] for s in row["steps"]])
+            delivery.synthesis.provider_audio.assert_not_awaited()

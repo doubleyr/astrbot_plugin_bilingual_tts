@@ -49,6 +49,7 @@ async function openDiagnostics(t, mobile = false) {
       recent, counts: { sent: 1 }, debug: false,
       environment: { ffmpeg: true, silk: false, warnings: ['缺少 SILK 编码器。'] },
     };
+    window.snapshot = data;
     window.saves = [];
     window.AstrBotPluginView = {
       ready: async () => {},
@@ -69,6 +70,7 @@ async function openDiagnostics(t, mobile = false) {
     };
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async s => { window.copied = s; } } });
     HTMLAnchorElement.prototype.click = async function () {
+      window.downloads = (window.downloads || 0) + 1;
       window.downloaded = await (await fetch(this.href)).json();
     };
   });
@@ -143,4 +145,84 @@ test('small screens, privacy recovery and advanced controls remain separate from
   await page.waitForSelector('.runtime ol');
   assert.equal(await page.isVisible('.logLimit input'), false);
   assert.match(await page.innerText('.runtime'), /正在记录正文/);
+});
+
+test('export refreshes text-only rows, preserving the selection even if it no longer matches', async t => {
+  const page = await openDiagnostics(t, true);
+  const rows = page.locator('.runtime li');
+  await page.click('[data-panel=settings] summary');
+  await page.check('.logDebug input');
+  await page.waitForSelector('[data-panel=settings][open] b');
+  await page.evaluate(() => {
+    const turn = {
+      ...snapshot.recent[0], status: 'no_tool', mode: 'tool',
+      steps: [{ stage: 'decision', status: 'eligible', threshold: 3, at: 0 },
+        { stage: 'skip', status: 'no_tool', at: 10 }],
+    };
+    snapshot.recent.unshift(
+      { ...turn, id: 12, content_enabled: true, content: { body: '只有文字' } },
+      { ...turn, id: 11, content_enabled: true, content: {} },
+      { ...turn, id: 10, content_enabled: false }
+    );
+  });
+  await page.click('[data-export]');
+  await page.waitForFunction(() => window.downloaded?.recent.length === 10);
+  assert.deepEqual(await page.evaluate(() => downloaded.recent.slice(0, 3).map(r => r.content_enabled)), [true, true, false]);
+  await page.selectOption('[data-filter=status]', 'group-text');
+  assert.equal(await rows.count(), 3);
+  assert.match(await rows.first().innerText(), /已记录正文[\s\S]*仅文字.*无评分/);
+  assert.match(await rows.nth(1).innerText(), /记录已开，暂无内容/);
+  assert.match(await rows.nth(2).innerText(), /本轮未开启记录/);
+  assert.doesNotMatch(await page.innerText('.runtime ol'), /只有文字/);
+  await page.uncheck('.logDebug input');
+  await page.waitForSelector('[data-panel=settings] b', { state: 'detached' });
+  assert.ok(await page.isVisible('[data-sensitive]'));
+  await rows.first().locator('summary').click();
+  await rows.first().locator('button').click();
+  assert.match(await page.evaluate(() => window.copied), /已记录正文[\s\S]*正文  只有文字/);
+  assert.ok(await page.evaluate(() => [...document.querySelectorAll('.runtime ol,.runtime li,.runtime pre')]
+    .every(el => el.scrollWidth <= el.clientWidth + 1)));
+  await page.selectOption('[data-filter=chat]', 'native:GroupMessage:123');
+  await page.evaluate(() => {
+    snapshot.recent.unshift({ ...snapshot.recent[2], id: 13 }, { ...snapshot.recent[0], id: 14, chat: '其他' });
+  });
+  await page.click('[data-export]');
+  await page.waitForFunction(() => window.downloaded.recent.length === 4);
+  assert.deepEqual(await page.evaluate(() => downloaded.recent.map(r => r.id)), [13, 12, 11, 10]);
+  assert.deepEqual(await page.evaluate(() => Object.keys(downloaded)), ['recent']);
+  await page.evaluate(() => { snapshot.recent = snapshot.recent.filter(row => row.chat === '朋友群'); });
+  await page.click('[data-export]');
+  await page.waitForSelector('.runtime [role=status]:has-text("未导出")');
+  assert.equal(await page.inputValue('[data-filter=status]'), 'group-text');
+  assert.equal(await page.inputValue('[data-filter=chat]'), 'native:GroupMessage:123');
+  assert.match(await page.innerText('[data-filter=chat]'), /无匹配/);
+  assert.equal(await page.locator('.runtime li summary').count(), 0);
+  assert.equal(await page.evaluate(() => window.downloads), 2);
+});
+
+test('failed or abandoned export never downloads a stale or unrelated snapshot', async t => {
+  const page = await openDiagnostics(t);
+  await page.evaluate(() => {
+    const bridge = window.AstrBotPluginView;
+    const get = bridge.apiGet;
+    bridge.apiGet = async path => {
+      if (path !== 'diagnostics') return get(path);
+      if (!window.delay) throw Error('offline');
+      await new Promise(resolve => { window.release = resolve; });
+      return get(path);
+    };
+  });
+  await page.click('[data-export]');
+  await page.waitForSelector('.runtime [role=status]:has-text("无法导出")');
+  assert.equal(await page.evaluate(() => window.downloads), undefined);
+  await page.evaluate(() => { window.delay = true; });
+  await page.click('[data-export]');
+  assert.ok(await page.isDisabled('[aria-label=刷新运行诊断]'));
+  await page.click('[data-page=plans]');
+  await page.waitForSelector('.runtimeBody [data-export]', { state: 'detached' });
+  await page.click('[data-page=general]');
+  await page.waitForSelector('#general');
+  await page.evaluate(() => window.release());
+  await page.waitForSelector('.runtime li summary');
+  assert.equal(await page.evaluate(() => window.downloads), undefined);
 });

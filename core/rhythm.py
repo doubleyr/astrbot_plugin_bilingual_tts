@@ -16,6 +16,7 @@ from ..defaults import (
     VOICE_TRANSCRIPT_TTL_SEC,
 )
 from .diagnostics import TurnLogs, step
+from .platform_receipts import normalized_message_id
 from .plans import VoicePlans
 from .sessions import SessionDirectory
 from .turn import reply_state
@@ -115,13 +116,6 @@ class ConversationRhythm:
             return None
         return bot, umo
 
-    @staticmethod
-    def _message_id(value):
-        if type(value) not in (str, int):
-            return ""
-        mid = str(value).strip()
-        return mid if mid != "0" and len(mid) <= 128 else ""
-
     def record_voice_transcript(self, event, speech_text, receipt):
         # Stock adapters often return None. Never infer an outgoing ID from the incoming event.
         if receipt is None:
@@ -131,7 +125,7 @@ class ConversationRhythm:
             if isinstance(receipt, dict)
             else getattr(receipt, "message_id", None) or getattr(receipt, "id", None)
         )
-        mid = self._message_id(raw_mid)
+        mid = normalized_message_id(raw_mid)
         if not mid or self.plans.closing:
             return
         key = self._transcript_key(event)
@@ -160,7 +154,7 @@ class ConversationRhythm:
         # Adapters such as QQ Official omit sender_id on Reply, relying on our recorded outgoing ID.
         if reply_sender and reply_sender != key[0]:
             return ""
-        mid = self._message_id(getattr(reply, "id", None))
+        mid = normalized_message_id(getattr(reply, "id", None))
         if not mid:
             return ""
         parts = getattr(reply, "chain", None)

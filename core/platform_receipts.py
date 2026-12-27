@@ -16,6 +16,14 @@ class DeliveryUnknown(RuntimeError):
     """A submit may have succeeded. Do not repeat it."""
 
 
+def normalized_message_id(value):
+    """Use the same opaque identifier for sent receipts and incoming quotes."""
+    if type(value) not in (str, int):
+        return ""
+    mid = str(value).strip()
+    return mid if mid != "0" and len(mid) <= 128 and mid.isprintable() else ""
+
+
 # Late lookup keeps optional adapter SDKs out of unrelated plugin loads.
 _NATIVE_SENDERS = {
     "aiocqhttp.aiocqhttp_message_event": "AiocqhttpMessageEvent",
@@ -34,14 +42,15 @@ _NATIVE_SENDERS = {
 }
 
 
-def native_sender(sender):
+def native_sender(sender, method_name="send"):
     """Only use stock wire formats for the corresponding unmodified send method."""
     method = getattr(sender, "__func__", None)
     module = getattr(method, "__module__", "") or ""
     source = module.removeprefix("astrbot.core.platform.sources.")
     if name := _NATIVE_SENDERS.get(source):
         cls = getattr(sys.modules.get(module), name, None)
-        if cls and method is cls.send:
+        registered = getattr(cls, method_name, None)
+        if method is getattr(registered, "__func__", registered):
             return source.split(".", 1)[0]
     return ""
 
