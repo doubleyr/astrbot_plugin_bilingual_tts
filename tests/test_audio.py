@@ -2,20 +2,14 @@
 
 import asyncio
 import base64
-import errno
 import gc
 import importlib
-import io
 import json
 import os
-import socket
-import ssl
 import sys
 import tempfile
 import threading
 import unittest
-import urllib.error
-import urllib.request  # Keep handler classes stable across isolated plugin imports.
 import weakref
 from collections import Counter
 from contextlib import asynccontextmanager
@@ -617,7 +611,6 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(pool, "_create_connection", connect))
         return started, release, pool, sent
 
-    @unittest.skipIf(network.aiohttp is None, "aiohttp unavailable")
     async def test_chat_rechecks_each_turn_after_connect_and_pool_wait(self):
         self.plans.config["tts_concurrency"] = 2
         self.plans.still_allowed = lambda event: event.allowed
@@ -648,7 +641,6 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(pool._acquired)
             await self.http.get_http_session().close()
 
-    @unittest.skipIf(network.aiohttp is None, "aiohttp unavailable")
     async def test_disconnect_after_writing_headers_never_replays_post(self):
         _, release, _, sent = self._hold_connection(disconnect=True)
         release.set()
@@ -656,7 +648,6 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             await self.syn.render_audio(MODEL, "好")
         self.assertEqual(sent.count(b"POST "), 1)
 
-    @unittest.skipIf(network.aiohttp is None, "aiohttp unavailable")
     async def test_preview_service_replaced_during_connect(self):
         started, release, _, sent = self._hold_connection()
         cfg = self._host()
@@ -670,7 +661,6 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 400)
         self.assertIn("停用或变更", message)
 
-    @unittest.skipIf(network.aiohttp is None, "aiohttp unavailable")
     async def test_connection_test_revoked_before_directory_or_ping(self):
         for protocol in ("openai", "minimax"):
             started, release, _, sent = self._hold_connection()
@@ -689,7 +679,6 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("停用或变更", message)
             await self.http.get_http_session().close()
 
-    @unittest.skipIf(network.aiohttp is None, "aiohttp unavailable")
     async def test_cloud_clone_sample_deleted_during_connect(self):
         started, release, _, sent = self._hold_connection()
         manager = self._cloning("openai")
@@ -704,7 +693,6 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("参考音频", str(result))
         manager._save_cloud_voice.assert_not_called()
 
-    @unittest.skipIf(network.aiohttp is None, "aiohttp unavailable")
     async def test_accepted_post_is_not_replayed_on_interrupted_body(self):
         calls = []
 
@@ -724,89 +712,21 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ["POST"])
         self.assertEqual(list(self.folder.iterdir()), [])
 
-    async def test_urllib_requests_are_never_replayed(self):
-        self.http.get_http_session = lambda: None
-        failed = urllib.error.URLError(ConnectionRefusedError())
-        partial = io.BytesIO(MP3)
-        partial.status = 200
-        partial.length = 1  # HTTPResponse bytes remaining after EOF
-        interrupted = io.BytesIO()
-        interrupted.status = 200
-        interrupted.read = MagicMock(side_effect=urllib.error.URLError(OSError(errno.EHOSTUNREACH, "offline")))
-        for failure in (failed, partial, interrupted, TimeoutError(), urllib.error.URLError(ConnectionResetError())):
-            with patch.object(self.http, "open_urllib", side_effect=[failure]) as calls:
-                with self.assertRaises(OSError):
-                    await self.syn.render_audio(MODEL, "好")
-                calls.assert_called_once()
-
-    async def test_urllib_no_late_writes_after_revoke_or_cancel_during_tls(self):
-        self.http.get_http_session = lambda: None
-        self.enterContext(patch.object(urllib.request, "getproxies", return_value={}))
-        self.enterContext(patch.object(socket, "create_connection"))
-        self.plans.still_allowed = lambda event: event.allowed
-        for cancel in (False, True):
-            started, release, closed = threading.Event(), threading.Event(), threading.Event()
-            connection = MagicMock()
-            connection.close.side_effect = closed.set
-            connection.sendall.side_effect = AssertionError("撤销后仍尝试写入")
-            event = NS(allowed=True)
-
-            def handshake(*args, **kwargs):
-                started.set()
-                release.wait(2)
-                return connection
-
-            with patch.object(ssl.SSLContext, "wrap_socket", side_effect=handshake) as tls:
-                async with self.syn.speech_slot(event=event):
-                    task = asyncio.create_task(self.syn.render_audio(MODEL, "好"))
-                    self.assertTrue(await asyncio.to_thread(started.wait, 1))
-                    if cancel:
-                        task.cancel()
-                        with self.assertRaises(asyncio.CancelledError):
-                            await task
-                        release.set()
-                    else:
-                        event.allowed = False
-                        release.set()
-                        with self.assertRaisesRegex(RuntimeError, "权限已变更"):
-                            await task
-                    self.assertTrue(await asyncio.to_thread(closed.wait, 1))
-                tls.assert_called_once()
-                connection.sendall.assert_not_called()
-
-    async def test_urllib_route_failure_does_not_repeat_connect_or_post(self):
-        # Exercise urllib's real handlers. They wrap both connect and sendall
-        # failures in URLError, even if the POST headers have already gone out.
-        self.http.get_http_session = lambda: None
-        self.enterContext(patch.object(urllib.request, "getproxies", return_value={}))
-        for scheme in ("http", "https"):
-            model = dict(MODEL, base_url=scheme + "://offline.invalid")
-            for code in (errno.ENETUNREACH, errno.EHOSTUNREACH):
-                for stage in ("connect", "send"):
-                    with self.subTest(scheme=scheme, code=code, stage=stage):
-                        connection = MagicMock()
-                        connection.makefile.return_value = io.BytesIO(
-                            b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(MP3) + MP3
-                        )
-                        failure = OSError(code, "secret")
-                        sockets = [connection]
-                        if stage == "connect":
-                            sockets.insert(0, failure)
-                        else:
-                            connection.sendall.side_effect = [None, failure]
-                        with (
-                            patch.object(socket, "create_connection", side_effect=sockets) as connect,
-                            patch.object(ssl.SSLContext, "wrap_socket", return_value=connection),
-                        ):
-                            with self.assertRaises(ConnectionError) as error:
-                                await self.syn.render_audio(model, "好")
-                            self.assertNotIn("secret", str(error.exception))
-                            connect.assert_called_once()
-                        if stage == "connect":
-                            connection.sendall.assert_not_called()
-                        else:
-                            self.assertEqual(connection.sendall.call_count, 2)
-                            self.assertTrue(connection.sendall.call_args_list[0].args[0].startswith(b"POST "))
+    async def test_cancel_or_timeout_during_connect_never_writes(self):
+        started, release, pool, sent = self._hold_connection()
+        task = asyncio.create_task(self.syn.render_audio(MODEL, "好"))
+        await asyncio.wait_for(started.wait(), 1)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertFalse(pool._acquired)
+        request = self.http.request(MODEL["base_url"], headers={}, data=b"speech", timeout=0.01)
+        with self.assertRaisesRegex(TimeoutError, "语音服务响应超时"):
+            await asyncio.wait_for(request, 1)
+        release.set()
+        await asyncio.sleep(0)
+        self.assertFalse(sent)
+        self.assertFalse(pool._acquired)
 
     async def test_no_retry_even_on_transient_failure(self):
         for status in (401, 408, 429, 500, 502, 503, 504):
@@ -866,17 +786,9 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         async def request(*args, **kwargs):
             yield NS(status=200, headers=headers)
 
-        for session in (None, NS(request=request)):
-            if session and network.aiohttp is None:
-                continue
-            response = io.BytesIO(PCM)
-            response.status, response.headers = 200, headers
-            with (
-                patch.object(self.http, "get_http_session", return_value=session),
-                patch.object(self.http, "open_urllib", return_value=response),
-                self.assertRaisesRegex(RuntimeError, "有效音频"),
-            ):
-                await self.syn.render_audio(model, "好")
+        self.http.get_http_session = lambda: NS(request=request)
+        with self.assertRaisesRegex(RuntimeError, "有效音频"):
+            await self.syn.render_audio(model, "好")
 
     async def test_mp3_requires_complete_frame_after_metadata(self):
         id3 = b"ID3\x04" + bytes(6)
@@ -944,7 +856,6 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         continued = b"OggS\0\x05" + OPUS[page + 6 : page + 26] + b"\x01\x01\0"
         self.assertEqual(speech.compressed_audio_format(unfinished + continued), "ogg")
 
-    @unittest.skipIf(network.aiohttp is None, "aiohttp unavailable")
     async def test_online_preview_validates_audio_even_with_media_content_type(self):
         service = cloning.VoiceDiscovery(http=self.http)
         cfg = {"protocol": "elevenlabs", "proxy": "http://127.0.0.1:8080"}
@@ -968,43 +879,26 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "有效音频"):
                 await service.fetch_preview_audio(cfg, url)
 
-    async def test_both_transports_reject_redirect_and_hide_error_body(self):
+    async def test_only_public_downloads_allow_redirects(self):
+        calls = []
+
         @asynccontextmanager
-        async def request(*args, **kwargs):
-            self.assertFalse(kwargs["allow_redirects"])
-            yield NS(status=302)
+        async def request(method, url, **kwargs):
+            calls.append((method, kwargs["allow_redirects"]))
+            yield NS(status=200) if kwargs["allow_redirects"] else NS(status=302, reason="secret")
 
-        response = urllib.error.HTTPError("https://example.invalid", 302, "secret", {}, io.BytesIO(b"secret"))
-        with patch.object(self.http, "open_urllib", side_effect=response):
-            for session in (NS(request=request), None):
-                if session and network.aiohttp is None:
-                    continue
-                with patch.object(self.http, "get_http_session", return_value=session):
-                    with self.assertRaises(network.HTTPStatusError) as error:
-                        await self.syn.render_audio(MODEL, "好")
-                    self.assertEqual(error.exception.status, 302)
-                    self.assertNotIn("secret", str(error.exception))
-
-    async def test_fallback_stops_retrying_after_cancellation(self):
-        started, release = threading.Event(), threading.Event()
-
-        def slow(*args, **kwargs):
-            started.set()
-            release.wait(2)
-            raise TimeoutError()
-
-        with (
-            patch.object(self.http, "get_http_session", return_value=None),
-            patch.object(self.http, "open_urllib", side_effect=slow) as calls,
-        ):
-            task = asyncio.create_task(self.syn.synthesize_with_custom_tts(MODEL, "好"))
-            self.assertTrue(await asyncio.to_thread(started.wait, 1))
-            task.cancel()
-            release.set()
-            with self.assertRaises(asyncio.CancelledError):
-                await task
-            calls.assert_called_once()
-        self.assertEqual(list(self.folder.iterdir()), [])
+        self.http.get_http_session = lambda: NS(request=request)
+        self.http.read_aiohttp_bytes_limited = AsyncMock(return_value=MP3)
+        with self.assertRaises(network.HTTPStatusError) as error:
+            await self.syn.render_audio(MODEL, "好")
+        self.assertEqual(error.exception.status, 302)
+        self.assertNotIn("secret", str(error.exception))
+        with self.assertRaises(network.HTTPStatusError):
+            await self.http.request(MODEL["base_url"], headers={"Authorization": "secret"}, timeout=1)
+        result = await self.http.request(MODEL["base_url"], headers={"User-Agent": "tts"}, timeout=1)
+        self.assertEqual(result, (200, MP3))
+        self.assertEqual(calls, [("POST", False), ("GET", False), ("GET", True)])
+        self.http.read_aiohttp_bytes_limited.assert_awaited_once()
 
     async def test_bounded_transfer(self):
         async def chunks(size):
@@ -1012,15 +906,9 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             yield b"4"
 
         response = NS(content=NS(iter_chunked=chunks))
-        for limit in (3, 4):
-            if limit == 3:
-                with self.assertRaises(RuntimeError):
-                    self.http.read_urllib_bytes_limited(io.BytesIO(b"1234"), limit)
-                with self.assertRaises(RuntimeError):
-                    await self.http.read_aiohttp_bytes_limited(response, limit)
-            else:
-                self.assertEqual(self.http.read_urllib_bytes_limited(io.BytesIO(b"1234"), limit), b"1234")
-                self.assertEqual(await self.http.read_aiohttp_bytes_limited(response, limit), b"1234")
+        with self.assertRaisesRegex(RuntimeError, "超过上限"):
+            await self.http.read_aiohttp_bytes_limited(response, 3)
+        self.assertEqual(await self.http.read_aiohttp_bytes_limited(response, 4), b"1234")
 
     @staticmethod
     async def _wait_until(predicate):
@@ -1131,8 +1019,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
 
         self.http.get_http_session = lambda: NS(request=request)
         self.http.read_aiohttp_bytes_limited = AsyncMock(side_effect=[b'{"id":"consent_1"}', b'{"id":"voice_ready"}'])
-        with patch.object(cloning, "aiohttp", MagicMock()):
-            await manager._create_cloud_voice({"source": "m:voice", "protocol": "openai", "language": "zh"})
+        await manager._create_cloud_voice({"source": "m:voice", "protocol": "openai", "language": "zh"})
         self.assertEqual(urls, [
             "https://example.invalid/v1/audio/voice_consents",
             "https://example.invalid/v1/audio/voices",

@@ -6,14 +6,10 @@ import asyncio
 import copy
 import sqlite3
 
+import aiohttp
 from astrbot.api import AstrBotConfig
 
-from ..compat import (
-    aiohttp,
-    error_response,
-    json_response,
-    web_request,
-)
+from ..compat import error_response, json_response, web_request
 from ..providers import codec, effective_profile, endpoint, minimax
 from ..providers.common import response_object
 from .catalog import ProviderCatalog, connection_identity, hosted_model
@@ -80,9 +76,9 @@ class VoiceManager:
         url = endpoint(cfg["base_url"], proto)
         suffix = codec(proto).PATH
         url = url.removesuffix(suffix) + "/" + operation.lstrip("/")
+        if not cfg.get("api_key"):
+            raise ValueError("请检查语音服务密钥")
         session = self.http.get_http_session()
-        if not session or not cfg.get("api_key"):
-            raise ValueError("请检查 aiohttp 和语音服务密钥")
         kwargs = {}
         if fields:
             form = aiohttp.FormData()
@@ -256,9 +252,9 @@ class VoiceManager:
             return json_response(await asyncio.to_thread(self.library.execute, req))
         except asyncio.TimeoutError:
             return error_response("在线请求超时，请检查网络连接或代理设置", status_code=504)
+        except aiohttp.InvalidURL:
+            return error_response("语音服务地址无效，请检查连接设置", status_code=400)
         except ValueError as exc:
-            if aiohttp is not None and isinstance(exc, aiohttp.InvalidURL):
-                return error_response("语音服务地址无效，请检查连接设置", status_code=400)
             return error_response(str(exc), status_code=400)
         except (OSError, sqlite3.Error):
             return error_response("音色库读写失败，请检查插件数据目录", status_code=500)

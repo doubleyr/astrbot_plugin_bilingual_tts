@@ -199,6 +199,8 @@ class PromptBuilder:
         tool = plans.get_enable_advanced_tts()
         smart = plans.get_enable_smart_judge()
         rules = self._static_rules(req, tool=tool, smart=smart)
+        # The prompt owns the controls even on a text-only draw.
+        state.mode = "tool" if tool else "simple"
         if state.tool_sent or state.attempted:
             hint = ("本轮语音已处理，不要重复已发送的正文，不要再次调用语音工具。"
                     if state.tool_sent else "本轮只回文字，不再调用语音工具或附加语音标签。")
@@ -209,7 +211,6 @@ class PromptBuilder:
         if state.blocked:
             hint = f"[语音状态] 本轮只回文字（{state.blocked}），不要调用语音工具或附加语音标签。"
         else:
-            state.mode = "tool" if tool else "simple"
             hint = (f"[语音指令] 达到 {state.threshold}/5 且适合朗读时才可发声。"
                     if smart else "[语音指令] 本轮允许发声，不适合朗读时只回文字。")
         quote = self.rhythm.match_quote(event)

@@ -39,7 +39,7 @@ class SpeechTool:
 
     async def begin_voice_turn(self, event: AstrMessageEvent, run_context):
         reply = reply_state(event)
-        if not reply.mode and not reply.blocked:
+        if not reply.mode:
             return
         if MessageCompleted is None or TextPart is None:
             return

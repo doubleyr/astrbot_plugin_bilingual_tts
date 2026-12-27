@@ -63,6 +63,7 @@ async def replay(
     from astrbot.api.event import AstrMessageEvent, ResultContentType
     from astrbot.api.message_components import Image, Plain, Record
     from astrbot.api.provider import LLMResponse, ProviderRequest
+    from astrbot.builtin_stars.builtin_commands.commands.conversation import ConversationCommands
     from astrbot.core import astrbot_config
     from astrbot.core.agent.events import TurnFinished, TurnResult
     from astrbot.core.agent.run_context import ContextWrapper
@@ -75,6 +76,7 @@ async def replay(
     from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
     from astrbot.core.pipeline.respond import stage as respond
     from astrbot.core.pipeline.result_decorate import stage as decorate
+    from astrbot.core.platform.astr_message_event import event_context
     from astrbot.core.platform.message_type import MessageType
     from astrbot.core.platform.sources.webchat.webchat_event import (
         WebChatMessageEvent,
@@ -306,6 +308,13 @@ async def replay(
         await start_body(text)
         timeline.append("body")
         texts.append(text)
+        if problem == "stop_command" and len(texts) == 1:
+            # AstrBot's /stop requests cancellation without stopping event propagation.
+            request = copy.copy(event.message_obj)
+            request.message_id = "2"
+            request.message = [Plain("/stop")]
+            command = AstrMessageEvent("/stop", request, event.platform_meta, event.session_id)
+            await ConversationCommands(NS(get_locale=AsyncMock(return_value="zh-CN"))).stop(command)
         if problem == "body_error":
             raise TimeoutError()
         return problem != "rejected" or len(texts) == 1 and split
@@ -403,6 +412,7 @@ async def replay(
 
     try:
         with (
+            event_context(event) if problem == "stop_command" else nullcontext(),
             patch("astrbot.core.astr_agent_runtime.hooks.call_event_hook", hook),
             patch.object(respond, "call_event_hook", hook),
             patch.object(decorate.star_handlers_registry, "get_handlers_by_event_type", return_value=[]),
@@ -433,6 +443,8 @@ async def replay(
         assert context.registered_web_apis == [foreign]
 
     label = (mode, tool, buffer, problem, tool_body, split, timeline, texts)
+    if problem == "stop_command":
+        assert event.get_extra("agent_stop_requested") and not event.is_stopped(), label
     assert timeline.count("model") == expected_queries, label
     assert delivered_images == ([image] if image else []), (label, delivered_images)
     silent = problem in ("low_score", "missing_score", "zero_probability", "text", "missing_script", "code_only")
@@ -442,7 +454,7 @@ async def replay(
     assert spoken == ([] if silent else [script]), (label, spoken)
     unconfirmed = problem in ("rejected", "missing_hook", "body_error", "webchat_body")
     voice = (
-        not silent and problem not in ("synth", "empty", "revoke", "stop", "cancel_hook")
+        not silent and problem not in ("synth", "empty", "revoke", "stop", "stop_command", "cancel_hook")
         and not (unconfirmed and mode == "text_then_voice")
     )
     assert timeline.count("voice_start") == timeline.count("voice") == int(voice), label
@@ -467,7 +479,8 @@ async def replay(
         if mode == "text_then_voice":
             expected = {
                 "missing_hook": "waiting_body", "body_error": "unconfirmed", "rejected": "unconfirmed",
-                "webchat_body": "unconfirmed", "cancel_hook": "cancelled", "stop": "blocked", "revoke": "blocked",
+                "webchat_body": "unconfirmed", "cancel_hook": "cancelled", "revoke": "blocked",
+                "stop": "blocked", "stop_command": "blocked",
             }.get(problem, expected)
         assert row["status"] == expected, (label, row)
     assert ("body_start" in timeline) == visible, label
@@ -556,6 +569,8 @@ async def main():
                         await replay(mode, tool=tool, buffer=buffer, problem=source, split=True)
                         cases += 1
                 if mode == "text_then_voice":
+                    await replay(mode, tool=tool, buffer=buffer, problem="stop_command", split=True)
+                    cases += 1
                     for problem in ("revoke", "stop", "record_mid_turn", "record_text", "record_voice", "cancel_hook"):
                         await replay(mode, tool=tool, buffer=buffer, problem=problem)
                         cases += 1
