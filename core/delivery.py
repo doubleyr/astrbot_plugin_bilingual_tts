@@ -6,7 +6,6 @@ import asyncio
 import os
 import re
 import time
-import unicodedata
 from functools import partial
 from weakref import ref
 
@@ -19,12 +18,10 @@ from ..compat import ResultContentType
 from ..defaults import (
     AFTER_SENT_DELETE_DELAY_SEC,
     CACHE_DELETE_DELAY_SEC,
-    CODE_PATTERN,
     DEFERRED_CACHE_DELETE_DELAY_SEC,
     MEANINGFUL_SPEECH_PATTERN,
     PLUGIN_DISPLAY_NAME,
     TTS_TIMEOUT_SEC,
-    URL_PATTERN,
 )
 from .catalog import ProviderCatalog
 from .cleaning import SpeechCleaner
@@ -45,24 +42,8 @@ from .rhythm import ConversationRhythm
 from .runtime import DeliveryQueue
 from .sessions import SessionDirectory
 from .synthesis import DeferredSpeech, Synthesizer
-from .tags import ReplyText, join_fragments, may_have_code, parse_reply, trim_body
-from .turn import FinalBody, reply_state, voice_allowed, voice_score
-
-
-# Enclosed digits, dingbats and CJK numerals, including double and dark circles.
-_CIRCLED_NUMBER = re.compile(r"[①-⑳⓪-⓿❶-➓㉈-㉏㉑-㉟㊀-㊉㊱-㊿🄋🄌]")
-_LIST_ITEM = re.compile(r"^[\s>]*(?:[-*+]\s+|[•‣◦▪●]|\(?[0-9一二三四五六七八九十]+[)、]|\d+\.(?!\d))")
-
-
-def _requires_text(body: str) -> bool:
-    """Keep material that needs to be copied or read as a structure."""
-    # Preserve the marker before NFKC turns e.g. ① into a bare digit.
-    body = unicodedata.normalize("NFKC", _CIRCLED_NUMBER.sub("•", body))
-    if URL_PATTERN.search(body) or (may_have_code(body) and CODE_PATTERN.search(body)):
-        return True
-    rows = body.splitlines()
-    return (sum(bool(_LIST_ITEM.match(row)) for row in rows) >= 2
-            or sum("|" in row for row in rows) >= 2)
+from .tags import parse_reply, requires_text
+from .turn import FinalBody, clean_chain, normalized, reply_state, voice_allowed, voice_score
 
 
 class ReplyDelivery:
@@ -134,56 +115,8 @@ class ReplyDelivery:
 
     @staticmethod
     def _read_chain(result, *, fallback=True):
-        """Remove controls across text fragments without moving attachments or quotes."""
-        if len(result.chain) == 1 and isinstance(result.chain[0], Plain):
-            answer = parse_reply(result.chain[0].text or "")
-            if answer.changed:
-                text = answer.visible if fallback else answer.body
-                result.chain = [Plain(text)] if text else []
-            return answer
-
-        texts = [item.text or "" for item in result.chain if isinstance(item, Plain)]
-        if not any("<" in text or "[" in text for text in texts):
-            return ReplyText(" ".join(texts))
-        removed = []
-        joined, offsets = join_fragments(texts)
-        answer = parse_reply(joined, removed=removed)
-        if not answer.changed:
-            return ReplyText(" ".join(texts))
-
-        output = []
-        starts = iter(offsets)
-        index = 0
-        for item in result.chain:
-            if not isinstance(item, Plain):
-                output.append(item)
-                continue
-            text = item.text or ""
-            pos = next(starts)
-            end = pos + len(text)
-            start = pos
-            keep = []
-            while index < len(removed) and removed[index][0] < end:
-                left, right = removed[index]
-                if left > start:
-                    keep.append(text[start-pos:left-pos])
-                start = right
-                if right > end:
-                    break
-                index += 1
-            if start < end:
-                keep.append(text[start-pos:])
-            cleaned = "".join(keep)
-            if cleaned.strip():
-                output.append(item if cleaned == text else Plain(trim_body(cleaned)))
-        # Match later presenter output using the actual surviving components.
-        parts = tuple(item.text for item in output if isinstance(item, Plain))
-        body = trim_body(" ".join(parts))
-        if fallback and not answer.body:
-            first = next(i for i, part in enumerate(result.chain) if isinstance(part, Plain))
-            output.insert(first, Plain(answer.visible))
-        result.chain = output
-        return ReplyText(body, answer.script, answer.score, changed=True, body_parts=parts if len(parts) > 1 else ())
+        answer, result.chain = clean_chain(result.chain, fallback=fallback)
+        return answer
 
     def _bind_body(self, event, result):
         state = reply_state(event)
@@ -248,7 +181,7 @@ class ReplyDelivery:
             query = state.other_tools or (state.native and state.native.pending_call(other_only=True))
             shown = self._read_chain(result, fallback=not query)
             answer = state.answer or shown
-            if query and (not state.answer or not shown.body.strip().endswith(answer.visible.strip())):
+            if query and (not state.answer or not normalized(shown.body).endswith(normalized(answer.visible))):
                 return
             content(event, "body", answer.body)
             if state.mode and not self.plans.closing:
@@ -286,10 +219,7 @@ class ReplyDelivery:
             return False
 
         async with self.plans.voice_scope(event):
-            # Component boundaries matter to list detection. Keep the original
-            # space-joined text for matching the presenter's reply.
-            body = "\n".join(answer.body_parts) or answer.visible
-            line = self.prepare_line(event, answer.script, answer.score, body=body, source="simple")
+            line = self.prepare_line(event, answer.script, answer.score, body=answer.visible, source="simple")
             if not line:
                 return False
             mode = self.plans.get_output_mode()
@@ -332,7 +262,7 @@ class ReplyDelivery:
             self.rhythm.skip(event, "short")
             return ""
         line = self.clean_line(event, text)
-        if line and self.plans.get_output_mode() == "voice_only" and _requires_text(body):
+        if line and self.plans.get_output_mode() == "voice_only" and requires_text(body):
             self.rhythm.skip(event, "text_required")
             return ""
         return line

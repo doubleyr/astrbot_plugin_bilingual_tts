@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from astrbot.api.message_components import Plain
 
 from ..compat import ResultContentType
-from .tags import ReplyText, parse_reply, tool_script, trim_body
+from .tags import ReplyText, join_body, join_fragments, parse_reply, tool_script, trim_body
 
 if TYPE_CHECKING:
     from asyncio import Event
@@ -20,6 +20,57 @@ if TYPE_CHECKING:
 
 def normalized(text: str) -> str:
     return "".join(text.split())
+
+
+def clean_chain(chain: list, *, fallback=False) -> tuple[ReplyText, list]:
+    """Remove controls across text fragments without moving attachments or quotes."""
+    if len(chain) == 1 and isinstance(chain[0], Plain):
+        answer = parse_reply(chain[0].text or "")
+        if answer.changed:
+            text = answer.visible if fallback else answer.body
+            chain = [Plain(text)] if text else []
+        return answer, chain
+
+    texts = [item.text or "" for item in chain if isinstance(item, Plain)]
+    if not any("<" in text or "[" in text for text in texts):
+        return ReplyText(join_body(texts)), chain
+    removed = []
+    joined, offsets = join_fragments(texts)
+    answer = parse_reply(joined, removed=removed)
+    if not answer.changed:
+        return ReplyText(join_body(texts)), chain
+
+    output = []
+    starts = iter(offsets)
+    index = 0
+    for item in chain:
+        if not isinstance(item, Plain):
+            output.append(item)
+            continue
+        text = item.text or ""
+        pos = next(starts)
+        end = pos + len(text)
+        start = pos
+        keep = []
+        while index < len(removed) and removed[index][0] < end:
+            left, right = removed[index]
+            if left > start:
+                keep.append(text[start-pos:left-pos])
+            start = right
+            if right > end:
+                break
+            index += 1
+        if start < end:
+            keep.append(text[start-pos:])
+        cleaned = "".join(keep)
+        if cleaned.strip():
+            output.append(item if cleaned == text else Plain(trim_body(cleaned)))
+    # Match later presenter output using the actual surviving components.
+    body = trim_body(join_body([item.text for item in output if isinstance(item, Plain)]))
+    if fallback and not answer.body:
+        first = next(i for i, part in enumerate(chain) if isinstance(part, Plain))
+        output.insert(first, Plain(answer.visible))
+    return ReplyText(body, answer.script, answer.score, changed=True), output
 
 
 def body_text(text: str) -> str:
@@ -125,7 +176,7 @@ class VoiceTurn:
     narration: str = ""
     body: str = ""
     held_result: Any = None
-    extra: list = field(default_factory=list)
+    held_chain: list = field(default_factory=list)
     sent: set[str] = field(default_factory=set)
     sent_result: Any = None
     presenting: Any = None
@@ -134,6 +185,34 @@ class VoiceTurn:
     spoke: bool = False
     hide_body: bool = False
     tool_timeout: float | None = None
+
+    @property
+    def extra(self):
+        return [part for part in self.held_chain if not isinstance(part, Plain)]
+
+    def _narration_chain(self):
+        if self.held_chain:
+            return self.held_chain
+        # AstrBot 4.30.5 flattens the history before the tool runs. With a
+        # buffered presenter the original parts still precede this tool event.
+        events = getattr(self.turn, "_events", ())
+        if not isinstance(events, list) or len(events) < 2:
+            return []
+        message, started = (_field(event, "payload") for event in events[-2:])
+        if (_field(message, "type") != "message.completed" or _field(started, "type") != "tool.started"
+                or not any(_field(call, "id") == started.call_id for call in self.decision.tool_calls)):
+            return []
+        return [Plain(part.text) for part in message.content if part.type == "plain"]
+
+    def structured_body(self, body: str) -> str:
+        """Restore component boundaries only for the answer selected by the tool."""
+        if body != body_text(self.narration):
+            return body
+        chain = self._narration_chain()
+        if len(chain) < 2:
+            return body
+        answer, _ = clean_chain(chain)
+        return answer.body if normalized(answer.body) == normalized(body) else body
 
     def pending_call(self, *, other_only=False) -> bool:
         messages = self.run.messages
@@ -183,7 +262,7 @@ class VoiceTurn:
             return False
         self.decision = decision
         self.narration = narration
-        self.extra = [c for c in result.chain if not isinstance(c, Plain)]
+        self.held_chain = result.chain
         self.held_result = result
         result.chain = []
         return True
@@ -218,7 +297,7 @@ class FinalBody:
     """The next matching chain is either queued narration or a fresh MessageCompleted."""
     expected: str
     body: str
-    extra: list = field(default_factory=list)
+    held_chain: list = field(default_factory=list)
 
     def _suffix(self, chain, indices):
         # AstrBot appends the components of each buffered message verbatim.
@@ -250,12 +329,14 @@ class FinalBody:
             if not _same_text(result.chain[indices[-1]].text or "", self.expected):
                 return False
             indices = indices[-1:]
-        first = indices[0]
-        replaced = set(indices)
-        chain = [part for i, part in enumerate(result.chain) if i not in replaced]
-        if self.body:
-            chain.insert(first, Plain(self.body))
-        result.chain = [*chain, *self.extra]
+        first, end = indices[0], indices[-1] + 1
+        source = self.held_chain or result.chain[first:end]
+        answer, replacement = clean_chain(source)
+        if not self.body or answer.body != self.body:
+            replacement = [part for part in source if not isinstance(part, Plain)]
+            if self.body:
+                replacement.insert(0, Plain(self.body))
+        result.chain = result.chain[:first] + replacement + result.chain[end:]
         return True
 
 

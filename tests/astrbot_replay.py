@@ -59,7 +59,7 @@ async def replay(
     mode, *, tool, buffer, problem="", narration="", split=False, fragmented=False, indent="", tool_body="",
 ):
     from astrbot.api.event import AstrMessageEvent, ResultContentType
-    from astrbot.api.message_components import Plain, Record
+    from astrbot.api.message_components import Image, Plain, Record
     from astrbot.api.provider import LLMResponse, ProviderRequest
     from astrbot.core import astrbot_config
     from astrbot.core.agent.events import TurnFinished, TurnResult
@@ -91,6 +91,10 @@ async def replay(
         body, script = "お誕生日おめでとうございます。", "生日快乐！"
     if problem == "translated_time":
         body, script = "请于 18:45 前到达。", "十八時四十五分までに来てください。"
+    list_image = Image(file="list-illustration.png") if problem == "list_attachment" else None
+    delivered_parts = []
+    if list_image:
+        script = "先备份再安装"
     if tool_body == "plain":
         script = body
     supplied = script
@@ -228,10 +232,14 @@ async def replay(
                 args["score"] = score
             if problem != "missing_script":
                 args["text"] = supplied
-            if fragmented:
+            if fragmented or list_image:
+                chain = [Plain("要不"), Plain("等等")]
+                if list_image:
+                    del args["reply_text"]
+                    chain = [Plain("①备份"), list_image, Plain(f"②安装<voice>{script}</voice>")]
                 return LLMResponse(
                     role="assistant",
-                    result_chain=event.chain_result([Plain("要不"), Plain("等等")]),
+                    result_chain=event.chain_result(chain),
                     tools_call_args=[args],
                     tools_call_name=["send_voice_message"],
                     tools_call_ids=["b"],
@@ -291,6 +299,8 @@ async def replay(
         voice_sent.set()
 
     async def send(message):
+        if list_image:
+            delivered_parts.extend(p.text.strip() if isinstance(p, Plain) else p for p in message.chain)
         if any(isinstance(x, Record) for x in message.chain):
             await send_voice()
             if problem == "send":
@@ -428,6 +438,17 @@ async def replay(
 
     label = (mode, tool, buffer, problem, tool_body, split, timeline, texts)
     assert timeline.count("model") == expected_queries, label
+    if list_image:
+        assert "synth" not in timeline and "voice_start" not in timeline, label
+        assert row["status"] == "text_required", (label, row)
+        assert delivered_parts == ["①备份", list_image, "②安装"], (label, delivered_parts)
+        lines = [
+            line.strip() for message in history if message["role"] == "assistant"
+            for part in message.get("content") or () if part["type"] == "text"
+            for line in part["text"].splitlines() if line.strip()
+        ]
+        assert lines == ["①备份", "②安装"], (label, lines)
+        return
     silent = problem in ("low_score", "missing_score", "zero_probability", "text", "missing_script", "code_only")
     silent |= problem in ("record_text", "record_mid_turn")
     silent |= tool and problem == "fallback"
@@ -562,6 +583,9 @@ async def main():
                 await replay(mode, tool=tool, buffer=buffer, problem="query", split=True)
                 cases += 2
                 if tool:
+                    if mode == "voice_only":
+                        await replay(mode, tool=True, buffer=buffer, problem="list_attachment")
+                        cases += 1
                     for tool_body, problem in (
                         ("plain", ""), ("plain", "synth"), ("tagged", ""), ("tagged", "synth"),
                         ("tagged", "low_score"), ("tagged", "missing_script"), ("placeholder", ""),

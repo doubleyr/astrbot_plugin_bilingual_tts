@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
-from ..defaults import CODE_PATTERN
+from ..defaults import CODE_PATTERN, URL_PATTERN
 
 # Scan individual controls, never retry a search for a closing tag from every
 # opening tag. Incomplete pairs lose the markup but keep their text visible.
@@ -21,6 +22,32 @@ _SCORE = re.compile(r"""\s+score\s*=\s*(["']?)([1-5])\1\s*""", re.I)
 def may_have_code(text):
     """Fast path for ordinary prose, shared with the speech cleaner."""
     return "`" in text or "~~~" in text or "    " in text or "\t" in text
+
+
+# Enclosed digits, dingbats and CJK numerals, including double and dark circles.
+_CIRCLED_NUMBER = re.compile(r"[①-⑳⓪-⓿❶-➓㉈-㉏㉑-㉟㊀-㊉㊱-㊿🄋🄌]")
+_LIST_ITEM = re.compile(r"^[\s>]*(?:[-*+]\s+|[•‣◦▪●]|\(?[0-9一二三四五六七八九十]+[)、]|\d+\.(?!\d))")
+
+
+def requires_text(body: str) -> bool:
+    """Keep material that needs to be copied or read as a structure."""
+    # Preserve the marker before NFKC turns e.g. ① into a bare digit.
+    body = unicodedata.normalize("NFKC", _CIRCLED_NUMBER.sub("•", body))
+    if URL_PATTERN.search(body) or (may_have_code(body) and CODE_PATTERN.search(body)):
+        return True
+    rows = body.splitlines()
+    return (sum(bool(_LIST_ITEM.match(row)) for row in rows) >= 2
+            or sum("|" in row for row in rows) >= 2)
+
+
+def join_body(parts: list[str]) -> str:
+    """Keep AstrBot's spacing unless it would erase structure across components."""
+    body = " ".join(parts)
+    if len(parts) > 1 and not requires_text(body):
+        rows = "\n".join(parts)
+        if requires_text(rows):
+            return rows
+    return body
 
 
 def tool_script(text: str) -> str:
@@ -147,7 +174,6 @@ class ReplyText:
     script: str = ""
     score: int | None = None
     changed: bool = False
-    body_parts: tuple[str, ...] = ()
 
     @property
     def visible(self):
