@@ -52,6 +52,7 @@ async function openSettings(t, { mobile = false, voices = [voice], ruleId = 'def
       ready: async () => {},
       apiGet: async () => structuredClone(config),
       apiPost: async (path, body) => {
+        if (path === 'library' && body.action === 'list') return { items: config.library };
         if (path === 'tts/preview') {
           previews.push(structuredClone(body));
           const header = atob('UklGRmQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUADAAA=');
@@ -78,6 +79,26 @@ async function openSettings(t, { mobile = false, voices = [voice], ruleId = 'def
 async function saved(page) {
   await page.waitForSelector('#sync[data-state=saved]', { state: 'attached' });
   return page.evaluate(() => saves.at(-1));
+}
+
+for (const [protocol, model] of [['fish_audio', 's1'], ['openai', 'FunAudioLLM/CosyVoice2-0.5B']]) {
+  test(`${protocol} labels a newly selected recording before saving its transcript`, async t => {
+    const page = await openSettings(t, { prepare(config) {
+      Object.assign(config.config.custom_tts_models[0], { protocol, model });
+      config.audio_profiles[protocol] = config.audio_profiles.fish_audio;
+      config.library[0].transcript = voice.sample_text;
+      config.routing.voice_presets = [{ ...voice, voice_id: 'ordinary', sample_id: '', sample_text: '' }];
+    } });
+    await page.click('[data-page=studio]');
+    await page.click('#toneSelect');
+    await page.click('#clips');
+    await page.click('[data-kind=custom] .option-main');
+    await page.click('#toneApply');
+    assert.equal(await page.innerText('#toneSelect'), '克隆 · 原录音');
+    assert.equal(await page.evaluate(() => saves.length), 0);
+    await page.click('#saveVoice');
+    assert.deepEqual((await saved(page)).voice_presets, [voice]);
+  });
 }
 
 test('an incompatible hosted recording can be disabled and cannot be re-enabled', async t => {

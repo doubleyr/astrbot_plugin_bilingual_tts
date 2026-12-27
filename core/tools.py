@@ -95,7 +95,7 @@ class SpeechTool:
         state.decision = decision
         state.conflicting_voice = conflict
         state.narration = narration
-        state.body = body
+        state.body = state.structured_body(body)
         return state
 
     @staticmethod
@@ -180,7 +180,7 @@ class SpeechTool:
             # Buffered presenters still own the original MessageCompleted. Rewrite
             # that chain in place. Pending audio stays with the turn until claimed or expired.
             reply.final = FinalBody(
-                state.narration if queued else body, body, state.extra
+                state.narration if queued else body, body, state.held_chain
             )
         if not queued and (body or state.extra):
             self._emit(state, event, body)
@@ -218,7 +218,7 @@ class SpeechTool:
                 self._emit(state, event, "")
             state.decision = None
             state.held_result = None
-            state.extra = []
+            state.held_chain = []
             state.notice = None
             return "当前任务尚未完成，未发送语音。"
 

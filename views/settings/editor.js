@@ -352,13 +352,10 @@ function editVoice(p, i, draft, back) {
     sampleText = v.sample_text || '';
   const toneButton = $('#toneSelect');
   const paintTone = () => {
-    const value = toneName({ ...v, use_default_tone: useDefault, tone_missing: missingTone, voice_id: toneId, sample_id: sampleId });
-    toneButton.querySelector('span').textContent =
-      controls ? value : '请先选择语音服务';
+    toneButton.querySelector('span').textContent = controls ? toneName(read()) : '请先选择语音服务';
     toneButton.classList.toggle('empty-tone', !controls || (!useDefault && !toneId && !sampleId));
   };
   toneButton.addEventListener('refreshlabel', paintTone);
-  paintTone();
   function applyTone(voice, sample, text) {
     useDefault = !voice && !sample;
     toneId = voice;
@@ -466,6 +463,7 @@ function editVoice(p, i, draft, back) {
         }
       : {}),
   });
+  paintTone();
   // A fixed format or disabled slider is an effective playback value.
   // Keep its original preference when moving the draft between dialogs.
   function retainPreferences(voice, saved) {
