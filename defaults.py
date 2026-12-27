@@ -8,16 +8,17 @@ PLUGIN_VERSION = "1.7.1"
 COSYVOICE_MODEL = "FunAudioLLM/CosyVoice2-0.5B"
 
 VOICE_TAG_PATTERN = re.compile(
-    r"<(?:voice|jp)(?=[\s>])(?:\s+score\s*=\s*['\"]?([1-5])['\"]?)?[^>]*>([\s\S]*?)</(?:voice|jp)>",
+    r"<(?:voice|jp)(?=[\s>])([^>]*)>([\s\S]*?)</(?:voice|jp)>",
     re.IGNORECASE,
 )
 UNCLOSED_TAG_PATTERN = re.compile(r"</?(?:voice|jp)(?:\s+[^>]*)?>", re.IGNORECASE)
 VOICE_MARKER_PATTERN = re.compile(r"\[voice\]", re.IGNORECASE)
-MEANINGFUL_SPEECH_PATTERN = re.compile(r"[\w\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
+MEANINGFUL_SPEECH_PATTERN = re.compile(r"[^\W_]")
 # A negative request must not count as an invitation to speak.
 NEGATED_VOICE_REQUEST = re.compile(
-    r"(?:别|不要|不用|别再|别老|暂停|关掉|停掉|拒绝)\s*(?:给我)?\s*(?:发|用|回|放|来条|来一段)?\s*语音"
+    r"(?:别|不要|不用|别再|别老|暂停|关掉|停掉|拒绝|不方便听)\s*(?:给我)?\s*(?:发|用|回|放|来)?(?:条|一条|一段|个|一个)?\s*语音"
     r"|(?:别|不要|不用)\s*(?:念|读|说)出来"
+    r"|(?:打字|文字回复)(?:就行|就好|即可)|只(?:用|要|发|回)文字"
 )
 INTENT_SPEAK_PATTERN = re.compile(
     r"(?:用|发|回|来条|来一段|切换成?)\s*语音(?:说|回|念|读|聊聊)?"
@@ -27,7 +28,7 @@ INTENT_SPEAK_PATTERN = re.compile(
 CODE_BLOCK_PATTERN = re.compile(r"```[\s\S]*?```")
 INLINE_CODE_PATTERN = re.compile(r"`([^`]*)`")
 MD_LINK_PATTERN = re.compile(r"\[([^\]]+)\]\((?:https?://|www\.)[^)]+\)")
-URL_PATTERN = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
+URL_PATTERN = re.compile(r"(?:https?://|www\.)[^\s，。！？；、<>「」“”]+", re.IGNORECASE)
 MD_BOLD_PATTERN = re.compile(r"\*\*([^*\n]+?)\*\*")
 STAR_ACTION_PATTERN = re.compile(r"(?<!\*)\*[^*\n]{1,40}\*(?!\*)")
 MD_HEADING_QUOTE_PATTERN = re.compile(r"(?m)^\s*(?:#{1,6}\s+|>\s+|[-*+]\s+)")
@@ -48,7 +49,7 @@ STALE_CACHE_AGE_SEC = 600.0
 SESSIONS_SAVE_DEBOUNCE_SEC = 10.0
 
 TTS_CONCURRENCY_LIMIT = 4
-TTS_QUEUE_SEC = 2.0
+TTS_QUEUE_SEC = 30.0
 ACCESS_KEYS = ("enable",)
 SAVE_FAILED = "保存失败，已恢复原设置。请检查配置目录权限和磁盘空间后重试。"
 TTS_TIMEOUT_SEC = 15.0
@@ -77,10 +78,6 @@ VALID_CUSTOM_PROTOCOLS = (
 )
 VALID_CUSTOM_FORMATS = ("mp3", "wav", "opus", "flac", "pcm16", "ogg", "aac")
 
-AUDIO_LRU_CACHE_MAX_ITEMS = 32
-AUDIO_LRU_CACHE_MAX_BYTES = 2 * 1024 * 1024
-AUDIO_LRU_CACHE_MAX_TOTAL_BYTES = 16 * 1024 * 1024
-AUDIO_LRU_CACHE_TTL_SEC = 1800.0
 AUDIO_MIME_MAP = {
     ".mp3": "audio/mpeg",
     ".wav": "audio/wav",
@@ -117,8 +114,6 @@ MAX_KNOWN_SESSIONS = 500
 MAX_UMO_LIST_ITEMS = 500
 MAX_TEXT_FIELD_LEN = 5000
 MAX_RHYTHM_SESSIONS = 500
-VOICE_BOOST_DURATION_SEC = 300.0
-VOICE_BOOST_TURNS = 3
 VOICE_TRANSCRIPT_TTL_SEC = 1800.0
 MAX_SESSION_TRANSCRIPTS = 10
 

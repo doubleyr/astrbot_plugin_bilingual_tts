@@ -1,69 +1,12 @@
-"""Event-local observation of native sends and text-only streaming."""
+"""Event-local observation of native sends."""
 from __future__ import annotations
 
+import time
 from collections import Counter
 
 from astrbot.api.message_components import Plain
 
-from .prompts import PromptBuilder
-from .turn import plain_text
-
-
-async def clean_text_stream(stream):
-    """Pass ordinary deltas through. Tags and code fences can span deltas."""
-    pending = []
-    visible = False
-    async for chain in stream:
-        if getattr(chain, "type", None) == "reasoning":
-            yield chain
-            continue
-        text = plain_text(chain)
-        if not pending and not any(c in text for c in "<[`~"):
-            visible = visible or bool(text.strip())
-            yield chain
-        else:
-            pending.append(chain)
-    if not pending:
-        return
-    raw = "".join(plain_text(chain) for chain in pending)
-    speech, tagged, marker, clean, _ = PromptBuilder.extract_tags_from_text(raw, empty_fallback=False)
-    if not tagged and not marker:
-        for chain in pending:
-            yield chain
-        return
-    if not visible and not clean:
-        clean = " ".join(speech)
-    if clean:
-        clean = raw[:len(raw) - len(raw.lstrip())] + clean
-    for chain in pending:
-        parts = []
-        for part in chain.chain:
-            if not isinstance(part, Plain):
-                parts.append(part)
-            elif clean:
-                parts.append(Plain(clean))
-                clean = ""
-        if parts:
-            yield chain.derive(parts)
-
-
-def protect_text_stream(event):
-    # STREAMING_RESULT bypasses decoration. Filter before the adapter sees
-    # deltas, without changing the host streaming preference for text turns.
-    send = getattr(event, "send_streaming", None)
-    if not callable(send):
-        return
-    local = "send_streaming" in vars(event)
-
-    async def filtered(generator, *args, **kwargs):
-        if event.send_streaming is filtered:
-            if local:
-                event.send_streaming = send
-            else:
-                del event.send_streaming
-        return await send(clean_text_stream(generator), *args, **kwargs)
-
-    event.send_streaming = filtered
+from .diagnostics import step
 
 
 def _plain_ids(chain):
@@ -80,6 +23,7 @@ class BodyReceipt:
     """
 
     def __init__(self, event, result):
+        self.start = time.monotonic()
         self.result = result
         self.required = None
         self.delivered = Counter()
@@ -95,12 +39,18 @@ class BodyReceipt:
                 self.required = _plain_ids(result)
             message = args[0] if args else kwargs.get("message", kwargs.get("chain"))
             parts = _plain_ids(message)
+            started = time.monotonic()
             try:
                 response = await self.original(*args, **kwargs)
-            except BaseException:
+            except BaseException as exc:
                 if parts:
+                    step(event, "body", "failed", start=started, error=type(exc).__name__,
+                         outcome="unconfirmed" if getattr(event, "_btts_target_result", None) is result else None)
                     self.restore(event)
                 raise
+            if parts:
+                step(event, "body", "rejected" if response is False else "returned", start=started,
+                     parts=sum(parts.values()), required=sum(self.required.values()))
             if parts and response is not False:
                 self.delivered.update(parts)
             if (parts and response is False) or self.complete() or not self.required:

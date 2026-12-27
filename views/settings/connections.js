@@ -267,7 +267,7 @@ function bindCatalog(protocol, request) {
     status.textContent = '正在测试连接…';
     $('#error').textContent = '';
     try {
-      const result = await bounded(bridge.apiPost('tts/ping', body), 22000);
+      const result = await bounded(bridge.apiPost('tts/ping', body), 52000);
       if (!btn.isConnected || ticket !== generation) return;
       const ids = result.models || [];
       fill(ids);

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import math
-import time
 
 from astrbot.api import AstrBotConfig
 from astrbot.api.event import AstrMessageEvent
@@ -66,7 +65,7 @@ class Commands:
         self.synthesis = synthesis
 
     async def btts_status(self, event: AstrMessageEvent):
-        """查看当前语音插件状态、说话倾向与会话节奏"""
+        """查看当前语音插件状态、说话倾向与群冷却"""
         async with self.plans.voice_scope(event):
             result = await self._btts_status_scoped(event)
         yield result
@@ -130,20 +129,7 @@ class Commands:
         }
         output_mode = self.plans.get_output_mode()
         out_text = out_map.get(output_mode, "文字在前 + 语音")
-        rkey = self.rhythm.get_rhythm_key(event)
-        rstate = self.rhythm.session_rhythm.get(rkey, {})
-        now_m = time.monotonic()
-        rhythm_tags = []
-        if (
-            smart_on
-            and 0 < tendency < 100
-            and int(rstate.get("boost_turns") or 0) > 0
-            and now_m < float(rstate.get("boost_until") or 0.0)
-        ):
-            rhythm_tags.append(f"活跃加分中(余{rstate['boost_turns']}轮)")
-        if self.rhythm.is_group_in_cooldown(event):
-            rhythm_tags.append("群聊冷却中")
-        rhythm_str = " | ".join(rhythm_tags) if rhythm_tags else "常规"
+        cooldown = "冷却中" if self.rhythm.is_group_in_cooldown(event) else "未冷却"
         platform_lines = "\n".join(self._platform_status_lines(event, output_mode))
         return event.plain_result(
             f"【{PLUGIN_DISPLAY_NAME} v{PLUGIN_VERSION}】\n"
@@ -151,7 +137,7 @@ class Commands:
             f"人格：{self.plans.voice['_persona_id']}（{self.plans.voice['_source']}）\n"
             f"状态：{status}（{out_text}）\n"
             f"发声策略：{mode_text}\n"
-            f"会话节奏：{rhythm_str}\n"
+            f"群聊冷却：{cooldown}\n"
             f"{self.rhythm.delivery_summary()}\n"
             f"语音模式：{'工具模式' if adv_on else '简单模式'}\n"
             f"语音语言：{lang}\n"

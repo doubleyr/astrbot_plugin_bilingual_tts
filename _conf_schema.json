@@ -7,6 +7,13 @@
     "default": true,
     "invisible": true
   },
+  "tts_concurrency": {
+    "description": "每个语音连接的并发上限",
+    "hint": "每个连接独立排队，支持 1 到 32，已有队列清空后生效。",
+    "invisible": true,
+    "type": "int",
+    "default": 4
+  },
   "tts_provider_id": {
     "description": "语音服务",
     "hint": "请在侧栏的声音设置中选择语音服务。",
@@ -58,7 +65,7 @@
   },
   "enable_smart_judge": {
     "description": "智能判断说话时机",
-    "hint": "根据聊天内容和最近几轮的回复决定是否发语音。连续发过语音后会降低频率，收到语音时更倾向于用语音回复。",
+    "hint": "由模型按当前场景评分，发声门槛只取决于所选档位。用户明确要求语音时可跳过评分。",
     "obvious_hint": false,
     "type": "bool",
     "default": true,
@@ -127,7 +134,7 @@
   },
   "advanced": {
     "description": "高级设置",
-    "hint": "文本清洗、字数上限、群聊冷却、缓存清理与自定义提示词模板。",
+    "hint": "文本清洗、字数上限、群聊冷却、临时文件清理与自定义提示词模板。",
     "obvious_hint": false,
     "type": "object",
     "collapsed": true,
@@ -148,14 +155,14 @@
       },
       "skip_code_and_url": {
         "description": "跳过代码块和链接",
-        "hint": "台词里有代码块或网址时，整条回复只发文字。只想删掉这些内容再朗读，可关闭此项并开启文本清洗。",
+        "hint": "只略过台词里的代码和链接，保留其余内容。",
         "obvious_hint": false,
         "type": "bool",
         "default": true
       },
       "skip_regex_rules": {
         "description": "自定义跳过规则",
-        "hint": "每行一条正则表达式。匹配任意一条时，只发文字。",
+        "hint": "每行一条正则表达式。只略过台词里匹配的片段。",
         "obvious_hint": false,
         "type": "text",
         "default": ""

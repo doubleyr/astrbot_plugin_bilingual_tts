@@ -36,6 +36,7 @@ from ..defaults import (
     SAME_LANG_ALIASES,
     SAME_LANG_LABEL,
     TTS_TIMEOUT_SEC,
+    TTS_QUEUE_SEC,
 )
 from ..providers import audio_options, effective_profile, endpoint, minimax, sanitize_extra
 from .catalog import ProviderCatalog
@@ -200,7 +201,7 @@ class Preview:
 
     async def api_ping_custom_tts(self):
         try:
-            return await asyncio.wait_for(self._test_connection(), timeout=19)
+            return await asyncio.wait_for(self._test_connection(), timeout=TTS_QUEUE_SEC + 19)
         except asyncio.TimeoutError:
             return error_response("连接测试超时，请稍后重试", status_code=504)
 
@@ -253,12 +254,11 @@ class Preview:
                 latency_ms = int((time.monotonic() - t0) * 1000)
                 return json_response({"ok": True, "latency_ms": latency_ms, **info})
 
-            async with self.synthesis.speech_slot(13.0) as remaining:
+            async with self.synthesis.speech_slot(13.0, service=("direct", model_cfg.get("id"))) as remaining:
                 audio_path = await asyncio.wait_for(
                     self.synthesis.synthesize_with_custom_tts(
                         model_cfg,
                         "你好",
-                        bypass_cache=True,
                         max_retries=0,
                         total_timeout=min(12.0, remaining),
                     ),
@@ -301,7 +301,7 @@ class Preview:
 
     async def api_preview_tts(self):
         try:
-            return await asyncio.wait_for(self._preview_request(), timeout=35)
+            return await asyncio.wait_for(self._preview_request(), timeout=TTS_QUEUE_SEC + 35)
         except asyncio.TimeoutError:
             return error_response("试听超时，请稍后重试", status_code=504)
 
@@ -316,14 +316,14 @@ class Preview:
         # 试听使用独立参数，兼容旧版请求中附带的清洗规则。
         adv = payload.get("advanced")
         if not isinstance(adv, dict):
-            return await self._preview_voice(payload, resample=payload.get("resample") is True)
+            return await self._preview_voice(payload)
         try:
             parsed = self.settings.parse_config({"advanced": adv, "custom_tts_models": []})
         except (TypeError, ValueError, OverflowError) as exc:
             return error_response(str(exc), status_code=400)
         token = self.plans.turn_voice.set(parsed)
         try:
-            return await self._preview_voice(payload, resample=payload.get("resample") is True)
+            return await self._preview_voice(payload)
         finally:
             self.plans.turn_voice.reset(token)
 
@@ -427,12 +427,12 @@ class Preview:
         try:
             return await self._preview_voice(
                 {"voice_language": SAME_LANG_LABEL, "text": raw, "enable_advanced_tts": True},
-                prepared=model, resample=payload.get("resample") is True,
+                prepared=model,
             )
         finally:
             self.plans.turn_voice.reset(token)
 
-    async def _preview_voice(self, payload, *, prepared=None, resample=False):
+    async def _preview_voice(self, payload, *, prepared=None):
         use_advanced = bool(payload.get("enable_advanced_tts", self.plans.get_enable_advanced_tts()))
         provider_id = str(payload.get("tts_provider_id", "") or "").strip()
         if not use_advanced and not self.catalog.connected_provider(provider_id):
@@ -495,11 +495,10 @@ class Preview:
         audio_path = None
         try:
             if use_advanced and custom_model:
-                async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC) as remaining:
+                async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC, service=("direct", custom_model.get("id"))) as remaining:
                     audio_path = await asyncio.wait_for(
                         self.synthesis.synthesize_with_custom_tts(
                             custom_model, speech_text, emotion=str(payload.get("emotion") or "")[:120],
-                            bypass_cache=resample,
                             total_timeout=remaining,
                         ),
                         timeout=remaining,
@@ -509,7 +508,7 @@ class Preview:
                 if not tts_provider:
                     return error_response("未找到可用的语音模型，请检查声音设置", status_code=400)
                 options = payload.get("voice_options")
-                async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC) as remaining:
+                async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC, service=("host", provider_id)) as remaining:
                     audio_path = await asyncio.wait_for(
                         self.synthesis.provider_audio(
                             tts_provider,
@@ -518,7 +517,6 @@ class Preview:
                             emotion=payload.get("emotion"),
                             pitch=payload.get("pitch"),
                             preview=True,
-                            bypass_cache=resample,
                             total_timeout=remaining,
                         ),
                         timeout=remaining,

@@ -185,9 +185,6 @@ class FinalBody:
     speech: Any = None
     extra: list = field(default_factory=list)
 
-    def matches_stream(self, result) -> bool:
-        return _same_text(plain_text(result), self.body)
-
     def apply(self, result) -> bool:
         if not _is_llm(result) or not getattr(result, "chain", None):
             return False

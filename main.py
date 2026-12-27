@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 from astrbot.api import AstrBotConfig, logger
@@ -11,21 +12,19 @@ from astrbot.api.provider import LLMResponse, ProviderRequest
 from astrbot.api.star import Context, Star, register
 
 from .compat import (
-    HAS_WEB_API,
+    HAS_WEB_API, json_response, web_request,
 )
-from .core.cache import AudioCache
 from .core.catalog import ProviderCatalog
 from .core.cleaning import SpeechCleaner
 from .core.cloning import VoiceManager
 from .core.commands import Commands
+from .core.diagnostics import model_done
 from .core.delivery import ReplyDelivery
 from .core.files import AudioFiles
 from .core.http import Transport
 from .core.library import VoiceLibrary
 from .core.migration import LegacyMigration
-from .core.outbound import protect_text_stream
 from .core.plans import VoicePlans
-from .core.platforms import check_delivery_allowed
 from .core.preview import Preview
 from .core.prompts import PromptBuilder
 from .core.rhythm import ConversationRhythm
@@ -52,7 +51,6 @@ class BetterTTSPlugin(Star):
         self.config = config
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self.files = AudioFiles(config=self.config)
-        self.cache = AudioCache()
         self.catalog = ProviderCatalog(context=self.context)
         self.http = Transport()
         self.migration = LegacyMigration(config=self.config)
@@ -63,7 +61,6 @@ class BetterTTSPlugin(Star):
         )
         self.cleaning = SpeechCleaner(plans=self.plans)
         self.synthesis = Synthesizer(
-            cache=self.cache,
             catalog=self.catalog,
             files=self.files,
             http=self.http,
@@ -83,7 +80,6 @@ class BetterTTSPlugin(Star):
         self.prompts = PromptBuilder(plans=self.plans, rhythm=self.rhythm, sessions=self.sessions)
         self.cloning = VoiceManager(
             config=self.config,
-            cache=self.cache,
             catalog=self.catalog,
             http=self.http,
             library=self.library,
@@ -120,16 +116,7 @@ class BetterTTSPlugin(Star):
             sessions=self.sessions,
             synthesis=self.synthesis,
         )
-        self.tools = SpeechTool(
-            catalog=self.catalog,
-            cleaning=self.cleaning,
-            files=self.files,
-            plans=self.plans,
-            prompts=self.prompts,
-            rhythm=self.rhythm,
-            synthesis=self.synthesis,
-        )
-        self.settings.diagnostics = self.delivery.diagnostics
+        self.tools = SpeechTool(self.delivery)
         self.migration.migrate_legacy_config()
         # v1.2 有模型但未记录选择时曾使用第一个模型，保留其原有行为。
         if not config.get("persona_config_version"):
@@ -152,7 +139,6 @@ class BetterTTSPlugin(Star):
         self.plans.closing = True
         self.library.closing = True
         await self.delivery.queue.close()
-        await self.synthesis.shared.close()
         tasks = list(self._bg_tasks)
         for task in tasks:
             task.cancel()
@@ -164,7 +150,6 @@ class BetterTTSPlugin(Star):
             await self.files.close()
         finally:
             self.rhythm.clear()
-            self.cache.clear()
             await self.http.close()
             await asyncio.to_thread(self.library.close_sample_reader)
 
@@ -184,6 +169,9 @@ class BetterTTSPlugin(Star):
         if not HAS_WEB_API or not hasattr(self.context, "register_web_api"):
             return
         try:
+            self.context.register_web_api(
+                f"/{PLUGIN_NAME}/diagnostics", self.api_diagnostics, ["GET", "POST"], "Voice diagnostics"
+            )
             self.context.register_web_api(
                 f"/{PLUGIN_NAME}/config",
                 self.api_get_config,
@@ -220,6 +208,17 @@ class BetterTTSPlugin(Star):
         except Exception:
             logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 注册左侧栏配置页面 Web API 失败。")
 
+    async def api_diagnostics(self):
+        logs = self.rhythm.logs
+        if web_request.method == "POST":
+            payload = await web_request.json(default=None)
+            if isinstance(payload, dict):
+                if payload.get("clear") is True:
+                    logs.clear()
+                if type(payload.get("debug")) is bool:
+                    logs.debug = payload["debug"]
+        return json_response(self.delivery.diagnostics())
+
     async def api_get_sessions(self):
         return await self.sessions.api_get_sessions()
 
@@ -242,46 +241,28 @@ class BetterTTSPlugin(Star):
             if not self.config.get("enable", True) or self.plans.closing:
                 return
             voice = await self.plans._resolve_voice(event)
-            if not voice.get("_enabled"):
-                if voice.get("_muted"):
-                    protect_text_stream(event)
-                return
-            token = self.plans.turn_voice.set(voice)
-            try:
-                # The tool schema stays available even on a temporary ban. Only
-                # the tool arguments may contain the answer, after a preamble.
-                if self.plans.get_enable_advanced_tts():
-                    event.set_extra("enable_streaming", False)
-                    return
-                active_rate = (
-                    self.plans.get_speak_tendency()
-                    if self.plans.get_enable_smart_judge()
-                    else self.plans.get_speak_probability()
-                )
-                user_msg = (getattr(event, "message_str", "") or "").strip()
-                if (
-                    not check_delivery_allowed(event, self.plans.get_output_mode())[0]
-                    or self.rhythm.is_group_in_cooldown(event)
-                    or (active_rate <= 0 and self.rhythm.detect_voice_intent(user_msg) != "speak")
-                ):
-                    protect_text_stream(event)
-                    return
+            if voice.get("_enabled") or voice.get("_muted"):
                 event.set_extra("enable_streaming", False)
-            finally:
-                self.plans.turn_voice.reset(token)
 
     @filter.on_llm_request()
     async def inject_voice_prompt(self, event: AstrMessageEvent, req: ProviderRequest):
-        if not self.config.get("enable", True) or self.plans.closing:
-            self.sessions.record_session_from_event(event)
-            self.prompts.block_voice_request(event, req, "disabled")
-            return
-        async with self.plans.voice_scope(event):
-            return await self.prompts.inject_voice_prompt_scoped(event, req)
+        event._btts_deciding = time.monotonic()
+        try:
+            if not self.config.get("enable", True) or self.plans.closing:
+                self.sessions.record_session_from_event(event)
+                self.rhythm.logs.begin(event, self.plans)
+                self.prompts.block_voice_request(event, req, "disabled")
+                return
+            async with self.plans.voice_scope(event):
+                self.rhythm.logs.begin(event, self.plans)
+                return await self.prompts.inject_voice_prompt_scoped(event, req)
+        finally:
+            event._btts_model_start = time.monotonic()
 
     @filter.on_llm_response(priority=10)
     async def strip_voice_tags_from_llm_response(self, event: AstrMessageEvent, resp: LLMResponse):
         """在响应落盘进多轮历史前剥离 <voice> 标签，避免上下文污染与重复 Token 消耗。"""
+        model_done(event)
         return await self.delivery.strip_voice_tags_from_llm_response(event, resp)
 
     @filter.on_decorating_result(priority=10)
@@ -309,7 +290,7 @@ class BetterTTSPlugin(Star):
 
         @filter.on_agent_done(priority=10)
         async def finish_voice_turn(self, event: AstrMessageEvent, run_context, response):
-            return await self.tools.finish_voice_turn(event, run_context, response, self.delivery)
+            return await self.tools.finish_voice_turn(event, run_context, response)
 
     @filter.llm_tool(name="send_voice_message")
     async def send_voice_message_tool(
@@ -323,6 +304,7 @@ class BetterTTSPlugin(Star):
         style: str = "",
         intensity: float | None = None,
         score: float | None = None,
+        voice_intent: str = "normal",
     ) -> str | None:
         """遵守本轮发声指令，向当前会话发送一条口语语音，同时填写完整正文。
 
@@ -332,6 +314,7 @@ class BetterTTSPlugin(Star):
             emotion(string): 当前台词对应的情绪/语调标签（已指定固定情绪时留空，否则按语境填写；如 happy、excited、gentle、shy、proud、sad、angry、surprised、whispering、sarcastic、calm）。
             speed(number): 相对所选声音的语速倍率（默认 1.0，按本轮允许范围调整）。
             style(string): 可选演绎风格。
+            voice_intent(string): 用户本轮明确要求语音填 request，拒绝语音填 refuse，其余填 normal。
             score(number): 智能判断时提交本轮发声评分，整数 1 至 5。
             intensity(number): 可选情绪强度，0 到 1。
             reply_text(string): 完整文字回复，不含语音标签；还需其他工具时填空字符串。
@@ -346,7 +329,7 @@ class BetterTTSPlugin(Star):
         try:
             async with self.plans.voice_scope(event):
                 return await self.tools.send_voice_message_tool_scoped(
-                    event, text, language, emotion, speed, reply_text, style, intensity, score
+                    event, text, language, emotion, speed, reply_text, style, intensity, score, voice_intent
                 )
         finally:
             event._btts_tool_running = False

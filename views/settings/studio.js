@@ -687,7 +687,7 @@ function bindStudio(read, draft, setTuning) {
       try {
         const res = await bounded(
           bridge.apiPost('tts/preview', ordinaryPayload(v, words.value.trim() || words.placeholder, '跟随正文')),
-          39000
+          69000
         );
         if (gen !== viewState.generation || !words.isConnected) return;
         if (!res?.audio_base64)

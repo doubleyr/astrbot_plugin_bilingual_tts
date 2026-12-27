@@ -1,20 +1,21 @@
 import { esc } from './components.js';
 import { state } from './store.js';
+import { flushChanges } from './sync.js';
 import { bridge, bounded } from './bridge.js';
 
 const decisions = {
   eligible: '交给模型判断', disabled: '总开关关闭', unmatched: '未匹配方案',
   incomplete: '方案缺少配置', muted_plan: '仅发文字', changed: '方案已更改',
   unsupported_platform: '当前平台或场景不支持',
-  cooldown: '群聊冷却', invite: '仅应邀', probability: '未抽中',
+  refuse: '用户只要文字', cooldown: '群聊冷却', invite: '仅应邀', probability: '未抽中',
 };
 const skips = {
   streaming_order: '流式输出无法保留指定顺序',
   no_tool: '未调用语音工具', no_tag: '未给语音标记', score: '评分未通过',
-  cooldown: '群聊冷却', rule: '命中跳过规则', short: '有效字符不足', long: '超过字数上限',
+  cooldown: '群聊冷却', short: '没有可朗读内容', long: '超过字数上限',
 };
 const results = {
-  sent: '接口正常返回', synthesis: '合成失败', send: '发送异常', cooldown: '冷却',
+  sent: '接口已返回', unknown: '发送结果未知', synthesis: '合成失败', send: '发送异常', cooldown: '冷却',
   busy: '繁忙', expired: '排队过期', blocked: '状态变化', cancelled: '取消',
 };
 const number = (v) => Number.isSafeInteger(v) && v > 0 ? v : 0;
@@ -27,54 +28,49 @@ function distribution(title, labels, counts = {}) {
       `<div class="distRow"><span>${label}</span><span aria-hidden="true"><i style="width:${100 * n / total}%"></i></span><b>${n}</b></div>`
     ).join('') : '<small>暂无记录</small>'}</div>`;
 }
+const labels = {
+  ...decisions, ...skips, ...results, pending: '处理中', waiting_body: '等待正文回调',
+  no_hook: '超过一分钟未见正文回调', incomplete_turn: '超过一分钟未见后续', unconfirmed: '正文未全部确认',
+  request: '用户要求语音', normal: '常规', simple: '简单模式', tool: '工具模式',
+  unfinished: '缺少完整正文或仍有其他工具任务', legacy_score: '旧标签采用默认分', fallback: '未调用工具，按简单模式处理标签', changed: '已清洗', unchanged: '原样朗读',
+  started: '开始', submitted: '已入队', ready: '就绪', returned: '正常返回', rejected: '拒收',
+  failed: '失败', confirmed: '全部文字接口已返回', receipt: '取得消息编号', accepted: '已受理',
+  retry: '等待重试', synthesize: '请求合成', download: '下载音频', resolved: '实际参数',
+  text_then_voice: '文字在前', voice_then_text: '语音在前', voice_only: '仅发语音', text_async_voice: '正文不等语音',
+};
 const stages = {
-  body: ['正文', { pending: '等待发送回调', unconfirmed: '正文未全部确认' }],
-  direct: ['直接处理', { ...results, handoff: '已交给宿主' }],
-  decision: ['判断', decisions], skip: ['跳过', skips], delivery: ['后置语音', results],
+  decision: '判断', intent: '意愿', mode: '模式', skip: '跳过', model: '等待模型回复',
+  expression: '演绎调整', clean: '台词', queue: '排队', synthesis: '合成', request: '服务请求', parameters: '演绎',
+  body: '正文', send: '语音发送', delivery: '语音结果',
 };
-const advice = {
-  pending: '等待正文发送回调以发出语音。如果一直没有后续记录，请检查流式响应或正文拦截。',
-  unconfirmed: '部分正文缺少发送成功记录，已取消后置语音。请检查分段发送错误或正文是否被转换为图片。',
-  handoff: '合成成功，语音已交给 AstrBot 随回复发送，插件无法确认平台端到达情况。',
-  disabled: '语音总开关已关闭。',
-  unmatched: '没有启用的方案匹配本次消息。',
-  incomplete: '当前方案缺少声音、语音服务、音色或规则，不会改用其他方案。',
-  muted_plan: '匹配到的方案设置为仅发文字。',
-  changed: '本轮配置已变化，原语音已取消。',
-  unsupported_platform: '当前平台或会话类型不支持发送语音（如 QQ 官方频道、企业微信智能机器人、微信公众号被动回复或个人微信），已自动仅发文字。',
-  streaming_order: '当前运行器启用了流式输出，正文已先发出，为避免打乱指定顺序已跳过本轮语音。请检查运行器是否支持按轮次关闭流式回复，或在宿主关闭流式回复。',
-  cooldown: '同群的语音仍在冷却或等待发送。',
-  invite: '当前只响应明确的语音请求。',
-  probability: '本轮未按概率触发语音。',
-  no_tool: '工具模式需要模型调用语音工具，本轮未调用。',
-  no_tag: '简单模式需要模型生成语音标签，本轮未生成。',
-  score: '模型评分缺失、无效或低于本轮门槛。',
-  rule: '台词命中了代码、链接或额外跳过条件。',
-  short: '清洗后的台词太短。',
-  long: '台词超过方案字数上限。',
-  synthesis: '请用同一声音在声音库试听，核对服务地址、密钥和音色权限。',
-  send: '语音已合成，发送接口异常。请检查 AstrBot 与对应平台适配器的连接与日志。',
-  busy: '合成或后台队列已满。本轮语音未入队。',
-  expired: '排队超过 2 秒。请检查合成耗时，或减少同群连续请求。',
-  blocked: '发送前状态已变化。原语音已取消。',
-  cancelled: '任务已取消。请检查是否发生重载或请求中止。',
-  sent: '发送接口正常返回。若聊天端未收到，请检查对应平台适配器日志（如 NapCat、QQ 官方机器人、Telegram 等）。',
-  eligible: '已交给模型判断。模型可能仅回复文字。正文先发时还需宿主触发发送后回调。',
+const fields = {
+  score: '评分', threshold: '门槛', probability: '概率 %', draw: '抽样值', intent: '意愿', emotion: '情绪',
+  style: '风格', intensity: '强度', speed: '语速', before: '原字数', after: '处理后', service: '连接',
+  http: 'HTTP', wait_ms: '等待毫秒', limit: '并发上限', budget: '超时秒数', retries: '允许重试', attempt: '第几次', protocol: '协议',
+  model: '模型', voice: '音色', strength: '强度参数', notes: '说明', platform: '平台', message_id: '消息编号',
+  parts: '本次文字段数', required: '总段数', error: '异常', detail: '详情',
 };
-const timestamp = t => new Date(t).toLocaleTimeString('zh-CN', {hour12: false});
-function history(root, rows, filter) {
-  const filtered = rows.filter(r => filter === 'all' ||
-    (filter === 'issues' ? !['eligible','sent','pending','handoff'].includes(r.status) : filter === r.stage));
-  root.innerHTML = filtered.map(r => {
-    const [stage, labels] = stages[r.stage];
-    const times = [['queue_ms','排队'],['synth_ms','合成'],['send_ms','发送']]
-      .filter(([k]) => r[k] != null).map(([k, name]) => name + ' ' + duration(r[k]));
-    const ok = ['eligible','sent','pending','handoff'].includes(r.status);
-    return `<li><details><summary><time>${timestamp(r.at)}</time>
-      <span>${stage} · ${labels[r.status]}</span><b class="${ok ? 'good' : ''}">${r.ms == null ? '' : duration(r.ms)}</b></summary>
-      ${times.length ? `<p>${times.join('　')}</p>` : ''}<p>${esc(r.detail || advice[r.status])}</p></details></li>`;
-  }).join('') || '<p>当前筛选下暂无记录。</p>';
+const label = key => Object.hasOwn(labels, key) ? labels[key] : key;
+function describe(row) {
+  const lines = [
+    '#' + row.id + '  ' + new Date(row.at).toLocaleString() + '  ' + label(row.status) + '  总耗时 ' + duration(row.ms),
+    ['Bot ' + row.bot, row.chat, row.plan, row.preset, label(row.mode), label(row.output)].filter(Boolean).join(' · '),
+  ];
+  for (const s of row.steps) {
+    const values = Object.entries(s).filter(([k, v]) => fields[k] && v != null && v !== '' &&
+      (typeof v !== 'object' || Object.keys(v).length)).map(([k, v]) =>
+      fields[k] + ' ' + (k === 'intent' ? label(v) : k === 'draw' ? v.toFixed(4) :
+        typeof v === 'object' ? JSON.stringify(v) : v));
+    lines.push(['+' + s.at + ' ms', stages[s.stage], label(s.status), s.ms == null ? '' : duration(s.ms),
+      ...values].filter(Boolean).join('  '));
+  }
+  for (const [k, title] of [['body', '正文'], ['script', '原台词'], ['spoken', '朗读内容']]) {
+    if (row.content?.[k]) lines.push(title + '  ' + row.content[k]);
+  }
+  if (row.status === 'sent') lines.push('客户端是否收到或播放，需在聊天端核对。');
+  return lines.join('\n');
 }
+
 function environmentHtml(env) {
   if (!env || typeof env !== 'object') return '';
   const platforms = Array.isArray(env.platforms) ? env.platforms : [];
@@ -91,70 +87,100 @@ function environmentHtml(env) {
     <div><small>SILK 编码（QQ 官方）</small><strong>${env.silk ? '已就绪' : '未安装'}</strong></div>
   </div>${warnHtml}`;
 }
-function renderStats(root) {
-  const data = state.diagnostics, cache = data.cache || {};
-  const hits = number(cache.hits), total = hits + number(cache.misses);
-  const recent = (data.recent || []).filter(r => Object.hasOwn(stages, r.stage) &&
-    Object.hasOwn(stages[r.stage][1], r.status) && Number.isFinite(r.at));
-  const values = [
-    ['后台处理 / 排队', number(data.active) + ' / ' + number(data.waiting)],
-    ['后置耗时中位数', duration(data.median)],
-    ['后置耗时 P95', duration(data.p95)],
-    ['音频缓存命中', total ? Math.round(hits / total * 100) + '%' : '—'],
-  ];
-  const last = recent[0], selected = root.querySelector('select')?.value || 'all';
-  const minutes = Math.floor(number(data.uptime) / 60);
-  root.innerHTML = `<small>本次加载已运行 ${Math.floor(minutes/60)} 小时 ${minutes%60} 分钟 · 全部会话 · 重载后清零</small>
-    <div class="notice"><div><b>${last ? stages[last.stage][0] + ' · ' + stages[last.stage][1][last.status] : '等待第一条对话'}</b>
-    <p>${last ? esc(last.detail || advice[last.status]) : '在聊天平台中向 Bot 发送“用语音说你好”，再点刷新。声音库试听只计入缓存统计。'}</p></div></div>
-    ${environmentHtml(data.environment)}
-    <div class="runtimeValues">${values.map(([k, v]) =>
-    `<div><small>${k}</small><strong>${v}</strong></div>`).join('')}</div>
-    <div class="distributions">${distribution('发声判断', decisions, data.decisions)}
-    ${distribution('正文后的语音', results, data.counts)}</div>
-    ${Object.values(data.skips || {}).some(number) ?
-      distribution('合成前跳过', skips, data.skips) : ''}
-    <div class="historyTitle"><h4>最近动态</h4><select aria-label="筛选处理记录">
-      <option value="all">全部阶段</option><option value="issues">未发声原因</option>
-      <option value="decision">发声判断</option><option value="skip">合成前跳过</option>
-      <option value="direct">直接处理</option><option value="body">正文回调</option><option value="delivery">后置语音</option></select></div>
-    <small>点击记录查看原因和建议。保留最近 60 个步骤，同一轮可有多条记录。</small>
-    <ol></ol><details><summary>统计范围与缓存</summary>
-    <p>每轮只记录首次发声判断和首次明确跳过。后置语音只统计正文发出后进入回调的任务，不含语音在前和仅发语音。接口返回不代表聊天端已送达。</p>
-    <p>耗时含排队、合成和发送。最近 ${number(data.sample_count)} 次正常返回中，约 95% 在 P95 耗时内完成，最多统计 100 次。</p>
-    <p>缓存命中 ${hits} / ${total} 次，含试听。当前 ${number(cache.items)} 条，占用 ${(number(cache.bytes) / 1048576).toFixed(2)} MiB。复用正在合成的请求 ${number(data.merged)} 次。</p>
-    </details>`;
-  const select = root.querySelector('select');
-  select.value = selected;
-  select.onchange = () => history(root.querySelector('ol'), recent, select.value);
-  select.onchange();
-}
 export function mountDiagnostics(parent) {
-  if (!state.diagnostics?.counts) state.diagnostics = { counts: {} };
   const section = document.createElement('section');
   section.className = 'runtime';
   section.innerHTML = `<div class="heading"><h3>运行诊断</h3>
     <button type="button" class="btn" aria-label="刷新运行诊断">刷新</button></div>
     <div class="runtimeBody"></div><small role="status"></small>`;
-  parent.append(section);
-  const root = section.querySelector('.runtimeBody'), button = section.querySelector('button');
+  parent.replaceChildren(section);
+  const root = section.querySelector('.runtimeBody'), refresh = section.querySelector('button');
   const status = section.querySelector('[role=status]');
-  renderStats(root);
-  button.onclick = async () => {
-    button.disabled = true;
+  const filters = { bot: '全部 Bot', chat: '全部会话', plan: '全部方案', status: '全部结果' };
+  const selected = {};
+  function render(data) {
+    const rows = data.recent;
+    const selects = Object.entries(filters).map(([key, title]) => {
+      const values = [...new Set(rows.map(r => r[key]).filter(Boolean))];
+      if (!values.includes(selected[key])) selected[key] = '';
+      return `<select aria-label="${title}" data-filter="${key}"><option value="">${title}</option>${
+        values.map(v => `<option value="${esc(v)}" ${selected[key] === v ? 'selected' : ''}>${
+          esc(key === 'status' ? label(v) : v)}</option>`).join('')}</select>`;
+    });
+    root.innerHTML = `${environmentHtml(data.environment)}
+      <div class="runtimeValues">
+        <div><small>后台处理 / 等候</small><strong>${number(data.active)} / ${number(data.waiting)}</strong></div>
+        <div><small>本次加载已运行</small><strong>${Math.floor(number(data.uptime)/60)} 分钟</strong></div>
+        <div><small>语音接口正常返回</small><strong>${number(data.counts.sent)} 次</strong></div>
+        <div><label><small>每个连接并发上限</small><input type="number" min="1" max="32"
+          value="${number(state.cfg.tts_concurrency) || 4}" aria-label="每个连接并发上限"></label></div>
+      </div>
+      <details><summary>本次加载统计</summary><div class="distributions">${distribution('发声判断', decisions, data.decisions)}
+        ${distribution('语音处理', results, data.counts)}${distribution('合成前跳过', { ...decisions, ...skips }, data.skips)}</div>
+        <p>最近接口正常返回的对话总耗时中位数 ${duration(data.median)}，P95 ${duration(data.p95)}。</p>
+        <p>判断按首次决策统计，点名要语音可以覆盖未抽中和仅应邀。每个连接独立排队，最长 30 秒。并发新值在该连接的队列清空后生效。</p></details>
+      <div class="logActions"><h4>最近对话</h4><button class="btn soft" data-export>导出全部日志</button>
+        <button class="btn" data-clear>清空记录</button></div>
+      <small>保留最近 200 轮，重载清空。总耗时从本轮判断算起，并行步骤会重叠。接口返回无法证明客户端收到。</small>
+      <label class="logDebug"><input type="checkbox" ${data.debug ? 'checked' : ''}> 从下一轮起记录正文和台词（仅本次加载）</label>
+      <div class="logFilters">${selects.join('')}</div><ol></ol>`;
+    root.querySelector('input[type=number]').onchange = e => {
+      const n = Math.round(Number(e.target.value));
+      state.cfg.tts_concurrency = Math.min(32, Math.max(1, n || 4));
+      e.target.value = state.cfg.tts_concurrency;
+      flushChanges();
+    };
+    const list = root.querySelector('ol');
+    function filter() {
+      const shown = rows.filter(r => Object.entries(selected).every(([k, v]) => !v || r[k] === v));
+      list.innerHTML = shown.map(r => `<li><details><summary><time>${new Date(r.at).toLocaleTimeString('zh-CN', { hour12: false })}</time>
+        <span>#${r.id} · ${esc(r.plan || r.chat)} · ${esc(label(r.status))}</span>
+        <b class="${r.status === 'sent' ? 'good' : ''}">${duration(r.ms)}</b></summary>
+        <pre>${esc(describe(r))}</pre><button class="btn soft" type="button">复制本轮</button></details></li>`
+      ).join('') || '<p>暂无匹配记录。</p>';
+    }
+    filter();
+    root.querySelectorAll('select').forEach(el => {
+      el.onchange = () => { selected[el.dataset.filter] = el.value; filter(); };
+    });
+    list.onclick = async e => {
+      if (!e.target.closest('button')) return;
+      const pre = e.target.closest('li').querySelector('pre');
+      try {
+        await navigator.clipboard.writeText(pre.textContent);
+        status.textContent = '已复制本轮日志';
+      } catch {
+        window.getSelection().selectAllChildren(pre);
+        status.textContent = '浏览器限制剪贴板，已选中本轮日志，请手动复制。';
+      }
+    };
+    root.querySelector('[data-export]').onclick = () => {
+      const file = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(file);
+      link.download = 'tts-' + Date.now() + '.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    };
+    root.querySelector('[data-clear]').onclick = () => update({ clear: true });
+    root.querySelector('[type=checkbox]').onchange = e => update({ debug: e.target.checked });
+  }
+  async function update(payload) {
+    if (refresh.disabled) return;
+    refresh.disabled = true;
+    root.inert = true;
     status.textContent = '正在更新…';
     try {
-      const next = await bounded(bridge.apiGet('config'));
+      const data = await bounded(payload ? bridge.apiPost('diagnostics', payload) : bridge.apiGet('diagnostics'));
       if (!section.isConnected) return;
-      if (!next?.diagnostics?.counts) throw Error();
-      // Do not apply the fetched configuration or revision over local drafts.
-      state.diagnostics = next.diagnostics;
-      renderStats(root);
+      render(data);
       status.textContent = '已更新 · ' + new Date().toLocaleTimeString();
     } catch {
-      status.textContent = '刷新失败，已保留上次数据，请重试。';
+      if (payload && 'debug' in payload) root.querySelector('[type=checkbox]').checked = !payload.debug;
+      status.textContent = '更新失败，请刷新重试。';
     } finally {
-      button.disabled = false;
+      refresh.disabled = root.inert = false;
     }
-  };
+  }
+  refresh.onclick = () => update();
 }

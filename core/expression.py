@@ -182,7 +182,7 @@ def _clamp(value, bounds):
 
 
 def resolve(cfg, role, emotion="", speed=None, style="", intensity=None):
-    """Project to the wire format before both cache lookup and request encoding."""
+    """Apply the voice and plan controls once before encoding."""
     proto, model = cfg["protocol"], cfg.get("model") or ""
     kind = capabilities(proto, model, url=cfg.get("base_url") or "", voice=cfg.get("voice_id") or "")
     profile = effective_profile(proto, model)
@@ -226,7 +226,11 @@ def resolve(cfg, role, emotion="", speed=None, style="", intensity=None):
     if "intensity" in tuning:
         level = _clamp(tuning["intensity"], role["intensity_range"] or (0, 1))
     elif not fixed:
-        level = _clamp(intensity if _number(intensity, 0, 1) else level, limits(role, "intensity"))
+        if _number(intensity, 0, 1):
+            level = intensity
+        if not locked and not role["intensity_range"]:
+            level *= {"subtle": .5, "natural": 1, "lively": 1.3, "rich": 1.6}[role["level"]]
+        level = _clamp(level, limits(role, "intensity"))
     basic = _BASIC.get(key, key)
     if kind == "none":
         result = ""
@@ -235,7 +239,7 @@ def resolve(cfg, role, emotion="", speed=None, style="", intensity=None):
         result = locked
         notes.append("声音库已锁定情绪，仅应用演绎语速")
     elif kind == "instruction":
-        strength = ("很轻微", "轻微", "适中", "明显", "强烈")[round(level * 4)]
+        strength = ("很轻微", "轻微", "适中", "明显", "强烈")[min(4, int(level * 5))]
         result = "，".join(filter(None, (EMOTIONS[key], tone, "情绪" + strength)))
         notes.append("强度转为五档自然语言提示")
     elif kind in ("ssml", "scale"):

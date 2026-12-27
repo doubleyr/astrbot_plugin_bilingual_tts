@@ -141,7 +141,7 @@ class SpeechCleaner:
             cleaned = CODE_BLOCK_PATTERN.sub(" ", cleaned)
             cleaned = MD_LINK_PATTERN.sub(r"\1", cleaned)
             cleaned = URL_PATTERN.sub(" ", cleaned)
-            cleaned = INLINE_CODE_PATTERN.sub(r"\1", cleaned)
+            cleaned = INLINE_CODE_PATTERN.sub(" ", cleaned)
             cleaned = MD_BOLD_PATTERN.sub(r"\1", cleaned)
             cleaned = STAR_ACTION_PATTERN.sub(" ", cleaned)
             cleaned = MD_HEADING_QUOTE_PATTERN.sub("", cleaned)
@@ -183,20 +183,16 @@ class SpeechCleaner:
             self._compiled_skip_cache.popitem(last=False)
         return result
 
-    def check_skip_before_tts(self, raw_speech_text: str, reply_plain: str, from_tag: bool) -> str | None:
-        """在清洗与合成前检查是否应整条跳过语音（防代码块、纯链接或命中跳过正则）。"""
-        target = raw_speech_text if from_tag else (reply_plain or raw_speech_text)
-        if not target:
-            return "台词为空"
+    def prepare_speech(self, text: str) -> str:
+        """只处理本轮选出的台词，保留未命中的部分。"""
         if self.plans.get_skip_code_and_url():
-            if CODE_BLOCK_PATTERN.search(target):
-                return "包含代码块"
-            if URL_PATTERN.search(target):
-                return "包含网址链接"
+            text = CODE_BLOCK_PATTERN.sub(" ", text)
+            text = MD_LINK_PATTERN.sub(r"\1", text)
+            text = URL_PATTERN.sub(" ", text)
+            text = INLINE_CODE_PATTERN.sub(" ", text)
         for regex, raw_pat in self._get_compiled_skip_rules():
-            if regex is not None:
-                if regex.search(target) or (reply_plain and regex.search(reply_plain)):
-                    return "命中跳过正则"
-            elif raw_pat in target or (reply_plain and raw_pat in reply_plain):
-                return "命中跳过关键词"
-        return None
+            text = regex.sub(" ", text) if regex is not None else text.replace(raw_pat, " ")
+        if self.plans.get_enable_text_clean():
+            text = self.clean_speech_text(text)
+        text = WHITESPACE_PATTERN.sub(" ", text).strip()
+        return re.sub(r"[，、,；; ]+(?=[，。！？、,!?；;]|$)", "", text).lstrip("，、,；; ")

@@ -542,3 +542,14 @@
 .runtime li time { color: var(--dim); font-size: 12px; }
 .runtime li p { margin: 4px 0; }
 .runtime .good { color: var(--chat); }
+
+.runtime .logActions, .runtime .logDebug, .runtime .logFilters {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0 6px;
+}
+.runtime .logActions h4 { margin-right: auto; }
+.runtime .logFilters select { flex: 1 1 135px; min-width: 0; max-width: 100%; }
+.runtime .logDebug { font-size: 13px; cursor: pointer; }
+.runtime .logDebug input { width: 16px; height: 16px; }
+.runtime .runtimeValues input { margin-top: 4px; max-width: 100%; }
+.runtime li span, .runtime pre { overflow-wrap: anywhere; }
+.runtime pre { white-space: pre-wrap; font: 12px/1.8 monospace; user-select: text; color: var(--ink); }

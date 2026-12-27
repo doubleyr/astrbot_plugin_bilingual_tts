@@ -391,6 +391,64 @@ def line_base() -> str:
     return ""
 
 
+async def _stock_send(event, chain, platform):
+    """Preserve host routing and capture the response before stock send() discards it."""
+    from astrbot.api.event import AstrMessageEvent
+    from astrbot.api import logger
+
+    sender = event.send
+    observer = getattr(event, "_btts_receipt", None)
+    if observer and sender is observer.observe:
+        sender = observer.original
+    method = getattr(sender, "__func__", None)
+    module = getattr(method, "__module__", "")
+    if platform == "aiocqhttp" and module.endswith(".aiocqhttp_message_event"):
+        from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
+        if method is not AiocqhttpMessageEvent.send:
+            return await sender(chain)
+
+        class Capture:
+            response = False
+
+            def __getattr__(self, name):
+                async def call(*args, **kwargs):
+                    self.response = await getattr(event.bot, name)(*args, **kwargs)
+                    return self.response
+                return call
+
+        bot = Capture()
+        group = event.get_group_id()
+        await event.send_message(bot=bot, message_chain=chain, event=getattr(event.message_obj, "raw_message", None),
+                                 is_group=bool(group), session_id=group or event.get_sender_id())
+        response = bot.response
+        if response is False or (isinstance(response, dict) and (
+                response.get("status") == "failed" or response.get("retcode", 0) not in (0, "0"))):
+            return False
+    elif platform == "webchat" and module.endswith(".webchat_event"):
+        from astrbot.api.event import MessageChain
+        from astrbot.core.platform.sources.webchat.webchat_event import WebChatMessageEvent
+        if method is not WebChatMessageEvent.send:
+            return await sender(chain)
+        message_id = event.message_obj.message_id
+        session_id = event.get_extra("view_session_id", event.session_id)
+        if reasoning := event._extras.pop("_webchat_pending_reasoning", None):
+            await event._send(message_id, MessageChain(type="reasoning").message(reasoning), session_id)
+        accepted = await WebChatMessageEvent._send(
+            message_id, chain, session_id=session_id,
+            history_platform_id=event.get_extra("view_history_platform_id", "webchat"),
+        )
+        if not accepted:
+            return False
+        response = True
+    else:
+        return await sender(chain)
+    try:
+        await AstrMessageEvent.send(event, chain)
+    except Exception:
+        logger.warning("平台已接受语音，宿主发送记录更新失败。")
+    return response
+
+
 async def send_record(event, record, files):
     """Send a single record without mutating the adapter's streaming buffer."""
     from astrbot.api.event import MessageChain
@@ -440,7 +498,7 @@ async def send_record(event, record, files):
         except Exception:
             logger.warning("LINE 已接受语音，但宿主发送记录更新失败。")
         return None
-    return await event.send(chain)
+    return await _stock_send(event, chain, caps.platform)
 
 
 def has_ffmpeg() -> bool:

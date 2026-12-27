@@ -20,7 +20,6 @@ from ..defaults import (
     COSYVOICE_MODEL,
 )
 from ..providers import codec, effective_profile, endpoint
-from .cache import AudioCache
 from .catalog import ProviderCatalog
 from .http import Transport
 from .library import VoiceLibrary
@@ -35,7 +34,6 @@ class VoiceManager:
         self,
         *,
         config: AstrBotConfig,
-        cache: AudioCache,
         catalog: ProviderCatalog,
         http: Transport,
         library: VoiceLibrary,
@@ -43,7 +41,6 @@ class VoiceManager:
         settings: Settings,
     ):
         self.config = config
-        self.cache = cache
         self.catalog = catalog
         self.http = http
         self.library = library
@@ -170,7 +167,6 @@ class VoiceManager:
             if not self.settings.command_update(self.config, voice_presets=presets):
                 raise ValueError("无法保存声音设置，录音已保留。请检查磁盘空间。")
         revision = self.settings.revision()
-        self.cache.evict_sample(key)
         self.library.deletion_revision += 1
         self.library.deleting_samples.add(key)
         try:

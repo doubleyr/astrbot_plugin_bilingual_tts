@@ -115,7 +115,6 @@ function loadData(data) {
       if (!targetIndex.keys.includes(umo, targetIndex.people + 1)) mergeSessions([{ umo }]);
     }
   loadState({
-    diagnostics: data.diagnostics,
     audioProfiles: data.audio_profiles,
     extraSchemas: data.extra_schemas || {},
     library: data.library || [],

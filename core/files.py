@@ -131,7 +131,7 @@ class AudioFiles:
     async def cleanup_stale_audio_cache_async(self):
         removed = await asyncio.to_thread(self._cleanup_stale_audio_cache_sync)
         if removed:
-            logger.info(f"[{PLUGIN_DISPLAY_NAME}] 启动清理了 {removed} 个陈旧 TTS 音频缓存。")
+            logger.info(f"[{PLUGIN_DISPLAY_NAME}] 启动清理了 {removed} 个过期的 TTS 临时文件。")
 
     async def _delayed_remove_file(self, path_str: str, delay: float):
         try:

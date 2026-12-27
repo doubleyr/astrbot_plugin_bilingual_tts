@@ -40,9 +40,9 @@ import { displayVoice } from './studio.js';
 import { expressionPanel } from './expression.js';
 const tendencies = [
   ['应邀', '仅在明确请求语音时触发。'],
-  ['偶尔', '模型评 1–5 分，基础门槛 4 分，随对话节奏调整。'],
-  ['日常', '模型评 1–5 分，基础门槛 3 分，随对话节奏调整。'],
-  ['主动', '模型评 1–5 分，基础门槛 2 分，随对话节奏调整。'],
+  ['偶尔', '模型评 1–5 分，达到 4 分即可发声。'],
+  ['日常', '模型评 1–5 分，达到 3 分即可发声。'],
+  ['主动', '模型评 1–5 分，达到 2 分即可发声。'],
   ['总是', '评分达到 1 分即可发声，纯代码等内容除外。'],
 ];
 const probSnaps = [0, 25, 50, 75, 100];
@@ -292,7 +292,7 @@ function planBody(p) {
      : `
  ${frequency(p)}
  <div class="switches" data-tool="${p.advanced}">
-   <div class="control"><span class="lab">语音模式</span>
+   <div class="control"><span class="lab">语音模式${help('mode')}</span>
    <div class="segments glide">${segment('mode',1,p.advanced,'工具模式')}${segment('mode',0,!p.advanced,'简单模式')}</div></div>
    <div class="swap">
      <small class="effect tool-side">模型调用工具提交正文与台词，可选固定或动态演绎。</small>

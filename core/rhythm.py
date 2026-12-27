@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections import Counter, deque
-from typing import Any
+from collections import Counter
 
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.message_components import Plain, Record
@@ -14,47 +13,38 @@ from ..defaults import (
     INTENT_SPEAK_PATTERN,
     MAX_RHYTHM_SESSIONS,
     MAX_SESSION_TRANSCRIPTS,
-    VOICE_BOOST_DURATION_SEC,
-    VOICE_BOOST_TURNS,
     VOICE_TRANSCRIPT_TTL_SEC,
 )
 from .plans import VoicePlans
 from .sessions import SessionDirectory
-from .validation import (
-    snap_tendency,
-)
+from .diagnostics import TurnLogs, step
 
 
 class ConversationRhythm:
     def __init__(self, *, plans: VoicePlans, sessions: SessionDirectory):
         self.plans = plans
         self.sessions = sessions
-        self.group_last_voice_ts: dict[str, float] = {}
+        self.group_last_voice_ts: dict[tuple[str, str], float] = {}
         self._last_cooldown_prune_ts: float = 0.0
-        self.session_rhythm: dict[str, dict[str, Any]] = {}
         self.voice_transcripts: dict[tuple[str, str], list[tuple[float, str, str]]] = {}
         self.delivery_counts = Counter()
         self.decisions = Counter()
         self.skips = Counter()
         self.started = time.time()
-        self.history = deque(maxlen=60)
+        self.logs = TurnLogs()
 
-    def trace(self, stage, status, **metrics):
-        # No message, identity, user-supplied label, response body or credentials.
-        self.history.appendleft(dict(at=round(time.time() * 1000), stage=stage, status=status, **metrics))
-
-    def _get_group_key(self, event: AstrMessageEvent) -> str:
+    def _get_group_key(self, event: AstrMessageEvent):
         umo, group_id, _, _ = self.sessions.extract_event_identity(event)
         if group_id:
-            return self.delivery_key(event)
+            return self.delivery_key(event, group=True)
         if ":GroupMessage:" in umo or ":group:" in umo.lower():
-            return umo
+            return self.delivery_key(event)
         try:
             mtype = getattr(event, "get_message_type", None)
             if callable(mtype):
                 mt_str = str(getattr(mtype(), "value", mtype()) or "").lower()
                 if "group" in mt_str and umo:
-                    return umo
+                    return self.delivery_key(event)
         except Exception:
             pass
         return ""
@@ -79,7 +69,7 @@ class ConversationRhythm:
 
     def try_reserve_group_cooldown(
         self, event: AstrMessageEvent
-    ) -> tuple[bool, str, tuple[float, float | None] | None]:
+    ) -> tuple[bool, tuple[str, str] | str, tuple[float, float | None] | None]:
         """原子预占群冷却时间槽，防止高并发群聊多条消息同时绕过冷却。"""
         cooldown = self.plans.get_group_cooldown()
         if cooldown <= 0:
@@ -95,7 +85,7 @@ class ConversationRhythm:
         self.group_last_voice_ts[gkey] = now
         return True, gkey, (now, prev_ts)
 
-    def rollback_group_cooldown(self, gkey: str, reservation: tuple[float, float | None] | None):
+    def rollback_group_cooldown(self, gkey, reservation: tuple[float, float | None] | None):
         if not gkey or reservation is None:
             return
         reserved_at, prev_ts = reservation
@@ -107,64 +97,35 @@ class ConversationRhythm:
         else:
             self.group_last_voice_ts[gkey] = prev_ts
 
-    def get_rhythm_key(self, event: AstrMessageEvent) -> str:
-        return self.delivery_key(event)
-
-    def delivery_key(self, event: AstrMessageEvent) -> str:
-        umo, group_id, _, canonical_group_umo = self.sessions.extract_event_identity(event)
-        return canonical_group_umo or group_id or umo
-
-    def get_rhythm_state(self, rkey: str) -> dict[str, Any]:
-        if not rkey:
-            return {
-                "consecutive_voice": 0,
-                "consecutive_text": 0,
-                "boost_until": 0.0,
-                "boost_turns": 0,
-                "last_updated": time.monotonic(),
-            }
-        state = self.session_rhythm.get(rkey)
-        if state is None:
-            if len(self.session_rhythm) >= MAX_RHYTHM_SESSIONS:
-                oldest = min(
-                    self.session_rhythm.items(),
-                    key=lambda kv: float(kv[1].get("last_updated") or 0.0),
-                )[0]
-                self.session_rhythm.pop(oldest, None)
-            state = {
-                "consecutive_voice": 0,
-                "consecutive_text": 0,
-                "boost_until": 0.0,
-                "boost_turns": 0,
-                "last_updated": time.monotonic(),
-            }
-            self.session_rhythm[rkey] = state
-        return state
+    def delivery_key(self, event: AstrMessageEvent, *, group=False):
+        umo, group_id, _, canonical = self.sessions.extract_event_identity(event)
+        bot = getattr(event, "get_self_id", lambda: "")()
+        return (str(bot or ""), (canonical or umo or group_id) if group else umo)
 
     @staticmethod
     def detect_voice_intent(user_msg: str) -> str:
         if not user_msg:
             return ""
         if NEGATED_VOICE_REQUEST.search(user_msg):
-            return ""
-        if INTENT_SPEAK_PATTERN.search(user_msg):
-            return "speak"
-        return ""
+            return "refuse"
+        return "request" if INTENT_SPEAK_PATTERN.search(user_msg) else ""
 
     @staticmethod
-    def is_incoming_voice_event(event: AstrMessageEvent) -> bool:
-        if getattr(event, "is_voice", False):
-            return True
-        msg_obj = getattr(event, "message_obj", None)
-        chain = getattr(msg_obj, "message", None) if msg_obj is not None else None
-        if isinstance(chain, (list, tuple)):
-            for comp in chain:
-                if isinstance(comp, Record):
-                    return True
-                ctype = str(getattr(comp, "type", "") or type(comp).__name__).lower()
-                if ctype == "record":
-                    return True
-        return False
+    def threshold(tendency):
+        return {25: 4, 50: 3, 75: 2, 100: 1}.get(tendency)
+
+    def allow_intent(self, event, intent):
+        if intent == "refuse" or getattr(event, "_btts_intent", "") == "refuse":
+            self.skip(event, "refuse")
+            return False
+        if intent == "request":
+            event._btts_force_speak = True
+            step(event, "intent", "request", outcome="pending")
+        block = getattr(event, "_btts_soft_block", "")
+        if block and not getattr(event, "_btts_force_speak", False):
+            self.skip(event, block)
+            return False
+        return True
 
     def _transcript_key(self, event):
         # Keep isolated sessions distinct even though cooldowns are group-wide.
@@ -198,7 +159,7 @@ class ConversationRhythm:
             return
         key = self._transcript_key(event)
         if not key or not speech_text:
-            return
+            return mid
         now = time.monotonic()
         cache = self.voice_transcripts
         if key not in cache and len(cache) >= MAX_RHYTHM_SESSIONS:
@@ -206,6 +167,7 @@ class ConversationRhythm:
         rows = [row for row in cache.get(key, ()) if now - row[0] <= VOICE_TRANSCRIPT_TTL_SEC]
         rows.append((now, mid, speech_text))
         cache[key] = rows[-MAX_SESSION_TRANSCRIPTS:]
+        return mid
 
     def quoted_transcript(self, event):
         key = self._transcript_key(event)
@@ -247,107 +209,21 @@ class ConversationRhythm:
     def skip(self, event, reason):
         if not getattr(event, "_btts_skip_counted", False):
             self.skips[reason] += 1
-            self.trace("skip", reason)
+            step(event, "skip", reason, outcome=reason)
             event._btts_skip_counted = True
 
     def delivery_summary(self):
         c = self.delivery_counts
         return (
-            f"后置语音（本实例）接口正常返回 {c['sent']}，合成失败 {c['synthesis']}，"
-            f"发送异常 {c['send']}，忙碌 {c['busy']}，冷却 {c['cooldown']}，"
+            f"语音（本实例）接口正常返回 {c['sent']}，合成失败 {c['synthesis']}，"
+            f"发送异常 {c['send']}，未知 {c['unknown']}，忙碌 {c['busy']}，冷却 {c['cooldown']}，"
             f"过期 {c['expired']}，拦截 {c['blocked']}，取消 {c['cancelled']}"
         )
 
-    @staticmethod
-    def _base_threshold_from_tendency(tendency: int) -> int:
-        val = snap_tendency(tendency, 50)
-        if val >= 100:
-            return 1
-        if val >= 75:
-            return 2
-        if val >= 50:
-            return 3
-        return 4
-
-    def compute_effective_threshold(
-        self,
-        tendency: int,
-        state: dict[str, Any],
-        is_voice_in: bool,
-        force_speak: bool,
-    ) -> tuple[int, list[str]]:
-        if force_speak:
-            return 1, ["用户明确要求发语音"]
-        if tendency >= 100:
-            return 1, ["总是"]
-        base = threshold = self._base_threshold_from_tendency(tendency)
-        reasons: list[str] = []
-        now = time.monotonic()
-
-        if is_voice_in:
-            threshold -= 1
-            reasons.append("对方发来语音")
-
-        boost_active = int(state.get("boost_turns") or 0) > 0 and now < float(
-            state.get("boost_until") or 0.0
-        )
-        if boost_active:
-            threshold -= 1
-            reasons.append("语音活跃加分期")
-        else:
-            consec_v = int(state.get("consecutive_voice") or 0)
-            if consec_v >= 2:
-                threshold += 2
-                reasons.append("连续语音收敛")
-            elif consec_v == 1:
-                threshold += 1
-                reasons.append("刚发过语音收敛")
-
-        if int(state.get("consecutive_text") or 0) >= 3:
-            threshold -= 1
-            reasons.append("连续纯文字冒泡")
-
-        # 收敛与加分不能把中间档推到相隔多档的行为。
-        return max(base - 1, min(base + 1, threshold)), reasons
-
-    def update_rhythm_after_turn(
-        self, event: AstrMessageEvent, spoke_voice: bool, force_speak: bool = False
-    ):
-        if getattr(event, "_btts_rhythm_updated", False):
-            return
-        rkey = self.get_rhythm_key(event)
-        if not rkey:
-            return
-        event._btts_rhythm_updated = True
-        state = self.get_rhythm_state(rkey)
-        now = time.monotonic()
-        state["last_updated"] = now
-
-        if force_speak:
-            state["boost_until"] = now + VOICE_BOOST_DURATION_SEC
-            state["boost_turns"] = VOICE_BOOST_TURNS if self.plans.get_speak_tendency() else 0
-            state["consecutive_voice"] = 0
-            state["consecutive_text"] = 0
-            return
-
-        if int(state.get("boost_turns") or 0) > 0:
-            state["boost_turns"] = max(0, int(state["boost_turns"]) - 1)
-            if state["boost_turns"] == 0 or now >= float(state.get("boost_until") or 0.0):
-                state["boost_until"] = 0.0
-                state["boost_turns"] = 0
-
-        if spoke_voice:
-            state["consecutive_voice"] = int(state.get("consecutive_voice") or 0) + 1
-            state["consecutive_text"] = 0
-        else:
-            state["consecutive_voice"] = 0
-            state["consecutive_text"] = int(state.get("consecutive_text") or 0) + 1
-
     def clear(self):
-        self.history.clear()
+        self.logs.clear()
         self.skips.clear()
         self.decisions.clear()
         self.delivery_counts.clear()
         self.voice_transcripts.clear()
-        self.session_rhythm.clear()
         self.group_last_voice_ts.clear()

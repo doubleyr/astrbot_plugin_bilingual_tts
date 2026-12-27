@@ -42,6 +42,7 @@ from . import expression
 from .plans import VoicePlans
 from .sessions import SessionDirectory
 from .validation import (
+    clamp_int,
     normalize_custom_tts_models,
     normalize_proxy_url,
     normalize_user_id_list,
@@ -69,7 +70,6 @@ class Settings:
         self.library = library
         self.plans = plans
         self.sessions = sessions
-        self.diagnostics = None
         self._last_write = None
 
     def _profiles(self):
@@ -355,6 +355,7 @@ class Settings:
             model["has_api_key"] = bool(model.pop("api_key", ""))
         return {
             "enable": bool(self.config.get("enable", True)),
+            "tts_concurrency": clamp_int(self.config.get("tts_concurrency"), 4, 1, 32),
             "default_voice_enabled": bool(self.config.get("default_voice_enabled", True)),
             "voice_id": str(self.config.get("voice_id") or ""),
             "persona_voices": self._profiles(),
@@ -425,7 +426,6 @@ class Settings:
         return json_response(
             {
                 "version": PLUGIN_VERSION,
-                "diagnostics": self.diagnostics() if self.diagnostics else {},
                 "revision": self.revision(),
                 "library_unavailable": unavailable,
                 "library": library,
@@ -569,6 +569,7 @@ class Settings:
             "voice_id": str(payload.get("voice_id") or "").strip()[:200],
         }
         parsed["enable"] = enable
+        parsed["tts_concurrency"] = clamp_int(payload.get("tts_concurrency", self.config.get("tts_concurrency")), 4, 1, 32)
         parsed["tts_provider_id"] = tts_provider_id
         parsed["voice_language"] = voice_language
         parsed["enable_smart_judge"] = enable_smart_judge

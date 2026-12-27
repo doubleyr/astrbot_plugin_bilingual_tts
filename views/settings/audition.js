@@ -41,7 +41,6 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
   const { rows } = script;
   for (const row of rows) row.params = paramsFor(row.selected);
   const draft = rows[script.index];
-  const cache = new WeakMap();
   let selected = draft.selected;
   let pending = false;
   const phone = matchMedia('(max-width: 860px)');
@@ -632,26 +631,10 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
         statusEl.textContent = '正在合成' + step + '…';
         const body = !row.selected ? ordinaryPayload(v, text, '跟随正文') :
           { ...buildPayload(row.params, v), play: true, text };
-        const key = JSON.stringify([row.language, body]);
-        const saved = cache.get(row);
-        let result = saved?.key === key ? saved.result : null;
-        if (!result) {
-          result = await bounded(bridge.apiPost('tts/preview', body), 39000);
-          if (!valid()) return;
-          if (!result?.audio_base64) throw Error(result?.message || result?.error?.message || '未收到音频，请检查服务响应。');
-          cache.set(row, { key, result });
-        }
+        const result = await bounded(bridge.apiPost('tts/preview', body), 69000);
+        if (!valid()) return;
+        if (!result?.audio_base64) throw Error(result?.message || result?.error?.message || '未收到音频，请检查服务响应。');
         parts.push(result);
-      }
-      const timing = batch.slice(0, -1).map(row => row.pause).join(',');
-      const prior = takes.findIndex(t => t.timing === timing && t.count === batch.length &&
-        t.parts.every((part, i) => part === parts[i]) && (batch.length > 1 || t.text === batch[0].text));
-      if (prior >= 0) {
-        const replay = tray.querySelectorAll('.take-play-btn')[prior];
-        replay.closest('.take-card').querySelector('audio').currentTime = 0;
-        replay.click();
-        statusEl.textContent = '';
-        return;
       }
       step = '拼接';
       const audio = parts.length === 1 ? parts[0] : await montage(parts, batch);
@@ -659,7 +642,7 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
       const row = batch[0];
       const next = {
         sequence: batch.map(item => item.language + (emotions[item.selected] || "原声")).join(" → "),
-        parts, timing, count: batch.length, selected: row.selected, text: row.text,
+        count: batch.length, selected: row.selected,
         settings: [
           !root.querySelector('#exStyle').disabled && styles[row.params.style],
           !root.querySelector('#exIntensity').disabled && Math.round(row.params.intensity * 100) + '%',

@@ -26,6 +26,7 @@ from ..defaults import (
     VOICE_TAG_PATTERN,
 )
 from ..providers import effective_profile
+from .diagnostics import step
 from .expression import EMOTIONS, LEVELS, capabilities, dynamic_fields
 from .plans import VoicePlans
 from .platforms import check_delivery_allowed
@@ -93,12 +94,23 @@ class PromptBuilder:
             req.system_prompt = injected
 
     @staticmethod
-    def extract_tags_from_text(raw_text: str, *, empty_fallback: bool = True) -> tuple[list[str], bool, bool, str, int]:
+    def tag_intent(text):
+        # Ignore examples and incomplete controls. An explicit refusal wins.
+        intents = []
+        for match in VOICE_TAG_PATTERN.finditer(_CODE.sub(" ", text)):
+            opening = match.group().split(">", 1)[0]
+            found = re.search(r"""\sintent\s*=\s*['"]?(request|refuse)\b""", opening, re.I)
+            if found:
+                intents.append(found[1].lower())
+        return "refuse" if "refuse" in intents else "request" if intents else "normal"
+
+    @staticmethod
+    def extract_tags_from_text(raw_text: str, *, empty_fallback: bool = True) -> tuple[list[str], bool, bool, str, int | None]:
         if not raw_text:
-            return [], False, False, "", 3
+            return [], False, False, "", None
         lower = raw_text.lower()
         if "<voice" not in lower and "<jp" not in lower and "[voice]" not in lower:
-            return [], False, False, raw_text, 3
+            return [], False, False, raw_text, None
         original = raw_text
         code = []
         if "`" in raw_text or "~~~" in raw_text:
@@ -120,19 +132,19 @@ class PromptBuilder:
         has_voice_tag = bool(UNCLOSED_TAG_PATTERN.search(raw_text))
         has_marker = bool(VOICE_MARKER_PATTERN.search(raw_text))
         if not has_voice_tag and not has_marker:
-            return [], False, False, original, 3
+            return [], False, False, original, None
 
         segments: list[str] = []
         scores: list[int] = []
         if has_voice_tag:
-            for score_str, body in VOICE_TAG_PATTERN.findall(raw_text):
+            for attrs, body in VOICE_TAG_PATTERN.findall(raw_text):
                 s = body.strip()
                 if s:
                     segments.append(restore(s))
-                    if score_str and score_str.isdigit():
-                        scores.append(max(1, min(5, int(score_str))))
+                    if score := re.search(r"""\sscore\s*=\s*['"]?([1-5])['"]?(?=\s|$)""", attrs, re.I):
+                        scores.append(int(score[1]))
 
-        max_score = max(scores) if scores else 3
+        max_score = max(scores, default=None)
         cleaned = VOICE_TAG_PATTERN.sub("", raw_text)
         cleaned = UNCLOSED_TAG_PATTERN.sub("", cleaned)
         cleaned = VOICE_MARKER_PATTERN.sub("", cleaned).strip()
@@ -170,7 +182,9 @@ class PromptBuilder:
             for field in dynamic if fields is not None else ("style", "intensity"):
                 props.pop(field, None)
             props.update(fields or {})
-            params["required"] = [k for k in params.get("required", []) if k not in dynamic and k != "score"]
+            params["required"] = [k for k in params.get("required", []) if k not in dynamic and k not in ("score", "voice_intent")]
+            props["voice_intent"] = dict(type="string", enum=["normal", "request", "refuse"],
+                description="仅本轮用户明确要求语音填 request，拒绝填 refuse，其他填 normal。")
             props.pop("score", None)
             if smart:
                 props["score"] = dict(type="number", minimum=1, maximum=5,
@@ -207,6 +221,7 @@ class PromptBuilder:
     ) -> None:
         """正常、临时禁发和重入使用同一份静态工具定义与系统提示。"""
         reply_hint = (
+            "本轮用户要求用声音回答时填 voice_intent=request，可跳过概率和评分。用户不方便听或只要文字时直接回复文字，不调工具。"
             "每轮最多调用一次，无过场白。只需语音工具时同时填非空 reply_text（完整正文，正常聊天语言，"
             "无标签）和 text（贴合人设的一句口语）。保留原意、称呼和否定，长回复只说重点，不逐句翻译。"
             "还需其他工具时 reply_text 填空字符串，等结果再答。"
@@ -223,7 +238,7 @@ class PromptBuilder:
                 if self.plans.get_enable_custom_judge() and self.plans.get_custom_judge_rules()
                 else ""
             )
-            decision_hint = f"{VOICE_RUBRIC}调用时如实填写 score（1 至 5 的整数），插件会核对门槛。遵守末尾的语音状态、节奏或指令。{custom_rule}"
+            decision_hint = f"{VOICE_RUBRIC}调用时如实填写 score（1 至 5 的整数），插件会核对门槛。遵守末尾的语音指令。{custom_rule}"
         else:
             decision_hint = "严格遵守末尾 [语音状态] / [语音指令] 提示决定本轮是否调用工具。"
 
@@ -307,7 +322,7 @@ class PromptBuilder:
         enable_smart: bool,
         split_mode: bool,
         lang: str,
-        category: str = "",
+        category: str,
     ) -> None:
         """抑制本轮发声：
         - 工具模式下保持 tools 定义与静态 system_prompt 恒定不变（避免打穿服务端 KV-Cache），
@@ -316,11 +331,7 @@ class PromptBuilder:
         """
         setattr(event, "_btts_trigger", False)
         setattr(event, "_btts_tool_blocked_reason", reason)
-        resolved_category = category or (
-            "cooldown" if "冷却" in reason
-            else "probability" if reason == "本轮为纯文本轮次" else "invite"
-        )
-        self._decision(event, resolved_category)
+        self._decision(event, category)
         if not enable_tool:
             self._disable_voice_tool_in_request(req)
             return
@@ -340,7 +351,11 @@ class PromptBuilder:
     def _decision(self, event, category):
         if not getattr(event, "_btts_decision_recorded", False):
             self.rhythm.decisions[category] += 1
-            self.rhythm.trace("decision", category)
+            step(event, "decision", category, start=getattr(event, "_btts_deciding", None),
+                 outcome=None if category == "eligible" else category,
+                 threshold=getattr(event, "_btts_threshold", None),
+                 probability=getattr(event, "_btts_probability", None),
+                 draw=getattr(event, "_btts_draw", None), intent=getattr(event, "_btts_intent", ""))
             event._btts_decision_recorded = True
 
     @staticmethod
@@ -407,7 +422,6 @@ class PromptBuilder:
         prob = self.plans.get_speak_probability()
         split_mode = self.plans.is_split_language_mode()
         lang = self.plans.get_target_language()
-        cooldown_active = self.plans.get_group_cooldown() > 0
 
         platform_ok, platform_reason, _ = check_delivery_allowed(event, self.plans.get_output_mode())
         if not platform_ok:
@@ -424,129 +438,53 @@ class PromptBuilder:
             return
 
         user_msg = (getattr(event, "message_str", "") or getattr(req, "prompt", "") or "").strip()
-        setattr(event, "_btts_user_msg", user_msg)
-
-        rkey = self.rhythm.get_rhythm_key(event)
-        state = self.rhythm.get_rhythm_state(rkey)
-        force_speak = self.rhythm.detect_voice_intent(user_msg) == "speak"
-        event._btts_force_speak = force_speak
-
-        if self.rhythm.is_group_in_cooldown(event):
+        intent = self.rhythm.detect_voice_intent(user_msg)
+        event._btts_intent = intent
+        event._btts_force_speak = intent == "request"
+        if intent == "refuse" or self.rhythm.is_group_in_cooldown(event):
+            refused = intent == "refuse"
             self._suppress_voice_turn(
-                event,
-                req,
-                "群聊语音冷却中",
-                enable_tool=enable_tool,
-                enable_smart=enable_smart,
-                split_mode=split_mode,
-                lang=lang,
+                event, req, "用户要求只发文字" if refused else "群聊语音冷却中",
+                enable_tool=enable_tool, enable_smart=enable_smart, split_mode=split_mode,
+                lang=lang, category="refuse" if refused else "cooldown",
             )
             return
 
-        is_voice_in = self.rhythm.is_incoming_voice_event(event)
-        active_rate = tendency if enable_smart else prob
-        if active_rate <= 0 and not force_speak:
-            self._suppress_voice_turn(
-                event,
-                req,
-                "应邀模式仅在明确要求语音时发声"
-                if enable_smart
-                else "触发概率为 0%，仅在明确要求语音时发声",
-                enable_tool=enable_tool,
-                enable_smart=enable_smart,
-                split_mode=split_mode,
-                lang=lang,
-            )
-            return
-
+        # An invitation may only become clear to the model. Keep the same
+        # one-turn protocol even for a missed draw or a request-only plan.
         if enable_smart:
-            threshold, reasons = self.rhythm.compute_effective_threshold(
-                tendency, state, is_voice_in=is_voice_in, force_speak=force_speak
-            )
-            setattr(event, "_btts_threshold", threshold)
-            label, effect = self.plans.get_tendency_tier(tendency)
-            reason = "、".join(reasons) or "常规节奏"
-            rhythm = f"[语音节奏] {label}（{effect}）。{reason}，本轮门槛 {threshold}/5，低于门槛只发文字。"
-
-        if enable_tool:
-            if not enable_smart:
-                triggered = force_speak or prob >= 100 or (prob > 0 and self._draw(event, prob))
-                if not triggered:
-                    if not getattr(event, "_btts_decision_recorded", False):
-                        self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
-                    self._suppress_voice_turn(
-                        event,
-                        req,
-                        "本轮为纯文本轮次",
-                        enable_tool=True,
-                        enable_smart=False,
-                        split_mode=split_mode,
-                        lang=lang,
-                    )
-                    return
-
-            self._decision(event, "eligible")
-            setattr(event, "_btts_trigger", "tool_calling")
-            setattr(event, "_btts_tool_blocked_reason", "")
-            self._inject_static_tool_prompt(
-                req,
-                enable_smart=enable_smart,
-                split_mode=split_mode,
-                lang=lang,
-            )
-            if enable_smart:
-                rhythm_line = (
-                    "[语音指令] 用户明确要求发语音，本轮请务必调用 `send_voice_message` 发送语音。"
-                    if force_speak
-                    else rhythm + "达到门槛就调用 `send_voice_message`。"
-                )
-            else:
-                rhythm_line = (
-                    "[语音指令] 本轮已触发语音回复，请务必先调用 `send_voice_message` 发送一条语音。"
-                )
-            rhythm_line += (
-                " 单独发声时只调用一次，reply_text、text 均非空。"
-            )
-            self._inject_prompt_to_request(req, rhythm_line, dynamic=True)
-            return
-
-        # 未开启工具调用：移除 send_voice_message，走零延迟一轮标签输出
-        self._disable_voice_tool_in_request(req)
-
-        if enable_smart:
-            self._decision(event, "eligible")
-            setattr(event, "_btts_trigger", "self_smart")
-            custom_rule = (
-                self.plans.get_custom_judge_rules() if self.plans.get_enable_custom_judge() else ""
-            )
-            custom_rule_line = f" 附加自定义规则：{custom_rule}" if custom_rule else ""
-            injected = (
-                self._build_split_prompt(lang, self_decide=True)
-                if split_mode
-                else SMART_SELF_SAME_LANG_PROMPT.format(custom_rule_line=custom_rule_line)
-            )
-            self._inject_prompt_to_request(
-                req, injected + self._fixed_guidance(), dynamic=cooldown_active or tendency <= 0
-            )
-            if force_speak:
-                self._inject_prompt_to_request(
-                    req,
-                    '[语音指令] 用户明确要求发语音，本轮请在末尾附带 `<voice score="5">...</voice>` 口语台词。',
-                    dynamic=True,
-                )
-            else:
-                self._inject_prompt_to_request(req, rhythm, dynamic=True)
+            event._btts_threshold = self.rhythm.threshold(tendency)
+            eligible = tendency > 0
+            rule = f"按场景评分，达到 {event._btts_threshold}/5 时发语音。" if tendency else ""
         else:
-            triggered = force_speak or prob >= 100 or (prob > 0 and self._draw(event, prob))
-            first = not getattr(event, "_btts_decision_recorded", False)
-            self._decision(event, "eligible" if triggered else "probability")
-            setattr(event, "_btts_trigger", triggered)
-            if not triggered:
-                if first:
-                    self.rhythm.update_rhythm_after_turn(event, spoke_voice=False)
-                return
-            injected = (
-                self._build_split_prompt(lang, self_decide=False) if split_mode else SAME_LANG_SPLIT_PROMPT
+            event._btts_probability = prob
+            eligible = prob >= 100 or (prob > 0 and self._draw(event, prob))
+            rule = "本轮已触发，请发一条语音。"
+        event._btts_soft_block = "" if eligible or event._btts_force_speak else (
+            "invite" if enable_smart or not prob else "probability"
+        )
+        if event._btts_soft_block:
+            rule = "仅在用户本轮要求语音时发声，其他情况只发文字。"
+        elif event._btts_force_speak:
+            rule = "用户本轮要求语音，请发一条语音。"
+        self._decision(event, event._btts_soft_block or "eligible")
+        event._btts_tool_blocked_reason = ""
+        event._btts_trigger = "tool_calling" if enable_tool else "self_smart" if enable_smart else True
+        if enable_tool:
+            self._inject_static_tool_prompt(
+                req, enable_smart=enable_smart, split_mode=split_mode, lang=lang,
             )
-            is_dynamic = cooldown_active or prob < 100
-            self._inject_prompt_to_request(req, injected + self._fixed_guidance(), dynamic=is_dynamic)
+            rule += "用户点名要语音时跳过评分门槛，填 voice_intent=request。发声时只调用一次 send_voice_message，reply_text、text 均非空。"
+        else:
+            self._disable_voice_tool_in_request(req)
+            if split_mode:
+                base = self._build_split_prompt(lang, self_decide=enable_smart)
+            elif enable_smart:
+                custom = self.plans.get_custom_judge_rules() if self.plans.get_enable_custom_judge() else ""
+                base = SMART_SELF_SAME_LANG_PROMPT.format(custom_rule_line=custom)
+            else:
+                base = SAME_LANG_SPLIT_PROMPT
+            base += "\n仅在本轮语音指令允许发声时附加台词，其他情况仅回复正文。"
+            self._inject_prompt_to_request(req, base + self._fixed_guidance(), dynamic=False)
+            rule += '用户要求听语音时用 <voice intent="request">台词</voice>，跳过评分。其他情况按以上指令决定是否加标签。'
+        self._inject_prompt_to_request(req, "[语音指令] " + rule + "若用户拒绝语音或不方便听，只回文字。", dynamic=True)
