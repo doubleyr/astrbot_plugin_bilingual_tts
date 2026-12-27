@@ -146,8 +146,8 @@ def voice_decision(run, *, smart=False):
     return decision, conflict, answers.pop()
 
 
-def plain_text(chain, separator="") -> str:
-    return separator.join(c.text or "" for c in chain if isinstance(c, Plain))
+def plain_text(chain) -> str:
+    return "".join(c.text or "" for c in chain if isinstance(c, Plain))
 
 
 def _is_llm(result) -> bool:
@@ -155,11 +155,13 @@ def _is_llm(result) -> bool:
     return kind is None or ResultContentType is None or kind == ResultContentType.LLM_RESULT
 
 
-def _same_text(actual: str, original: str) -> bool:
-    text = normalized(actual)
-    if not text:
+def _same_text(parts: list[str], original: str) -> bool:
+    # The presenter keeps the original fragments. AstrBot can join them
+    # with a space in history. Never strip spaces from individual fragments.
+    actual = "".join(parts)
+    if not actual.strip():
         return False
-    if text == normalized(original):
+    if normalized(original) in (normalized(actual), normalized(" ".join(parts))):
         return True
     clean = normalized(body_text(original))
     return bool(clean) and clean == normalized(body_text(actual))
@@ -232,7 +234,8 @@ class VoiceTurn:
         if decision is None:
             return False
         narration = narration_of(decision)
-        if not narration.strip() or not _is_llm(result) or not _same_text(plain_text(result.chain, " "), narration):
+        parts = [p.text or "" for p in result.chain if isinstance(p, Plain)]
+        if not narration.strip() or not _is_llm(result) or not _same_text(parts, narration):
             return False
         self.decision = decision
         self.narration = narration
@@ -273,23 +276,22 @@ class FinalBody:
     body: str
     held_chain: list = field(default_factory=list)
 
-    def _suffix(self, chain, indices):
-        # AstrBot appends the components of each buffered message verbatim.
-        # Only consume complete Plain components, never a suffix of the query.
-        expected = normalized(self.expected)
-        end = len(expected)
-        for offset in range(len(indices) - 1, -1, -1):
-            part = normalized(chain[indices[offset]].text or "")
-            if not expected.endswith(part, 0, end):
+    def _suffix(self, parts):
+        # Count non-space characters only to locate the candidate after any
+        # buffered query progress. Compare the complete text before removing it.
+        remaining = sum(map(len, self.expected.split()))
+        for start in range(len(parts) - 1, -1, -1):
+            remaining -= sum(map(len, parts[start].split()))
+            if remaining <= 0:
+                if remaining == 0 and _same_text(parts[start:], self.expected):
+                    return start
                 break
-            end -= len(part)
-            # AstrBot can insert a space between components. Spaces inside
-            # a component belong to the answer.
-            if end and expected[end - 1] == " ":
-                end -= 1
-            if end == 0 and expected:
-                return indices[offset:]
-        return []
+        # Some presenters have already stripped the speech controls.
+        if _same_text(parts, self.expected):
+            return 0
+        if _same_text(parts[-1:], self.expected):
+            return len(parts) - 1
+        return None
 
     def apply(self, result) -> bool:
         if not _is_llm(result) or not getattr(result, "chain", None):
@@ -299,15 +301,10 @@ class FinalBody:
         indices = [i for i, p in enumerate(result.chain) if isinstance(p, Plain)]
         if not indices:
             return False
-        matched = self._suffix(result.chain, indices)
-        if matched:
-            indices = matched
-        elif not _same_text(plain_text(result.chain), self.expected):
-            # Some presenters have already stripped the speech controls.
-            if not _same_text(result.chain[indices[-1]].text or "", self.expected):
-                return False
-            indices = indices[-1:]
-        first, end = indices[0], indices[-1] + 1
+        start = self._suffix([result.chain[i].text or "" for i in indices])
+        if start is None:
+            return False
+        first, end = indices[start], indices[-1] + 1
         source = self.held_chain or result.chain[first:end]
         attachments = [part for part in source if not isinstance(part, Plain)]
         replacement = ([Plain(self.body)] if self.body else []) + attachments

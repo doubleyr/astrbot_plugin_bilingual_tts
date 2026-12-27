@@ -430,9 +430,22 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         reply_state(self.event).native = None
         with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)):
             await self.call("AB", "你好")
-        self.event.result = NS(chain=[Plain("A B")], result_content_type="llm")
+        for parts in (["A B"], ["A ", "B"], ["A", " B"], ["A", " ", "B"]):
+            with self.subTest(parts=parts):
+                self.event.result = NS(chain=list(map(Plain, parts)), result_content_type="llm")
+                await self.delivery.handle_bilingual_tts(self.event)
+                self.assertEqual(self.event.result.chain, list(map(Plain, parts)))
+
+    async def test_early_fragments_are_replaced_by_the_explicit_tool_answer(self):
+        self.decision.content = [NS(type="text", text=t) for t in ("A", "B")]
+        self.event.result = NS(chain=[Plain("A"), Plain("B")], result_content_type="llm")
         await self.delivery.handle_bilingual_tts(self.event)
-        self.assertEqual(self.event.result.chain, [Plain("A B")])
+        self.assertEqual(self.event.result.chain, [])
+        self.delivery.synthesis.provider_audio.return_value = ""
+        self.assertIsNone(await self.call("完整回答"))
+        await self.done()
+        self.assertEqual(self.turn.emit.call_args.args[0].content[0].text, "完整回答")
+        self.assertEqual([p.text for p in self.decision.content], ["完整回答"])
 
     async def test_older_host_only_hides_the_answer_it_spoke(self):
         self.plans.get_output_mode.return_value = "voice_only"
