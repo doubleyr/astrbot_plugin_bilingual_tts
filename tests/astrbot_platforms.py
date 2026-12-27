@@ -15,9 +15,254 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 
 
-async def check_satori_and_line(event, path, platform):
+async def check_receipts(event, path, chat, deliver):
+    from astrbot.api.message_components import Record
+    from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
+    from astrbot.core.platform.sources.misskey.misskey_adapter import MisskeyPlatformAdapter
+    from astrbot.core.platform.sources.misskey.misskey_api import MisskeyAPI
+    from astrbot.core.platform.sources.misskey.misskey_event import MisskeyPlatformEvent
+    from astrbot.core.platform.sources.wecom import wecom_event
+    from astrbot.core.platform.sources.weixin_official_account import weixin_offacc_event
+
+    for group in ("55", ""):
+        for fault, expected in (("", "sent"), ("disable", "blocked"), ("empty", "unknown"), ("deny", "send")):
+            calls = []
+            original = Record.convert_to_base64
+
+            async def convert(record):
+                data = await original(record)
+                if fault == "disable":
+                    assert not calls and plugin.settings.command_update(plugin.config, enable=False)
+                return data
+
+            async def post(message, **route):
+                calls.append((route, message[0]))
+                if message[0]["type"] == "record":
+                    if fault == "empty":
+                        return None
+                    if fault == "deny":
+                        return {"retcode": 1}
+                return {"message_id": 17}
+
+            bot = NS(send_group_msg=post, send_private_msg=post)
+            target = event(AiocqhttpMessageEvent, "aiocqhttp", bot=bot, group=group)
+            target.message_obj.sender.user_id = "7"
+            async with chat(target, "voice_only") as plugin:
+                with patch.object(Record, "convert_to_base64", convert):
+                    assert await deliver(plugin, target) == expected
+                kinds = [msg["type"] for _, msg in calls]
+                assert kinds.count("record") == int(fault != "disable")
+                assert [msg["data"]["text"] for _, msg in calls if msg["type"] == "text"] == (["明天见"] if fault else [])
+                assert all(route == ({"group_id": 55} if group else {"user_id": 7}) for route, _ in calls)
+                assert bool(plugin.rhythm.group_last_voice_ts) == bool(group and not fault)
+
+    cases = (
+        ("voice_only", "", "sent"), ("voice_only", "upload", "send"), ("voice_only", "refused", "send"),
+        ("voice_only", "missing", "unknown"), ("voice_only", "timeout", "unknown"),
+        ("voice_only", "revoke", "blocked"), ("text_then_voice", "body", "unconfirmed"),
+        ("text_then_voice", "", "sent"),
+    )
+    for kind in ("app", "kf", "public"):
+        for mode, fault, expected in cases:
+            calls = []
+            loop = asyncio.get_running_loop()
+            public = kind == "public"
+            name = "weixin_official_account" if public else "wecom"
+            adapter = weixin_offacc_event if public else wecom_event
+            cls = adapter.WeixinOfficialAccountPlatformEvent if public else adapter.WecomPlatformEvent
+            converted = path.with_suffix(".amr")
+
+            async def convert(source):
+                converted.write_bytes(Path(source).read_bytes())
+                return str(converted)
+
+            def upload(media_type, file):
+                calls.append(("upload", media_type, file.read(4)))
+                if fault == "upload":
+                    raise PermissionError("upload rejected")
+                if fault == "revoke":
+                    loop.call_soon_threadsafe(lambda: plugin.settings.command_update(plugin.config, enable=False))
+                return {"media_id": "clip"}
+
+            def voice(*args):
+                calls.append(("voice", *args))
+                if fault == "timeout":
+                    raise TimeoutError
+                if fault == "missing":
+                    return None
+                if fault == "refused":
+                    return {"errcode": 0, "invaliduser": "U7"}
+                return {"errcode": 0, "msgid": "ok"}
+
+            def body(*args):
+                calls.append(("body", *args))
+                return {"errcode": 1 if fault == "body" else 0}
+
+            api = NS(send_voice=voice, send_text=body)
+            client = NS(media=NS(upload=upload), message=api)
+            if kind == "kf":
+                client.kf_message = wecom_event.WeChatKFMessage(client)
+                client.kf_message.send_voice = voice
+                client.kf_message.send_text = body
+            target = event(cls, name, client=client, group="55", source={"active_send_mode": True},
+                           **({"message_out": {}} if public else {}))
+            target.message_obj.session_id = "app-user"
+            route = {"app": ("42", "app-user"), "kf": ("U7", "42"), "public": ("U7",)}[kind]
+            async with chat(target, mode) as plugin:
+                with patch.object(adapter, "convert_audio_to_amr", convert):
+                    status = await deliver(plugin, target)
+                    assert status == expected, (kind, mode, fault, status, calls)
+                assert not converted.exists()
+                assert calls.count(("upload", "voice", b"RIFF")) == int(fault != "body")
+                assert calls.count(("voice", *route, "clip")) == int(fault not in ("upload", "revoke", "body"))
+                assert [row[1:] for row in calls if row[0] == "body"] == (
+                    [] if mode == "voice_only" and not fault else [(*route, "明天见")]
+                )
+                assert bool(plugin.rhythm.group_last_voice_ts) == (expected == "sent")
+
+    class MisskeyHTTP:
+        closed = False
+
+        @asynccontextmanager
+        async def post(self, url, *, json=None, data=None, **kwargs):
+            op = url.split("/api/")[1]
+            status = 200
+            if data is not None:
+                calls.append(("upload", op))
+                assert op == "drive/files/create"
+                if fault == "revoke":
+                    assert plugin.settings.command_update(plugin.config, enable=False)
+                receipt = {} if fault == "upload" else {"id": "clip"}
+            else:
+                audio = bool(json.get("fileId") or json.get("fileIds"))
+                calls.append(("voice" if audio else "body", op, json))
+                if audio and fault == "timeout":
+                    status = 503
+                if (audio and fault == "refused") or (not audio and fault == "body"):
+                    status = 403
+                receipt = {"id": "ok"}
+                if audio:
+                    receipt.update(fileId="clip" if fault != "detached" else None)
+                if audio and fault == "missing":
+                    receipt = {}
+                if kind == "note":
+                    receipt = {"createdNote": receipt}
+            yield NS(status=status, text=AsyncMock(return_value="error"), json=AsyncMock(return_value=receipt))
+
+    for kind in ("note", "chat", "room"):
+        for mode, fault, expected in (*cases, ("voice_only", "detached", "send")):
+            calls = []
+            client = MisskeyPlatformAdapter({"id": "offline"}, {}, asyncio.Queue())
+            client.api = MisskeyAPI("https://unused.invalid", "offline")
+            client.api._session = http = MisskeyHTTP()
+            client.bot_self_id = "42"
+            # A newer post in the same sender cache must not redirect a private reply.
+            client._user_cache["U7"] = {"reply_to_note_id": "later", "visibility": "public"}
+            source = {"id": "1", "visibility": "specified", "visibleUserIds": ["U8"], "userId": "U7"}
+            target = event(MisskeyPlatformEvent, "misskey", group="55" if kind == "room" else "",
+                           source=source, client=client)
+            target.session_id = kind + ("%55" if kind == "room" else "%U7")
+            async with chat(target, mode) as plugin:
+                status = await deliver(plugin, target)
+                assert status == expected, (kind, mode, fault, status, calls)
+                assert client.api._session is http
+                assert calls.count(("upload", "drive/files/create")) == int(fault != "body")
+                assert sum(row[0] == "voice" for row in calls) == int(fault not in ("upload", "revoke", "body"))
+                texts = [row[2]["text"] for row in calls if row[0] == "body"]
+                assert texts == ([] if mode == "voice_only" and not fault else ["明天见"])
+                for action, op, *payload in calls:
+                    if action == "upload":
+                        continue
+                    data, = payload
+                    if kind == "note":
+                        assert op == "notes/create" and data["replyId"] == "1"
+                        assert data["visibility"] == "specified" and set(data["visibleUserIds"]) == {"U7", "U8", "42"}
+                        assert data.get("fileIds") == (["clip"] if action == "voice" else None)
+                    else:
+                        assert op == "chat/messages/create-to-" + ("room" if kind == "room" else "user")
+                        assert data.get("fileId") == ("clip" if action == "voice" else None)
+                        assert data["toRoomId"] == "55" if kind == "room" else data["toUserId"] == "U7"
+                if kind == "room":
+                    assert bool(plugin.rhythm.group_last_voice_ts) == (expected == "sent")
+
+
+async def check_native_clients(event, path, platform):
+    from astrbot.core.platform.sources.kook.kook_client import KookApiPaths, KookClient
+    from astrbot.core.platform.sources.kook.kook_event import KookEvent
+    from astrbot.core.platform.sources.mattermost.client import MattermostClient
+    from astrbot.core.platform.sources.mattermost.mattermost_event import MattermostMessageEvent
+    from astrbot.core.platform.sources.slack.slack_event import SlackMessageEvent
+    from astrbot.core.platform.sources.telegram.tg_event import TelegramPlatformEvent
+    from telegram.error import BadRequest
+
+    for name in ("kook", "mattermost", "telegram", "slack"):
+        for fault in ("", "revoke", "refuse"):
+            calls = []
+            allowed = True
+
+            async def prepare(*args, **kwargs):
+                nonlocal allowed
+                calls.append("prepare")
+                if fault == "revoke":
+                    allowed = False
+                if name == "slack":
+                    return {"channel": {"id": "D7"}}
+                return "clip"
+
+            async def post(*args, **kwargs):
+                calls.append("post")
+                if fault == "refuse":
+                    return False
+                return {"id": "out", "ok": True}
+
+            @asynccontextmanager
+            async def kook_post(url, *, json):
+                calls.append(("post", url, json))
+                yield NS(status=200, json=AsyncMock(return_value={"code": int(fault == "refuse")}))
+
+            if name == "kook":
+                client = KookClient.__new__(KookClient)
+                client.upload_asset = prepare
+                client._http_client = NS(post=kook_post)
+                target = event(KookEvent, name, client=client, group="G1")
+            elif name == "telegram":
+                client = NS(send_chat_action=prepare, send_voice=post)
+                target = event(TelegramPlatformEvent, name, client=client, group="42#3")
+            elif name == "slack":
+                target = event(SlackMessageEvent, name, web_client=NS(conversations_open=prepare, files_upload_v2=post))
+            else:
+                client = MattermostClient("https://unused.invalid", "offline")
+                client.upload_file, client.create_post = prepare, post
+                target = event(MattermostMessageEvent, name, client=client)
+            record = platform.build_voice_record(str(path), "おやすみ")
+            try:
+                result = await platform.send_record(target, record, None, can_deliver=lambda _: allowed)
+            except platform.DeliveryBlocked:
+                assert fault == "revoke" and calls == ["prepare"]
+            else:
+                assert fault != "revoke" and bool(result) == (not fault), (name, fault, calls, result)
+                assert len(calls) == 2 and calls[0] == "prepare"
+                if name == "kook":
+                    _, url, data = calls[1]
+                    assert url == KookApiPaths.CHANNEL_MESSAGE_CREATE
+                    assert data["target_id"] == "G1" and "clip" in data["content"]
+                else:
+                    assert calls[1] == "post"
+
+    client = NS(send_chat_action=AsyncMock(), send_voice=AsyncMock(side_effect=BadRequest("Voice_messages_forbidden")),
+                send_document=AsyncMock(return_value=NS(message_id=5)))
+    target = event(TelegramPlatformEvent, "telegram", client=client, group="42#3")
+    await platform.send_record(target, platform.build_voice_record(str(path), "おやすみ"), None)
+    client.send_voice.assert_awaited_once()
+    assert client.send_document.await_args.kwargs == dict(
+        caption="おやすみ", document=str(path), chat_id="42", message_thread_id="3",
+    )
+
+
+async def check_chats(event, path, platform):
     from astrbot.api.event import ResultContentType
     from astrbot.api.message_components import Image, Plain
+    from astrbot_enterprise import check_enterprise
     from astrbot.api.provider import LLMResponse, ProviderRequest
     from astrbot.core import astrbot_config, file_token_service
     from astrbot.core.platform.sources.line.line_api import LineAPIClient
@@ -36,6 +281,7 @@ async def check_satori_and_line(event, path, platform):
     @asynccontextmanager
     async def chat(target, mode, *, tool=False, body="明天见"):
         config = Config(voice_config(mode, tool=tool, smart=False))
+        config["voice_plans"][0]["settings"]["advanced"]["group_cooldown"] = 60
         plugin = plugin_type(NS(get_config=lambda **kw: astrbot_config), config)
         try:
             plugin.synthesis.synthesize_with_custom_tts = AsyncMock(return_value=str(path))
@@ -71,6 +317,9 @@ async def check_satori_and_line(event, path, platform):
             await plugin.on_after_message_sent(target)
         await asyncio.wait_for(plugin.delivery.queue.idle.wait(), 2)
         return platform.reply_state(target).log["status"]
+
+    await check_receipts(event, path, chat, deliver)
+    await check_enterprise(event, path, platform, chat, deliver)
 
     class Http:
         """Observe the actual HTTP payload after the host has split/converted it."""
@@ -322,6 +571,7 @@ async def check():
             raw_message=source,
             message=[Plain("晚安")],
             group_id=group,
+            session_id=group or "U7",
         )
         return cls(
             "晚安", message, NS(name=name, id="offline"), group or "U7", **kwargs
@@ -332,7 +582,8 @@ async def check():
             target, platform.build_voice_record(str(path), "おやすみ"), None
         )
 
-    await check_satori_and_line(event, path, platform)
+    await check_native_clients(event, path, platform)
+    await check_chats(event, path, platform)
 
     hook = NS(send=AsyncMock(return_value=NS(id="8")))
     discord = event(
@@ -468,6 +719,13 @@ async def check():
                 assert None not in payload.values()
             assert qq.post_c2c_message == original and qq.bot.api._http is http
 
+    # AstrBot still persists local statistics with remote metrics disabled.
+    # Finish those writes before asyncio.run() cancels the remaining tasks.
+    from astrbot.core.utils.metrics import Metric
+
+    await asyncio.gather(*(task for task in asyncio.all_tasks()
+                           if getattr(task.get_coro(), "cr_code", None) is Metric.upload.__code__))
+
 
 if __name__ == "__main__":
     if not __debug__:
@@ -477,5 +735,5 @@ if __name__ == "__main__":
         chdir(folder),
         patch.dict(os.environ, ASTRBOT_ROOT=folder, ASTRBOT_DISABLE_METRICS="1"),
     ):
-        asyncio.run(asyncio.wait_for(check(), 20))
+        asyncio.run(asyncio.wait_for(check(), 40))
     print("AstrBot offline platform checks passed")

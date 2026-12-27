@@ -150,15 +150,13 @@ class SpeechTool:
         reply.native = None
         if not reply.completed:
             return
-        speech = reply.pending
         if (
             response is not None
             or run_context.run_end_reason != "completed"
             or state.turn.cancellation_requested
             or event.is_stopped()
         ):
-            reply.pending = None
-            if speech is not None:
+            if (speech := reply.take_pending()) is not None:
                 delivery._abort_deferred(speech)
                 step(event, "delivery", "cancelled", outcome="cancelled")
             if state.queued_narration() and not state.already_sent():
@@ -170,18 +168,18 @@ class SpeechTool:
             await delivery.flush_pending_voice(event, state.spoke)
             return
 
+        speech = reply.pending
         if speech is not None and not speech.audio_path:
             # Start as soon as the agent accepts this answer, independently of presentation.
             await delivery.flush_pending_voice(event, state.spoke)
             speech = None
         body = "" if state.hide_body else state.body
         queued = state.queued_narration()
-        reply.pending = None
         if queued or body:
             # Buffered presenters still own the original MessageCompleted. Rewrite
-            # that chain in place, never publish a second copy into the same buffer.
+            # that chain in place. Pending audio stays with the turn until claimed or expired.
             reply.final = FinalBody(
-                state.narration if queued else body, body, speech, state.extra
+                state.narration if queued else body, body, state.extra
             )
         if not queued and (body or state.extra):
             self._emit(state, event, body)

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import time
 from collections import Counter, OrderedDict
-from weakref import WeakValueDictionary
+from functools import partial
+from weakref import ref
 
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.message_components import Plain, Record
@@ -26,8 +27,8 @@ class ConversationRhythm:
         self.sessions = sessions
         self.group_last_voice_ts: dict[tuple[str, str], float] = {}
         self._last_cooldown_prune_ts: float = 0.0
-        # Keep a place while synthesizing/sending, without retaining abandoned replies.
-        self.in_flight = WeakValueDictionary()
+        # Identical utterances can overlap. A slot belongs to one attempt, not its text.
+        self.in_flight: dict[tuple[str, str], set[ref]] = {}
         self.voice_transcripts: OrderedDict[tuple[str, str], list[tuple[float, str, str]]] = OrderedDict()
         self.delivery_counts = Counter()
         self.decisions = Counter()
@@ -70,22 +71,29 @@ class ConversationRhythm:
         return key in self.in_flight or (last is not None and time.monotonic() - last < interval)
 
     def reserve_group(self, event, speech):
-        """Empty key means no cooldown. None means another turn owns this group."""
+        """All group turns contribute activity. Only the incoming plan decides whether to wait."""
         interval = self.plans.get_group_cooldown()
-        key = self._get_group_key(event) if interval else ""
+        key = self._get_group_key(event)
         if key:
-            if self._busy(key, interval):
+            if interval and self._busy(key, interval):
                 return None
-            self.in_flight[key] = speech
+            self.in_flight.setdefault(key, set()).add(ref(speech, partial(self._release, key)))
         return key
 
-    def finish_group(self, key, speech, sent=False):
-        if key and self.in_flight.get(key) is speech:
+    def _release(self, key, owner):
+        active = self.in_flight.get(key)
+        if not active or owner not in active:
+            return False
+        active.remove(owner)
+        if not active:
             del self.in_flight[key]
-            if sent:
-                now = time.monotonic()
-                self.group_last_voice_ts[key] = now
-                self._prune_expired_cooldowns(now)
+        return True
+
+    def finish_group(self, key, speech, sent=False):
+        if key and self._release(key, ref(speech)) and sent:
+            now = time.monotonic()
+            self.group_last_voice_ts[key] = now
+            self._prune_expired_cooldowns(now)
 
     def delivery_key(self, event: AstrMessageEvent, *, group=False):
         umo, group_id, _, canonical = self.sessions.extract_event_identity(event)

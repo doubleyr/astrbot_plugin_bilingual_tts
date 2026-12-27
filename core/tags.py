@@ -36,14 +36,68 @@ def trim_body(text: str) -> str:
     return text.strip()
 
 
+def _opens(token):
+    return token["name"] and not token["close"]
+
+
+def _pair(opening, closing):
+    return (opening and _opens(opening) and closing and closing["close"]
+            and opening["name"].lower() == closing["name"].lower())
+
+
+def _control_spans(text: str):
+    """Yield disjoint spans. Only a matched pair owns the text between tags."""
+    opening = None
+    pattern = _TOKEN if may_have_code(text) else _CONTROL
+    for token in pattern.finditer(text):
+        example = token.lastgroup == "example"
+        if example:
+            # An indented line can delimit only an already open script.
+            # Quotes, fences, inline code and lines with other content stay literal.
+            if not opening or token["quote"] or not token["indent"]:
+                continue
+            control = _CONTROL.match(text, token.end("indent"), token.end())
+            if not control or text[control.end():token.end()].strip():
+                continue
+            token = control
+        if _pair(opening, token):
+            yield opening, token
+            opening = None
+        elif not example:
+            if opening:
+                yield opening, None
+            opening = token if _opens(token) else None
+            if not opening:
+                yield token, None
+    if opening:
+        yield opening, None
+
+
 def _intact_examples(text: str):
+    scripts = ((first.end(), closing.start()) for first, closing in _control_spans(text) if closing)
+    left = right = 0
     for match in CODE_PATTERN.finditer(text):
-        if match["closed"] or match["ticks"]:
-            yield match
-        elif not match["fence"] and not _CONTROL.search(text, match.start(), match.end()):
-            # Keep a split indented line intact. An appended control can
-            # instead be a separate script following a literal example.
-            yield match
+        if match["fence"] and not match["closed"]:
+            continue
+        end = match.end()
+        if match["indent"]:
+            # Keep the indentation together with a literal control or pair,
+            # without absorbing a separate script in the next component.
+            controls = _CONTROL.finditer(text, match.end("indent"), end)
+            first = next(controls, None)
+            if first:
+                # Inside an already complete script a component boundary
+                # cannot promote any part of a code sample to a closing tag.
+                while right < end:
+                    left, right = next(scripts, (len(text), len(text)))
+                if left <= match.start():
+                    yield match, end
+                    continue
+                if first.start() != match.end("indent"):
+                    continue
+                second = next(controls, None)
+                end = second.end() if _pair(first, second) else first.end()
+        yield match, end
 
 
 def join_fragments(texts: list[str]) -> tuple[str, list[int]]:
@@ -53,7 +107,7 @@ def join_fragments(texts: list[str]) -> tuple[str, list[int]]:
     controls = _CONTROL.finditer(compact)
     examples = _intact_examples(compact) if markdown else iter(())
     control = next(controls, None)
-    example = next(examples, None)
+    example, example_end = next(examples, (None, 0))
     # Use the original line boundaries for indentation. Do not manufacture
     # a code line in front of a closing control, even across several parts.
     last_open = -1
@@ -61,10 +115,10 @@ def join_fragments(texts: list[str]) -> tuple[str, list[int]]:
     pos = gaps = 0
     for text in texts:
         while control and control.end() <= pos:
-            last_open = control.end() if control["name"] and not control["close"] else -1
+            last_open = control.end() if _opens(control) else -1
             control = next(controls, None)
-        while example and example.end() <= pos:
-            example = next(examples, None)
+        while example and example_end <= pos:
+            example, example_end = next(examples, (None, 0))
         # A second newline would terminate a quoted fence. Empty Plain
         # components have no boundary of their own.
         if (pos and text and compact[pos - 1] not in "\r\n" and text[0] not in "\r\n"
@@ -72,8 +126,8 @@ def join_fragments(texts: list[str]) -> tuple[str, list[int]]:
                 and not (example and example.start() < pos)):
             # An inline example may itself be split across Plain components.
             end = pos + len(text)
-            if example and example["ticks"] and example.start() < end < example.end():
-                end = example.end()
+            if example and example["ticks"] and example.start() < end < example_end:
+                end = example_end
             padding = (
                 text.startswith(("    ", "\t")) and control and control["close"]
                 and (last_open == pos or control.start() <= end)
@@ -104,37 +158,21 @@ def parse_reply(text: str, *, removed: list | None = None) -> ReplyText:
         return ReplyText(text or "")
     body, lines = [], []
     score = None
-    opening = None
     start = 0
-    pattern = _TOKEN if may_have_code(text) else _CONTROL
-    for token in pattern.finditer(text):
-        if token.lastgroup == "example":
-            continue
+    for first, closing in _control_spans(text):
+        body.append(text[start : first.start()])
+        start = (closing or first).end()
         if removed is not None:
-            removed.append((token.start(), token.end()))
-        body.append(text[start : token.start()])
-        start = token.end()
-        if token["marker"]:
-            opening = None
-        elif not token["close"]:
-            opening = token
-        elif opening and opening["name"].lower() == token["name"].lower():
+            removed.append((first.start(), start))
+        if closing:
             # Horizontal padding after the opening tag is inline. Preserve
             # indentation after a real line break until Markdown filtering.
-            line = trim_body(text[opening.end() : token.start()].lstrip(" \t"))
-            attrs = opening["attrs"] or ""
-            opening = None
-            body.pop()
-            if removed is not None:
-                removed.pop()
-                removed[-1] = (removed[-1][0], start)
+            line = trim_body(text[first.end() : closing.start()].lstrip(" \t"))
             if not line:
                 continue
             lines.append(line)
-            if match := _SCORE.search(attrs):
+            if match := _SCORE.search(first["attrs"] or ""):
                 score = max(score or 0, int(match[1]))
-        else:
-            opening = None
     if not start:
         return ReplyText(text)
     body.append(text[start:])

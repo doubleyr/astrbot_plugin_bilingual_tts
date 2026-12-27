@@ -6,12 +6,24 @@ import asyncio
 import errno
 import http.client
 import socket
+import threading
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from ..compat import aiohttp
 from ..defaults import MAX_PREVIEW_AUDIO_BYTES
+
+SendCheck = Callable[[], Awaitable[None]]
+
+
+async def _before_headers(session, context, params):
+    # aiohttp calls this after acquiring the connection, before serializing
+    # headers. The check belongs to one request, never to the pooled session.
+    if check := context.trace_request_ctx:
+        await check()
 
 
 class HTTPStatusError(RuntimeError):
@@ -32,17 +44,23 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-class _PostHandler(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
+class _RequestHandler(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
     """urllib wraps connect and sendall failures alike in URLError."""
+
+    def __init__(self, check):
+        super().__init__()
+        self.check = check
 
     def do_open(self, http_class, req, **options):
         connected = False
+        check = self.check
 
         class TrackedConnection(http_class):
             def connect(self):
                 nonlocal connected
                 super().connect()
                 connected = True
+                check()
 
         try:
             return super().do_open(TrackedConnection, req, **options)
@@ -84,16 +102,17 @@ class Transport:
             # Each saved service has its own speech limit (up to 32). Keep the
             # connector's default global safety bound instead of bottlenecking all at 16.
             connector = aiohttp.TCPConnector(ttl_dns_cache=300)
+            trace = aiohttp.TraceConfig()
+            trace.on_request_headers_sent.append(_before_headers)
             self._http_session = aiohttp.ClientSession(
-                connector=connector, trust_env=True, cookie_jar=aiohttp.DummyCookieJar()
+                connector=connector, trust_env=True, cookie_jar=aiohttp.DummyCookieJar(),
+                trace_configs=[trace],
             )
         return self._http_session
 
     @staticmethod
-    def open_urllib(req_obj: Any, *, timeout: float, proxy: str = ""):
-        handlers = []
-        if req_obj.data is not None:
-            handlers.append(_PostHandler())
+    def open_urllib(req_obj: Any, *, check, timeout: float, proxy: str = ""):
+        handlers = [_RequestHandler(check)]
         if not _public_download(req_obj.data, dict(req_obj.header_items())):
             handlers.append(_NoRedirect())
         if proxy:
@@ -117,7 +136,7 @@ class Transport:
             buf.extend(chunk)
         return bytes(buf)
 
-    def _request_sync(self, url, headers, data, timeout, proxy, max_bytes, expect_pcm):
+    def _request_sync(self, url, headers, data, timeout, proxy, max_bytes, expect_pcm, check):
         # This worker performs just one exchange. Retrying, decoding and writing
         # output all stay with the caller so cancellation cannot trigger more work.
         req = urllib.request.Request(url, data=data)
@@ -125,7 +144,7 @@ class Transport:
             req.add_unredirected_header(key, value)
         resp = None
         try:
-            with self.open_urllib(req, timeout=timeout, proxy=proxy) as resp:
+            with self.open_urllib(req, check=check, timeout=timeout, proxy=proxy) as resp:
                 if expect_pcm:
                     _check_pcm_type(resp)
                 return resp.status, self.read_urllib_bytes_limited(resp, max_bytes)
@@ -146,6 +165,32 @@ class Transport:
         except (http.client.HTTPException, OSError):
             raise ConnectionError("语音服务网络请求失败") from None
 
+    async def _request_urllib(self, url, headers, data, timeout, proxy, max_bytes, expect_pcm, before_send):
+        # Cancelling to_thread doesn't stop a worker blocked in DNS or TLS.
+        # Keep host state on the event loop and bound the handoff by the same deadline.
+        loop = asyncio.get_running_loop()
+        deadline = time.monotonic() + timeout
+        stopped = threading.Event()
+
+        def check():
+            if before_send and not stopped.is_set():
+                pending = asyncio.run_coroutine_threadsafe(before_send(), loop)
+                try:
+                    pending.result(timeout=max(0, deadline - time.monotonic()))
+                except TimeoutError:
+                    pending.cancel()
+                    raise
+            if stopped.is_set() or self.closed or time.monotonic() >= deadline:
+                raise TimeoutError
+
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(self._request_sync, url, headers, data, timeout, proxy, max_bytes, expect_pcm, check),
+                timeout,
+            )
+        finally:
+            stopped.set()
+
     async def request(
         self,
         url: str,
@@ -156,14 +201,14 @@ class Transport:
         proxy: str = "",
         max_bytes: int = MAX_PREVIEW_AUDIO_BYTES,
         expect_pcm: bool = False,
+        before_send: SendCheck | None = None,
     ) -> tuple[int, bytes]:
         if not url.lower().startswith(("http://", "https://")):
             raise ValueError("语音服务地址应以 http:// 或 https:// 开头")
         session = self.get_http_session()
         if session is None:
-            return await asyncio.wait_for(
-                asyncio.to_thread(self._request_sync, url, headers, data, timeout, proxy, max_bytes, expect_pcm),
-                timeout,
+            return await self._request_urllib(
+                url, headers, data, timeout, proxy, max_bytes, expect_pcm, before_send,
             )
         resp = None
         try:
@@ -174,6 +219,7 @@ class Transport:
                 data=data,
                 allow_redirects=_public_download(data, headers),
                 proxy=proxy or None,
+                trace_request_ctx=before_send,
                 timeout=aiohttp.ClientTimeout(total=timeout, ceil_threshold=float("inf")),
             ) as resp:
                 if not 200 <= resp.status < 300:

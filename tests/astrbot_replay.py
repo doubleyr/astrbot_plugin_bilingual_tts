@@ -186,7 +186,7 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
             return LLMResponse(role="assistant", completion_text=body + "<voice></voice>")
         attrs = f' score="{score}"' if score is not None else ""
         line = f"\n{supplied}\n" if problem in ("code_only", "mixed_code") else supplied
-        return LLMResponse(role="assistant", completion_text=body + f"<voice{attrs}>{line}</voice>")
+        return LLMResponse(role="assistant", completion_text=body + f"<voice{attrs}>{line}{indent}</voice>")
 
     async def synth(model, line, **kwargs):
         timeline.append("synth")
@@ -322,13 +322,14 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
     assert ("body_start" in timeline) == visible, label
     if fragmented:
         assert not any("要不" in text or "等等" in text for text in texts), label
-    assert not any("<voice" in text or script in text or narration and narration in text for text in texts), (
+    assert not any("<voice" in text or "</voice" in text or script in text or narration and narration in text for text in texts), (
         label
     )
     assistant = json.dumps(
         [row.get("content") for row in history if row["role"] == "assistant"], ensure_ascii=False
     )
-    assert assistant.count(body) == 1 and "<voice" not in assistant, (label, assistant)
+    assert assistant.count(body) == 1 and "<voice" not in assistant and "</voice" not in assistant, (label, assistant)
+    assert script not in assistant, (label, assistant)
     if mode != "text_async_voice" and not silent:
         first_send = min(timeline.index(x) for x in ("body_start", "voice") if x in timeline)
         assert timeline.index("ready") < first_send, label
@@ -388,6 +389,9 @@ async def main():
             for buffer in (False, True):
                 await replay(mode, tool=tool, buffer=buffer, problem="query", fragmented=True)
                 cases += 1
+                for indent in ("\n    ", "\r\n\t"):
+                    await replay(mode, tool=tool, buffer=buffer, problem="fallback", indent=indent)
+                    cases += 1
                 if not tool:
                     for indent in ("    ", "\t"):
                         await replay(mode, tool=False, buffer=buffer, problem="query", fragmented=True, indent=indent)

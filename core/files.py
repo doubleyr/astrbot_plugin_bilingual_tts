@@ -139,13 +139,15 @@ class AudioFiles:
         if removed:
             logger.info(f"[{PLUGIN_DISPLAY_NAME}] 启动清理了 {removed} 个过期的 TTS 临时文件。")
 
-    def _remove_due(self, path: str):
+    def _remove_due(self, path: str, on_expire=None):
         self._timers.pop(path, None)
         job = asyncio.get_running_loop().run_in_executor(None, self.safe_remove_file_sync, path)
         self._removing.add(job)
         job.add_done_callback(self._removing.discard)
+        if on_expire is not None:
+            on_expire()
 
-    def schedule_cache_cleanup(self, path_str: str, delay: float = CACHE_DELETE_DELAY_SEC):
+    def schedule_cache_cleanup(self, path_str: str, delay: float = CACHE_DELETE_DELAY_SEC, *, on_expire=None):
         if not path_str or not Path(path_str).name.startswith("btts_"):
             return
         if self._closed:
@@ -155,7 +157,7 @@ class AudioFiles:
         # A ten-minute fallback timer must not retain the chat, its credentials
         # or an idle coroutine. The worker verifies path ownership before deleting.
         self._timers[path_str] = asyncio.get_running_loop().call_later(
-            delay, self._remove_due, path_str, context=Context()
+            delay, self._remove_due, path_str, on_expire, context=Context()
         )
 
     def cancel_cache_cleanup(self, path_str: str):

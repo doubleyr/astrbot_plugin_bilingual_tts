@@ -208,7 +208,6 @@ class FinalBody:
     """The next matching chain is either queued narration or a fresh MessageCompleted."""
     expected: str
     body: str
-    speech: DeferredSpeech | None = None
     extra: list = field(default_factory=list)
 
     def _suffix(self, chain, indices):
@@ -250,7 +249,7 @@ class FinalBody:
         return True
 
 
-@dataclass(slots=True, repr=False)
+@dataclass(slots=True, weakref_slot=True, repr=False)
 class ReplyState:
     """One event owns its decision, answer and at most one voice attempt."""
 
@@ -293,6 +292,18 @@ class ReplyState:
 
 def existing_reply(event) -> ReplyState | None:
     return getattr(event, "_btts_reply", None)
+
+
+def voice_allowed(event, plans) -> bool:
+    """Apply the same live grant to queue admission, synthesis and platform submission."""
+    state = existing_reply(event)
+    native = state.native if state else None
+    stopped = getattr(event, "is_stopped", None)
+    return (
+        not plans.closing and plans.still_allowed(event)
+        and not (stopped and stopped())
+        and not (native and native.turn.cancellation_requested)
+    )
 
 
 def reply_state(event) -> ReplyState:

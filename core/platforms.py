@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import shutil
 from copy import copy
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
@@ -14,9 +16,10 @@ from urllib.parse import urlsplit
 from astrbot.api.message_components import Record
 
 from ..defaults import PLATFORM_UPLOAD_SEND_TIMEOUT_SEC, VOICE_SEND_TIMEOUT_SEC
-from .outbound import DeliveryBlocked, is_stock_webchat, rejected, send_webchat
+from .outbound import OBSERVED_SENDERS, DeliveryBlocked, is_stock_webchat, rejected, send_observed, send_webchat
 from .platform_receipts import (
     DeliveryUnknown,
+    _record_send,
     line_route,
     native_sender,
     satori_route,
@@ -416,71 +419,112 @@ async def _discord_record(event, chain, check):
     return result
 
 
+class _CheckedClient:
+    """Bind a single record's permission to the API calls made by the host parser."""
+
+    def __init__(self, client, check):
+        self.client = client
+        self.check = check
+        self.response = False
+
+    def __getattr__(self, name):
+        async def call(*args, **kwargs):
+            self.check()
+            self.response = await getattr(self.client, name)(*args, **kwargs)
+            return self.response
+        return call
+
+
+async def _slack_record(event, record, check):
+    # Slack's parser swallows every exception (including cancellation of the
+    # grant) and substitutes caption text. Observe the upload itself instead.
+    client = event.web_client
+    channel = event.get_group_id() or event.get_sender_id()
+    if not channel:
+        return False
+    path = Path(await record.convert_to_file_path())
+    if channel.startswith(("U", "W")):
+        channel = (await client.conversations_open(users=channel))["channel"]["id"]
+    data = await asyncio.to_thread(path.read_bytes)
+    check()
+    response = await client.files_upload_v2(file=data, filename=path.name, channel=channel)
+    if response is False:
+        return False
+    if response is None or "ok" not in response:
+        raise DeliveryUnknown
+    return response["ok"] is True
+
+
+async def _kook_record(event, record, check):
+    from astrbot.core.platform.message_type import MessageType
+    from astrbot.core.platform.sources.kook.kook_client import KookApiPaths, KookClient
+
+    # Calling send() would convert an upload exception into a text message.
+    local = copy(event)
+    local.client = _CheckedClient(event.client, check)
+    item = await local._wrap_message(0, record)
+    check()
+    if getattr(event.client.send_text, "__func__", None) is not KookClient.send_text:
+        return await event.client.send_text(event.channel_id, item.text, event.astrbot_message_type, item.type, "")
+    # KookClient.send_text catches transport errors and returns None on both paths.
+    direct = event.astrbot_message_type == MessageType.FRIEND_MESSAGE
+    route = KookApiPaths.DIRECT_MESSAGE_CREATE if direct else KookApiPaths.CHANNEL_MESSAGE_CREATE
+    payload = {"target_id": event.channel_id, "content": item.text, "type": item.type}
+    async with event.client._http_client.post(route, json=payload) as response:
+        if response.status != 200:
+            if 400 <= response.status < 500 and response.status != 408:
+                return False
+            raise DeliveryUnknown
+        receipt = await response.json()
+    if not isinstance(receipt, dict) or "code" not in receipt:
+        raise DeliveryUnknown
+    return receipt["code"] == 0
+
+
 async def _stock_send(event, chain, platform, check):
-    """Preserve host routing and capture the response before stock send() discards it."""
-    from astrbot.api import logger
-    from astrbot.api.event import AstrMessageEvent
-
+    """Keep custom senders intact. Observe native calls before the host discards the result."""
     sender = _sender(event)
-    method = getattr(sender, "__func__", None)
-    module = getattr(method, "__module__", "")
-    if platform == "aiocqhttp" and module.endswith(".aiocqhttp_message_event"):
-        from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
-            AiocqhttpMessageEvent,
-        )
-        if method is not AiocqhttpMessageEvent.send:
-            return await sender(chain)
+    if platform == "webchat" and is_stock_webchat(sender):
+        return await send_webchat(event, chain, check=check)
+    if native_sender(sender) != platform:
+        response = await sender(chain)
+        if platform == "satori" and not response and response is not False:
+            raise DeliveryUnknown
+        return response
 
-        class Capture:
-            response = False
-
-            def __getattr__(self, name):
-                async def call(*args, **kwargs):
-                    self.response = await getattr(event.bot, name)(*args, **kwargs)
-                    return self.response
-                return call
-
-        bot = Capture()
+    if platform == "satori":
+        return await send_satori(event, chain, check)
+    if platform in OBSERVED_SENDERS:
+        return await send_observed(platform, event, chain, check)
+    if platform == "aiocqhttp":
+        bot = _CheckedClient(event.bot, check)
         group = event.get_group_id()
         await event.send_message(bot=bot, message_chain=chain, event=getattr(event.message_obj, "raw_message", None),
                                  is_group=bool(group), session_id=group or event.get_sender_id())
         response = bot.response
-    elif platform == "discord" and module.endswith(".discord_platform_event"):
-        from astrbot.core.platform.sources.discord.discord_platform_event import (
-            DiscordPlatformEvent,
-        )
-
-        if method is not DiscordPlatformEvent.send:
-            return await sender(chain)
+    elif platform == "telegram":
+        client = _CheckedClient(event.client, check)
+        await event.send_with_client(client, chain, event.get_group_id() or event.get_sender_id())
+        response = client.response
+    elif platform == "mattermost":
+        client = copy(event.client)
+        checked = _CheckedClient(event.client, check)
+        client.upload_file = checked.upload_file
+        client.create_post = checked.create_post
+        response = await client.send_message_chain(event.get_session_id(), chain)
+    elif platform == "discord":
         response = await _discord_record(event, chain, check)
-    elif platform == "satori":
-        if native_sender(sender) == "satori":
-            return await send_satori(event, chain, check)
-        response = await sender(chain)
-        if not response and response is not False:
-            raise DeliveryUnknown
-        return response
-    elif platform == "slack" and module.endswith(".slack_event"):
-        from astrbot.core.platform.sources.slack.slack_event import SlackMessageEvent
-
-        if method is not SlackMessageEvent.send:
-            return await sender(chain)
-        # The stock parser uploads the single Record and returns an empty
-        # pair on success. Discard its fallback caption in favour of the body.
-        blocks, text = await event._parse_slack_blocks(
-            chain, event.web_client, channel_id=event.get_group_id() or event.get_sender_id()
-        )
-        response = not (blocks or text)
-    elif platform == "webchat" and is_stock_webchat(sender):
-        return await send_webchat(event, chain)
+    elif platform == "slack":
+        response = await _slack_record(event, chain.chain[0], check)
+    elif platform == "kook":
+        response = await _kook_record(event, chain.chain[0], check)
     else:
         return await sender(chain)
     if rejected(response):
         return False
-    try:
-        await AstrMessageEvent.send(event, chain)
-    except Exception:
-        logger.warning("平台已接受语音，宿主发送记录更新失败。")
+    if not response:
+        raise DeliveryUnknown
+    await _record_send(event, chain)
     return response
 
 
@@ -530,7 +574,7 @@ async def _qq_record(event, chain, check):
     # text sends keep the original client, including its retry settings.
     outgoing = copy(event)
     outgoing.bot = SimpleNamespace(api=BotAPI(SimpleNamespace(request=post_once)))
-    outgoing.upload_group_and_c2c_media = event.upload_group_and_c2c_media
+    outgoing.upload_group_and_c2c_media = _CheckedClient(event, check).upload_group_and_c2c_media
     result = await outgoing._post_send_one(chain)
     if result is not None and not rejected(result):
         event._has_send_oper = True

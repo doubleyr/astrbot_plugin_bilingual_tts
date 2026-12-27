@@ -11,7 +11,7 @@ MEANINGFUL_SPEECH_PATTERN = re.compile(r"[^\W_]")
 # Keep quoted fences inside the quote. Leaving the block also ends an
 # unclosed quoted fence, so it cannot swallow the actual reply below it.
 CODE_PATTERN = re.compile(
-    r"^(?P<quote>(?: {0,3}>)+[ \t]?)?(?:(?: {4}|\t)[^\n]*"
+    r"^(?P<quote>(?: {0,3}>)+[ \t]?)?(?:(?P<indent>(?: {4}|\t)[ \t]*)[^\n]*"
     r"| {0,3}(?P<fence>`{3,}(?!`)|~{3,}(?!~))[^\n]*\n[\s\S]*?"
     r"(?:(?P<closed>^(?(quote)(?: {0,3}>)+[ \t]?) {0,3}(?P=fence)[`~]*[ \t]*\r?$)"
     r"|(?(quote)^(?! {0,3}>)|\Z)|\Z))"

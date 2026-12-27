@@ -17,7 +17,7 @@ const skips = {
 };
 const results = {
   sent: '接口已返回', unknown: '发送结果未知', synthesis: '合成失败', send: '发送异常', cooldown: '冷却',
-  busy: '繁忙', expired: '排队过期', blocked: '状态变化', cancelled: '取消',
+  busy: '繁忙', expired: '已过期', blocked: '状态变化', cancelled: '取消',
 };
 const number = (v) => Number.isSafeInteger(v) && v > 0 ? v : 0;
 const duration = (v) => v == null ? '—' : v >= 1000 ? (number(v) / 1000).toFixed(2) + ' 秒' : number(v) + ' ms';
@@ -31,6 +31,7 @@ function distribution(title, labels, counts = {}) {
 }
 const labels = {
   ...decisions, ...skips, ...results, pending: '处理中', waiting_body: '等待正文回调',
+  expired: '排队过期', body_expired: '等待正文回调超时',
   no_hook: '超过一分钟未见正文回调', incomplete_turn: '超过一分钟未见后续', unconfirmed: '正文未全部确认',
   simple: '简单模式', tool: '工具模式',
   unfinished: '缺少完整正文或仍有其他工具任务', fallback: '未调用工具，按简单模式处理标签', unchanged: '原样朗读',

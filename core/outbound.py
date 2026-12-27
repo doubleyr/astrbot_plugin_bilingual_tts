@@ -7,7 +7,10 @@ from collections import Counter
 from astrbot.api.message_components import Plain
 
 from .diagnostics import step
-from .platform_receipts import DeliveryUnknown, native_sender, send_line_body, send_satori
+from .enterprise import send_dingtalk, send_lark
+from .platform_receipts import (
+    DeliveryUnknown, _record_send, native_sender, send_line_body, send_misskey, send_satori, send_wechat,
+)
 from .turn import reply_state
 
 
@@ -20,6 +23,27 @@ def rejected(response):
     return response is False or (isinstance(response, dict) and (
         response.get("status") == "failed" or response.get("retcode", 0) not in (0, "0")
     ))
+
+
+# Stock send() hides failures on these platforms. Use the same observation
+# boundary for a single Record and for a Plain chain authorizing that Record.
+OBSERVED_SENDERS = {
+    "dingtalk": send_dingtalk,
+    "lark": send_lark,
+    "misskey": send_misskey,
+    "wecom": send_wechat,
+    "weixin_official_account": send_wechat,
+}
+
+
+async def send_observed(native, event, chain, check=None):
+    receipt = await OBSERVED_SENDERS[native](event, chain, check)
+    if rejected(receipt):
+        return False
+    if not receipt:
+        raise DeliveryUnknown
+    await _record_send(event, chain)
+    return receipt
 
 
 def is_stock_webchat(sender):
@@ -56,26 +80,64 @@ def guard_webchat_close(event, join):
     event.send = send
 
 
-async def send_webchat(event, chain):
+async def _webchat_voice(record, message_id, check):
+    """WebChat's stock _send awaits conversion and file I/O before posting to the queue."""
+    import asyncio
+    import base64
+    from pathlib import Path
+    from uuid import uuid4
+
+    from astrbot.core.platform.sources.webchat.webchat_event import (
+        MEDIA_MIME_EXTENSIONS, attachments_dir, detect_audio_mime_type, webchat_queue_mgr,
+    )
+
+    audio = base64.b64decode(await record.convert_to_base64())
+    suffix = MEDIA_MIME_EXTENSIONS.get(detect_audio_mime_type(audio), ".mp3")
+    path = Path(attachments_dir, f"{uuid4().hex}{suffix}")
+    check()
+    write = asyncio.create_task(asyncio.to_thread(path.write_bytes, audio))
+    try:
+        await asyncio.shield(write)
+        check()
+    except asyncio.CancelledError:
+        # The executor can still own the file. Only discard it after the writer exits.
+        def discard(done):
+            if not done.cancelled():
+                done.exception()
+                path.unlink(missing_ok=True)
+
+        write.add_done_callback(discard)
+        raise
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    accepted = await webchat_queue_mgr.put_back_queue(str(message_id), {
+        "type": "record", "data": f"[RECORD]{path.name}", "streaming": False, "message_id": message_id,
+    })
+    if not accepted:
+        path.unlink(missing_ok=True)
+    return accepted
+
+
+async def send_webchat(event, chain, check=None):
     """Mirror WebChatMessageEvent.send for body/audio chains, retaining queue acceptance."""
-    from astrbot.api import logger
-    from astrbot.api.event import AstrMessageEvent, MessageChain
+    from astrbot.api.event import MessageChain
     from astrbot.core.platform.sources.webchat.webchat_event import WebChatMessageEvent
 
     message_id = event.message_obj.message_id
     session_id = event.get_extra("view_session_id", event.session_id)
     if reasoning := event._extras.pop("_webchat_pending_reasoning", None):
         await event._send(message_id, MessageChain(type="reasoning").message(reasoning), session_id)
-    accepted = await WebChatMessageEvent._send(
-        message_id, chain, session_id=session_id,
-        history_platform_id=event.get_extra("view_history_platform_id", "webchat"),
-    )
+    if check:
+        accepted = await _webchat_voice(chain.chain[0], message_id, check)
+    else:
+        accepted = await WebChatMessageEvent._send(
+            message_id, chain, session_id=session_id,
+            history_platform_id=event.get_extra("view_history_platform_id", "webchat"),
+        )
     if not accepted:
         return False
-    try:
-        await AstrMessageEvent.send(event, chain)
-    except Exception:
-        logger.warning("WebChat 已接受消息，宿主发送记录更新失败。")
+    await _record_send(event, chain)
     return True
 
 
@@ -120,6 +182,15 @@ class BodyReceipt:
                     response = await send_satori(event, message)
                 elif parts and is_stock_webchat(self.original):
                     response = await send_webchat(event, message)
+                elif parts and native in OBSERVED_SENDERS and (self.cancel_voice or native == "misskey"):
+                    # The stock methods can silently discard failed components.
+                    # Preserve native rich messages without certifying unobserved text.
+                    if not all(isinstance(item, Plain) for item in message.chain):
+                        response = await self.original(*args, **kwargs)
+                        if self.cancel_voice and response is None:
+                            raise DeliveryUnknown
+                    else:
+                        response = await send_observed(native, event, message)
                 else:
                     response = await self.original(*args, **kwargs)
             except DeliveryUnknown:

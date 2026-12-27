@@ -6,7 +6,9 @@ import asyncio
 import os
 import re
 import time
+from functools import partial
 from statistics import median
+from weakref import ref
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
@@ -26,7 +28,7 @@ from ..defaults import (
 )
 from .catalog import ProviderCatalog
 from .cleaning import SpeechCleaner
-from .diagnostics import content, model_done, step
+from .diagnostics import content, model_done, step, step_state
 from .errors import SpeechQueueFull, preview_error
 from .files import AudioFiles
 from .outbound import BodyReceipt, DeliveryBlocked, guard_webchat_close, rejected
@@ -44,7 +46,7 @@ from .runtime import DeliveryQueue
 from .sessions import SessionDirectory
 from .synthesis import DeferredSpeech, Synthesizer
 from .tags import ReplyText, join_fragments, parse_reply, trim_body
-from .turn import reply_state
+from .turn import reply_state, voice_allowed
 
 
 class ReplyDelivery:
@@ -208,8 +210,7 @@ class ReplyDelivery:
             if not matched:
                 return
             state.final = None
-            if final.speech:
-                state.pending = final.speech
+            if state.pending:
                 self._bind_body(event, result)
         elif state.completed:
             self._read_chain(result)
@@ -286,7 +287,7 @@ class ReplyDelivery:
         step(event, "mode", source, score=score if smart else None, **details)
         if state.blocked:
             return ""
-        if (not state.mode or not self.plans.voice_enabled() or not self.plans.still_allowed(event)
+        if (not state.mode or not self.plans.voice_enabled() or not self._can_deliver(event)
                 or (source == "tool" and (state.mode != "tool" or not self.plans.get_enable_advanced_tts()))):
             self.rhythm.skip(event, "blocked")
             return ""
@@ -322,6 +323,16 @@ class ReplyDelivery:
             return line
         return ""
 
+    def _expire_deferred(self, state_ref, speech_ref):
+        state, speech = state_ref(), speech_ref()
+        if speech is None or (state and state.pending is not speech):
+            return
+        if state:
+            state.take_pending()
+        self.rhythm.finish_group(speech.gkey, speech)
+        self.rhythm.delivery_counts["expired"] += 1
+        step_state(state, "delivery", "body_expired", outcome="body_expired")
+
     def _abort_deferred(self, speech):
         if speech.audio_path:
             self.rhythm.finish_group(speech.gkey, speech)
@@ -331,13 +342,7 @@ class ReplyDelivery:
                 self.files.schedule_cache_cleanup(speech.audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
 
     def _can_deliver(self, event):
-        turn = reply_state(event).native
-        return (
-            not self.plans.closing
-            and self.plans.still_allowed(event)
-            and not event.is_stopped()
-            and not (turn and turn.turn.cancellation_requested)
-        )
+        return voice_allowed(event, self.plans)
 
     async def _flush_deferred(self, event, speech):
         if speech.audio_path:
@@ -419,12 +424,15 @@ class ReplyDelivery:
                 status = "blocked"
                 return False
             if wait_body:
-                # Transfer the grant to the ready clip until the text is confirmed.
-                self.files.schedule_cache_cleanup(path, delay=DEFERRED_CACHE_DELETE_DELAY_SEC)
-                pending = DeferredSpeech(speech.text, audio_path=path, gkey=gkey)
-                reply_state(event).pending = pending
-                if gkey:
-                    self.rhythm.in_flight[gkey] = pending
+                # Keep the same owner. The file and outstanding attempt expire together.
+                state = reply_state(event)
+                speech.audio_path, speech.gkey = path, gkey
+                speech.expires_at = time.monotonic() + DEFERRED_CACHE_DELETE_DELAY_SEC
+                self.files.schedule_cache_cleanup(
+                    path, delay=DEFERRED_CACHE_DELETE_DELAY_SEC,
+                    on_expire=partial(self._expire_deferred, ref(state), ref(speech)),
+                )
+                state.pending = speech
                 status = "waiting_body"
                 step(event, "delivery", status, outcome=status)
                 return False
@@ -491,15 +499,25 @@ class ReplyDelivery:
                         self.files.schedule_cache_cleanup(path, delay=delay)
 
     async def flush_pending_voice(self, event, spoke=False):
-        speech = reply_state(event).take_pending()
-        if speech is None:
+        state = reply_state(event)
+        if state.pending is None:
             return spoke
         async with self.plans.voice_scope(event):
+            speech = state.pending
+            if speech is None:
+                return spoke
+            if speech.expires_at and time.monotonic() >= speech.expires_at:
+                # A delayed event loop may present the body before its due timer runs.
+                self._expire_deferred(ref(state), ref(speech))
+                return False
+            state.take_pending()
             if not self._can_deliver(event):
                 self._abort_deferred(speech)
                 self.rhythm.delivery_counts["blocked"] += 1
                 step(event, "delivery", "blocked", outcome="blocked")
                 return False
+            if speech.audio_path:
+                self.files.cancel_cache_cleanup(speech.audio_path)
             return await self._flush_deferred(event, speech)
 
     async def on_after_message_sent(self, event: AstrMessageEvent):

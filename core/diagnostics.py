@@ -16,7 +16,10 @@ def elapsed(start):
 
 
 def step(event, stage, status, *, start=None, outcome=None, **fields):
-    state = existing_reply(event)
+    step_state(existing_reply(event), stage, status, start=start, outcome=outcome, **fields)
+
+
+def step_state(state, stage, status, *, start=None, outcome=None, **fields):
     row = state.log if state else None
     if row is None:
         return

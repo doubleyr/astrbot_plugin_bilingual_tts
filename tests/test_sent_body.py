@@ -354,6 +354,14 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.call(text='[voice]<voice score="4">晚安</voice>'))
         self.delivery.cleaning.prepare_speech.assert_called_once_with("晚安")
 
+    async def test_tool_discards_inline_script_with_indented_end_in_answer_and_history(self):
+        self.assertIsNone(await self.call(reply_text="回答<jp>旧台词\r\n\t</jp>", text="工具台词"))
+        await self.done()
+        self.assertEqual(self.decision.content, "回答")
+        self.assertEqual(reply_state(self.event).final.body, "回答")
+        self.delivery.synthesis.provider_audio.assert_awaited_once()
+        self.delivery.cleaning.prepare_speech.assert_called_once_with("工具台词")
+
     async def test_mixed_tool_preamble_does_not_synthesize_tags(self):
         self.decision.tool_calls.append({"function": {"name": "other"}})
         self.decision.content = "正在查询<jp>こんにちは</jp>"
@@ -1262,6 +1270,50 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                 result = NS(chain=[Plain("说明"), Plain(example)])
                 self.assertFalse(ReplyDelivery._read_chain(result).script)
                 self.assertEqual(result.chain[1].text, example)
+
+    def test_indented_end_of_active_script_survives_every_component_boundary(self):
+        for name in ("voice", "jp"):
+            for newline in ("\n", "\r\n"):
+                for indent in ("    ", "\t", "     \t"):
+                    opening = f'<{name} score="5">晚安'
+                    closing = f"{newline}{indent}</{name.upper()}>"
+                    raw = "回答" + opening + closing
+                    removed = []
+                    answer = parse_reply(raw + " \t" + newline, removed=removed)
+                    self.assertEqual((answer.body, answer.script, answer.score), ("回答", "晚安", 5))
+                    self.assertEqual(removed, [(2, len(raw))])
+                    for cut in range(len(closing) + 1):
+                        media = object()
+                        chain = [Plain("回答" + opening + closing[:cut]), media,
+                                 Plain(closing[cut:]), Plain("后续")]
+                        result = NS(chain=chain)
+                        answer = ReplyDelivery._read_chain(result)
+                        self.assertEqual((answer.script, answer.score), ("晚安", 5), (raw, cut))
+                        self.assertEqual(result.chain, [Plain("回答"), media, Plain("后续")])
+
+    def test_indented_examples_do_not_open_or_close_a_script_when_split(self):
+        for example in ("    </voice>", "\t<voice>示例</voice>", "    [voice]", "    </jp>"):
+            for cut in range(1, len(example)):
+                chain = [Plain("示例\n" + example[:cut]), Plain(example[cut:] + "\n结束")]
+                result = NS(chain=chain.copy())
+                self.assertFalse(ReplyDelivery._read_chain(result).changed, (example, cut))
+                self.assertEqual(result.chain, chain)
+        for example in ("    </jp>", "    </voice> 示例", "    print('</voice>')",
+                        ">     </voice>", "`</voice>`", "~~~xml\n    </voice>\n~~~"):
+            raw = f"正文<voice>前\n{example}\n后\n    </voice>"
+            answer = parse_reply(raw)
+            self.assertEqual((answer.body, answer.script), ("正文", f"前\n{example}\n后"))
+            for cut in range(1, len(example)):
+                result = NS(chain=[Plain("正文<voice>前\n" + example[:cut]),
+                                   Plain(example[cut:] + "\n后\n    </voice>")])
+                self.assertEqual(ReplyDelivery._read_chain(result), answer, (example, cut))
+        self.assertEqual(parse_reply("回答<voice>晚安\n    </jp>").visible, "回答晚安\n    </jp>")
+
+    def test_long_indented_controls_remain_local_to_their_line(self):
+        examples = "    </jp>\n" * 2000
+        raw = "正文<voice>晚安\n" + examples + " " * 40000 + "</voice>"
+        answer = parse_reply(raw)
+        self.assertEqual((answer.body, answer.script), ("正文", "晚安\n" + examples.rstrip()))
 
     def test_script_code_and_padding_at_every_component_boundary(self):
         cleaner = self.stack()[4].cleaning

@@ -89,7 +89,7 @@ class VoiceManager:
                     return self.catalog.connection_request(provider, {"model_id": model_id})
         raise ValueError("请先保存并启用语音服务")
 
-    async def _voice_api(self, cfg, operation, *, fields=None, body=None):
+    async def _voice_api(self, cfg, operation, *, before_send, fields=None, body=None):
         # URL 和凭据只取已保存的连接，不跟随跳转，不将第三方原始响应写入日志。
         proto = cfg["protocol"]
         url = endpoint(cfg["base_url"], proto)
@@ -123,6 +123,7 @@ class VoiceManager:
             timeout=aiohttp.ClientTimeout(total=45),
             allow_redirects=False,
             proxy=proxy,
+            trace_request_ctx=before_send,
             **kwargs,
         ) as resp:
             if not 200 <= resp.status < 300:
@@ -159,12 +160,15 @@ class VoiceManager:
             except ValueError:
                 return False
 
-        async def post(service, operation, **kwargs):
+        async def check():
             nonlocal revision
             revision = await self.library.ensure_available(sample_id, revision)
             if not current():
                 raise ValueError("语音服务已停用或变更，请重新选择服务")
-            return await self._voice_api(service, operation, **kwargs)
+
+        async def post(service, operation, **kwargs):
+            await check()
+            return await self._voice_api(service, operation, before_send=check, **kwargs)
 
         voice = await codec(proto).create_voice(post, cfg, req, name, sample, self.library.decode_clip)
         if isinstance(voice, dict) and voice.get("pending"):

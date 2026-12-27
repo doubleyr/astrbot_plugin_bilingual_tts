@@ -41,20 +41,22 @@ from .diagnostics import current_speech, step
 from .errors import SpeechQueueFull
 from .expression import resolve as resolve_expression
 from .files import AudioFiles
-from .http import ConnectionNotEstablished, HTTPStatusError, Transport
+from .http import ConnectionNotEstablished, HTTPStatusError, SendCheck, Transport
 from .library import VoiceLibrary
 from .plans import VoicePlans
+from .turn import voice_allowed
 from .validation import clamp_int, normalize_proxy_url
 
 
-@dataclass(frozen=True, repr=False)
+@dataclass(eq=False, repr=False)
 class DeferredSpeech:
-    """Store synthesis inputs or a ready audio path on this event, never a coroutine or API key."""
+    """One attempt owns its group slot from synthesis through body confirmation."""
     text: str
     emotion: str = ""
     speed: float | None = None
     audio_path: str = ""
     gkey: tuple[str, str] | str = ""
+    expires_at: float = 0
     style: str = ""
     intensity: float | None = None
 
@@ -97,14 +99,6 @@ class Synthesizer:
     def _check_open(self):
         if self._closed or self.plans.closing:
             raise RuntimeError("插件已卸载")
-
-    def _check_request(self, check_service):
-        self._check_open()
-        event = current_speech.get()
-        if event is not None and not self.plans.still_allowed(event):
-            raise RuntimeError("语音权限已变更")
-        if check_service is not None:
-            check_service()
 
     @staticmethod
     def _check_audio_result(data: bytes) -> str:
@@ -155,7 +149,7 @@ class Synthesizer:
                     step(event, "queue", "expired", start=start)
                     raise SpeechQueueFull("排队超时") from None
             self._check_open()
-            if event is not None and not self.plans.still_allowed(event):
+            if event is not None and not voice_allowed(event, self.plans):
                 raise RuntimeError("语音权限已变更")
             step(event, "queue", "ready", start=start, service=service[1], limit=limit)
             token = current_speech.set(event)
@@ -294,7 +288,7 @@ class Synthesizer:
         *,
         style: str = "",
         intensity: float | None = None,
-        check_service=None,
+        check_service: SendCheck | None = None,
     ) -> tuple[bytes, str]:
         self._check_open()
         event = current_speech.get()
@@ -307,23 +301,35 @@ class Synthesizer:
 
         args = model_cfg, text, emotion, speed_override
         sample_id = model_cfg.get("sample_id")
+        revision = self.library.deletion_revision if sample_id else 0
+
+        async def check():
+            nonlocal revision
+            if sample_id:
+                revision = await self.library.ensure_available(sample_id, revision)
+            if check_service:
+                await check_service()
+            self._check_open()
+            if event is not None and not voice_allowed(event, self.plans):
+                raise RuntimeError("语音权限已变更")
+
         if sample_id:
-            revision = self.library.deletion_revision
             prepared = await self._file_job(
                 self._prepare_custom_tts_request, *args, paths=lambda result: result.encoded.cleanup_paths,
             )
         else:
             prepared = self._prepare_custom_tts_request(*args)
         try:
-            if sample_id:
-                await self.library.ensure_available(sample_id, revision)
             provider = codec(prepared.protocol)
             if getattr(provider, "LOCAL_ASYNC", False):
-                self._check_request(check_service)
-                step(event, "request", "synthesize", attempt=1)
-                data, extension = await asyncio.wait_for(provider.synthesize_local(prepared.request), total_timeout)
+                async def run_local():
+                    await check()
+                    step(event, "request", "synthesize", attempt=1)
+                    return await provider.synthesize_local(prepared.request)
+
+                data, extension = await asyncio.wait_for(run_local(), total_timeout)
             else:
-                data = await self._request_audio(prepared, provider, max_retries, total_timeout, check_service)
+                data = await self._request_audio(prepared, provider, max_retries, total_timeout, check)
                 extension = prepared.encoded.extension
             if len(data) > 256 * 1024:
                 actual = await asyncio.to_thread(self._check_audio_result, data)
@@ -336,7 +342,7 @@ class Synthesizer:
             if prepared.encoded.cleanup_paths:
                 await asyncio.to_thread(self._cleanup_paths, prepared.encoded.cleanup_paths)
 
-    async def _request_audio(self, prepared: PreparedSpeech, provider, max_retries, total_timeout, check_service):
+    async def _request_audio(self, prepared: PreparedSpeech, provider, max_retries, total_timeout, check: SendCheck):
         """Spend a single retry budget. Once billed, only retry the download."""
         deadline = time.monotonic() + total_timeout
         event = current_speech.get()
@@ -349,7 +355,7 @@ class Synthesizer:
         retries = 0
         download = False
         while True:
-            self._check_request(check_service)
+            await check()
             start = time.monotonic()
             timeout = min(TTS_PER_ATTEMPT_TIMEOUT_SEC, deadline - start)
             if timeout <= 0:
@@ -358,7 +364,7 @@ class Synthesizer:
             try:
                 status, raw = await self.http.request(
                     url, headers=headers, data=payload, timeout=timeout, proxy=prepared.proxy,
-                    expect_pcm=expect_pcm,
+                    expect_pcm=expect_pcm, before_send=check,
                 )
             except (HTTPStatusError, OSError) as exc:
                 status = getattr(exc, "status", None)

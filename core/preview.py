@@ -80,21 +80,21 @@ class Preview:
 
         original = identity()
 
-        def check():
+        async def check():
             if (kind == "host" and not original) or identity() != original:
                 raise _ServiceChanged("语音服务已停用或变更，请重新选择服务")
 
         return check
 
-    async def _ping_minimax_async(self, model_cfg: dict[str, Any]) -> dict[str, Any]:
+    async def _ping_minimax_async(self, model_cfg: dict[str, Any], check_service) -> dict[str, Any]:
         url, headers, payload = minimax.ping_params(model_cfg)
         _, raw = await self.http.request(
             url, headers=headers, data=payload, timeout=10,
-            proxy=normalize_proxy_url(model_cfg.get("proxy")),
+            proxy=normalize_proxy_url(model_cfg.get("proxy")), before_send=check_service,
         )
         return minimax.ping_result(response_object(raw))
 
-    async def _discover_models(self, cfg):
+    async def _discover_models(self, cfg, check_service):
         """只查询提供兼容模型目录的协议。目录成功不代表具备合成权限。"""
         proto = cfg.get("protocol")
         if proto not in ("openai", "mimo", "stepfun", "elevenlabs", "gemini"):
@@ -121,7 +121,7 @@ class Preview:
         try:
             _, raw = await self.http.request(
                 url, headers=headers, timeout=5, proxy=normalize_proxy_url(cfg.get("proxy")),
-                max_bytes=2 * 1024 * 1024,
+                max_bytes=2 * 1024 * 1024, before_send=check_service,
             )
         except HTTPStatusError:
             return []  # A synthesis endpoint may not provide a model directory.
@@ -186,10 +186,12 @@ class Preview:
         t0 = time.monotonic()
         try:
             try:
-                models = await asyncio.wait_for(self._discover_models(model_cfg), timeout=5)
+                models = await asyncio.wait_for(self._discover_models(model_cfg, check_service), timeout=5)
+            except _ServiceChanged:
+                raise
             except Exception:
                 models = []
-            check_service()
+            await check_service()
             if models:
                 return json_response(
                     {"ok": True, "models": models, "latency_ms": int((time.monotonic() - t0) * 1000)}
@@ -198,7 +200,7 @@ class Preview:
                 if not model_cfg.get("api_key"):
                     return error_response("MiniMax 需要填写 API Key", status_code=400)
                 info = await asyncio.wait_for(
-                    self._ping_minimax_async(model_cfg),
+                    self._ping_minimax_async(model_cfg, check_service),
                     timeout=12.0,
                 )
                 latency_ms = int((time.monotonic() - t0) * 1000)

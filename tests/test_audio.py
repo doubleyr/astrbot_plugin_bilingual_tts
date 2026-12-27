@@ -397,6 +397,138 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(call.kwargs["data"])
             self.assertEqual(set(call.kwargs["headers"]), {"User-Agent"})
 
+    def _hold_connection(self, *, disconnect=False):
+        """Run aiohttp's pool, request writer and response parser against an in-memory wire."""
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), asyncio.Event()
+        sent = bytearray()
+
+        class Wire(asyncio.Transport):
+            def __init__(self, protocol):
+                super().__init__()
+                self.protocol = protocol
+                self.responded = False
+
+            def write(self, data):
+                sent.extend(data)
+                if not self.responded:
+                    self.responded = True
+                    if disconnect:
+                        loop.call_soon(self.protocol.connection_lost, None)
+                    else:
+                        loop.call_soon(
+                            self.protocol.data_received,
+                            b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(MP3) + MP3,
+                        )
+
+            def is_closing(self):
+                return False
+
+            def close(self):
+                pass
+
+            abort = close
+
+        async def connect(*args, **kwargs):
+            started.set()
+            await release.wait()
+            protocol = network.aiohttp.client_proto.ResponseHandler(loop=loop)
+            protocol.connection_made(Wire(protocol))
+            return protocol
+
+        pool = network.aiohttp.TCPConnector(limit=1)
+        with patch.object(network.aiohttp, "TCPConnector", return_value=pool):
+            self.http.get_http_session()._trust_env = False
+        self.enterContext(patch.object(pool, "_create_connection", connect))
+        return started, release, pool, sent
+
+    @unittest.skipIf(network.aiohttp is None, "aiohttp unavailable")
+    async def test_chat_rechecks_each_turn_after_connect_and_pool_wait(self):
+        self.plans.config["tts_concurrency"] = 2
+        self.plans.still_allowed = lambda event: event.allowed
+
+        async def render(event, text):
+            async with self.syn.speech_slot(event=event):
+                return await self.syn.render_audio(MODEL, text, max_retries=2)
+
+        for blocked, stop_event in ((0, False), (1, False), (0, True), (1, True)):
+            started, release, pool, sent = self._hold_connection()
+            events = [NS(allowed=True), NS(allowed=True)]
+            first = asyncio.create_task(render(events[0], "connecting"))
+            await asyncio.wait_for(started.wait(), 1)
+            second = asyncio.create_task(render(events[1], "queued"))
+            await asyncio.wait_for(self._wait_until(lambda: pool._waiters), 1)
+            self.assertFalse(sent)
+            if stop_event:
+                events[blocked].is_stopped = lambda: True
+            else:
+                events[blocked].allowed = False
+            release.set()
+            results = await asyncio.gather(first, second, return_exceptions=True)
+            self.assertEqual(sent.count(b"POST "), 1)
+            self.assertEqual(sent.count(b"Authorization: Bearer "), 1)
+            self.assertNotIn((b"connecting", b"queued")[blocked], sent)
+            self.assertRegex(str(results[blocked]), "权限已变更")
+            self.assertEqual(results[1 - blocked], (MP3, "mp3"))
+            self.assertFalse(pool._acquired)
+            await self.http.get_http_session().close()
+
+    @unittest.skipIf(network.aiohttp is None, "aiohttp unavailable")
+    async def test_disconnect_after_writing_headers_never_replays_post(self):
+        _, release, _, sent = self._hold_connection(disconnect=True)
+        release.set()
+        with self.assertRaises(ConnectionError):
+            await self.syn.render_audio(MODEL, "好", max_retries=2)
+        self.assertEqual(sent.count(b"POST "), 1)
+
+    @unittest.skipIf(network.aiohttp is None, "aiohttp unavailable")
+    async def test_preview_service_replaced_during_connect(self):
+        started, release, _, sent = self._hold_connection()
+        cfg = self._host()
+        work = asyncio.create_task(self.preview._preview_voice({"tts_provider_id": "A", "text": "好"}))
+        await asyncio.wait_for(started.wait(), 1)
+        cfg["api_key"] = "changed"
+        release.set()
+        result = await work
+        self.assertEqual(len(sent), 0)
+        message, status = result
+        self.assertEqual(status, 400)
+        self.assertIn("停用或变更", message)
+
+    @unittest.skipIf(network.aiohttp is None, "aiohttp unavailable")
+    async def test_connection_test_revoked_before_directory_or_ping(self):
+        for protocol in ("openai", "minimax"):
+            started, release, _, sent = self._hold_connection()
+            model = dict(MODEL, protocol=protocol)
+            self.plans.get_active_custom_tts_model = lambda _: model
+            request = NS(json=AsyncMock(return_value={"custom_tts_model": model}))
+            with patch.object(preview, "web_request", request):
+                work = asyncio.create_task(self.preview.api_ping_custom_tts())
+                await asyncio.wait_for(started.wait(), 1)
+                self.plans.get_active_custom_tts_model = lambda _: None
+                release.set()
+                result = await work
+            self.assertEqual(len(sent), 0)
+            message, status = result
+            self.assertEqual(status, 400)
+            self.assertIn("停用或变更", message)
+            await self.http.get_http_session().close()
+
+    @unittest.skipIf(network.aiohttp is None, "aiohttp unavailable")
+    async def test_cloud_clone_sample_deleted_during_connect(self):
+        started, release, _, sent = self._hold_connection()
+        manager = self._cloning("openai")
+        payload = {"source": "m:voice", "protocol": "openai", "language": "zh", "id": "old"}
+        work = asyncio.create_task(manager._create_cloud_voice(payload))
+        await asyncio.wait_for(started.wait(), 1)
+        self.library.deletion_revision += 1
+        release.set()
+        result, = await asyncio.gather(work, return_exceptions=True)
+        self.assertEqual(len(sent), 0)
+        self.assertIsInstance(result, ValueError)
+        self.assertIn("参考音频", str(result))
+        manager._save_cloud_voice.assert_not_called()
+
     @unittest.skipIf(network.aiohttp is None, "aiohttp unavailable")
     async def test_accepted_post_is_not_replayed_on_interrupted_body(self):
         calls = []
@@ -436,6 +568,41 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(OSError):
                     await self.syn.render_audio(MODEL, "好", max_retries=2)
                 calls.assert_called_once()
+
+    async def test_urllib_no_late_writes_after_revoke_or_cancel_during_tls(self):
+        self.http.get_http_session = lambda: None
+        self.enterContext(patch.object(urllib.request, "getproxies", return_value={}))
+        self.enterContext(patch.object(network.socket, "create_connection"))
+        self.plans.still_allowed = lambda event: event.allowed
+        for cancel in (False, True):
+            started, release, closed = threading.Event(), threading.Event(), threading.Event()
+            connection = MagicMock()
+            connection.close.side_effect = closed.set
+            connection.sendall.side_effect = AssertionError("撤销后仍尝试写入")
+            event = NS(allowed=True)
+
+            def handshake(*args, **kwargs):
+                started.set()
+                release.wait(2)
+                return connection
+
+            with patch.object(ssl.SSLContext, "wrap_socket", side_effect=handshake) as tls:
+                async with self.syn.speech_slot(event=event):
+                    task = asyncio.create_task(self.syn.render_audio(MODEL, "好", max_retries=2))
+                    self.assertTrue(await asyncio.to_thread(started.wait, 1))
+                    if cancel:
+                        task.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await task
+                        release.set()
+                    else:
+                        event.allowed = False
+                        release.set()
+                        with self.assertRaisesRegex(RuntimeError, "权限已变更"):
+                            await task
+                    self.assertTrue(await asyncio.to_thread(closed.wait, 1))
+                tls.assert_called_once()
+                connection.sendall.assert_not_called()
 
     async def test_urllib_route_failure_retries_only_before_connect(self):
         # Exercise urllib's real handlers. They wrap both connect and sendall
