@@ -23,6 +23,8 @@ TEXT_REQUIRED = {
     "code": "打开 `config.ini`。",
     "table": "| 时间 | 地点 |\n| --- | --- |\n| 明天 | 公园 |",
     "steps": "一、关闭窗口\n二、重新打开",
+    "circled": "① 关闭窗口\n② 重新打开",
+    "quoted_steps": "> - 关闭窗口\n> - 重新打开",
 }
 
 
@@ -343,6 +345,7 @@ async def replay(
             if problem == "revoke":
                 config["enable"] = False
                 plugin.plans.settings_changed()
+                assert event._btts_reply.pending is None and not plugin.rhythm.in_flight, (mode, tool, buffer)
                 config["enable"] = True
                 plugin.plans.settings_changed()
             if problem == "stop":

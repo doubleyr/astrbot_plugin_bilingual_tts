@@ -344,7 +344,9 @@ function needsTone(v) {
   if (!v || !controlsFor(v)) return false;
   const tones = [v.voice_id?.trim(), v.sample_id, v.use_default_tone === true].filter(Boolean);
   if (v.tone_missing || tones.length !== 1) return true;
-  return !!v.sample_id && !state.library.some((t) => t.mime && t.id === v.sample_id);
+  return !!v.sample_id && (effectiveProfile(v).cloning !== 'instant' ||
+    (usesText(cloneProtocol(v)) && !v.sample_text) ||
+    !state.library.some((t) => t.mime && t.id === v.sample_id));
 }
 const isCosy = (v) =>
   controlsFor(v)?.protocol === 'openai' && effectiveProfile(v).cloning === 'instant';

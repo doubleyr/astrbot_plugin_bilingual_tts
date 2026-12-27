@@ -76,7 +76,7 @@ class TurnLogs:
                    output=plans.get_output_mode(), status="pending", ms=0, steps=[])
         # Keep display labels with their turn. Looking up the live library on
         # export could attribute an old reply to a renamed or deleted voice.
-        if voice.get("_plan"):
+        if voice.get("_plan_id"):
             preset = plans.routes.presets.get(row["preset"], {})
             row["preset_name"] = preset.get("name", "")
             if plans.get_enable_smart_judge():

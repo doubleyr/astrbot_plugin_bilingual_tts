@@ -49,12 +49,14 @@ from .tags import ReplyText, join_fragments, may_have_code, parse_reply, trim_bo
 from .turn import FinalBody, reply_state, voice_allowed, voice_score
 
 
-_LIST_ITEM = re.compile(r"^\s*(?:[-*+•]\s+|\(?[0-9一二三四五六七八九十]+[)、]|\d+\.(?!\d))")
+_CIRCLED_NUMBER = re.compile(r"[①-⑳㉑-㉟㊱-㊿❶-❿]")
+_LIST_ITEM = re.compile(r"^[\s>]*(?:[-*+•]\s+|\(?[0-9一二三四五六七八九十]+[)、]|\d+\.(?!\d))")
 
 
 def _requires_text(body: str) -> bool:
     """Keep material that needs to be copied or read as a structure."""
-    body = unicodedata.normalize("NFKC", body)
+    # Preserve the marker before NFKC turns e.g. ① into a bare digit.
+    body = unicodedata.normalize("NFKC", _CIRCLED_NUMBER.sub("• ", body))
     if URL_PATTERN.search(body) or (may_have_code(body) and CODE_PATTERN.search(body)):
         return True
     rows = body.splitlines()
@@ -174,12 +176,13 @@ class ReplyDelivery:
             if cleaned.strip():
                 output.append(item if cleaned == text else Plain(trim_body(cleaned)))
         # Match later presenter output using the actual surviving components.
-        body = trim_body(" ".join(item.text for item in output if isinstance(item, Plain)))
+        parts = tuple(item.text for item in output if isinstance(item, Plain))
+        body = trim_body(" ".join(parts))
         if fallback and not answer.body:
             first = next(i for i, part in enumerate(result.chain) if isinstance(part, Plain))
             output.insert(first, Plain(answer.visible))
         result.chain = output
-        return ReplyText(body, answer.script, answer.score, changed=True)
+        return ReplyText(body, answer.script, answer.score, changed=True, body_parts=parts if len(parts) > 1 else ())
 
     def _bind_body(self, event, result):
         state = reply_state(event)
@@ -282,7 +285,10 @@ class ReplyDelivery:
             return False
 
         async with self.plans.voice_scope(event):
-            line = self.prepare_line(event, answer.script, answer.score, body=answer.visible, source="simple")
+            # Component boundaries matter to list detection. Keep the original
+            # space-joined text for matching the presenter's reply.
+            body = "\n".join(answer.body_parts) or answer.visible
+            line = self.prepare_line(event, answer.script, answer.score, body=body, source="simple")
             if not line:
                 return False
             mode = self.plans.get_output_mode()
@@ -351,12 +357,18 @@ class ReplyDelivery:
             return line
         return ""
 
-    def _expire_deferred(self, state_ref, speech_ref):
+    def _end_body_wait(self, state_ref, speech_ref, *, revoked=False):
         state, speech = state_ref(), speech_ref()
         if speech is None or (state and state.pending is not speech):
             return
         if state:
             state.take_pending()
+        if revoked:
+            self._abort_deferred(speech)
+            if not self.plans.closing:
+                self.rhythm.delivery_counts["blocked"] += 1
+                step_state(state, "delivery", "blocked", outcome="blocked")
+            return
         self._release(speech)
         self.rhythm.delivery_counts["expired"] += 1
         step_state(state, "delivery", "body_expired", outcome="body_expired")
@@ -455,9 +467,13 @@ class ReplyDelivery:
                 # Only a finished file can wait for the matching body receipt.
                 state.pending = speech
                 speech.expires_at = time.monotonic() + DEFERRED_CACHE_DELETE_DELAY_SEC
+                end_wait = partial(self._end_body_wait, ref(state), ref(speech))
+                if state.voice:
+                    # Disarmed by take_pending before a sender can claim the file.
+                    state.voice.on_revoke = partial(end_wait, revoked=True)
                 self.files.schedule_cache_cleanup(
                     speech.audio_path, delay=DEFERRED_CACHE_DELETE_DELAY_SEC,
-                    on_expire=partial(self._expire_deferred, ref(state), ref(speech)),
+                    on_expire=end_wait,
                 )
                 step(event, "delivery", "waiting_body", outcome="waiting_body")
             status = ""
@@ -571,7 +587,7 @@ class ReplyDelivery:
             if speech is None:
                 return spoke
             if speech.expires_at and time.monotonic() >= speech.expires_at:
-                self._expire_deferred(ref(state), ref(speech))
+                self._end_body_wait(ref(state), ref(speech))
                 return False
             # Claim exactly once before waiting. A second callback cannot
             # submit the file or remove it from under the first sender.

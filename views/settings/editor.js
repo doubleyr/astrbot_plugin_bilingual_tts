@@ -622,11 +622,11 @@ function editVoice(p, i, draft, back) {
     };
     const d = read();
     if (!controls) return warn('请先选择或添加语音服务');
-    if (needsTone(d)) return warn('尚未选择有效音色。');
     if (d.sample_id && profile.cloning !== 'instant')
       return warn(profile.cloning === 'cloud' ? '请重新选择音色或先创建云端音色' : '当前语音服务不支持参考音频克隆');
     if (d.sample_id && (isCosy(d) || controls.protocol === 'fish_audio') && !d.sample_text)
       return warn('请前往音色管理补充原文后重新选用');
+    if (needsTone(d)) return warn('尚未选择有效音色。');
     if (profile.speed && !$('#speed').checkValidity()) return warn('语速范围为 ' + min + ' 到 ' + max + '，最多两位小数');
     if (volumeSupported && !$('#volume').checkValidity())
       return warn(`音量范围为 ${volumeMin} 到 ${volumeMax} dB，最多一位小数`);

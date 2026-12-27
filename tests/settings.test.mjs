@@ -31,10 +31,10 @@ test('one status field represents drafts, enabled and disabled plans even when m
 
 test('readiness checks service, exactly one usable tone, a target and a rule', () => {
   const row = savedPlan();
-  const v = { id: row.preset_id, active_custom_tts_id: 'edge', voice_id: '   ' };
+  const v = { id: row.preset_id, active_custom_tts_id: 'fish', voice_id: '   ' };
   loadState({
-    voices: [v], rules: [{ id: row.rule_id }], models: [{ id: 'edge', protocol: 'edge_tts' }],
-    library: [{ id: 'live', mime: 'audio/wav' }, { id: 'lost' }], audioProfiles: { edge_tts: {} },
+    voices: [v], rules: [{ id: row.rule_id }], models: [{ id: 'fish', protocol: 'fish_audio', model: 's1' }],
+    library: [{ id: 'live', mime: 'audio/wav' }, { id: 'lost' }], audioProfiles: { fish_audio: { cloning: 'instant' } },
   });
   const plan = makePlan(row, 0);
   assert.deepEqual(missingFields(plan), ['音色']);
@@ -43,6 +43,8 @@ test('readiness checks service, exactly one usable tone, a target and a rule', (
   v.sample_id = 'live';
   assert.deepEqual(missingFields(plan), ['音色']);
   delete v.use_default_tone;
+  assert.deepEqual(missingFields(plan), ['音色']);
+  v.sample_text = '晚安';
   assert.deepEqual(missingFields(plan), []);
   v.sample_id = 'lost';
   assert.deepEqual(missingFields(plan), ['音色']);
@@ -54,6 +56,23 @@ test('readiness checks service, exactly one usable tone, a target and a rule', (
   v.active_custom_tts_id = 'gone';
   Object.assign(plan, { personas: [], sessions: [], users: [], ruleId: '' });
   assert.deepEqual(missingFields(plan), ['目标', '语音服务', '规则']);
+});
+
+test('an inherited model change marks the saved recording unavailable without removing it', () => {
+  const row = savedPlan();
+  const host = { id: 'host', protocol: 'openai', model: 'cosy' };
+  const v = { id: row.preset_id, tts_provider_id: host.id, sample_id: 'live', sample_text: '晚安' };
+  loadState({
+    voices: [v], rules: [{ id: row.rule_id }], models: [], providers: [host], hostModels: new Map(),
+    library: [{ id: 'live', mime: 'audio/wav' }], audioProfiles: { openai: { cloning: 'cloud' } },
+    audioOverrides: [{ protocol: 'openai', pattern: /^cosy$/, values: { cloning: 'instant' } }],
+  });
+  const plan = makePlan(row, 0);
+  assert.deepEqual(missingFields(plan), []);
+  host.model = 'tts-1';
+  assert.deepEqual(missingFields(plan), ['音色']);
+  host.model = 'cosy';
+  assert.deepEqual(missingFields(plan), []);
 });
 
 test('audience expansion uses AND across groups and OR within a group', () => {

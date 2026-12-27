@@ -1384,6 +1384,10 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
             ("- 备份\n- 安装", "请安装"),
             ("一、备份\n二、安装", "请安装"),
             ("1. 备份\n2. 安装", "1. 备份，2. 安装"),
+            ("① 备份\n② 安装", "先备份再安装"),
+            ("①备份\n②安装", "先备份再安装"),
+            ("> - 备份\n> - 安装", "先备份再安装"),
+            ("> > １．备份\n> > ２．安装", "先备份再安装"),
         )
         for source in ("simple", "tool"):
             for body, script in cases:
@@ -1407,6 +1411,24 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(sum(rhythm.decisions.values()), 1)
                     self.assertFalse(rhythm.in_flight or rhythm.group_last_voice_ts)
                     delivery.synthesis.provider_audio.assert_not_awaited()
+
+    async def test_voice_only_preserves_list_components_across_attachments(self):
+        for first, second in (("- 备份", "- 安装"), ("①备份", "②安装"), ("> - 备份", "> - 安装")):
+            with self.subTest(first=first):
+                _, rhythm, _, _, delivery, event = self.stack(output="voice_only")
+                reply_state(event).mode = "simple"
+                image = object()
+                result = NS(chain=[Plain(first), image, Plain(second + "<voice>先备份再安装</voice>")],
+                            result_content_type="llm")
+                await delivery.strip_voice_tags_from_llm_response(event, NS(result_chain=result))
+                self.assertEqual(result.chain, [Plain(first), image, Plain(second)])
+                event.result = result
+                with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)) as send:
+                    await delivery.handle_bilingual_tts(event)
+                    send.assert_not_awaited()
+                self.assertEqual(result.chain, [Plain(first), image, Plain(second)])
+                self.assertEqual(rhythm.skips, {"text_required": 1})
+                delivery.synthesis.provider_audio.assert_not_awaited()
 
     async def test_voice_only_does_not_compare_numbers_or_proofread_translations(self):
         for source, (body, script) in product(("tool", "simple"), (
@@ -1451,6 +1473,9 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
             ("Congratulations on your graduation!", "毕业快乐！"),
             ("明天 １８:４５ 发车", "明日18時45分に発車します。"),
             ("请把旧文件复制到新文件夹，然后关闭窗口。", "古いファイルを新しいフォルダにコピーしてから閉じてください。"),
+            ("①备份，②安装。", "先备份再安装。"),
+            ("> 晚安\n> 明天见。", "おやすみ、また明日。"),
+            ("1.5 米\n2.5 米", "一米五和两米五。"),
         ):
             plans, _, prompts, _, delivery, event = self.stack(output="voice_only")
             plans.get_enable_advanced_tts.return_value = False

@@ -30,16 +30,15 @@ from ..providers import (
     AUDIO_PROFILES,
     EXTRA_SCHEMAS,
     audio_options,
-    codec,
     effective_profile,
     sanitize_extra,
     volume_bounds,
 )
-from .catalog import ProviderCatalog, saved_audio_options
+from .catalog import ProviderCatalog, hosted_model, saved_audio_options
 from .cleaning import SpeechCleaner
 from .files import AudioFiles
 from .library import VoiceLibrary
-from .plans import VoicePlans, has_selected_tone
+from .plans import VoicePlans, has_selected_tone, sample_error
 from .sessions import SessionDirectory
 from .validation import (
     check_text,
@@ -120,23 +119,25 @@ class Settings:
         if not isinstance(voices, list) or not isinstance(plans, list):
             raise ValueError("请刷新设置页，重新载入方案和声音")
         library = self._parse_rules(payload.get("voice_rules"))
-        presets = self._parse_presets(voices, by_id, shared)
-        active = {p["plan_id"] for p in self.config["voice_plans"] if p["status"] == "enabled"}
+        active = {p["plan_id"]: p["preset_id"] for p in self.config["voice_plans"] if p["status"] == "enabled"}
         rows = {}
         activating = set()
         for incoming in plans:
             row = parse_plan(incoming)
-            if row["preset_id"] not in presets:
-                row["preset_id"] = ""
             if row["rule_id"] not in library:
                 row["rule_id"] = ""
             key = row["plan_id"]
             if key in rows:
                 raise ValueError("方案标识重复，请刷新设置页")
-            if row["status"] == "enabled" and key not in active:
-                self._check_activation(row, presets, by_id)
+            if row["status"] == "enabled" and row["preset_id"] != active.get(key):
                 activating.add(row["preset_id"])
             rows[key] = row
+        presets = self._parse_presets(voices, by_id, shared, activating)
+        for key, row in rows.items():
+            if row["preset_id"] not in presets:
+                row["preset_id"] = ""
+            if row["status"] == "enabled" and key not in active:
+                self._check_activation(row, presets, by_id)
         await self._check_samples(presets, activating)
         return dict(
             provider_models=[dict(id=k, model=v) for k, v in shared.items()],
@@ -198,7 +199,7 @@ class Settings:
             library[rid] = dict(id=rid, name=label, **fields)
         return library
 
-    def _parse_presets(self, voices, by_id, shared):
+    def _parse_presets(self, voices, by_id, shared, activating):
         presets = {}
         for v in voices:
             if not isinstance(v, dict):
@@ -266,15 +267,16 @@ class Settings:
                     raise ValueError("参考音频正在删除，请重新选择")
                 if vid or not (provider or mid):
                     raise ValueError(f"请为「{name}」重新选择参考音频或音色")
-                adapter = codec(protocol) if protocol else None
-                if adapter and not adapter.supports_sample(model_name):
-                    if profile and profile.get("cloning") == "cloud":
-                        raise ValueError("该语音服务需要先创建云端音色")
-                    raise ValueError("该语音服务或模型不支持克隆参考音频")
                 if v.get("sample_text"):
                     preset["sample_text"] = check_text(v["sample_text"], 2000, True).strip()
-                if adapter and adapter.NEEDS_TRANSCRIPT and not preset.get("sample_text"):
-                    raise ValueError("需要参考音频原文")
+                if protocol and (error := sample_error(protocol, model_name, preset.get("sample_text"))):
+                    # AstrBot can change the model outside this page. Preserve an
+                    # untouched recording on unrelated saves, never on activation.
+                    if (provider and ref not in activating and v == previous
+                            and shared.get(provider, "") == hosted_model(self.config, provider, "")):
+                        presets[ref] = dict(previous)
+                        continue
+                    raise ValueError(error)
                 preset["sample_id"] = sample
 
             self._apply_tuning(preset, v, protocol, model_name, profile, tuning if same_service else {})

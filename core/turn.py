@@ -296,6 +296,8 @@ class ReplyState:
 
     def take_pending(self):
         speech, self.pending = self.pending, None
+        if self.voice and speech and speech.after_body:
+            self.voice.on_revoke = None
         return speech
 
 

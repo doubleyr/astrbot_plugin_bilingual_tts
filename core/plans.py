@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -20,7 +21,7 @@ from ..defaults import (
     SPEAK_TENDENCY_TIERS,
     TUNING_FIELDS,
 )
-from ..providers import AUDIO_PROFILES, effective_profile, playback_volume
+from ..providers import AUDIO_PROFILES, codec, effective_profile, playback_volume
 from .catalog import ProviderCatalog, connection_identity, hosted_model, saved_audio_options
 from .platforms import extract_platform_name
 from .sessions import SessionDirectory, event_text, scoped_sender
@@ -35,6 +36,13 @@ class VoiceSnapshot:
     settings: dict
     recipient: tuple
     revoked: bool = False
+    on_revoke: Callable[[], None] | None = None
+
+    def revoke(self):
+        self.revoked = True
+        cancel, self.on_revoke = self.on_revoke, None
+        if cancel:
+            cancel()
 
 
 def has_selected_tone(preset):
@@ -44,6 +52,18 @@ def has_selected_tone(preset):
         bool(preset.get("sample_id")),
         preset.get("use_default_tone") is True,
     )) == 1
+
+
+def sample_error(protocol, model, transcript):
+    """Check a recording against the host's current model, which can change between saves."""
+    adapter = codec(protocol)
+    if not adapter.supports_sample(model):
+        if effective_profile(protocol, model).get("cloning") == "cloud":
+            return "该语音服务需要先创建云端音色"
+        return "该语音服务或模型不支持克隆参考音频"
+    if adapter.NEEDS_TRANSCRIPT and not transcript:
+        return "需要参考音频原文"
+    return ""
 
 
 class _Routes:
@@ -194,6 +214,8 @@ class VoicePlans:
                 result["_connection"] = self.catalog.provider_identity(provider)
                 model = hosted_model(self.config, host, self.catalog.provider_model_name(provider))
                 result["model_id"] = model
+            if preset.get("sample_id") and sample_error(protocol, model, preset.get("sample_text")):
+                return {**off, "_source": name + " · 参考音频不可用"}
             # Canonicalize omitted defaults when choosing the voice, before
             # freezing it. Materializing them on first save is not a change.
             result.update(saved_audio_options(protocol, result, model))
@@ -205,7 +227,8 @@ class VoicePlans:
                 result.setdefault("pitch", 0)
         except ValueError:
             return {**off, "_source": name + " · 音频格式待检查"}
-        result.update(_persona_id=pid, _enabled=True, _plan=True, _source=name)
+        # A fallback plan with identical settings cannot take over an earlier grant.
+        result.update(_persona_id=pid, _enabled=True, _plan_id=row["plan_id"], _source=name)
         return result
 
     def uses_direct_model(self):
@@ -217,7 +240,7 @@ class VoicePlans:
     def close(self):
         self.closing = True
         for snapshot in self._live:
-            snapshot.revoked = True
+            snapshot.revoke()
         self._live.clear()
 
     def still_allowed(self, event):
@@ -231,12 +254,12 @@ class VoicePlans:
             return False
         if direct := snapshot.settings.get("active_custom_tts_id"):
             if self.routes.identities.get(direct) != snapshot.settings["_connection"]:
-                snapshot.revoked = True
+                snapshot.revoke()
                 return False
         if host := snapshot.settings.get("tts_provider_id"):
             provider = self.catalog.connected_provider(host)
             if not provider or self.catalog.provider_identity(provider) != snapshot.settings["_connection"]:
-                snapshot.revoked = True
+                snapshot.revoke()
                 return False
         return True
 
@@ -279,7 +302,7 @@ class VoicePlans:
             current = self._select(before["_persona_id"], snapshot.recipient)
             current["_source"] = before["_source"]  # A label is never an access decision.
             if not self.config["enable"] or current != before:
-                snapshot.revoked = True
+                snapshot.revoke()
 
     def get_target_language(self) -> str:
         return self.voice["voice_language"]

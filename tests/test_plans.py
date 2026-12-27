@@ -859,6 +859,55 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
                     validate_config(cfg)
         self.assertEqual(self.config.writes, 0)
 
+    async def test_host_model_change_does_not_block_unrelated_saves_or_allow_stale_clips(self):
+        host = dict(type="openai_tts_api", id="host", model=defaults.COSYVOICE_MODEL)
+        self.context.get_all_tts_providers = lambda: [NS(provider_config=host)]
+        sample = "b" * 32
+        self.settings.library.sample_ids = MagicMock(return_value={sample})
+        payload = self.payload()
+        payload["voice_presets"].append(dict(
+            id="clip", name="托管录音", tts_provider_id="host", active_custom_tts_id="",
+            voice_id="", sample_id=sample, sample_text="晚安",
+        ))
+        self.assertTrue((await self.save(payload))["saved"])
+        original = deepcopy(self.config["voice_presets"][1])
+        self.settings.library.sample_ids.reset_mock()
+        host["model"] = "tts-1"
+
+        # Even an unused recording used to block turning off the direct plan.
+        await self.edit_plan(status="disabled")
+        self.assertEqual(self.config["voice_plans"][0]["status"], "disabled")
+        self.assertEqual(self.config["voice_presets"][1], original)
+        await self.edit_plan(status="enabled")
+        self.settings.library.sample_ids.assert_not_called()
+        for change in ("bind", "copy", "replace", "edit"):
+            with self.subTest(change=change):
+                payload = self.payload()
+                voice = payload["voice_presets"][1]
+                if change == "bind":
+                    payload["voice_plans"][0]["preset_id"] = "clip"
+                elif change == "copy":
+                    payload["voice_presets"].append(dict(voice, id="copy", copy_from_id="clip"))
+                elif change == "replace":
+                    voice["sample_id"] = "a" * 32
+                else:
+                    voice["sample_text"] = "新原文"
+                self.assertIn("云端音色", (await self.save(payload))["error"])
+
+        host["model"] = defaults.COSYVOICE_MODEL
+        await self.edit_plan(preset_id="clip")
+        self.assertTrue(self.plans._plan_voice("default", event())["_enabled"])
+        host["model"] = "tts-1"
+        self.assertFalse(self.plans._plan_voice("default", event())["_enabled"])
+        await self.edit_plan(status="disabled")
+        payload = self.payload()
+        payload["voice_plans"][0]["status"] = "enabled"
+        self.assertIn("云端音色", (await self.save(payload))["error"])
+        self.assertEqual(self.config["voice_presets"][1], original)
+        host["model"] = defaults.COSYVOICE_MODEL
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertEqual(self.plans._plan_voice("default", event())["sample_id"], sample)
+
     async def test_activation_and_new_bindings_share_one_library_read(self):
         self.config["custom_tts_models"][0]["protocol"] = "fish_audio"
         self.row.update(status="draft")

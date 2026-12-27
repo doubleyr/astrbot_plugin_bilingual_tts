@@ -18,7 +18,7 @@ Speech = chat.delivery_module.DeferredSpeech
 
 
 class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_zero_interval_is_visible_to_other_plans(self):
+    def two_plans(self, rhythm, delivery):
         config = cfg.PlanTests()
         config.setUp()
         first = deepcopy(config.row)
@@ -26,11 +26,15 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
         first["settings"]["group_cooldown"] = 0
         config.row["settings"]["group_cooldown"] = 60
         config.config["voice_plans"].insert(0, first)
-        _, rhythm, _, _, delivery, _ = chat.ProductTests().stack()
         rhythm.plans = delivery.plans = config.plans
         rhythm.sessions = config.sessions
         e1, e2 = cfg.event(sender="17"), cfg.event(sender="18")
         e1.is_stopped = e2.is_stopped = lambda: False
+        return config, e1, e2
+
+    async def test_zero_interval_is_visible_to_other_plans(self):
+        _, rhythm, _, _, delivery, _ = chat.ProductTests().stack()
+        config, e1, e2 = self.two_plans(rhythm, delivery)
         ready, release = asyncio.Event(), asyncio.Event()
 
         async def synth(*args, **kwargs):
@@ -111,6 +115,83 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await delivery.speak(event, speech))
         self.assertIs(chat.reply_state(event).pending, speech)
         self.assertEqual(speech.audio_path, path)
+
+    async def waiting_for_receipt(self):
+        rhythm, _, delivery, _, path = self.pending_stack()
+        config, first, other = self.two_plans(rhythm, delivery)
+        # The fallback has identical voice settings. A later match cannot
+        # inherit the first plan's authorization for a prepared recording.
+        config.config["voice_plans"][0]["settings"]["group_cooldown"] = 60
+        delivery.synthesis.synthesize_with_custom_tts = AsyncMock(return_value=path)
+        first.result = NS(chain=[chat.Plain("正文")], result_content_type="llm")
+        first.get_result = lambda: first.result
+        first.send = AsyncMock(return_value=True)
+        async with config.plans.voice_scope(first):
+            rhythm.logs.begin(first, config.plans)
+            await self.prepare_clip(delivery, first, path)
+            delivery._bind_body(first, first.result)
+            await first.send(first.result)
+        return config, first, other, rhythm, delivery, path
+
+    async def test_disabling_a_waiting_plan_releases_only_its_clip_before_a_late_receipt(self):
+        config, first, other, rhythm, delivery, path = await self.waiting_for_receipt()
+        state = chat.reply_state(first)
+        speech = state.pending
+        timer = delivery.files._timers[path]
+        async with config.plans.voice_scope(other):
+            self.assertTrue(rhythm.is_group_in_cooldown(other))
+            payload = config.payload()
+            payload["voice_plans"][0]["status"] = "disabled"
+            config.config.writable = False
+            self.assertIn("error", await config.save(payload))
+            config.config.writable = True
+            await config.edit_plan(name="新名称")
+            self.assertIs(state.pending, speech)
+            self.assertFalse(timer.cancelled())
+
+            await config.edit_plan(status="disabled")
+            self.assertIsNone(state.pending)
+            self.assertTrue(timer.cancelled())
+            self.assertIn(path, delivery.files._timers)
+            self.assertFalse(speech.audio_path)
+            self.assertTrue(config.plans.still_allowed(other))
+            self.assertFalse(rhythm.is_group_in_cooldown(other))
+            self.assertFalse(rhythm.group_last_voice_ts)
+            new = Speech("新回复")
+            key = rhythm.reserve_group(other, new)
+            self.assertIsNotNone(key)
+            await config.edit_plan(status="enabled")
+            with patch.object(chat.delivery_module, "send_record", AsyncMock()) as send:
+                await delivery.on_after_message_sent(first)
+                send.assert_not_awaited()
+            self.assertTrue(rhythm.is_group_in_cooldown(other))
+            self.assertEqual(state.log["status"], "blocked")
+            self.assertEqual(rhythm.delivery_counts["blocked"], 1)
+            rhythm.finish_group(key, new)
+            self.assertFalse(rhythm.is_group_in_cooldown(other))
+
+    async def test_disabling_after_a_clip_is_claimed_waits_for_the_platform_result(self):
+        config, first, other, rhythm, delivery, path = await self.waiting_for_receipt()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def sending(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return True
+
+        with patch.object(chat.delivery_module, "send_record", sending):
+            work = asyncio.create_task(delivery.on_after_message_sent(first))
+            await asyncio.wait_for(started.wait(), 1)
+            await config.edit_plan(status="disabled")
+            self.assertNotIn(path, delivery.files._timers)
+            async with config.plans.voice_scope(other):
+                self.assertTrue(rhythm.is_group_in_cooldown(other))
+                self.assertFalse(rhythm.group_last_voice_ts)
+                release.set()
+                await asyncio.wait_for(work, 1)
+                self.assertFalse(rhythm.in_flight)
+                self.assertTrue(rhythm.group_last_voice_ts)
+                self.assertEqual(rhythm.delivery_counts["sent"], 1)
 
     async def test_no_body_callback_releases_simple_and_native_turns(self):
         for native in (False, True):

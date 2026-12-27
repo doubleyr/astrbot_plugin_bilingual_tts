@@ -79,6 +79,21 @@ async function saved(page) {
   await page.waitForSelector('#sync[data-state=saved]', { state: 'attached' });
   return page.evaluate(() => saves.at(-1));
 }
+
+test('an incompatible hosted recording can be disabled and cannot be re-enabled', async t => {
+  const clip = { ...voice, active_custom_tts_id: '', tts_provider_id: 'host', sample_rate: 0 };
+  const page = await openSettings(t, { count: 1, voices: [clip], prepare(config) {
+    config.tts_providers = [{ id: 'host', protocol: 'openai', model: 'tts-1' }];
+    config.audio_profiles.openai = { formats: ['mp3', 'wav'], rates: [0], cloning: 'cloud' };
+  } });
+  assert.match(await page.textContent('.caption'), /音色/);
+  await page.click('[data-a=enabled]');
+  const result = await saved(page);
+  assert.equal(result.voice_plans[0].status, 'disabled');
+  assert.deepEqual(result.voice_presets, [clip]);
+  assert.ok(await page.isDisabled('[data-a=enabled]'));
+});
+
 async function noChange(page) {
   await page.click(await page.isDisabled(accept) ? cancel : accept);
   assert.equal(await page.evaluate(() => saves.length), 0);
