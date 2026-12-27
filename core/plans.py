@@ -16,12 +16,11 @@ from ..defaults import (
     PLUGIN_DISPLAY_NAME,
     REQUIRED_PLAN_FIELDS,
     SAME_LANG_ALIASES,
-    SAME_LANG_LABEL,
     SOUND_FIELDS,
     SPEAK_TENDENCY_TIERS,
     VALID_OUTPUT_MODES,
 )
-from ..providers import AUDIO_PROFILES, effective_profile
+from ..providers import AUDIO_PROFILES, audio_options, effective_profile
 from .catalog import ProviderCatalog, connection_identity
 from .platforms import extract_platform_name
 from .sessions import SessionDirectory, event_text, scoped_sender
@@ -31,6 +30,7 @@ from .validation import (
     normalize_custom_tts_models,
     snap_tendency,
     speech_probability,
+    target_language,
     voice_fields,
 )
 
@@ -203,7 +203,8 @@ class VoicePlans:
         if row["rule_id"] not in self.routes.rules:
             return {**off, "_source": name + " · 规则待选择"}
         direct, host = preset.get("active_custom_tts_id"), preset.get("tts_provider_id")
-        if bool(direct) == bool(host) or (direct and not self._available_model(direct)):
+        service = self._available_model(direct) if direct else None
+        if bool(direct) == bool(host) or (direct and not service):
             return {**off, "_source": name + " · 语音服务待选择"}
         if not has_selected_tone(preset):
             return {**off, "_source": name + " · 音色待选择"}
@@ -217,18 +218,29 @@ class VoicePlans:
                 if key in preset
             }
         )
-        if direct:
-            result["_connection"] = self.routes.identities[direct]
-        else:
-            provider = self.catalog.connected_provider(host)
-            if provider is None:
-                return {**off, "_source": name + " · 语音服务待选择"}
-            result["_protocol"] = self.catalog.provider_protocol(provider)
-            result["_connection"] = self.catalog.provider_identity(provider)
-            try:
+        try:
+            if service:
+                result["_connection"] = self.routes.identities[direct]
+                protocol, model = service["protocol"], service.get("model", "")
+            else:
+                provider = self.catalog.connected_provider(host)
+                if provider is None:
+                    return {**off, "_source": name + " · 语音服务待选择"}
+                protocol = result["_protocol"] = self.catalog.provider_protocol(provider)
+                result["_connection"] = self.catalog.provider_identity(provider)
                 result.update(self.catalog.saved_host_options(self.config, provider, preset))
-            except ValueError:
-                return {**off, "_source": name + " · 音频格式待检查"}
+                model = result["model_id"]
+            # Canonicalize omitted defaults when choosing the voice, before
+            # freezing it. Materializing them on first save is not a change.
+            result.update(audio_options(protocol, result, model))
+            profile = effective_profile(protocol, model)
+            for key, default in (("speed", 1), ("volume", 0)):
+                if profile.get(key):
+                    result.setdefault(key, (service or {}).get(key, default))
+            if profile.get("pitch"):
+                result.setdefault("pitch", 0)
+        except ValueError:
+            return {**off, "_source": name + " · 音频格式待检查"}
         result.update(_persona_id=pid, _enabled=True, _plan=True, _source=name)
         return result
 
@@ -315,12 +327,7 @@ class VoicePlans:
                 snapshot.revoked = True
 
     def get_target_language(self) -> str:
-        lang = str(self.voice.get("voice_language", "") or "").strip()
-        if not lang:
-            return "日语"
-        if lang.lower() in SAME_LANG_ALIASES or lang in SAME_LANG_ALIASES:
-            return SAME_LANG_LABEL
-        return lang
+        return target_language(self.voice.get("voice_language"))
 
     def is_split_language_mode(self) -> bool:
         lang = self.get_target_language()

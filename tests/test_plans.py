@@ -34,10 +34,10 @@ def load_modules():
         commands = importlib.import_module("tts_cfg.core.commands")
     settings.json_response = lambda value: value
     settings.error_response = lambda message, status_code: {"error": message, "code": status_code}
-    return settings, migration.LegacyMigration, defaults, commands.Commands
+    return settings, migration.LegacyMigration, defaults, commands.Commands, commands.ConversationRhythm
 
 
-module, LegacyMigration, defaults, Commands = load_modules()
+module, LegacyMigration, defaults, Commands, ConversationRhythm = load_modules()
 
 
 class Config(dict):
@@ -145,6 +145,159 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         payload = self.payload()
         payload["voice_plans"][0].update(changes)
         self.assertTrue((await self.save(payload))["saved"])
+
+    def share_voice_and_rule(self):
+        self.row.update(plan_id="a", name="甲方案", personas=["甲"])
+        self.config["voice_plans"].append(dict(deepcopy(self.row), plan_id="b", name="乙方案", personas=["乙"]))
+        first, second = event(), event(group="56")
+        for turn, persona in ((first, "甲"), (second, "乙")):
+            turn.get_extra = {"_trace_persona_id": persona}.get
+        return first, second
+
+    def copy_voice_for_first_plan(self, **changes):
+        payload = self.payload()
+        source = payload["voice_presets"][0]
+        if source["tts_provider_id"]:
+            changes.setdefault("copy_from_id", source["id"])
+        payload["voice_presets"].append(dict(source, id="copy", name="甲的声音", **changes))
+        payload["voice_plans"][0]["preset_id"] = "copy"
+        return payload
+
+    async def test_first_local_voice_edit_preserves_unrelated_turn_and_legacy_probability(self):
+        first, second = self.share_voice_and_rule()
+        payload = self.copy_voice_for_first_plan(speed=0.85)
+        async with self.plans.voice_scope(first), self.plans.voice_scope(second):
+            self.assertEqual(self.plans.get_speak_probability(), 37)
+            self.assertTrue((await self.save(payload))["saved"])
+            self.assertFalse(self.plans.still_allowed(first))
+            self.assertTrue(self.plans.still_allowed(second))
+        async with self.plans.voice_scope(second):
+            self.assertEqual(self.plans.get_speak_probability(), 37)
+            self.assertEqual(self.plans.get_active_custom_tts_model().get("speed", 1), 1)
+        self.assertEqual(self.plans._plan_voice("甲", event())["speed"], 0.85)
+        self.assertEqual([p["preset_id"] for p in self.config["voice_plans"]], ["copy", "one"])
+
+    async def test_local_rule_edit_keeps_shared_voice_and_other_live_turn_intact(self):
+        self.row["settings"].update(voice_language="same", single_round_tool=False)
+        first, second = self.share_voice_and_rule()
+        payload = self.payload()
+        payload["voice_rules"].append(dict(payload["voice_rules"][0], id="local", custom_clean_rules="TTS => 语音"))
+        payload["voice_plans"][0]["rule_id"] = "local"
+        async with self.plans.voice_scope(first), self.plans.voice_scope(second):
+            self.assertEqual(self.plans.get_target_language(), defaults.SAME_LANG_LABEL)
+            self.assertTrue((await self.save(payload))["saved"])
+            self.assertFalse(self.plans.still_allowed(first))
+            self.assertTrue(self.plans.still_allowed(second))
+        for persona, expected in (("甲", "TTS => 语音"), ("乙", "")):
+            voice = self.plans._plan_voice(persona, event())
+            self.assertEqual(voice["voice_language"], defaults.SAME_LANG_LABEL)
+            self.assertEqual(voice["advanced"]["custom_clean_rules"], expected)
+            self.assertEqual(voice["_preset_id"], "one")
+
+    async def test_shared_edit_revokes_every_affected_turn(self):
+        first, second = self.share_voice_and_rule()
+        # A legacy preset can inherit a non-default speed from the connection.
+        # Explicitly restoring normal speed changes both turns, even on first save.
+        self.config["custom_tts_models"][0]["speed"] = 1.3
+        payload = self.payload()
+        payload["voice_presets"][0]["speed"] = 1
+        async with self.plans.voice_scope(first), self.plans.voice_scope(second):
+            self.assertEqual(self.plans.get_active_custom_tts_model()["speed"], 1.3)
+            self.assertTrue((await self.save(payload))["saved"])
+            for turn in (first, second):
+                self.assertFalse(self.plans.still_allowed(turn))
+        for persona in ("甲", "乙"):
+            self.assertEqual(self.plans._plan_voice(persona, event())["speed"], 1)
+        self.assertEqual(len(self.config["voice_presets"]), 1)
+
+    async def test_local_recording_copy_is_atomic_and_reuses_clip_service_and_credentials(self):
+        first, second = self.share_voice_and_rule()
+        sample = "b" * 32
+        self.config["custom_tts_models"][0].update(protocol="fish_audio", model="s1")
+        self.config["voice_presets"][0].update(
+            voice_id="", sample_id=sample, sample_text="你好", speed=1.15, emotion_tuning={"old": {}},
+        )
+        self.settings.library.sample_ids = MagicMock(return_value={sample})
+        self.assertTrue((await self.save(self.payload()))["saved"])
+        before = deepcopy(self.config)
+        stale = self.payload()
+        payload = self.copy_voice_for_first_plan(speed=0.85)
+        payload["voice_presets"][1].update(api_key="forged", emotion_tuning={"legacy": {}})
+        payload["save_id"] = "copy-a"
+        self.assertNotIn("saved value", json.dumps(payload))
+        async with self.plans.voice_scope(first), self.plans.voice_scope(second):
+            self.config.writable = False
+            self.assertEqual((await self.save(payload))["code"], 500)
+            self.assertEqual(self.config, before)
+            self.assertTrue(self.plans.still_allowed(first))
+            self.assertTrue(self.plans.still_allowed(second))
+            self.config.writable = True
+            receipt = await self.save(payload)
+            self.assertTrue(receipt["saved"])
+            self.assertEqual(await self.save(payload), receipt)
+            self.assertFalse(self.plans.still_allowed(first))
+            self.assertTrue(self.plans.still_allowed(second))
+        stale["voice_presets"][0].update(speed=1.5)
+        self.assertTrue((await self.save(stale))["conflict"])
+        self.assertEqual(self.config.writes, 2)
+        original, copy = self.config["voice_presets"]
+        self.assertEqual(original, before["voice_presets"][0])
+        self.assertEqual(self.config["custom_tts_models"], before["custom_tts_models"])
+        self.assertEqual(self.config["voice_plans"][1], before["voice_plans"][1])
+        self.assertEqual(self.config["voice_plans"][0], dict(before["voice_plans"][0], preset_id="copy"))
+        self.assertEqual((copy["sample_id"], copy["sample_text"], copy["active_custom_tts_id"]),
+                         (sample, "你好", "direct"))
+        self.assertEqual(copy["speed"], 0.85)
+        for key in ("api_key", "emotion_tuning", "copy_from_id"):
+            self.assertNotIn(key, copy)
+
+    async def test_local_copy_rechecks_missing_recording_before_rebinding(self):
+        self.share_voice_and_rule()
+        self.config["custom_tts_models"][0]["protocol"] = "fish_audio"
+        self.config["voice_presets"][0].update(voice_id="", sample_id="a" * 32, sample_text="原文")
+        self.settings.library.sample_ids = set
+        before = deepcopy(self.config)
+        self.assertEqual((await self.save(self.copy_voice_for_first_plan(speed=0.85)))["code"], 400)
+        self.assertEqual(self.config, before)
+
+    async def test_local_copy_keeps_host_preferences_only_when_inherited_unchanged(self):
+        self.share_voice_and_rule()
+        cfg = dict(type="dashscope_tts", id="host", model="cosyvoice-v3-flash")
+        hosts = [NS(provider_config=cfg), NS(provider_config=dict(cfg, id="other"))]
+        self.context.get_all_tts_providers = lambda: hosts
+        self.config["voice_presets"][0].update(
+            active_custom_tts_id="", tts_provider_id="host", format="opus", sample_rate=24000,
+            speed=1.6, volume=7, pitch=3,
+        )
+        self.assertTrue((await self.save(self.payload()))["saved"])
+        original = deepcopy(self.config["voice_presets"][0])
+        cfg["model"] = "qwen3-tts-flash"
+        for changes in (
+            {"sample_rate": 16000},
+            {"tts_provider_id": "other"},
+            {"copy_from_id": "missing", "format": "wav", "sample_rate": 0},
+        ):
+            result = await self.save(self.copy_voice_for_first_plan(**changes))
+            self.assertEqual(result.get("code"), 400, changes)
+        self.context.get_all_tts_providers = list
+        self.assertEqual((await self.save(self.copy_voice_for_first_plan(voice_id="new")))["code"], 400)
+        self.context.get_all_tts_providers = lambda: hosts
+        request = self.copy_voice_for_first_plan(voice_id="new")
+        receipt = await self.save(request)
+        self.assertTrue(receipt["saved"])
+        self.assertEqual(await self.save(request), receipt)
+        # The creation hint cannot be reused to overwrite an existing preset.
+        self.assertEqual((await self.save(dict(request, revision=receipt["revision"])))["code"], 400)
+        self.assertEqual(self.config.writes, 2)
+        self.assertEqual(self.config["voice_presets"], [
+            original, dict(original, id="copy", name="甲的声音", voice_id="new"),
+        ])
+        self.assertEqual(self.plans._plan_voice("甲", event())["format"], "wav")
+        cfg["model"] = "cosyvoice-v3-flash"
+        for persona, vid in (("甲", "new"), ("乙", "a")):
+            voice = self.plans._plan_voice(persona, event())
+            self.assertEqual((voice["format"], voice["sample_rate"], voice["speed"], voice["voice_id"]),
+                             ("opus", 24000, 1.6, vid))
 
     def test_first_hit_intersection_and_group_scope(self):
         scoped = dict(
@@ -342,6 +495,8 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.save(payload))["saved"])
         self.assertEqual(self.config["custom_tts_models"][0], model)
         self.assertEqual(self.config["voice_presets"][0], voice)
+        self.assertEqual((await self.save(self.copy_voice_for_first_plan(speed=0.85)))["code"], 400)
+        self.assertEqual(self.config.writes, 1)
 
     async def test_unavailable_host_keeps_tuning(self):
         self.context.get_all_tts_providers = list
@@ -455,6 +610,52 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.plans.get_enable_smart_judge())
             self.assertFalse(self.plans.get_enable_advanced_tts())
             self.assertEqual(self.plans.get_target_language(), "跟随正文")
+
+    async def status_after_group_voice(self, *, interval=0, **changes):
+        payload = self.payload()
+        settings = payload["voice_plans"][0]["settings"]
+        settings.update(changes)
+        settings["advanced"]["group_cooldown"] = interval
+        self.assertTrue((await self.save(payload))["saved"])
+        rhythm = ConversationRhythm(plans=self.plans, sessions=self.sessions)
+        speech = MagicMock()
+        key = rhythm.reserve_group(event(sender="18"), speech)
+        rhythm.finish_group(key, speech, sent=True)
+        commands = Commands(config=self.config, plans=self.plans, settings=self.settings,
+                            sessions=MagicMock(), rhythm=rhythm)
+        e = event()
+        e.plain_result = str
+        result, = [msg async for msg in commands.btts_status(e)]
+        return result
+
+    async def test_status_matches_plan_output_and_smart_tiers(self):
+        for mode, label in (
+            ("text_then_voice", "文字优先"),
+            ("voice_then_text", "语音优先"),
+            ("text_async_voice", "独立发送"),
+            ("voice_only", "仅发语音"),
+        ):
+            for tendency, tier, scene in defaults.SPEAK_TENDENCY_TIERS:
+                with self.subTest(mode=mode, tendency=tendency):
+                    status = await self.status_after_group_voice(
+                        output_mode=mode, enable_smart_judge=True, speak_tendency=tendency
+                    )
+                    self.assertIn(f"方案输出：{label}", status)
+                    self.assertIn(f"发声策略：智能判断 · {tier}（{scene}）", status)
+                    self.assertIn("群聊发声间隔：不限", status)
+
+    async def test_status_explains_probability_and_active_group_interval(self):
+        for probability, meaning in (
+            (0, "只发文字"),
+            (37, "抽中后仍需可用台词"),
+            (100, "每轮尝试，仍需可用台词"),
+        ):
+            with self.subTest(probability=probability):
+                status = await self.status_after_group_voice(
+                    enable_smart_judge=False, speak_probability=probability, interval=60
+                )
+                self.assertIn(f"发声策略：按概率 · {probability}%（{meaning}）", status)
+                self.assertIn("群聊发声间隔：60 秒（本群暂缓发声）", status)
 
     async def test_only_global_switch_can_be_changed_from_chat(self):
         commands = Commands(config=self.config, plans=self.plans, settings=self.settings,

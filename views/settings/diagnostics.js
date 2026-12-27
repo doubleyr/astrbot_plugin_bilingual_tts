@@ -1,3 +1,4 @@
+import { outputs } from './models.js';
 import { esc } from './components.js';
 import { state } from './store.js';
 import { flushChanges } from './sync.js';
@@ -7,17 +8,17 @@ const decisions = {
   eligible: '等待模型回复', disabled: '总开关关闭', unmatched: '未匹配方案',
   incomplete: '方案缺少配置', changed: '方案已更改',
   unsupported_platform: '当前平台或场景不支持',
-  cooldown: '群聊冷却', probability: '未抽中',
+  cooldown: '群聊发声间隔内', probability: '未抽中',
 };
 const skips = {
   invalid_rule: '清洗规则无效', conflicting_voice: '语音参数冲突，已保留正文',
   streaming_order: '流式输出无法保留指定顺序',
   text_required: '仅语音无法完整表达，保留正文',
   no_tool: '未调用语音工具', no_tag: '未给语音标记', score: '缺少评分或分数不足',
-  cooldown: '群聊冷却', short: '没有可朗读内容', long: '超过字数上限',
+  cooldown: '群聊发声间隔内', short: '没有可朗读内容', long: '超过字数上限',
 };
 const results = {
-  sent: '接口已返回', unknown: '发送结果未知', synthesis: '合成失败', send: '发送异常', cooldown: '冷却',
+  sent: '接口已返回', unknown: '发送结果未知', synthesis: '合成失败', send: '发送异常', cooldown: '群聊发声间隔内',
   busy: '繁忙', expired: '已过期', blocked: '状态变化', cancelled: '取消',
 };
 const number = (v) => Number.isSafeInteger(v) && v > 0 ? v : 0;
@@ -39,7 +40,7 @@ const labels = {
   started: '开始', submitted: '已入队', ready: '就绪', returned: '正常返回', rejected: '拒收',
   failed: '失败', confirmed: '全部文字接口已返回', receipt: '取得消息编号', accepted: '已受理',
   retry: '等待重试', synthesize: '请求合成', download: '下载音频', resolved: '实际参数',
-  text_then_voice: '文字在前', voice_then_text: '语音在前', voice_only: '仅发语音', text_async_voice: '正文不等语音',
+  ...Object.fromEntries(Object.entries(outputs).map(([id, item]) => [id, item.label])),
 };
 const stages = {
   decision: '判断', mode: '模式', skip: '跳过', model: '等待模型回复',

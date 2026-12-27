@@ -2,7 +2,7 @@ name: astrbot_plugin_bilingual_tts
 display_name: 更好的TTS
 short_desc: 单轮双语直出、智能发声与音频克隆，支持多平台发声、多方案管理与 13 种 TTS 协议。
 desc: 单轮双语直出、智能发声、音频克隆与多方案管理，内置可视化面板、A/B 试听与 13 种 TTS 协议，支持 QQ OneBot、QQ 官方机器人及多平台按人格、会话或发言人分方案发声。
-help: 先在 AstrBot 中关闭原版语音回复，避免重复发声。新建语音方案，选择目标、声音和规则，再点「启用」。管理员用 /btts status 查看状态，用 /btts global on 或 /btts global off 切换全局语音。
+help: 先在 AstrBot 中关闭原版语音回复，避免重复发声。新建方案，选择目标和声音，确认语言、输出方式与发声策略，再点「启用」。若提示缺少规则，请先选择或新建。管理员用 /btts status 查看状态，用 /btts global on 或 /btts global off 切换全局语音。
 version: "1.7.1"
 author: Amadeus
 repo: https://github.com/doubleyr/astrbot_plugin_bilingual_tts

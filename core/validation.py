@@ -9,6 +9,8 @@ from typing import Any
 
 from ..defaults import (
     MAX_UMO_LIST_ITEMS,
+    SAME_LANG_ALIASES,
+    SAME_LANG_LABEL,
     VALID_CUSTOM_FORMATS,
     VALID_TENDENCY_LEVELS,
     VOICE_ADVANCED,
@@ -48,8 +50,19 @@ def speech_probability(settings):
     return clamp_int(settings.get("speak_tendency"), 50, 0, 100)
 
 
+def target_language(raw):
+    lang = str(raw or "").strip() or "日语"
+    return SAME_LANG_LABEL if lang.lower() in SAME_LANG_ALIASES else lang
+
+
 def voice_fields(config):
+    """Compare active turns using the same effective settings before and after a v3 save."""
     settings = {k: config[k] for k in VOICE_FIELDS if k in config}
+    settings["voice_language"] = target_language(config.get("voice_language"))
+    # A legacy probability can be 37% even though the nearest smart tier is 25.
+    settings["speak_probability"] = speech_probability(config)
+    settings["speak_tendency"] = snap_tendency(config.get("speak_tendency"))
+    settings.pop("single_round_tool", None)
     advanced = config.get("advanced")
     if not isinstance(advanced, dict):
         advanced = {}

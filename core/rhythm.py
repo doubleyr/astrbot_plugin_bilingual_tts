@@ -193,7 +193,7 @@ class ConversationRhythm:
         c = self.delivery_counts
         return (
             f"语音（本实例）接口正常返回 {c['sent']}，合成失败 {c['synthesis']}，"
-            f"发送异常 {c['send']}，未知 {c['unknown']}，忙碌 {c['busy']}，冷却 {c['cooldown']}，"
+            f"发送异常 {c['send']}，未知 {c['unknown']}，忙碌 {c['busy']}，群聊间隔内跳过 {c['cooldown']}，"
             f"过期 {c['expired']}，拦截 {c['blocked']}，取消 {c['cancelled']}"
         )
 

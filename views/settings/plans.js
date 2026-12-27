@@ -43,9 +43,14 @@ import {
 import { pages, state, targetIndex } from './store.js';
 import { mountDiagnostics } from './diagnostics.js';
 import { bounded, bridge } from './bridge.js';
-const tendencies = ['极少', '偶尔', '日常', '主动', '频繁'].map((name, i) =>
-  [name, `模型评 1–5 分，达到 ${5 - i} 分才会考虑发声。`]
-);
+// Same five levels as SPEAK_TENDENCY_TIERS, described through typical conversations.
+const tendencies = [
+  ['极少', '只在表达强烈情绪或撒娇时考虑发声。'],
+  ['偶尔', '有明显情绪，或在安慰、撒娇、吐槽时考虑发声。'],
+  ['日常', '问候、闲聊或交流感受时考虑发声。'],
+  ['主动', '大多数对话都考虑发声，包括简短问答和确认。'],
+  ['频繁', '各类对话都考虑发声，包括信息说明和长回答。'],
+];
 const probSnaps = [0, 25, 50, 75, 100];
 function snapProb(val) {
   const v = Math.max(0, Math.min(100, Math.round(Number(val))));
@@ -53,9 +58,9 @@ function snapProb(val) {
   return v;
 }
 function probSummary(prob) {
-  if (!prob) return '不会抽中，不生成语音。';
-  if (prob === 100) return '每轮都抽中。没有台词时不朗读正文。';
-  return '每轮只抽一次，未抽中就不配音。';
+  if (!prob) return '概率为 0%，只发文字。';
+  if (prob === 100) return '每轮都尝试发声。没有可用台词时只发文字。';
+  return `每轮有 ${prob}% 的机会尝试发声。没有可用台词时只发文字。`;
 }
 const segment = (a, k, selected, title) =>
   `<button type="button" data-a="${a}" data-n="${k}" aria-pressed="${selected}" class="${selected ? 'on' : ''}">${title}</button>`;
@@ -200,7 +205,7 @@ function planCaption(p, missing = missingFields(p)) {
   return draft + (missing.length
     ? `<span class="pending" title="缺少${missing.join('、')}，暂不发声"><span class="cut">待选${missing.join('、')}</span></span>`
     : open
-      ? `${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')}</span><span class="sep"></span><span class="cut">${esc(p.lang)}</span><span class="output-summary"><span class="sep"></span>${p.out}</span>`
+      ? `${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')}</span><span class="sep"></span><span class="cut">${esc(p.lang)}</span><span class="output-summary"><span class="sep"></span>${outputs[p.out].label}</span>`
       : `${who}<span class="sep"></span>${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')} · ${esc(p.lang)}</span>`);
 }
 function card(p) {
@@ -221,32 +226,24 @@ function card(p) {
  </div>
  <div class="slide editor ${open ? 'shown' : ''}" ${open ? '' : 'inert'}><div class="inner">${open ? planBody(p, missing) : ''}</div></div></article>`;
 }
-function planBody(p, missing = missingFields(p)) {
-  const v = state.voices[p.voice];
-  const hint = p.draft
-    ? '草稿不参与匹配。选好目标、声音和规则后，点「启用」。'
-    : p.enabled && hasTargets(p) && missing.length
-      ? '方案配置不完整。命中时只发文字，不再匹配后面的方案。'
-      : '';
-  return `<div class="body">
- ${hint ? `<small class="effect plan-hint">${hint}</small>` : ''}
- <div class="group"><div class="lab"><span class="step" aria-hidden="true">1</span>目标</div>
- ${targetGroupsHtml(p)}
- </div>
- <div class="group"><div class="lab"><span class="step" aria-hidden="true">2</span>声音</div><div class="sound">
- <button class="select fill ${!v ? 'unfilled' : ''}" data-a="voices"><span class="miniwave">${icon('wave')}</span><span class="cut">${esc(v?.name || '选择声音')}</span><small>${esc(v?.model || '')}</small>${icon('down')}</button>
- ${v ? action('audition', 'headphones', '前往声音库试听与调音', 'btn listen') : ''}
- </div>
- </div>
- <div class="group"><div class="lab"><span class="step" aria-hidden="true">3</span>规则</div><div class="sound">
- <button class="select fill ${!ruleFor(p) ? 'unfilled' : ''}" data-a="rules" aria-haspopup="dialog"><span class="miniwave">${icon('rule')}</span><span class="cut">${esc(ruleFor(p)?.name || '选择规则')}</span>${icon('down')}</button>
- ${action('editPlanRule', 'pen', ruleFor(p) ? '编辑当前方案的规则' : '为当前方案新建规则', 'btn listen')}
+// The card body is replaced on edits and released on collapse. Keep disclosure
+// state per plan, separate from the saved tool mode (p.advanced).
+const advancedOpen = new WeakMap();
+function rememberAdvanced(node, plan) {
+  const details = node.querySelector('.plan-advanced');
+  if (details) advancedOpen.set(plan, details.open);
+}
+function advancedSettings(p, rule) {
+  const open = advancedOpen.get(p) ?? !rule;
+  const label = rule?.name || (state.rules.length ? '选择规则' : '新建规则');
+  return `<details class="plan-advanced" ${open ? 'open' : ''}>
+ <summary>高级设置${rule ? '' : '<small class="rule-required">待选规则</small>'}${icon('down')}</summary>
+ <div class="plan-columns">
+ <div>
+ <div class="group"><div class="lab">语音规则</div><div class="sound">
+ <button class="select fill ${!rule ? 'unfilled' : ''}" data-a="rules" aria-haspopup="dialog"><span class="miniwave">${icon('rule')}</span><span class="cut">${esc(label)}</span>${icon('down')}</button>
+ ${state.rules.length ? action('editPlanRule', rule ? 'pen' : 'plus', rule ? '编辑当前方案的规则' : '为当前方案新建规则', 'btn listen') : ''}
  </div></div>
- <div class="two pair delivery">
- <div class="control"><span class="lab">语音语言${help("language")}</span>${select('语音语言', 'lang', [...new Set([...languages, p.lang, '自定义…'])], p.lang)}</div>
- <div class="control"><span class="lab">输出方式${help('output')}</span>${select('输出方式', 'out', Object.keys(outputs), p.out)}</div></div>
- <div class="more">
- ${frequency(p)}
  <div class="switches" data-tool="${p.advanced}">
    <div class="control"><span class="lab">语音模式${help('mode')}</span>
    <div class="segments glide">${segment('mode',1,p.advanced,'工具模式')}${segment('mode',0,!p.advanced,'简单模式')}</div></div>
@@ -255,9 +252,47 @@ function planBody(p, missing = missingFields(p)) {
      <small class="effect simple-side">模型用隐藏标签提交台词，无需调用工具。</small>
    </div>
  </div>
- <div class="limits-card"><div class="two pair"><label class="control"><span class="lab">台词字数上限</span><input type="number" min="10" max="2000" data-key="limit" value="${esc(p.limit)}"></label>
- <label class="control"><span class="lab">群冷却（秒 · 0 不限）</span><input type="number" min="0" max="3600" data-key="cooldown" value="${esc(p.cooldown)}"></label></div></div>
  </div>
+ <div>
+ <div class="limits-card">
+ <label class="control"><span class="lab">台词字数上限</span><input type="number" min="10" max="2000" data-key="limit" value="${esc(p.limit)}"></label>
+ <label class="control"><span class="lab">群聊发声间隔（秒）</span><input type="number" min="0" max="3600" data-key="cooldown" value="${esc(p.cooldown)}"></label>
+ <small class="effect">同一个群内两次发声的最短间隔，填 0 不限。</small></div>
+ </div>
+ </div>
+ </details>`;
+}
+function planBody(p, missing = missingFields(p)) {
+  const v = state.voices[p.voice];
+  const rule = ruleFor(p);
+  const hint = p.draft
+    ? '草稿不参与匹配。配置完成后，点「启用」。'
+    : p.enabled && hasTargets(p) && missing.length
+      ? '方案配置不完整。命中时只发文字，不再匹配后面的方案。'
+      : '';
+  const ruleHint = rule ? '' : `缺少语音规则。<button data-a="rules" aria-haspopup="dialog">${state.rules.length ? '选择或新建规则' : '新建规则'}</button>`;
+  return `<div class="body">
+ ${hint || ruleHint ? `<small class="effect plan-hint">${hint}${ruleHint}</small>` : ''}
+ <div class="plan-columns">
+ <div>
+ <div class="group"><div class="lab"><span class="step" aria-hidden="true">1</span>目标</div>
+ ${targetGroupsHtml(p)}
+ </div>
+ <div class="group"><div class="lab"><span class="step" aria-hidden="true">2</span>声音</div><div class="sound">
+ <button class="select fill ${!v ? 'unfilled' : ''}" data-a="voices"><span class="miniwave">${icon('wave')}</span><span class="cut">${esc(v?.name || '选择声音')}</span><small>${esc(v?.model || '')}</small>${icon('down')}</button>
+ ${v ? action('audition', 'headphones', '试听与调音（仅当前方案）', 'btn listen') : ''}
+ </div>
+ </div>
+ </div>
+ <div>
+ <div class="delivery">
+ <div class="control"><span class="lab">语音语言${help('language')}</span>${select('语音语言', 'lang', [...new Set([...languages, p.lang, '自定义…'])], p.lang)}</div>
+ <div class="control"><span class="lab">输出方式${help('output')}</span>${select('输出方式', 'out', Object.keys(outputs), p.out, key => outputs[key].label)}</div></div>
+ <small class="effect output-hint">${outputs[p.out].hint}</small>
+ ${frequency(p)}
+ </div>
+ </div>
+ ${advancedSettings(p, rule)}
  <div class="foot"><button data-a="collapse">${icon('up')}收起方案</button>
  <div class="gather">${action('copy', 'copy', '复制方案')}${action('options', 'more', '更多操作')}</div></div>
  </div>`;
@@ -288,6 +323,7 @@ function render() {
 }
 function refresh(p) {
   const node = list.querySelector('[data-id="' + p.id + '"]');
+  rememberAdvanced(node, p);
   const animate = !reduce.matches && openSet.has(p.id) && !$('#plans').hidden;
   const before = animate && node.offsetHeight;
   const fragment = document.createElement('template');
@@ -535,6 +571,7 @@ function setPlanOpen(plan, yes) {
   if (yes && !inner.firstElementChild) inner.innerHTML = planBody(plan);
   expand(editor, yes);
   if (!yes) {
+    rememberAdvanced(node, plan);
     // Keep the body through the closing animation. Reopening cancels disposal.
     editor.releaseTimer = setTimeout(() => {
       if (editor.inert) inner.replaceChildren();

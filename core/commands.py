@@ -41,7 +41,7 @@ class Commands:
         self.settings = settings
 
     async def btts_status(self, event: AstrMessageEvent):
-        """查看当前语音插件状态、说话倾向与群冷却"""
+        """查看语音状态、发声策略和群聊发声间隔"""
         async with self.plans.voice_scope(event):
             result = await self._btts_status_scoped(event)
         yield result
@@ -87,35 +87,34 @@ class Commands:
                 f"{self.rhythm.delivery_summary()}"
             )
         lang = self.plans.get_target_language()
-        smart_on = self.plans.get_enable_smart_judge()
-        tendency = self.plans.get_speak_tendency()
-        prob = self.plans.get_speak_probability()
-        tier_label, _ = self.plans.get_tendency_tier(tendency)
+        if self.plans.get_enable_smart_judge():
+            tier, scene = self.plans.get_tendency_tier(self.plans.get_speak_tendency())
+            mode_text = f"智能判断 · {tier}（{scene}）"
+        else:
+            prob = self.plans.get_speak_probability()
+            hint = {0: "只发文字", 100: "每轮尝试，仍需可用台词"}.get(prob, "抽中后仍需可用台词")
+            mode_text = f"按概率 · {prob}%（{hint}）"
         adv_on = self.plans.get_enable_advanced_tts()
-        mode_text = (
-            f"智能判断开启（{tendency} · {tier_label}）"
-            if smart_on
-            else f"按概率触发（{prob}%）"
-        )
         pid = self.plans.voice.get("tts_provider_id", "") or "未选择语音服务"
         if self.plans.uses_direct_model():
             model = self.plans.get_active_custom_tts_model()
             pid = model["name"] if model else "自定义模型已失效"
-        out_map = {
-            "voice_then_text": "语音在前 + 文字",
-            "text_async_voice": "正文不等语音",
-            "text_then_voice": "文字在前 + 语音",
-            "voice_only": "仅发语音",
-        }
-        output_mode = self.plans.get_output_mode()
-        out_text = out_map.get(output_mode, "文字在前 + 语音")
-        cooldown = "冷却中" if self.rhythm.is_group_in_cooldown(event) else "未冷却"
+        out_text = {
+            "text_then_voice": "文字优先（等合成，先文字后语音）",
+            "voice_then_text": "语音优先（等合成，先语音后文字）",
+            "text_async_voice": "独立发送（文字不用等语音，顺序不固定）",
+            "voice_only": "仅发语音（无法完整表达或合成失败时保留文字）",
+        }[self.plans.get_output_mode()]
+        seconds = self.plans.get_group_cooldown()
+        interval = f"{seconds} 秒" if seconds else "不限"
+        if seconds and self.rhythm.is_group_in_cooldown(event):
+            interval += "（本群暂缓发声）"
         platform_lines = "\n".join(self._platform_status_lines(event))
         return event.plain_result(
             f"{header}\n{platform_lines}\n"
             f"方案输出：{out_text}\n"
             f"发声策略：{mode_text}\n"
-            f"群聊冷却：{cooldown}\n"
+            f"群聊发声间隔：{interval}\n"
             f"{self.rhythm.delivery_summary()}\n"
             f"语音模式：{'工具模式' if adv_on else '简单模式'}\n"
             f"语音语言：{lang}\n"

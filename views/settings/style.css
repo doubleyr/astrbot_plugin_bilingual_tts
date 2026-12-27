@@ -136,6 +136,7 @@ button {
 }
 button:disabled { cursor: not-allowed; opacity: .42; }
 button:focus-visible,
+summary:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
@@ -211,7 +212,7 @@ small { font-size: 12px; color: var(--dim); }
 
 /* Layout Utilities */
 .container { width: min(880px, 100% - 40px); margin: 0 auto; }
-.row, .tools, #top, .heading, .control, .gather, .tags, .two, .foot, .sound, .caption, .action, .dialog-title, .script-title {
+.row, .tools, #top, .heading, .control, .gather, .tags, .delivery, .foot, .sound, .caption, .action, .dialog-title, .script-title {
   display: flex;
   align-items: center;
 }

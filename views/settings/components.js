@@ -1,5 +1,5 @@
 import { state, viewState } from './store.js';
-import { impactedPlans } from './models.js';
+import { impactedPlans, outputs } from './models.js';
 const $ = (s) => document.querySelector(s);
 const paths = {
   book: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
@@ -61,8 +61,8 @@ const toggle = (a, on, title, off = false) =>
   `<button class="switch" role="switch" aria-label="${title}" data-a="${a}" aria-checked="${on}" ${off ? 'disabled' : ''}></button>`;
 const wave = (n) =>
   `<span class="wave" style="--accent:${['#6155ea', '#e27a4f', '#189c92', '#b366bf'][n % 4]}">${icon(['wave', 'wave2', 'wave3'][n % 3])}</span>`;
-const select = (label, key, choices, value) =>
-  `<div class="select-wrap"><select aria-label="${label}" data-key="${key}">${choices.map((x) => `<option ${x === value ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>${icon('down')}</div>`;
+const select = (label, key, choices, value, display = x => x) =>
+  `<div class="select-wrap"><select aria-label="${label}" data-key="${key}">${choices.map(x => opt(x, display(x), x === value)).join('')}</select>${icon('down')}</div>`;
 let timer;
 const info = {
   language: ['语音语言', [['', '可与正文不同语种，由同一模型单轮直出，无需翻译模型。']]],
@@ -71,12 +71,7 @@ const info = {
     ['参考音频', '上传清晰单人录音即可克隆声音（部分服务会先创建云端音色）。'],
   ]],
   mode: ['语音模式', [['', '未调用语音工具时，若回复中含语音标签，自动切到简单模式。']]],
-  output: ['输出方式', [
-    ['文字在前', '合成后先发文字再发语音（默认）。'],
-    ['语音在前', '合成后先发语音再发文字。'],
-    ['正文不等语音', '文字和语音独立发送，谁先完成谁先到。'],
-    ['仅发语音', '台词能完整表达回复时只发语音。遇到代码、链接等需要阅读的内容，或台词超长、合成失败时，保留文字。'],
-  ]],
+  output: ['输出方式', Object.values(outputs).map(({ label, hint }) => [label, hint])],
 };
 const openSet = new Set();
 const list = $('#list'),

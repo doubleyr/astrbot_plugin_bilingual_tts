@@ -23,8 +23,14 @@ function snapshot() {
   return JSON.stringify(payload());
 }
 let confirmedPlans = new Set();
+let confirmedHosts = new Map();
+export function copyOrigin(voice) {
+  const source = voice.copy_from_id || voice.id;
+  return confirmedHosts.get(source) === voice.tts_provider_id ? source : null;
+}
 export function setBaseline(saved = payload()) {
   syncState.baseline = JSON.stringify(saved);
+  confirmedHosts = new Map(saved.voice_presets.map(v => [v.id, v.tts_provider_id]));
   confirmedPlans = new Set(saved.voice_plans.filter(p => p.enabled).map(p => p.plan_id));
 }
 function dirty() {
@@ -170,10 +176,16 @@ async function saveOrCheck(snap) {
 }
 
 function adoptHostedAudio(sent, values) {
-  if (!values?.length) return;
-  const accepted = new Map(values.filter(v => v.tts_provider_id).map(v => [v.id, v]));
+  const accepted = new Map((values || []).filter(v => v.tts_provider_id).map(v => [v.id, v]));
   const models = new Map(sent.provider_models.map(m => [m.id, m.model]));
   for (const v of sent.voice_presets) {
+    // The source is only valid while creating a hosted preset. A confirmed
+    // copy has its own saved preferences, including on subsequent queued saves.
+    if (v.copy_from_id) {
+      const live = state.voices.find(x => x.id === v.id);
+      if (live?.copy_from_id === v.copy_from_id) delete live.copy_from_id;
+      delete v.copy_from_id;
+    }
     const saved = accepted.get(v.id);
     if (!saved || saved.tts_provider_id !== v.tts_provider_id || !saved.format || !Number.isInteger(saved.sample_rate))
       continue;

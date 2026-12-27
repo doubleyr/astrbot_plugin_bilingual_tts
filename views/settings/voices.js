@@ -126,7 +126,10 @@ function chooseSound(p) {
       flushChanges();
       dialog.close();
     };
-    row.querySelector('[data-a=modify]').onclick = () => editVoice(null, n, null, back);
+    const edit = row.querySelector('[data-a=modify]');
+    edit.title = '为当前方案调音 · ' + state.voices[n].name;
+    edit.setAttribute('aria-label', edit.title);
+    edit.onclick = () => editVoice(p, n, null, back);
     row.querySelector('[data-a=removeItem]').onclick = () => deleteVoice(n, back);
   });
 }

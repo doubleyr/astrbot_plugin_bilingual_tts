@@ -159,7 +159,7 @@ dialog:has(.rule-editor) { width: min(740px, 100% - 24px); }
 .rule-part .gather > svg { color: var(--brand); }
 .rule-part .control { min-height: 25px; }
 .rule-part small, .builtin-note { display: block; line-height: 1.65; }
-.builtin-note { margin-bottom: 12px; font-size: 13px; }
+.builtin-note { margin-bottom: 12px; font-size: 13px; overflow-wrap: anywhere; }
 .rule-part small { margin-top: 6px; }
 .rule-part summary { cursor: pointer; color: var(--strong); font-size: 13px; padding-top: 10px; font-weight: 500; }
 .rule-input { display: grid; gap: 6px; margin-top: 10px; font-size: 13px; }
@@ -167,7 +167,7 @@ dialog:has(.rule-editor) { width: min(740px, 100% - 24px); }
 .rule-part details .rule-input { margin-top: 6px; }
 .rule-part details .rule-input textarea { min-height: 74px; }
 .rule-users { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; margin: 0 0 14px; }
-.rule-users .tags { min-width: 0; gap: 6px; }
+.rule-users .tags { min-width: 0; gap: 6px; max-height: 8rem; overflow-y: auto; }
 .rule-users .tags span {
   background: var(--tint);
   color: var(--strong);

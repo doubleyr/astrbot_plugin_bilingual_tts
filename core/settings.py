@@ -24,8 +24,6 @@ from ..defaults import (
     PREVIEW_SAMPLES,
     REQUIRED_PLAN_FIELDS,
     RULE_DEFAULTS,
-    SAME_LANG_ALIASES,
-    SAME_LANG_LABEL,
     SAVE_FAILED,
     VALID_OUTPUT_MODES,
     VOICE_ADVANCED,
@@ -55,6 +53,7 @@ from .validation import (
     normalize_user_id_list,
     snap_tendency,
     speech_probability,
+    target_language,
 )
 
 
@@ -272,6 +271,15 @@ class Settings:
             vid = check_text(v.get("voice_id", ""), 200)
             if ref in presets or (mid and provider) or (vid and not (mid or provider)):
                 raise ValueError(f"请检查声音「{name}」的语音服务和音色 ID")
+            previous = self.plans.routes.presets.get(ref, {})
+            tuning = previous
+            if "copy_from_id" in v:
+                # Only an existing voice on this live host can supply preferences
+                # hidden by its current model. Never inherit IDs, clips or keys.
+                source = check_text(v["copy_from_id"], 64, True)
+                tuning = self.plans.routes.presets.get(source, {})
+                if previous or not provider or tuning.get("tts_provider_id") != provider:
+                    raise ValueError("只能从同一托管服务的已有声音另存")
             if mid and mid not in by_id:
                 # The service was removed. Keep the sound without rebinding it.
                 mid = vid = ""
@@ -290,18 +298,19 @@ class Settings:
             legacy = by_id.get(mid, {})
             protocol = legacy.get("protocol")
             model_name = legacy.get("model", "")
-            old = self.plans.routes.presets.get(ref, {})
             if mid and protocol not in AUDIO_PROFILES:
-                if old.get("active_custom_tts_id") != mid:
+                if previous.get("active_custom_tts_id") != mid:
                     raise ValueError(f"「{name}」的语音服务协议不可用，请重新选择服务")
-                presets[ref] = dict(old, name=name)
+                presets[ref] = dict(previous, name=name)
                 continue
             if provider:
                 host = self.catalog.connected_provider(provider)
                 protocol = self.catalog.provider_protocol(host) if host else None
                 model_name = shared.get(provider) or check_text(v.get("model_id") or "", 120).strip()
-                if not host and old.get("tts_provider_id") == provider and old.get("extra"):
-                    preset["extra"] = old["extra"]
+                if "copy_from_id" in v and protocol not in AUDIO_PROFILES:
+                    raise ValueError("请先恢复原声音的托管服务")
+                if not host and previous.get("tts_provider_id") == provider and previous.get("extra"):
+                    preset["extra"] = previous["extra"]
                 # 多个旧声音的模型不一致时，保留原值直至用户明确统一。
                 if provider not in shared and model_name:
                     preset["model_id"] = model_name
@@ -325,15 +334,15 @@ class Settings:
                     raise ValueError("需要参考音频原文")
                 preset["sample_id"] = sample
 
-            self._apply_tuning(preset, v, legacy, protocol, model_name, profile, old)
+            if "emotion_tuning" in previous:
+                preset["emotion_tuning"] = previous["emotion_tuning"]
+            self._apply_tuning(preset, v, legacy, protocol, model_name, profile, tuning)
             presets[ref] = preset
         return presets
 
     @staticmethod
     def _apply_tuning(preset, v, legacy, protocol, model_name, profile, old):
         mid, provider, name = preset["active_custom_tts_id"], preset["tts_provider_id"], preset["name"]
-        if "emotion_tuning" in old:
-            preset["emotion_tuning"] = old["emotion_tuning"]
         if v.get("emotion"):
             preset["emotion"] = check_text(v["emotion"], 120).strip()
         if "pitch" in v:
@@ -599,9 +608,7 @@ class Settings:
     @staticmethod
     def _plan_fields(payload, rule):
         """Plan settings never contain service credentials, saved IDs or global switches."""
-        language = str(payload.get("voice_language") or "日语").strip()[:64]
-        if language.lower() in SAME_LANG_ALIASES:
-            language = SAME_LANG_LABEL
+        language = target_language(payload.get("voice_language"))[:64]
         mode = str(payload.get("output_mode") or "text_then_voice").strip()
         if mode not in VALID_OUTPUT_MODES:
             raise ValueError("不支持的消息输出方式")
@@ -613,7 +620,7 @@ class Settings:
                 raise ValueError
             tendency = snap_tendency(raw)
         except (TypeError, ValueError, OverflowError):
-            raise ValueError("说话倾向必须是 0 / 25 / 50 / 75 / 100 之一") from None
+            raise ValueError("请重新选择智能判断的发声场景") from None
         try:
             if payload.get("speak_probability") not in (None, ""):
                 probability = round(float(payload["speak_probability"]))
@@ -648,7 +655,7 @@ class Settings:
             "output_mode": mode,
             "advanced": {
                 "max_voice_length": number("max_voice_length", 200, 10, 2000, "最大语音字数"),
-                "group_cooldown": number("group_cooldown", 0, 0, 3600, "群聊冷却时间"),
+                "group_cooldown": number("group_cooldown", 0, 0, 3600, "群聊发声间隔"),
             },
         }, rule)
         # AstrBot rewrites the file on reload even if only the field order differs.

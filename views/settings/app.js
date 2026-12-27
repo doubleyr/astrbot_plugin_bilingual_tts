@@ -23,7 +23,6 @@ import {
   mergeTargets,
   normalizeProb,
   ruleFor,
-  ruleUsers,
   syncModels,
   suggestPreviewLanguage,
 } from './models.js';
@@ -300,12 +299,7 @@ document.addEventListener('click', (e) => {
     note.showModal();
     return;
   }
-  if (a === 'editPlanRule') {
-    const r = ruleFor(p);
-    if (!r) return editRule(null, p);
-    const shared = r.id === 'default' || ruleUsers(r).length > 1;
-    return editRule(shared ? null : r, p, null, shared ? r : null, true);
-  }
+  if (a === 'editPlanRule') return editRule(ruleFor(p), p);
   if (a === 'rules') return state.rules.length ? chooseRule(p) : editRule(null, p);
   if (a === 'master') {
     state.enabled = !state.enabled;
@@ -329,26 +323,20 @@ document.addEventListener('click', (e) => {
     const tab = btn.dataset.tab != null ? Number(btn.dataset.tab) : undefined;
     return chooseTargets(p, false, tab);
   }
-  if (a === 'voices') {
+  if (a === 'voices' || a === 'audition') {
     btn.disabled = true;
     const name = btn.querySelector('.cut');
-    const title = name.textContent;
-    name.textContent = '正在加载声音库…';
+    const title = name?.textContent;
+    if (name) name.textContent = '正在加载声音库…';
     loadStudio().then(tools => {
       btn.disabled = false;
-      name.textContent = title;
+      if (name) name.textContent = title;
       if (!tools || !btn.isConnected || dialog.open || viewState.page !== 'plans' || !openSet.has(p.id)) return;
       suggestPreviewLanguage(p.lang);
-      if (state.voices.length) tools.chooseSound(p);
+      if (a === 'audition' && state.voices[p.voice]) tools.editVoice(p, p.voice);
+      else if (state.voices.length) tools.chooseSound(p);
       else tools.editVoice(p);
     });
-    return;
-  }
-  if (a === 'audition') {
-    suggestPreviewLanguage(p.lang);
-    state.test.voice = p.voice;
-    viewState.studioAdding = false;
-    location.hash = '/studio';
     return;
   }
   if (a === 'deletePlan') return deletePlan(p);

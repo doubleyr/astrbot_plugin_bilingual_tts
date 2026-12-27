@@ -34,7 +34,15 @@ export function audioValues(profile, v) {
   }
   return { format, sample_rate: rates.includes(v.sample_rate) ? v.sample_rate : rates[0] };
 }
-const outputs = { 文字在前: 'text_then_voice', 语音在前: 'voice_then_text', 正文不等语音: 'text_async_voice', 仅发语音: 'voice_only' };
+const outputs = {
+  text_then_voice: { label: '文字优先', hint: '等语音合成后，先发文字，再发语音。' },
+  voice_then_text: { label: '语音优先', hint: '等语音合成后，先发语音，再发文字。' },
+  text_async_voice: { label: '独立发送', hint: '文字不用等语音，谁先准备好就先发谁。' },
+  voice_only: {
+    label: '仅发语音',
+    hint: '台词能完整表达回复时只发语音。遇到代码、链接、台词超长或语音失败时，保留文字。',
+  },
+};
 const languages = ['跟随正文', '中文', '日语', '英语', '韩语', '粤语'];
 const fresh = (legacy) => ({
   voice_language: '中文',
@@ -149,11 +157,17 @@ const voiceDefaults = (m) => {
 function syncModels() {
   for (const m of state.models) {
     if (!supportedService(m)) continue;
-    if (state.voices.some((v) => v.active_custom_tts_id === m.id)) {
-      delete m.voice_id;
-      delete m.speed;
-      delete m.volume;
+    const users = modelUsers(m);
+    if (!users.length) continue;
+    // A legacy connection can supply tuning to several voices independently.
+    // Tone selection always belongs to the voice, including the default tone.
+    for (const key of ['speed', 'volume']) {
+      if (m[key] != null) {
+        for (const voice of users) voice[key] ??= m[key];
+      }
+      delete m[key];
     }
+    delete m.voice_id;
   }
   for (const v of state.voices)
     v.model = v.active_custom_tts_id
@@ -193,7 +207,7 @@ function makePlan(row, id) {
     smart: s.enable_smart_judge !== false,
     tendency,
     prob,
-    out: Object.keys(outputs).find((k) => outputs[k] === s.output_mode),
+    out: Object.hasOwn(outputs, s.output_mode) ? s.output_mode : 'text_then_voice',
     limit: s.advanced.max_voice_length,
     cooldown: s.advanced.group_cooldown,
   };
@@ -214,7 +228,7 @@ export function serializePlan(p) {
     settings: {
       ...p.settings,
       voice_language: p.lang,
-      output_mode: outputs[p.out],
+      output_mode: p.out,
       enable_smart_judge: p.smart,
       enable_advanced_tts: p.advanced,
       single_round_tool: true,

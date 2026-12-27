@@ -75,9 +75,9 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
   .select { padding: 0 10px; gap: 7px; font-size: 13px; }
   .select small { display: none; }
   .sound .listen { width: 38px; }
-  .pair { gap: 10px; margin-bottom: 14px; }
+  .delivery { gap: 10px; border-top: 1px solid var(--line); padding-top: 16px; }
   .delivery:has(.language-edit) { flex-direction: column; align-items: stretch; }
-  .switches { padding: 12px; margin-bottom: 14px; }
+  .switches, .limits-card { padding: 12px; }
   .foot { padding: 8px 0; }
 
   /* Studio mobile */

@@ -1,3 +1,4 @@
+import { serviceImpact } from './bindings.js';
 import { flushChanges } from './sync.js';
 import { $, action, dialog, errorBox, esc, field, icon, ok, opt, popup, warn } from './components.js';
 import { state } from './store.js';
@@ -317,8 +318,9 @@ function editHost(host, v, back) {
   <small>API 地址和 Key 由 AstrBot 管理。</small>
   ${hostNotice}
   ${modelFields(v.tts_provider_id === host.id ? sharedModel(v) : state.hostModels.get(host.id) || host.model)}
-  <small class="usage">${conflict ? '旧声音使用了不同模型。确认后将统一模型。' : ''}此设置影响共用服务的 ${used.length} 个声音。</small>${errorBox}`,
-    '<button class="btn soft" id="ping">测试连接</button>' + ok('确定'),
+  ${conflict ? '<small class="usage">旧声音使用了不同模型。确认后将统一模型。</small>' : ''}
+  ${serviceImpact(used)}${errorBox}`,
+    '<button class="btn soft" id="ping">测试连接</button>' + ok('保存共享服务'),
     back
   );
   bindCatalog(
@@ -376,9 +378,9 @@ function editModel(existing, done, back, draft) {
  ${modelFields(m.model)}
  ${field('代理地址（选填，留空自动跟随系统代理）', 'proxy', m.proxy || '', 300, 'url')}
  <div id="connWarnSlot"></div>
- ${existing ? '<small>修改服务设置会影响共用此服务的 ' + modelUsers(m).length + ' 个声音。</small>' : ''}
+ ${existing ? serviceImpact(modelUsers(m)) : ''}
  ${errorBox}`,
-    '<button class="btn soft" id="ping">测试连接</button>' + ok('确定'),
+    '<button class="btn soft" id="ping">测试连接</button>' + ok(existing ? '保存共享服务' : '添加服务'),
     back
   );
   $('#proxy').placeholder = '如 http://127.0.0.1:7890（支持 HTTP/HTTPS 代理）';

@@ -124,10 +124,12 @@ test('a specific conversation and all conversations cannot be newly selected tog
 
 test('an unassigned plan keeps its scope and needs a voice in every output mode', () => {
   const row = { ...savedPlan(), preset_id: '' };
-  assert.deepEqual(Object.values(outputs), ['text_then_voice', 'voice_then_text', 'text_async_voice', 'voice_only']);
-  for (const output_mode of Object.values(outputs)) {
+  assert.deepEqual(Object.keys(outputs), ['text_then_voice', 'voice_then_text', 'text_async_voice', 'voice_only']);
+  assert.deepEqual(Object.values(outputs).map(mode => mode.label), ['文字优先', '语音优先', '独立发送', '仅发语音']);
+  for (const output_mode of Object.keys(outputs)) {
     row.settings.output_mode = output_mode;
     const plan = makePlan(row, 0);
+    assert.equal(plan.out, output_mode);
     assert.deepEqual(missingFields(plan), ['声音']);
     assert.deepEqual(serializePlan(plan), row);
   }
@@ -238,6 +240,27 @@ test('an open connection editor cannot reuse a pending key at another target', (
   assert.deepEqual(connectionKey(original, target, '', false), { api_key: '', has_api_key: true });
   assert.equal(connectionKey(original, target, 'newer', false).api_key, 'newer');
   assert.deepEqual(connectionKey(original, target, 'newer', true), { api_key: '', has_api_key: false });
+});
+
+test('legacy tuning follows each voice on first use, retaining explicit values and tone selection', () => {
+  const model = { id: 'old', protocol: 'openai', name: '旧服务', speed: 1.2, volume: -3, voice_id: 'old' };
+  const unused = { ...model, id: 'other' };
+  const before = { ...unused };
+  const voices = [
+    { active_custom_tts_id: model.id, use_default_tone: true },
+    { active_custom_tts_id: model.id, voice_id: 'kept', speed: 1 },
+    { active_custom_tts_id: model.id, sample_id: 'file', volume: 0 },
+    { tts_provider_id: model.id },
+  ];
+  loadState({ models: [model, unused], voices, providers: [], audioProfiles: { openai: {} } });
+  syncModels();
+  assert.deepEqual(voices.map(v => [v.speed, v.volume]), [[1.2, -3], [1, -3], [1.2, 0], [undefined, undefined]]);
+  assert.deepEqual(voices.map(v => v.voice_id), [undefined, 'kept', undefined, undefined]);
+  assert.deepEqual(model, { id: 'old', protocol: 'openai', name: '旧服务' });
+  assert.deepEqual(unused, before);
+  const migrated = structuredClone(voices);
+  syncModels();
+  assert.deepEqual(voices, migrated);
 });
 
 test('unknown services stay editable without enabling preview or erasing their settings', () => {

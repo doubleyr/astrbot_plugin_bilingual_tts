@@ -1,3 +1,4 @@
+import { editScope } from './bindings.js';
 import { toneName } from './voice-search.js';
 import {
   $,
@@ -35,7 +36,7 @@ import {
   voiceUsers,
 } from './models.js';
 import { state, syncState, viewState } from './store.js';
-import { flushChanges, updateFirstPlan } from './sync.js';
+import { copyOrigin, flushChanges, updateFirstPlan } from './sync.js';
 import { refresh } from './plans.js';
 import { bindStudio, displayVoice, guardVoice, renderShelf, studioPanel } from './studio.js';
 import { endSample } from './player.js';
@@ -58,9 +59,11 @@ function editVoice(p, i, draft, back) {
   const root = inline ? $('#previewSlot') : dialog;
   const v = draft ||
     state.voices[i] || { id: uid(), name: '', active_custom_tts_id: '', tts_provider_id: '', voice_id: '' };
-  const m = modelFor(v),
-    controls = controlsFor(v),
-    used = voiceUsers(i).length;
+  const m = modelFor(v), controls = controlsFor(v);
+  const original = state.voices[i];
+  const scope = editScope(p, original, original ? voiceUsers(i) : [], {
+    kind: '声音', rows: state.voices,
+  });
 
   const profile = effectiveProfile(v);
   const min = profile?.speed_min ?? 0.25;
@@ -178,7 +181,7 @@ function editVoice(p, i, draft, back) {
   ).length;
   const renderExtraField = (spec) => {
     const dis = extraDisabled(spec, activeFmt);
-    const val = dis ? '' : (vExtra[spec.key] ?? '');
+    const val = vExtra[spec.key] ?? '';
     const id = 'extra-' + spec.key;
     const fmtAttr = spec.only_format ? ` data-only-format="${esc(spec.only_format)}"` : '';
     const head = `<div class="param-head"><div class="gather"><label for="${id}">${esc(spec.label)}</label><small class="extra-dis-tag"${dis ? '' : ' hidden'}>不支持</small></div></div>`;
@@ -216,7 +219,7 @@ function editVoice(p, i, draft, back) {
   ${extraSection}
  </div>`
     : '';
-  const fields = `<section class="voice-fields">
+  const fields = `<section class="voice-fields">${scope.note}
  <div class="tuner-group">
  ${inline ? `<div class="field voice-switch"><label for="switchVoice">切换声音</label>
    <div class="sound">
@@ -233,7 +236,7 @@ function editVoice(p, i, draft, back) {
      ? `<div class="tuner-divider"></div><div class="tuner-group">${params}</div>`
      : ''
  }
- ${used ? '<small class="usage">同步更新 ' + used + ' 个方案</small>' : ''}</section>`;
+ </section>`;
   if (inline) {
     viewState.audition?.dispose();
     viewState.audition = null;
@@ -280,7 +283,7 @@ function editVoice(p, i, draft, back) {
     popup(
       i == null ? '添加声音' : '试听与调音',
       `<div class="studio-page">${fields}${studioPanel(false)}</div>` + errorBox,
-      ok(p ? '添加并选用' : '保存声音'),
+      ok(p ? (original ? '保存到当前方案' : '添加并选用') : '保存声音'),
       back
     );
   }
@@ -478,7 +481,14 @@ function editVoice(p, i, draft, back) {
   // A fixed format or disabled slider is an effective playback value.
   // Keep its original preference when moving the draft between dialogs.
   function retainPreferences(voice, saved) {
-    if (!host || !profile || saved?.tts_provider_id !== host.id) return voice;
+    if (!profile || !saved || sourceKey(saved) !== sourceKey(voice)) return voice;
+    // A disabled protocol option still belongs to this service. It must not
+    // make an untouched form dirty or disappear on a rename.
+    for (const el of root.querySelectorAll('[data-extra]:disabled')) {
+      const key = el.dataset.extra;
+      if (saved.extra?.[key] != null) (voice.extra ??= {})[key] = saved.extra[key];
+    }
+    if (!host) return voice;
     const effective = audioValues(profile, saved);
     if (voice.format === effective.format && voice.sample_rate === effective.sample_rate) {
       for (const key of ['format', 'sample_rate']) {
@@ -488,10 +498,6 @@ function editVoice(p, i, draft, back) {
     }
     for (const key of ['speed', 'volume', 'pitch'])
       if (!profile[key] && saved[key] != null) voice[key] = saved[key];
-    for (const el of root.querySelectorAll('[data-extra]:disabled')) {
-      const key = el.dataset.extra;
-      if (saved.extra?.[key] != null) (voice.extra ??= {})[key] = saved.extra[key];
-    }
     return voice;
   }
   const readDraft = () => retainPreferences(read(), v);
@@ -504,7 +510,7 @@ function editVoice(p, i, draft, back) {
     else viewState.restoreDialogVoice = () => resume(d);
     return d;
   };
-  const initial = inline && viewState.desk?.id === v.id ? viewState.desk.initial : state.voices[i] || v;
+  const initial = inline && viewState.desk?.id === v.id ? viewState.desk.initial : original || v;
   const normNum = (val, def) => {
     if (val === '' || val == null) return String(def);
     const n = Number(val);
@@ -679,10 +685,17 @@ function editVoice(p, i, draft, back) {
   };
   bindStudio(buildVoice, read);
   if (!inline) $('#play').disabled = !controls;
-  const commit = (leaving = false) => {
+  const changed = () => i == null || signature(readDraft()) !== signature(initial) || !!root.querySelector(':invalid');
+  const commit = () => {
+    if (!changed()) return;
     const voice = buildVoice(true);
     if (!voice) return false;
-    const index = i ?? state.voices.length;
+    if (original) Object.assign(voice, scope.identity(voice.name));
+    if (voice.tts_provider_id && voice.tts_provider_id === original?.tts_provider_id) {
+      const source = scope.fork ? copyOrigin(original) : original.copy_from_id;
+      if (source) voice.copy_from_id = source;
+    }
+    const index = scope.fork || !original ? state.voices.length : i;
     state.voices[index] = voice;
     syncModels();
     if (p) p.voice = index;
@@ -694,10 +707,6 @@ function editVoice(p, i, draft, back) {
     state.test.voice = index;
     displayVoice();
     flushChanges();
-    if (back && i != null && leaving !== true) {
-      back();
-      return false;
-    }
   };
   if (inline) {
     viewState.desk = { id: v.id, i, isNew: i == null, initial, commit, read, applyTone, changed: i == null };
@@ -708,7 +717,7 @@ function editVoice(p, i, draft, back) {
       )) resume(viewState.desk.changed ? readDraft() : v);
     };
     const update = () => {
-      viewState.desk.changed = i == null || signature(read()) !== signature(initial) || !!root.querySelector(':invalid');
+      viewState.desk.changed = changed();
       updateFirstPlan();
       $('#error').textContent = '';
       $('#voiceState').textContent = i == null ? '未保存' : viewState.desk.changed ? '未保存' : '';
@@ -742,8 +751,8 @@ function editVoice(p, i, draft, back) {
     finish(commit);
     return {
       isNew: i == null,
-      changed: i == null || signature(read()) !== signature(initial) || !!root.querySelector(':invalid'),
-      commit: () => commit(true),
+      changed: changed(),
+      commit,
     };
   }
   if ($('#continueVoice'))
