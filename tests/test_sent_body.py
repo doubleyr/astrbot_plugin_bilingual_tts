@@ -437,6 +437,18 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("".join(p.text for p in self.event.result.chain), "- 备份\n- 安装")
         self.delivery.synthesis.provider_audio.assert_not_awaited()
 
+    async def test_buffered_photo_keeps_the_explicit_word_separator(self):
+        image = object()
+        self.decision.content = "See photo for shade samples"
+        self.assertIsNone(await self.call(reply_text=self.decision.content))
+        await self.done()
+        self.event.result = NS(chain=[Plain("See photo"), image, Plain("for shade samples")],
+                               result_content_type="llm")
+        await self.delivery.handle_bilingual_tts(self.event)
+        chain = self.event.result.chain
+        self.assertEqual("".join(p.text for p in chain if isinstance(p, Plain)), "See photo for shade samples")
+        self.assertEqual(chain.count(image), 1)
+
     async def test_buffered_list_from_another_call_cannot_override_the_answer(self):
         self.plans.get_output_mode.return_value = "voice_only"
         self.decision.content = "①备份 ②安装"

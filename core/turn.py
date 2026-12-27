@@ -164,8 +164,8 @@ def voice_decision(run, *, smart=False):
     return decision, conflict, answers.pop()
 
 
-def plain_text(result) -> str:
-    return "".join(c.text or "" for c in getattr(result, "chain", ()) or () if isinstance(c, Plain))
+def plain_text(chain) -> str:
+    return "".join(c.text or "" for c in chain if isinstance(c, Plain))
 
 
 def _is_llm(result) -> bool:
@@ -274,7 +274,7 @@ class VoiceTurn:
         if decision is None:
             return False
         narration = narration_of(decision)
-        if not narration.strip() or not _is_llm(result) or not _same_text(plain_text(result), narration):
+        if not narration.strip() or not _is_llm(result) or not _same_text(plain_text(result.chain), narration):
             return False
         self.decision = decision
         self.narration = narration
@@ -295,7 +295,7 @@ class VoiceTurn:
         if result is not None and result is self.held_result:
             text = self.narration if not self.extra else ""
         elif len(getattr(result, "chain", ()) or ()) == 1:
-            text = plain_text(result)
+            text = plain_text(result.chain)
         else:
             return
         if clean := normalized(body_text(text)):
@@ -340,7 +340,7 @@ class FinalBody:
         matched = self._suffix(result.chain, indices)
         if matched:
             indices = matched
-        elif not _same_text(plain_text(result), self.expected):
+        elif not _same_text(plain_text(result.chain), self.expected):
             # Some presenters have already stripped the speech controls.
             if not _same_text(result.chain[indices[-1]].text or "", self.expected):
                 return False
@@ -350,8 +350,10 @@ class FinalBody:
         attachments = [part for part in source if not isinstance(part, Plain)]
         replacement = ([Plain(self.body)] if self.body else []) + attachments
         if self.body and attachments:
-            answer, cleaned = clean_chain(source)
-            if answer.body == self.body:
+            # An adapter can concatenate the parts verbatim. Reuse their
+            # positions only if that would deliver the exact selected text.
+            _, cleaned = clean_chain(source)
+            if plain_text(cleaned) == self.body:
                 replacement = cleaned
         result.chain = result.chain[:first] + replacement + result.chain[end:]
         return True
