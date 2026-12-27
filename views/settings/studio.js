@@ -15,8 +15,9 @@ import {
   usesText,
   voiceUsers,
 } from './models.js';
-import { bounded, bridge } from './bridge.js';
+import { bounded } from './bridge.js';
 import { mountInlineAudition } from './audition.js';
+import { previewAudio } from './preview-audio.js';
 const compact = matchMedia('(max-width: 860px)');
 compact.addEventListener('change', () => {
   $('#studioPicker[open]')?.close();
@@ -555,7 +556,7 @@ function bindStudio(read, draft, setTuning) {
     const miniPlay = $('#dockMiniPlay');
     if (miniPlay) {
       const pending = hasScript && viewState.exprController?.isPending();
-      const text = pending ? '合成中' : playingAny ? '停止' : hasScript ? (t.script?.rows.length > 1 ? '生成全段' : '生成试听') : '试听';
+      const text = pending ? '合成中' : playingAny ? '停止' : hasScript && t.script?.rows.length > 1 ? '试听全段' : '试听';
       miniPlay.innerHTML = icon(playingAny ? 'stop' : hasScript ? 'logo' : 'play') + text;
       miniPlay.disabled = !!pending || (!controls && !playingAny);
       miniPlay.setAttribute('aria-label', playingAny ? '停止试听' : text);
@@ -685,15 +686,8 @@ function bindStudio(read, draft, setTuning) {
       note.textContent = '正在生成试听音频…';
       startWaveLoop();
       try {
-        const res = await bounded(
-          bridge.apiPost('tts/preview', ordinaryPayload(v, words.value.trim() || words.placeholder, '跟随正文')),
-          69000
-        );
+        const res = await previewAudio(t, t.language, ordinaryPayload(v, words.value.trim() || words.placeholder, '跟随正文'));
         if (gen !== viewState.generation || !words.isConnected) return;
-        if (!res?.audio_base64)
-          throw Error(
-            res?.error?.message || res?.message || res?.error || '没有收到音频，请检查模型和音色。'
-          );
         setSample(res, v);
         note.textContent = '';
       } catch (e) {

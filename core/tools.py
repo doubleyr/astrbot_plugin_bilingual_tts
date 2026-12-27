@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 import uuid
 
 from astrbot.api import logger
@@ -21,7 +22,7 @@ from .diagnostics import content, model_done, step
 from .platforms import check_delivery_allowed
 from .prompts import PromptBuilder
 from .synthesis import DeferredSpeech
-from .turn import FinalBody, VoiceTurn, body_text, narration_of, voice_decision
+from .turn import FinalBody, VoiceTurn, body_text, conflicting_voice, narration_of, voice_decision
 
 
 class SpeechTool:
@@ -31,7 +32,7 @@ class SpeechTool:
         self.rhythm = delivery.rhythm
 
     async def begin_voice_turn(self, event: AstrMessageEvent, run_context):
-        if getattr(event, "_btts_trigger", None) != "tool_calling" and not getattr(
+        if not getattr(event, "_btts_trigger", None) and not getattr(
             event, "_btts_tool_blocked_reason", None
         ):
             return
@@ -47,7 +48,33 @@ class SpeechTool:
             and hasattr(run_context, "run_end_reason")
             and isinstance(getattr(run_context, "messages", None), list)
         ):
-            event._btts_turn = VoiceTurn(run_context, turn)
+            event._btts_turn = VoiceTurn(run_context, turn, tool_timeout=getattr(run_context, "tool_call_timeout", None))
+
+    @staticmethod
+    def before_tool(event, tool):
+        state = getattr(event, "_btts_turn", None)
+        if state is None:
+            return
+        if tool.name == "send_voice_message":
+            state.tool_timeout = getattr(tool, "execution_timeout", None) or getattr(state.run, "tool_call_timeout", None)
+            state.remember_notice(event.get_result())
+            return
+        # AstrBot skips on_llm_response for tool decisions. The presenter already
+        # owns a separate copy, so clean both the history here and the output later.
+        event._btts_other_tools = True
+        SpeechTool._clean_tool_narration(state)
+
+    @staticmethod
+    def _clean_tool_narration(state):
+        for message in reversed(state.run.messages):
+            if getattr(message, "role", None) == "tool":
+                continue
+            if getattr(message, "role", None) == "assistant" and getattr(message, "tool_calls", None):
+                original = narration_of(message)
+                clean = body_text(original)
+                if clean != original.strip():
+                    SpeechTool._replace_text(message, clean)
+            break
 
     @staticmethod
     def _prepare_single_round(event, reply_text, speech_text) -> VoiceTurn | None:
@@ -178,6 +205,7 @@ class SpeechTool:
     async def send_voice_message_tool_scoped(
         self, event, text, language, emotion, speed, reply_text, style="", intensity=None, score=None, voice_intent="normal"
     ):
+        entered = time.monotonic()
         model_done(event)
         if getattr(event, "_btts_tool_sent", False):
             return "本轮已安排语音，请勿重复调用。"
@@ -196,12 +224,7 @@ class SpeechTool:
             # Do not spend the voice attempt or hide the later, actual reply.
             event._btts_skip_tag_fallback = True
             step(event, "mode", "unfinished", outcome="unfinished")
-            for message in reversed(state.run.messages):
-                if getattr(message, "role", None) == "tool":
-                    continue
-                if getattr(message, "role", None) == "assistant" and getattr(message, "tool_calls", None):
-                    self._replace_text(message, body_text(narration_of(message)))
-                break
+            self._clean_tool_narration(state)
             if state.extra and not state.turn.cancellation_requested and not event.is_stopped():
                 self._emit(state, event, "")
             state.decision = None
@@ -244,6 +267,9 @@ class SpeechTool:
         if blocked_reason or getattr(event, "_btts_trigger", None) is False:
             reason_tip = f"（{blocked_reason}）" if blocked_reason else ""
             return finish(f"本轮禁止发送语音{reason_tip}，未调用语音合成。")
+        if plan and conflicting_voice(plan.decision):
+            self.rhythm.skip(event, "conflicting_voice")
+            return finish("同一正文的语音参数冲突，保留文字。")
         platform_ok, platform_reason, _ = check_delivery_allowed(event, output_mode)
         if not platform_ok:
             self.rhythm.skip(event, "unsupported_platform")
@@ -271,7 +297,12 @@ class SpeechTool:
             event._btts_deferred = speech
             event._btts_tool_sent = True
             return finish("已安排独立发送语音。")
-        sent = await self.delivery.speak(event, speech, wait_body=output_mode == "text_then_voice")
+        # Leave time to return None before the native executor cancels the tool
+        # and asks the model to handle an exception. User cancellation still propagates.
+        deadline = None
+        if plan and plan.tool_timeout and plan.tool_timeout > 0:
+            deadline = entered + plan.tool_timeout - min(0.25, plan.tool_timeout * 0.1)
+        sent = await self.delivery.speak(event, speech, wait_body=output_mode == "text_then_voice", deadline=deadline)
         if sent:
             event._btts_tool_sent = True
             return finish("语音已发送。", spoke=True)

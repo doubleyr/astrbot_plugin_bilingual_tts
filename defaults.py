@@ -8,7 +8,7 @@ PLUGIN_VERSION = "1.7.1"
 COSYVOICE_MODEL = "FunAudioLLM/CosyVoice2-0.5B"
 
 VOICE_TAG_PATTERN = re.compile(
-    r"<(?:voice|jp)(?=[\s>])([^>]*)>([\s\S]*?)</(?:voice|jp)>",
+    r"<(?P<tag>voice|jp)(?=[\s>])(?P<attrs>[^>]*)>(?P<body>[\s\S]*?)</(?P=tag)>",
     re.IGNORECASE,
 )
 UNCLOSED_TAG_PATTERN = re.compile(r"</?(?:voice|jp)(?:\s+[^>]*)?>", re.IGNORECASE)
@@ -16,17 +16,26 @@ VOICE_MARKER_PATTERN = re.compile(r"\[voice\]", re.IGNORECASE)
 MEANINGFUL_SPEECH_PATTERN = re.compile(r"[^\W_]")
 # A negative request must not count as an invitation to speak.
 NEGATED_VOICE_REQUEST = re.compile(
-    r"(?:别|不要|不用|别再|别老|暂停|关掉|停掉|拒绝|不方便听)\s*(?:给我)?\s*(?:发|用|回|放|来)?(?:条|一条|一段|个|一个)?\s*语音"
-    r"|(?:别|不要|不用)\s*(?:念|读|说)出来"
+    r"(?:别|不要|不用|不想|不许|请勿|禁止|暂停|关闭|关掉|停掉|停用|取消|拒绝|不方便听)"
+    r"\s*(?:再|老|继续)?\s*(?:给我)?\s*(?:自动)?\s*(?:发|用|回|放|来|使用|发送|播放)?(?:条|一条|一段|个|一个)?\s*语音"
+    r"|(?:别|不要|不用|请勿)\s*(?:再)?\s*(?:念|读|说)出来"
     r"|(?:打字|文字回复)(?:就行|就好|即可)|只(?:用|要|发|回)文字"
 )
 INTENT_SPEAK_PATTERN = re.compile(
     r"(?:用|发|回|来条|来一段|切换成?)\s*语音(?:说|回|念|读|聊聊)?"
     r"|(?:念|读)出来(?:听听)?|说出来听听|开口说话"
 )
+VOICE_HELP_PATTERN = re.compile(
+    r"(?:如何|怎么|怎样|为什么|为啥|哪里|在哪)[^，,。？！?!\n]*(?:语音|读出来|念出来)"
+    r"|语音\s*(?:设置|开关|功能|怎么|如何)"
+)
 
-CODE_BLOCK_PATTERN = re.compile(r"```[\s\S]*?```")
-INLINE_CODE_PATTERN = re.compile(r"`([^`]*)`")
+# Keep protocol examples literal, even when a real speech tag follows the example.
+CODE_PATTERN = re.compile(
+    r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*\r?$|\Z)"
+    r"|(?<!`)(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)",
+    re.MULTILINE,
+)
 MD_LINK_PATTERN = re.compile(r"\[([^\]]+)\]\((?:https?://|www\.)[^)]+\)")
 URL_PATTERN = re.compile(r"(?:https?://|www\.)[^\s，。！？；、<>「」“”]+", re.IGNORECASE)
 MD_BOLD_PATTERN = re.compile(r"\*\*([^*\n]+?)\*\*")

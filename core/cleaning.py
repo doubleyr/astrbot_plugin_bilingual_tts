@@ -8,10 +8,9 @@ import re
 from astrbot.api import logger
 
 from ..defaults import (
-    CODE_BLOCK_PATTERN,
+    CODE_PATTERN,
     CRITICAL_DANGER_REGEX_NAMES,
     DANGEROUS_REGEX_PATTERNS,
-    INLINE_CODE_PATTERN,
     MD_BOLD_PATTERN,
     MD_EMPHASIS_PATTERN,
     MD_HEADING_QUOTE_PATTERN,
@@ -64,6 +63,17 @@ class SpeechCleaner:
             if has_critical:
                 names = "、".join(w[0] for w in warnings if w[0] in CRITICAL_DANGER_REGEX_NAMES)
                 return f"自定义清洗规则第 {idx} 行存在回溯风险（{names}），可能导致卡顿，已拦截"
+            if "=>" in rule:
+                try:
+                    regex = re.compile(pat)
+                except re.error:
+                    continue  # Legacy literal replacement.
+                except (OverflowError, RecursionError):
+                    return f"自定义清洗规则第 {idx} 行表达式过于复杂"
+                try:
+                    regex.sub(rule.partition("=>")[2].strip(), "")
+                except (ValueError, IndexError, re.error, OverflowError):
+                    return f"自定义清洗规则第 {idx} 行替换内容无效，请检查分组引用和转义"
         return None
 
     @classmethod
@@ -126,6 +136,12 @@ class SpeechCleaner:
             self._compiled_clean_cache.popitem(last=False)
         return result
 
+    @staticmethod
+    def _remove_code_and_links(text: str) -> str:
+        text = CODE_PATTERN.sub(" ", text)
+        text = MD_LINK_PATTERN.sub(r"\1", text)
+        return URL_PATTERN.sub(" ", text)
+
     def clean_speech_text(self, text: str) -> str:
         if not text:
             return ""
@@ -138,10 +154,7 @@ class SpeechCleaner:
                 cleaned = cleaned.replace(raw_pat, repl)
 
         if self.plans.get_enable_text_clean():
-            cleaned = CODE_BLOCK_PATTERN.sub(" ", cleaned)
-            cleaned = MD_LINK_PATTERN.sub(r"\1", cleaned)
-            cleaned = URL_PATTERN.sub(" ", cleaned)
-            cleaned = INLINE_CODE_PATTERN.sub(" ", cleaned)
+            cleaned = self._remove_code_and_links(cleaned)
             cleaned = MD_BOLD_PATTERN.sub(r"\1", cleaned)
             cleaned = STAR_ACTION_PATTERN.sub(" ", cleaned)
             cleaned = MD_HEADING_QUOTE_PATTERN.sub("", cleaned)
@@ -186,10 +199,7 @@ class SpeechCleaner:
     def prepare_speech(self, text: str) -> str:
         """只处理本轮选出的台词，保留未命中的部分。"""
         if self.plans.get_skip_code_and_url():
-            text = CODE_BLOCK_PATTERN.sub(" ", text)
-            text = MD_LINK_PATTERN.sub(r"\1", text)
-            text = URL_PATTERN.sub(" ", text)
-            text = INLINE_CODE_PATTERN.sub(" ", text)
+            text = self._remove_code_and_links(text)
         for regex, raw_pat in self._get_compiled_skip_rules():
             text = regex.sub(" ", text) if regex is not None else text.replace(raw_pat, " ")
         if self.plans.get_enable_text_clean():

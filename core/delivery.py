@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
 from statistics import median
 
@@ -29,7 +30,7 @@ from .cleaning import SpeechCleaner
 from .diagnostics import content, model_done, step
 from .errors import SpeechQueueFull, preview_error
 from .files import AudioFiles
-from .outbound import BodyReceipt
+from .outbound import BodyReceipt, rejected
 from .plans import VoicePlans
 from .platforms import (
     send_record,
@@ -101,6 +102,8 @@ class ReplyDelivery:
         completion = getattr(resp, "completion_text", None)
         if not isinstance(completion, str) or not completion:
             return
+        if getattr(event, "_btts_other_tools", False):
+            event._btts_answer_text = completion.strip()
         segments, found_tag, found_marker, cleaned, voice_score = self.prompts.extract_tags_from_text(
             completion
         )
@@ -123,12 +126,14 @@ class ReplyDelivery:
             cleaned = " ".join(segments)
             event._btts_llm_extract["fallback_text"] = cleaned
         if cleaned:
+            if getattr(event, "_btts_other_tools", False):
+                event._btts_answer_text = cleaned.strip()
             try:
                 resp.completion_text = cleaned
             except Exception:
                 pass
 
-    def _clean_text_only(self, result):
+    def _clean_text_only(self, result, *, fallback=True):
         # 保留引用、图片和代码示例。仅有台词时仍保留可读文字。
         body, speech = [], []
         changed = False
@@ -136,7 +141,9 @@ class ReplyDelivery:
             if not isinstance(part, Plain):
                 body.append(part)
                 continue
-            segments, tag, marker, cleaned, _ = self.prompts.extract_tags_from_text(part.text or "")
+            segments, tag, marker, cleaned, _ = self.prompts.extract_tags_from_text(
+                part.text or "", empty_fallback=fallback
+            )
             if not tag and not marker:
                 body.append(part)
                 continue
@@ -145,7 +152,7 @@ class ReplyDelivery:
             if cleaned:
                 body.append(Plain(cleaned))
         if changed:
-            if speech and not any(isinstance(c, Plain) and (c.text or "").strip() for c in body):
+            if fallback and speech and not any(isinstance(c, Plain) and (c.text or "").strip() for c in body):
                 body.append(Plain(" ".join(speech)))
             result.chain = body
 
@@ -189,8 +196,10 @@ class ReplyDelivery:
         if final is not None:
             matched = final.apply(result)
             # A buffered chain can also include tagged output of earlier tools.
-            if getattr(result, "chain", None) and getattr(event, "_btts_skip_tag_fallback", False):
-                self._clean_text_only(result)
+            if getattr(result, "chain", None) and (
+                getattr(event, "_btts_other_tools", False) or getattr(event, "_btts_skip_tag_fallback", False)
+            ):
+                self._clean_text_only(result, fallback=False)
             if not matched:
                 return
             event._btts_final_body = None
@@ -208,6 +217,19 @@ class ReplyDelivery:
             ):
                 self._clean_text_only(result)
             return
+        if getattr(result, "chain", None) and (
+            getattr(event, "_btts_other_tools", False) or (state and state.pending_call(other_only=True))
+        ):
+            # A query's progress message may arrive before or after the answer
+            # hook, or share its buffer. Never use its tags to authorize speech.
+            kind = getattr(result, "result_content_type", None)
+            if ResultContentType is not None and kind is not None and kind != ResultContentType.LLM_RESULT:
+                return
+            self._clean_text_only(result, fallback=False)
+            answer = getattr(event, "_btts_answer_text", "")
+            text = " ".join(c.text for c in result.chain if isinstance(c, Plain) and c.text)
+            if not answer or not text.strip().endswith(answer):
+                return
         if not getattr(event, "_btts_trigger", False):
             if deferred := getattr(event, "_btts_deferred", None):
                 event._btts_deferred = event._btts_target_result = None
@@ -363,7 +385,8 @@ class ReplyDelivery:
         if found_tag:
             speech_text = " ".join(voice_segments).strip()
         elif not split_mode and (found_marker or force_speak):
-            speech_text = reply_plain
+            # A buffered result may also contain a progress message from an earlier tool.
+            speech_text = getattr(event, "_btts_answer_text", "") or reply_plain
         else:
             self.rhythm.skip(event, "no_tag")
             return
@@ -384,7 +407,13 @@ class ReplyDelivery:
 
     def clean_line(self, event, text):
         start = time.monotonic()
-        line = self.cleaning.prepare_speech(text)
+        try:
+            line = self.cleaning.prepare_speech(text)
+        except (ValueError, IndexError, OverflowError, RecursionError, re.error) as exc:
+            # Invalid replacement strings may predate validation at save time.
+            step(event, "clean", "failed", start=start, error=type(exc).__name__)
+            self.rhythm.skip(event, "invalid_rule")
+            return ""
         content(event, "script", text)
         content(event, "spoken", line)
         step(event, "clean", "changed" if line != text else "unchanged", start=start,
@@ -461,7 +490,7 @@ class ReplyDelivery:
             step(event, "synthesis", "ready", start=start)
             return path
 
-    async def speak(self, event, speech, *, wait_body=False, submitted=None):
+    async def speak(self, event, speech, *, wait_body=False, submitted=None, deadline=None):
         """Tool and simple replies share admission, synthesis, ordering and failure handling."""
         started = time.monotonic() if submitted is None else submitted
         status, detail = "blocked", ""
@@ -478,7 +507,11 @@ class ReplyDelivery:
                     status = "cooldown"
                     return False
                 status = "synthesis"
-                path = await self._synthesize(event, speech, time.monotonic() - started)
+                work = self._synthesize(event, speech, time.monotonic() - started)
+                if deadline is None:
+                    path = await work
+                else:
+                    path = await asyncio.wait_for(work, max(0, deadline - time.monotonic()))
             elif not await asyncio.to_thread(os.path.isfile, path):
                 status, detail = "synthesis", "临时音频已失效"
                 return False
@@ -497,9 +530,11 @@ class ReplyDelivery:
             record = build_voice_record(path, speech.text)
             sending = time.monotonic()
             step(event, "send", "started", platform=getattr(caps, "platform", ""))
-            receipt = await asyncio.wait_for(send_record(event, record, self.files), caps.send_timeout_sec)
-            if receipt is False or (isinstance(receipt, dict) and (
-                    receipt.get("status") == "failed" or receipt.get("retcode", 0) not in (0, "0"))):
+            send_budget = caps.send_timeout_sec
+            if deadline is not None:
+                send_budget = min(send_budget, max(0, deadline - sending))
+            receipt = await asyncio.wait_for(send_record(event, record, self.files), send_budget)
+            if rejected(receipt):
                 raise RuntimeError("平台拒收")
             status = "sent"
             if not self.plans.closing:

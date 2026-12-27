@@ -14,6 +14,7 @@ from ..compat import (
     TextPart,
 )
 from ..defaults import (
+    CODE_PATTERN,
     DEFAULT_PROMPT_TEMPLATE,
     PLUGIN_DISPLAY_NAME,
     SAME_LANG_SPLIT_PROMPT,
@@ -32,14 +33,6 @@ from .plans import VoicePlans
 from .platforms import check_delivery_allowed
 from .rhythm import ConversationRhythm
 from .sessions import SessionDirectory
-
-
-# Keep protocol examples literal, even when a real speech tag follows the example.
-_CODE = re.compile(
-    r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*\r?$|\Z)"
-    r"|(?<!`)(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)",
-    re.MULTILINE,
-)
 
 
 class PromptBuilder:
@@ -97,9 +90,8 @@ class PromptBuilder:
     def tag_intent(text):
         # Ignore examples and incomplete controls. An explicit refusal wins.
         intents = []
-        for match in VOICE_TAG_PATTERN.finditer(_CODE.sub(" ", text)):
-            opening = match.group().split(">", 1)[0]
-            found = re.search(r"""\sintent\s*=\s*['"]?(request|refuse)\b""", opening, re.I)
+        for match in VOICE_TAG_PATTERN.finditer(CODE_PATTERN.sub(" ", text)):
+            found = re.search(r"""\sintent\s*=\s*['"]?(request|refuse)['"]?(?=\s|$)""", match["attrs"], re.I)
             if found:
                 intents.append(found[1].lower())
         return "refuse" if "refuse" in intents else "request" if intents else "normal"
@@ -122,7 +114,7 @@ class PromptBuilder:
                 code.append(match.group())
                 return f"{prefix}{len(code)};"
 
-            raw_text = _CODE.sub(protect, raw_text)
+            raw_text = CODE_PATTERN.sub(protect, raw_text)
 
         def restore(text):
             if not code:
@@ -137,11 +129,11 @@ class PromptBuilder:
         segments: list[str] = []
         scores: list[int] = []
         if has_voice_tag:
-            for attrs, body in VOICE_TAG_PATTERN.findall(raw_text):
-                s = body.strip()
+            for match in VOICE_TAG_PATTERN.finditer(raw_text):
+                s = match["body"].strip()
                 if s:
                     segments.append(restore(s))
-                    if score := re.search(r"""\sscore\s*=\s*['"]?([1-5])['"]?(?=\s|$)""", attrs, re.I):
+                    if score := re.search(r"""\sscore\s*=\s*['"]?([1-5])['"]?(?=\s|$)""", match["attrs"], re.I):
                         scores.append(int(score[1]))
 
         max_score = max(scores, default=None)

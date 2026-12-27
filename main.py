@@ -284,9 +284,7 @@ class BetterTTSPlugin(Star):
         if hasattr(filter, "on_using_llm_tool"):
             @filter.on_using_llm_tool()
             async def remember_pending_notice(self, event: AstrMessageEvent, tool, tool_args):
-                state = getattr(event, "_btts_turn", None)
-                if state is not None and tool.name == "send_voice_message":
-                    state.remember_notice(event.get_result())
+                self.tools.before_tool(event, tool)
 
         @filter.on_agent_done(priority=10)
         async def finish_voice_turn(self, event: AstrMessageEvent, run_context, response):

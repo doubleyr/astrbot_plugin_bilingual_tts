@@ -11,6 +11,7 @@ from astrbot.api.message_components import Plain, Record
 from ..defaults import (
     NEGATED_VOICE_REQUEST,
     INTENT_SPEAK_PATTERN,
+    VOICE_HELP_PATTERN,
     MAX_RHYTHM_SESSIONS,
     MAX_SESSION_TRANSCRIPTS,
     VOICE_TRANSCRIPT_TTL_SEC,
@@ -108,6 +109,9 @@ class ConversationRhythm:
             return ""
         if NEGATED_VOICE_REQUEST.search(user_msg):
             return "refuse"
+        # A question about the feature is not an explicit invitation.
+        if VOICE_HELP_PATTERN.search(user_msg):
+            return ""
         return "request" if INTENT_SPEAK_PATTERN.search(user_msg) else ""
 
     @staticmethod

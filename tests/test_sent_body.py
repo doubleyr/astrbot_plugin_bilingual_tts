@@ -219,6 +219,28 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.delivery.synthesis.provider_audio.assert_awaited_once()
         self.assertEqual(self.event._btts_final_body.body, "正文")
 
+    async def test_equivalent_defaults_share_one_voice_attempt(self):
+        self.decision.tool_calls = [
+            NS(id=n, function=NS(name="send_voice_message", arguments={
+                "reply_text": "正文", "text": "你好", **options,
+            }))
+            for n, options in enumerate(({}, {"voice_intent": "normal", "speed": 1}))
+        ]
+        self.assertIsNone(await self.call())
+        await self.done()
+        self.delivery.synthesis.provider_audio.assert_awaited_once()
+        self.assertEqual([c.id for c in self.decision.tool_calls], [0, 1])
+
+    async def test_conflicting_speech_keeps_shared_answer_without_another_turn(self):
+        self.decision.tool_calls = [
+            NS(function=NS(name="send_voice_message", arguments={"reply_text": "正文", "text": t}))
+            for t in ("你好", "再见")
+        ]
+        self.assertIsNone(await self.call())
+        await self.done()
+        self.delivery.synthesis.provider_audio.assert_not_awaited()
+        self.assertEqual(self.event._btts_final_body.body, "正文")
+
     async def test_distinct_voice_calls_do_not_count_as_a_single_decision(self):
         self.decision.tool_calls = [
             {"function": {"name": "send_voice_message", "arguments": {"text": t}}}
@@ -309,6 +331,31 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         await self.delivery.handle_bilingual_tts(self.event)
         self.assertEqual(self.event.result.chain, [Plain("正在查询")])
         self.delivery.synthesis.provider_audio.assert_not_awaited()
+
+    async def test_query_progress_never_speaks_or_leaks_tags(self):
+        self.event._btts_trigger = "self_smart"
+        self.decision.tool_calls = [{"function": {"name": "lookup"}}]
+        self.decision.content = "查询中<voice>等待</voice>"
+        self.event.result = NS(chain=[Plain(self.decision.content)], result_content_type="llm")
+        await self.delivery.handle_bilingual_tts(self.event)
+        self.assertEqual(self.event.result.chain, [Plain("查询中")])
+        self.delivery.synthesis.provider_audio.assert_not_awaited()
+        self.tool.before_tool(self.event, NS(name="lookup"))
+        self.assertEqual(self.decision.content, "查询中")
+        self.run.messages.append(NS(role="assistant", content="正文"))
+        self.event._btts_force_speak = True
+        await self.delivery.strip_voice_tags_from_llm_response(self.event, NS(completion_text="正文"))
+        self.event.result = NS(chain=[Plain("查询中<voice>等待</voice> 正文")], result_content_type="llm")
+        await self.delivery.handle_bilingual_tts(self.event)
+        self.delivery.cleaning.prepare_speech.assert_called_once_with("正文")
+
+    async def test_failed_adapter_dictionary_does_not_confirm_body(self):
+        for response in ({"status": "failed"}, {"retcode": 500}, False):
+            self.event.result = NS(chain=[Plain("正文")])
+            self.event.send.return_value = response
+            receipt = outbound_module.BodyReceipt(self.event, self.event.result)
+            await self.event.send(self.event.result)
+            self.assertFalse(receipt.complete())
 
     async def test_cancelled_turn_discards_queued_narration(self):
         self.assertIsNone(await self.call())
@@ -491,6 +538,16 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
             send.assert_awaited_once()
         self.assertEqual(self.event.result.chain, [Plain("正文")])
         self.tool.rhythm.rollback_group_cooldown.assert_called_once()
+
+    async def test_host_tool_deadline_keeps_original_answer(self):
+        self.tool.before_tool(self.event, NS(name="send_voice_message", execution_timeout=0.05))
+        async def slow(*args, **kwargs):
+            await asyncio.sleep(2)
+        self.delivery.synthesis.provider_audio.side_effect = slow
+        self.assertIsNone(await asyncio.wait_for(self.call(), 0.5))
+        await self.done()
+        self.delivery.synthesis.provider_audio.assert_awaited_once()
+        self.assertEqual(self.event._btts_final_body.body, "正文")
 
     async def test_tool_timeout_no_retry(self):
         self.decision.content = None
@@ -1061,6 +1118,32 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         event.get_self_id = lambda: "A"
         rhythm.logs.begin(event, plans)
         return plans, rhythm, prompts, tool, delivery, event
+
+    def test_refusal_help_and_direct_questions(self):
+        detect = ConversationRhythm.detect_voice_intent
+        self.assertEqual(detect("不要再用语音回答了"), "refuse")
+        self.assertNotEqual(detect("怎么关闭自动发语音？"), "request")
+        self.assertEqual(detect("怎么用语音？"), "")
+        self.assertEqual(detect("请用语音回答今天怎么样"), "request")
+
+    def test_only_matching_tags_can_invite(self):
+        bad = '<voice intent="request">你好</jp>'
+        self.assertEqual(PromptBuilder.extract_tags_from_text(bad)[0], [])
+        self.assertEqual(PromptBuilder.tag_intent(bad), "normal")
+        self.assertEqual(PromptBuilder.tag_intent(bad.replace("/jp", "/voice")), "request")
+
+    def test_invalid_replacement_rejected_before_use(self):
+        validate = delivery_module.SpeechCleaner.validate_custom_clean_rules
+        self.assertTrue(validate(r"(hi) => \2"))
+        self.assertIsNone(validate(r"(hi) => \1"))
+
+    def test_code_examples_are_literal_in_body_and_silent_in_speech(self):
+        cleaner = self.stack()[4].cleaning
+        for wrapper in ("~~~py\n%s\n~~~", "\x60\x60%s\x60\x60"):
+            raw = "开始\n" + wrapper % '<voice intent="request">x=3</voice>' + "\n结束"
+            self.assertEqual(PromptBuilder.extract_tags_from_text(raw)[3], raw)
+            self.assertEqual(PromptBuilder.tag_intent(raw), "normal")
+            self.assertEqual(cleaner.prepare_speech(raw).split(), ["开始", "结束"])
 
     async def test_fixed_thresholds_and_refusals(self):
         for tier, threshold in [(0, None), (25, 4), (50, 3), (75, 2), (100, 1)]:

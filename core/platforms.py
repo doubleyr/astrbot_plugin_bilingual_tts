@@ -11,6 +11,7 @@ from typing import Any
 from astrbot.api.message_components import Record
 
 from ..defaults import PLATFORM_UPLOAD_SEND_TIMEOUT_SEC, VOICE_SEND_TIMEOUT_SEC
+from .outbound import is_stock_webchat, rejected, send_webchat
 
 # Exact official adapter IDs from AstrBot v4.30.5 ADAPTER_NAME_2_TYPE.
 PLATFORM_LABELS: dict[str, str] = {
@@ -421,25 +422,10 @@ async def _stock_send(event, chain, platform):
         await event.send_message(bot=bot, message_chain=chain, event=getattr(event.message_obj, "raw_message", None),
                                  is_group=bool(group), session_id=group or event.get_sender_id())
         response = bot.response
-        if response is False or (isinstance(response, dict) and (
-                response.get("status") == "failed" or response.get("retcode", 0) not in (0, "0"))):
+        if rejected(response):
             return False
-    elif platform == "webchat" and module.endswith(".webchat_event"):
-        from astrbot.api.event import MessageChain
-        from astrbot.core.platform.sources.webchat.webchat_event import WebChatMessageEvent
-        if method is not WebChatMessageEvent.send:
-            return await sender(chain)
-        message_id = event.message_obj.message_id
-        session_id = event.get_extra("view_session_id", event.session_id)
-        if reasoning := event._extras.pop("_webchat_pending_reasoning", None):
-            await event._send(message_id, MessageChain(type="reasoning").message(reasoning), session_id)
-        accepted = await WebChatMessageEvent._send(
-            message_id, chain, session_id=session_id,
-            history_platform_id=event.get_extra("view_history_platform_id", "webchat"),
-        )
-        if not accepted:
-            return False
-        response = True
+    elif platform == "webchat" and is_stock_webchat(sender):
+        return await send_webchat(event, chain)
     else:
         return await sender(chain)
     try:

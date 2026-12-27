@@ -38,13 +38,15 @@ def _voice_call(call) -> bool:
     return _field(_field(call, "function"), "name") == "send_voice_message"
 
 
-def _argument_key(call):
+def _voice_args(call):
     args = _field(_field(call, "function"), "arguments")
     try:
         if isinstance(args, str):
             args = json.loads(args)
         if isinstance(args, dict) and args:
-            return json.dumps(args, sort_keys=True, ensure_ascii=False)
+            # Normalize omitted tool defaults without rewriting the host's tool history.
+            return {"language": "", "emotion": "", "speed": 1.0, "style": "", "intensity": None,
+                    "score": None, "voice_intent": "normal", **args}
     except (TypeError, ValueError, RecursionError):
         pass
     return None
@@ -59,13 +61,25 @@ def voice_decision(run):
     calls = getattr(decision, "tool_calls", None) or ()
     if getattr(decision, "role", None) != "assistant" or not calls or not all(map(_voice_call, calls)):
         return None
-    # Keep every call ID and tool result in the runner. Only identical requests
-    # constitute one decision. Unknown or different arguments need the runner.
+    # Voice options cannot make a shared, complete answer unfinished.
     if len(calls) > 1:
-        first = _argument_key(calls[0])
-        if first is None or any(_argument_key(call) != first for call in calls[1:]):
+        first = _voice_args(calls[0])
+        if not first:
             return None
+        answer = body_text(first.get("reply_text"))
+        for call in calls[1:]:
+            other = _voice_args(call)
+            if not other or (other != first and (not answer or body_text(other.get("reply_text")) != answer)):
+                return None
     return decision
+
+
+def conflicting_voice(decision):
+    calls = decision.tool_calls
+    if len(calls) < 2:
+        return False
+    first = _voice_args(calls[0])
+    return any(_voice_args(call) != first for call in calls[1:])
 
 
 def plain_text(result) -> str:
@@ -102,11 +116,16 @@ class VoiceTurn:
     notice: Any = None
     spoke: bool = False
     hide_body: bool = False
+    tool_timeout: float | None = None
 
-    def pending_call(self) -> bool:
+    def pending_call(self, *, other_only=False) -> bool:
         messages = self.run.messages
-        calls = getattr(messages[-1], "tool_calls", None) if messages else None
-        return any(_voice_call(call) for call in calls or ())
+        if not messages:
+            return False
+        if getattr(messages[-1], "role", None) == "tool":
+            return True
+        calls = getattr(messages[-1], "tool_calls", None) or ()
+        return any(not _voice_call(call) for call in calls) if other_only else bool(calls)
 
     def remember_notice(self, result):
         # The presenter can replace a pending general result before tool entry.

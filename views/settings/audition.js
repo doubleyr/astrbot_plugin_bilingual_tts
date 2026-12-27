@@ -1,3 +1,4 @@
+import { previewAudio } from './preview-audio.js';
 import { exampleLine } from './lines.js';
 import { montage } from './montage.js';
 import { makeClip, decodeClip, endSample } from './player.js';
@@ -87,7 +88,7 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
       </div>
       <textarea id="exText" aria-label="试听台词" maxlength="300" rows="2"></textarea>
       <div id="partTools">
-        <button type="button" id="partPlay" class="btn soft">${icon('logo')}生成本段</button>
+        <button type="button" id="partPlay" class="btn soft">${icon('logo')}试听本段</button>
         <button type="button" id="moveUp" class="icon" aria-label="上移本段">${icon('up')}</button>
         <button type="button" id="moveDown" class="icon" aria-label="下移本段">${icon('down')}</button>
         <button type="button" id="deletePart" class="icon" aria-label="删除本段">${icon('bin')}</button>
@@ -173,8 +174,9 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
     root.querySelector('#pauseRow').hidden = i === rows.length - 1;
     pause.value = rows[i].pause;
     root.querySelector('#pauseLabel').textContent = (rows[i].pause / 1000).toFixed(2) + ' 秒';
-    root.querySelector('#scriptHint').textContent = previewHint() || (many ? '逐段合成，可能多次计费。' : '');
-    if (!pending) playBtn.innerHTML = icon('logo') + (many ? '生成全段试听' : '生成试听');
+    root.querySelector('#scriptHint').textContent = previewHint() ||
+      (many ? '只合成有变化的段落，可能逐段计费。' : '台词和声音设置不变时直接回放。');
+    if (!pending) playBtn.innerHTML = icon('logo') + (many ? '试听全段' : '播放试听');
     partPlay.disabled = pending;
   }
   function loadPart(index) {
@@ -631,10 +633,19 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
         statusEl.textContent = '正在合成' + step + '…';
         const body = !row.selected ? ordinaryPayload(v, text, '跟随正文') :
           { ...buildPayload(row.params, v), play: true, text };
-        const result = await bounded(bridge.apiPost('tts/preview', body), 69000);
+        const result = await previewAudio(row, row.language, body);
         if (!valid()) return;
-        if (!result?.audio_base64) throw Error(result?.message || result?.error?.message || '未收到音频，请检查服务响应。');
         parts.push(result);
+      }
+      const timing = batch.slice(0, -1).map(row => row.pause).join(',');
+      const prior = takes.findIndex(t => t.timing === timing && t.count === batch.length &&
+        t.parts.every((part, i) => part === parts[i]));
+      if (prior >= 0) {
+        const card = tray.children[prior];
+        card.querySelector('audio').currentTime = 0;
+        card.querySelector('.take-play-btn').click();
+        statusEl.textContent = '';
+        return;
       }
       step = '拼接';
       const audio = parts.length === 1 ? parts[0] : await montage(parts, batch);
@@ -642,7 +653,7 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
       const row = batch[0];
       const next = {
         sequence: batch.map(item => item.language + (emotions[item.selected] || "原声")).join(" → "),
-        count: batch.length, selected: row.selected,
+        parts, timing, count: batch.length, selected: row.selected,
         settings: [
           !root.querySelector('#exStyle').disabled && styles[row.params.style],
           !root.querySelector('#exIntensity').disabled && Math.round(row.params.intensity * 100) + '%',

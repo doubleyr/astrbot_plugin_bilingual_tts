@@ -10,6 +10,7 @@ const decisions = {
   refuse: '用户只要文字', cooldown: '群聊冷却', invite: '仅应邀', probability: '未抽中',
 };
 const skips = {
+  invalid_rule: '清洗规则无效', conflicting_voice: '语音参数冲突，已保留正文',
   streaming_order: '流式输出无法保留指定顺序',
   no_tool: '未调用语音工具', no_tag: '未给语音标记', score: '评分未通过',
   cooldown: '群聊冷却', short: '没有可朗读内容', long: '超过字数上限',
