@@ -1436,20 +1436,24 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.chain, [])
 
     async def test_voice_only_speaks_the_script_without_reformatting_split_text(self):
-        _, _, _, _, delivery, event = self.stack(output="voice_only")
-        reply_state(event).mode = "simple"
         image = object()
-        parts = [Plain("-"), Plain(" 备份"), image, Plain("- 安装")]
-        result = NS(chain=[*parts, Plain("<voice>先备份再安装</voice>")], result_content_type="llm")
-        await delivery.strip_voice_tags_from_llm_response(event, NS(result_chain=result))
-        self.assertEqual(result.chain, parts)
-        event.result = result
-        with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)) as send:
-            await delivery.handle_bilingual_tts(event)
-        send.assert_awaited_once()
-        delivery.synthesis.provider_audio.assert_awaited_once()
-        self.assertEqual(delivery.synthesis.provider_audio.await_args.args[1], "先备份再安装")
-        self.assertEqual(result.chain, [image])
+        for parts in (
+            [Plain("-"), Plain(" 备份"), image, Plain("- 安装")],
+            [Plain("先打开 `config."), Plain("ini`"), image, Plain("再安装")],
+        ):
+            with self.subTest(parts=parts):
+                _, _, _, _, delivery, event = self.stack(output="voice_only")
+                reply_state(event).mode = "simple"
+                result = NS(chain=[*parts, Plain("<voice>先备份再安装</voice>")], result_content_type="llm")
+                await delivery.strip_voice_tags_from_llm_response(event, NS(result_chain=result))
+                self.assertEqual(result.chain, parts)
+                event.result = result
+                with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)) as send:
+                    await delivery.handle_bilingual_tts(event)
+                send.assert_awaited_once()
+                delivery.synthesis.provider_audio.assert_awaited_once()
+                self.assertEqual(delivery.synthesis.provider_audio.await_args.args[1], "先备份再安装")
+                self.assertEqual(result.chain, [image])
 
     async def test_voice_only_uses_the_script_regardless_of_body_format_or_translation(self):
         for source, (body, script) in product(("tool", "simple"), (

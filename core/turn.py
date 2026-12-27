@@ -163,8 +163,10 @@ def _same_text(parts: list[str], original: str) -> bool:
         return False
     if normalized(original) in (normalized(actual), normalized(" ".join(parts))):
         return True
+    # Reuse the tag parser's boundaries when controls have been removed.
+    joined, _ = join_fragments(parts)
     clean = normalized(body_text(original))
-    return bool(clean) and clean == normalized(body_text(actual))
+    return bool(clean) and clean == normalized(body_text(joined))
 
 
 @dataclass
