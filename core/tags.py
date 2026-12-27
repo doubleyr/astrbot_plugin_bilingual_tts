@@ -29,10 +29,14 @@ _CIRCLED_NUMBER = re.compile(r"[①-⑳⓪-⓿❶-➓㉈-㉏㉑-㉟㊀-㊉㊱-�
 _LIST_ITEM = re.compile(r"^[\s>]*(?:[-*+]\s+|[•‣◦▪●]|\(?[0-9一二三四五六七八九十]+[)、]|\d+\.(?!\d))")
 
 
+def _normalize(text: str) -> str:
+    # Preserve the marker before NFKC turns e.g. ① into a bare digit.
+    return unicodedata.normalize("NFKC", _CIRCLED_NUMBER.sub("•", text))
+
+
 def requires_text(body: str) -> bool:
     """Keep material that needs to be copied or read as a structure."""
-    # Preserve the marker before NFKC turns e.g. ① into a bare digit.
-    body = unicodedata.normalize("NFKC", _CIRCLED_NUMBER.sub("•", body))
+    body = _normalize(body)
     if URL_PATTERN.search(body) or (may_have_code(body) and CODE_PATTERN.search(body)):
         return True
     rows = body.splitlines()
@@ -40,14 +44,10 @@ def requires_text(body: str) -> bool:
             or sum("|" in row for row in rows) >= 2)
 
 
-def join_body(parts: list[str]) -> str:
-    """Keep AstrBot's spacing unless it would erase structure across components."""
-    body = " ".join(parts)
-    if len(parts) > 1 and not requires_text(body):
-        rows = "\n".join(parts)
-        if requires_text(rows):
-            return rows
-    return body
+def _starts_row(text: str) -> bool:
+    # A component may contain just the marker and get its space from the join.
+    first = _normalize(text.partition("\n")[0] + " ")
+    return bool(_LIST_ITEM.match(first)) or "|" in first
 
 
 def tool_script(text: str) -> str:
@@ -160,7 +160,8 @@ def join_fragments(texts: list[str]) -> tuple[str, list[int]]:
                 and (last_open == pos or control.start() <= end)
                 and "\n" not in text[:control.start() - pos]
             )
-            parts.append("\n" if markdown and not padding else " ")
+            new_row = (markdown and not padding) or (last_open < 0 and _starts_row(text))
+            parts.append("\n" if new_row else " ")
             gaps += 1
         offsets.append(pos + gaps)
         parts.append(text)

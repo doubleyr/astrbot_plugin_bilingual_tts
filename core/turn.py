@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from astrbot.api.message_components import Plain
 
 from ..compat import ResultContentType
-from .tags import ReplyText, join_body, join_fragments, parse_reply, tool_script, trim_body
+from .tags import ReplyText, join_fragments, parse_reply, tool_script, trim_body
 
 if TYPE_CHECKING:
     from asyncio import Event
@@ -32,13 +32,11 @@ def clean_chain(chain: list, *, fallback=False) -> tuple[ReplyText, list]:
         return answer, chain
 
     texts = [item.text or "" for item in chain if isinstance(item, Plain)]
-    if not any("<" in text or "[" in text for text in texts):
-        return ReplyText(join_body(texts)), chain
     removed = []
     joined, offsets = join_fragments(texts)
     answer = parse_reply(joined, removed=removed)
     if not answer.changed:
-        return ReplyText(join_body(texts)), chain
+        return answer, chain
 
     output = []
     starts = iter(offsets)
@@ -66,11 +64,11 @@ def clean_chain(chain: list, *, fallback=False) -> tuple[ReplyText, list]:
         if cleaned.strip():
             output.append(item if cleaned == text else Plain(trim_body(cleaned)))
     # Match later presenter output using the actual surviving components.
-    body = trim_body(join_body([item.text for item in output if isinstance(item, Plain)]))
+    body, _ = join_fragments([item.text for item in output if isinstance(item, Plain)])
     if fallback and not answer.body:
         first = next(i for i, part in enumerate(chain) if isinstance(part, Plain))
         output.insert(first, Plain(answer.visible))
-    return ReplyText(body, answer.script, answer.score, changed=True), output
+    return ReplyText(trim_body(body), answer.script, answer.score, changed=True), output
 
 
 def body_text(text: str) -> str:

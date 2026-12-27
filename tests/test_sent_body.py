@@ -1470,16 +1470,19 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                 delivery.synthesis.provider_audio.assert_not_awaited()
 
     async def test_voice_only_keeps_list_when_a_marker_is_split_from_its_text(self):
-        _, rhythm, _, _, delivery, event = self.stack(output="voice_only")
-        reply_state(event).mode = "simple"
-        result = NS(chain=[Plain("-"), Plain(" 备份\n- 安装<voice>先备份再安装</voice>")],
-                    result_content_type="llm")
-        await delivery.strip_voice_tags_from_llm_response(event, NS(result_chain=result))
-        event.result = result
-        await delivery.handle_bilingual_tts(event)
-        self.assertEqual(result.chain, [Plain("-"), Plain("备份\n- 安装")])
-        self.assertEqual(rhythm.skips, {"text_required": 1})
-        delivery.synthesis.provider_audio.assert_not_awaited()
+        for parts in (["-", " 备份\n- 安装"], ["-", " 备份", "-", " 安装"], ["- 备份", "-", " 安装"]):
+            with self.subTest(parts=parts):
+                _, rhythm, _, _, delivery, event = self.stack(output="voice_only")
+                reply_state(event).mode = "simple"
+                chain = [Plain(part) for part in parts]
+                chain[-1].text += "<voice>先备份再安装</voice>"
+                result = NS(chain=chain, result_content_type="llm")
+                await delivery.strip_voice_tags_from_llm_response(event, NS(result_chain=result))
+                event.result = result
+                await delivery.handle_bilingual_tts(event)
+                self.assertEqual([p.text.strip() for p in result.chain], [p.strip() for p in parts])
+                self.assertEqual(rhythm.skips, {"text_required": 1})
+                delivery.synthesis.provider_audio.assert_not_awaited()
 
     async def test_voice_only_does_not_compare_numbers_or_proofread_translations(self):
         for source, (body, script) in product(("tool", "simple"), (
