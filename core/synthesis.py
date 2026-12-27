@@ -39,7 +39,6 @@ from ..providers.common import (
 from .catalog import ProviderCatalog
 from .diagnostics import current_speech, step
 from .errors import SpeechQueueFull
-from .expression import resolve as resolve_expression
 from .files import AudioFiles
 from .http import ConnectionNotEstablished, HTTPStatusError, SendCheck, Transport
 from .library import VoiceLibrary
@@ -52,13 +51,9 @@ from .validation import clamp_int, normalize_proxy_url
 class DeferredSpeech:
     """One attempt owns its group slot from synthesis through body confirmation."""
     text: str
-    emotion: str = ""
-    speed: float | None = None
     audio_path: str = ""
     gkey: tuple[str, str] | str = ""
     expires_at: float = 0
-    style: str = ""
-    intensity: float | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -168,8 +163,6 @@ class Synthesizer:
         self,
         model_cfg: dict[str, Any],
         text: str,
-        emotion: str = "",
-        speed_override: float | None = None,
     ) -> PreparedSpeech:
         protocol = str(model_cfg.get("protocol") or "fish_audio").lower()
         if protocol == "nimo":
@@ -182,18 +175,14 @@ class Synthesizer:
         audio = audio_options(protocol, model_cfg, model_name)
         fmt, sample_rate = audio["format"], audio["sample_rate"]
         raw_speed = model_cfg.get("speed")
-        speed = (
-            float(speed_override)
-            if speed_override is not None
-            else (float(raw_speed) if raw_speed is not None else 1.0)
-        )
+        speed = float(raw_speed) if raw_speed is not None else 1.0
         speed_min = float(profile.get("speed_min", 0.25))
         speed_max = float(profile.get("speed_max", 2.0))
         speed = round(max(speed_min, min(speed_max, speed)), 2) if profile.get("speed") else 1.0
         raw_volume = model_cfg.get("volume")
         volume = float(raw_volume) if (profile.get("volume") and raw_volume is not None) else 0.0
         emo = (
-            str(emotion or model_cfg.get("emotion") or "").strip().strip("()（）").strip()
+            str(model_cfg.get("emotion") or "").strip().strip("()（）").strip()
             if profile.get("emotion", True)
             else ""
         )
@@ -272,34 +261,22 @@ class Synthesizer:
             task.add_done_callback(discard)
             raise
 
-    async def synthesize_with_custom_tts(self, model_cfg, text, *args, **kwargs) -> str:
+    async def synthesize_with_custom_tts(self, model_cfg, text, **kwargs) -> str:
         """Only platform delivery needs a file. Previews consume render_audio directly."""
-        data, extension = await self.render_audio(model_cfg, text, *args, **kwargs)
+        data, extension = await self.render_audio(model_cfg, text, **kwargs)
         return await self._file_job(self.files.write_temp_audio_sync, data, extension, paths=lambda path: (path,))
 
     async def render_audio(
         self,
         model_cfg: dict[str, Any],
         text: str,
-        emotion: str = "",
-        speed_override: float | None = None,
+        *,
         max_retries: int = 0,
         total_timeout: float = TTS_TIMEOUT_SEC,
-        *,
-        style: str = "",
-        intensity: float | None = None,
         check_service: SendCheck | None = None,
     ) -> tuple[bytes, str]:
         self._check_open()
         event = current_speech.get()
-        if role := model_cfg.get("_expression"):
-            delivery = resolve_expression(model_cfg, role, emotion, speed_override, style, intensity)
-            emotion, speed_override = delivery["emotion"], delivery["speed"]
-            model_cfg = {**model_cfg, "emotion": emotion, "extra": delivery["extra"]}
-            step(event, "expression", "resolved", strength=delivery.get("strength", {}),
-                 notes=delivery.get("notes", []))
-
-        args = model_cfg, text, emotion, speed_override
         sample_id = model_cfg.get("sample_id")
         revision = self.library.deletion_revision if sample_id else 0
 
@@ -315,10 +292,10 @@ class Synthesizer:
 
         if sample_id:
             prepared = await self._file_job(
-                self._prepare_custom_tts_request, *args, paths=lambda result: result.encoded.cleanup_paths,
+                self._prepare_custom_tts_request, model_cfg, text, paths=lambda result: result.encoded.cleanup_paths,
             )
         else:
-            prepared = self._prepare_custom_tts_request(*args)
+            prepared = self._prepare_custom_tts_request(model_cfg, text)
         try:
             provider = codec(prepared.protocol)
             if getattr(provider, "LOCAL_ASYNC", False):
@@ -410,8 +387,6 @@ class Synthesizer:
         """Apply identical voice parameters to chat and studio requests."""
         opts = self.plans.voice if options is None else options
         model = self.catalog.connection_request(provider, opts)
-        if options is None and opts.get("_expression"):
-            model["_expression"] = opts["_expression"]
         model["emotion"] = str(opts.get("emotion") or "")[:120]
         pitch = opts.get("pitch") if pitch is None else pitch
         if pitch is not None and effective_profile(model["protocol"], model.get("model", "")).get("pitch"):
@@ -419,12 +394,9 @@ class Synthesizer:
         return model
 
     async def provider_audio(
-        self, provider, text, *, options=None, emotion="", speed=None, pitch=None,
-        max_retries=0, total_timeout=TTS_TIMEOUT_SEC, style="", intensity=None,
+        self, provider, text, *, max_retries=0, total_timeout=TTS_TIMEOUT_SEC,
     ):
-        model = self.provider_model(provider, options=options, pitch=pitch)
         return await self.synthesize_with_custom_tts(
-            model, text, emotion=str(emotion or model["emotion"])[:120],
-            speed_override=speed, style=style, intensity=intensity,
+            self.provider_model(provider), text,
             max_retries=max_retries, total_timeout=total_timeout,
         )

@@ -25,7 +25,7 @@
   },
   "enable_advanced_tts": {
     "description": "工具调用",
-    "hint": "工具模式由模型调用工具输出台词，支持动态演绎；简单模式用隐藏标签输出，演绎锁定固定档。",
+    "hint": "工具模式通过语音工具提交正文和台词。简单模式用隐藏标签提交台词，无需调用工具。",
     "obvious_hint": false,
     "type": "bool",
     "default": true,
@@ -120,7 +120,7 @@
   },
   "output_mode": {
     "description": "消息输出方式",
-    "hint": "默认文字在前，可选语音在前、正文不等语音或仅发语音。选择“仅发语音”时，台词过长或合成失败会改发文字。",
+    "hint": "默认文字在前，可选语音在前、正文不等语音或仅发语音。选择“仅发语音”时，遇到代码、链接、台词过长或合成失败等情况会保留文字。",
     "obvious_hint": false,
     "type": "string",
     "options": [
@@ -167,7 +167,7 @@
       },
       "skip_code_and_url": {
         "description": "跳过代码块和链接",
-        "hint": "只略过台词里的代码和链接，保留其余内容。",
+        "hint": "从台词中过滤代码和链接。「仅发语音」仍会保留含代码或链接的正文。",
         "obvious_hint": false,
         "type": "bool",
         "default": true
@@ -240,7 +240,7 @@
     "invisible": true
   },
   "expression_presets": {
-    "description": "旧版角色预设（仅用于兼容 beta.1）",
+    "description": "旧版角色预设（仅保留历史数据）",
     "type": "list",
     "default": [],
     "invisible": true

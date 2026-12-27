@@ -50,7 +50,6 @@ dialog[open]::backdrop { background: rgba(10, 12, 26, .58); }
   background: var(--paper);
   box-shadow: 0 -6px 16px -8px color-mix(in srgb, var(--ink) 12%, transparent);
 }
-dialog:has(#exSettings) { width: min(500px, calc(100vw - 24px)); }
 .action .danger, .action #ping, #reloadTargets { margin-right: auto; }
 
 /* Leave-voice confirm dialog */

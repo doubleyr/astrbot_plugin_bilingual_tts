@@ -19,7 +19,7 @@ const data = {
     voice_presets: [{ id: 'one', name: '声音', active_custom_tts_id: 'direct', voice_id: 'a' }],
   },
   audio_profiles: { openai: { formats: ['mp3'], rates: [0], speed: true } },
-  preview_samples: { 日语: 'テスト' }, tts_providers: [], personas: [], sessions: [],
+  preview_samples: { 中文: '你好', 日语: 'テスト' }, tts_providers: [], personas: [], sessions: [],
 };
 
 async function openSettings(t, init, hosted = false) {
@@ -27,14 +27,10 @@ async function openSettings(t, init, hosted = false) {
   const fixture = structuredClone(data);
   fixture.routing.voice_rules = [{ id: 'rule', name: '默认规则' }];
   fixture.routing.voice_plans = [{
-    name: '方案', enabled: true, preset_id: 'one', rule_id: 'rule', settings: fresh(),
+    name: '方案', plan_id: 'plan', enabled: true, draft: false, preset_id: 'one', rule_id: 'rule', settings: fresh(),
     personas: [], users: [], sessions: [], all_sessions: true,
   }];
   if (hosted) {
-    fixture.expression_catalog = {
-      emotions: { calm: '平静' }, styles: {},
-      defaults: { emotion: 'calm', speed: 1, intensity: 0.5, style: '' },
-    };
     fixture.audio_profiles.dashscope = {
       formats: ['mp3', 'wav', 'opus'], rates: [22050, 24000], speed: true, volume: true,
     };
@@ -177,11 +173,11 @@ test('a hosted model change affects previews without overwriting the original se
   await page.click('#dialog [data-a=ok]');
   await page.waitForSelector('#sync[data-state=saved]', { state: 'attached' });
   await page.click('[data-page=studio]');
-  await page.fill('#exText', '测试');
-  await page.click('#exPlay');
+  await page.fill('#scriptText', '测试');
+  await page.click('#scriptPlay');
   await page.waitForFunction(() => preview.length === 1);
   await page.evaluate(() => { host.model = 'cosyvoice-v3-flash'; });
-  await page.click('#exPlay');
+  await page.click('#scriptPlay');
   await page.waitForFunction(() => preview.length === 2);
   const values = await page.evaluate(() => [saved, ...preview].map(v =>
     [v.model_id || '', v.format, v.sample_rate, v.speed ?? 1, v.volume ?? 0]));
@@ -190,4 +186,143 @@ test('a hosted model change affects previews without overwriting the original se
     ['qwen3-tts-flash', 'wav', 0, 1, 0],
     ['cosyvoice-v3-flash', 'opus', 24000, 1.6, 7],
   ]);
+});
+
+test('fixed voice settings survive editing and can be cleared without invoking the old controls', async t => {
+  const page = await openSettings(t, config => {
+    config.config.custom_tts_models[0].protocol = 'azure';
+    config.audio_profiles.azure = {
+      formats: ['wav'], rates: [24000], speed: true, volume: true, pitch: true, emotion: true,
+    };
+    config.extra_schemas = { azure: [
+      { key: 'styledegree', label: '风格强度', type: 'float', min: 0.01, max: 2, step: 0.01 },
+    ] };
+    Object.assign(config.routing.voice_presets[0], {
+      emotion: 'cheerful', extra: { styledegree: 1 }, emotion_tuning: { happy: { speed: 1.2 } },
+    });
+    window.previews = [];
+    window.saved = [];
+    window.AstrBotPluginView = {
+      ready: async () => {},
+      apiGet: async () => structuredClone(config),
+      apiPost: async (path, body) => {
+        if (path === 'config/save') {
+          saved.push(body.voice_presets[0]);
+          return { saved: true, revision: config.revision, access: { enable: true } };
+        }
+        if (path === 'tts/preview') previews.push(body);
+        throw Error('仅检查试听请求');
+      },
+    };
+  });
+  await page.click('[data-page=studio]');
+  assert.equal(await page.inputValue('#fixedEmotion'), 'cheerful');
+  assert.doesNotMatch(await page.innerText('#studio'), /演绎|情绪参数|语速倍率|情绪强度/);
+  assert.equal(await page.locator('#phoneScene, #exFineTune, #exEffect').count(), 0);
+  await page.fill('#fixedEmotion', 'calm');
+  await page.fill('#speed', '1.3');
+  await page.fill('#volume', '-2.5');
+  await page.fill('#pitch', '3');
+  await page.fill('#extra-styledegree', '1.25');
+  await page.click('#scriptPlay');
+  await page.waitForFunction(() => previews.length === 1);
+  const body = await page.evaluate(() => previews[0]);
+  assert.equal(body.text, '你好');
+  assert.equal(body.pitch, 3);
+  assert.equal(body.emotion, 'calm');
+  assert.equal(body.custom_tts_model.speed, 1.3);
+  assert.equal(body.custom_tts_model.volume, -2.5);
+  assert.deepEqual(body.custom_tts_model.extra, { styledegree: 1.25 });
+  assert.doesNotMatch(JSON.stringify(body), /expression_test|voice_draft|voice_ref|emotion_tuning/);
+  await page.click('#saveVoice');
+  await page.waitForFunction(() => saved.length === 1);
+  const voice = await page.evaluate(() => saved[0]);
+  assert.equal(voice.id, 'one');
+  assert.equal(voice.emotion, 'calm');
+  assert.equal(voice.pitch, 3);
+  assert.deepEqual(voice.extra, { styledegree: 1.25 });
+  assert.equal(Object.hasOwn(voice, 'emotion_tuning'), false);
+  await page.click('#releaseEmotion');
+  await page.click('#saveVoice');
+  await page.waitForFunction(() => saved.length === 2);
+  assert.equal(await page.evaluate(() => Object.hasOwn(saved[1], 'emotion')), false);
+  assert.equal(await page.locator('#fixedEmotion').count(), 0);
+});
+
+test('ordinary auditions reuse unchanged segments and keep pinned A/B clips on mobile', async t => {
+  const page = await openSettings(t, config => {
+    // A short silent 8 kHz mono WAV exercises browser decoding and concatenation offline.
+    const header = atob('UklGRmQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUADAAA=');
+    const audio_base64 = btoa(header + '\0'.repeat(832));
+    window.previews = [];
+    window.AstrBotPluginView = {
+      ready: async () => {},
+      apiGet: async () => structuredClone(config),
+      apiPost: async (path, body) => {
+        if (path !== 'tts/preview') throw Error('仅允许试听');
+        previews.push(body);
+        return { mime: 'audio/wav', audio_base64 };
+      },
+    };
+  });
+  await page.click('[data-page=studio]');
+  await page.fill('#scriptText', '第一段');
+  await page.click('#addPart');
+  await page.selectOption('#language', '日语');
+  await page.click('#scriptPlay');
+  await page.waitForSelector('.take-card');
+  await page.click('.take-pin');
+  const pinned = await page.getAttribute('.take-download', 'href');
+  await page.fill('#scriptText', '第二段');
+  await page.click('#scriptPlay');
+  await page.waitForSelector('.take-card:nth-child(2)');
+  assert.equal(await page.getAttribute('.take-card:first-child .take-download', 'href'), pinned);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForSelector('#phonePreview #scriptText');
+  assert.equal(await page.isVisible('#scriptPlay'), false);
+  assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);
+  await page.click('#quickVoice');
+  await page.click('#studioPicker [data-pick="0"]');
+  await page.click('#dockToggle');
+  assert.equal(await page.getAttribute('#dockDetails .take-card:first-child .take-download', 'href'), pinned);
+  await page.click('[data-part="0"]');
+  await page.locator('#pauseMs').press('ArrowRight');
+  assert.equal(await page.inputValue('#pauseMs'), '350');
+  const before = await page.getAttribute('.take-card:nth-child(2) .take-download', 'href');
+  await page.click('#dockMiniPlay');
+  await page.waitForFunction(url => document.querySelector('.take-card:nth-child(2) .take-download').href !== url, before);
+  await page.setViewportSize({ width: 1280, height: 920 });
+  await page.waitForSelector('#auditionStage .aud-body .take-card');
+  assert.equal(await page.getAttribute('.take-card:first-child .take-download', 'href'), pinned);
+  assert.deepEqual(await page.evaluate(() => previews.map(p => p.text)), ['第一段', 'テスト', '第二段']);
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify(previews)), /expression_test|voice_draft|emotion_tuning/);
+  assert.equal(await page.isDisabled('#saveVoice'), true);
+});
+
+test('editing a pending script prevents stale playback and further billed requests', async t => {
+  const page = await openSettings(t, config => {
+    window.previews = [];
+    window.AstrBotPluginView = {
+      ready: async () => {},
+      apiGet: async () => structuredClone(config),
+      apiPost: async (_, body) => {
+        previews.push(body.text);
+        if (previews.length === 1) await new Promise(resolve => { window.finishFirst = resolve; });
+        return { audio_base64: 'YQ==' };
+      },
+    };
+  });
+  await page.click('[data-page=studio]');
+  await page.fill('#scriptText', '一');
+  await page.click('#addPart');
+  await page.fill('#scriptText', '二');
+  await page.click('#scriptPlay');
+  await page.waitForFunction(() => !!window.finishFirst);
+  assert.equal(await page.isDisabled('#partPlay'), true);
+  await page.fill('#scriptText', '改动');
+  await page.evaluate(() => finishFirst());
+  await page.waitForSelector('#scriptPlay:enabled');
+  assert.deepEqual(await page.evaluate(() => previews), ['一']);
+  assert.match(await page.innerText('#scriptStatus'), /已停止/);
+  assert.equal(await page.locator('.take-card').count(), 0);
 });

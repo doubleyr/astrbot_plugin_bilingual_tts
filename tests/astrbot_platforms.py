@@ -32,7 +32,7 @@ async def check_receipts(event, path, chat, deliver):
             async def convert(record):
                 data = await original(record)
                 if fault == "disable":
-                    assert not calls and plugin.settings.command_update(plugin.config, enable=False)
+                    assert not calls and plugin.settings.set_enabled(False)
                 return data
 
             async def post(message, **route):
@@ -81,7 +81,7 @@ async def check_receipts(event, path, chat, deliver):
                 if fault == "upload":
                     raise PermissionError("upload rejected")
                 if fault == "revoke":
-                    loop.call_soon_threadsafe(lambda: plugin.settings.command_update(plugin.config, enable=False))
+                    loop.call_soon_threadsafe(lambda: plugin.settings.set_enabled(False))
                 return {"media_id": "clip"}
 
             def voice(*args):
@@ -131,7 +131,7 @@ async def check_receipts(event, path, chat, deliver):
                 calls.append(("upload", op))
                 assert op == "drive/files/create"
                 if fault == "revoke":
-                    assert plugin.settings.command_update(plugin.config, enable=False)
+                    assert plugin.settings.set_enabled(False)
                 receipt = {} if fault == "upload" else {"id": "clip"}
             else:
                 audio = bool(json.get("fileId") or json.get("fileIds"))
@@ -277,6 +277,36 @@ async def check_chats(event, path, platform):
     class Config(dict):
         def save_config(self):
             pass
+
+    # Use AstrBot's registered command filters, argument parser and admin checks.
+    commands = plugin_type.btts.parent_group.sub_command_filters
+    assert {name for cmd in commands for name in cmd.get_complete_command_names()} == {
+        "btts status", "btts global"
+    }
+    config = Config(voice_config("voice_only", tool=True, smart=False))
+    plugin = plugin_type(NS(get_config=lambda **kw: astrbot_config), config)
+    try:
+        async def dispatch(text, role):
+            target = event(SatoriPlatformEvent, "satori", adapter=NS(), group="G1")
+            target.role, target.message_str, target.is_at_or_wake_command = role, "btts " + text, True
+            for cmd in commands:
+                handler = cmd.get_handler_md()
+                if all(f.filter(target, astrbot_config) for f in handler.event_filters):
+                    result, = [r async for r in handler.handler(plugin, target, **target.get_extra("parsed_params"))]
+                    return result.chain[0].text
+            return None
+
+        for text in ("status", "global off", "global on"):
+            assert await dispatch(text, "member") is None
+        for text in ("lang 英语", "smart on", "adv off", "tendency 25", "off", "on"):
+            assert await dispatch(text, "admin") is None
+        assert "用法" in await dispatch("global invalid", "admin") and config["enable"]
+        assert "所有人格和会话" in await dispatch("global off", "admin") and not config["enable"]
+        report = await dispatch("status", "admin")
+        assert "全局语音：关闭" in report and "当前方案：本地" in report
+        assert "全局" in await dispatch("global on", "admin") and config["enable"]
+    finally:
+        await plugin.terminate()
 
     @asynccontextmanager
     async def chat(target, mode, *, tool=False, body="明天见"):
@@ -515,12 +545,12 @@ async def check_chats(event, path, platform):
                     clips.append(Path(dest))
                     await original(src, fmt, dest, **kw)
                     if stage == "conversion":
-                        assert plugin.settings.command_update(plugin.config, enable=False)
+                        assert plugin.settings.set_enabled(False)
 
                 async def build_messages(chain):
                     messages = await build(chain)
                     if stage == "message" and messages[0]["type"] == "audio":
-                        assert plugin.settings.command_update(plugin.config, enable=False)
+                        assert plugin.settings.set_enabled(False)
                     return messages
 
                 with patch.object(media_utils, "convert_audio_format", convert), (

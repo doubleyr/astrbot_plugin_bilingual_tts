@@ -146,11 +146,15 @@ function editVoice(p, i, draft, back) {
    </div>
   </div>`;
   };
-  // Preserve legacy overrides until an explicit release is saved.
-  let legacyEmotion = String(v.emotion || '').trim();
-  const legacyNotice = legacyEmotion
-    ? `<div class="legacy-emotion"><small>已锁定旧版情绪「${esc(legacyEmotion)}」，解除并保存后恢复动态演绎。</small>
-        <button type="button" class="link" id="releaseEmotion">解除锁定</button></div>` : '';
+  // A provider-specific fixed value on an existing voice remains editable.
+  const fixedEmotion = String(v.emotion || '').trim();
+  const fixedControl = fixedEmotion
+    ? `<div class="field">
+        <div class="param-head"><label for="fixedEmotion">服务固定语气</label>
+          <button type="button" class="link" id="releaseEmotion">清除</button></div>
+        <textarea id="fixedEmotion" rows="2" maxlength="120">${esc(fixedEmotion)}</textarea>
+        <small>${profile?.emotion ? '按当前服务要求填写。' : '当前模型不支持此参数。'}清空并保存后恢复服务默认值。</small>
+      </div>` : '';
   const extraSchema = controls ? state.extraSchemas?.[controls.protocol] || [] : [];
   const activeModelLow = String(sharedModel(v) || '').trim().toLowerCase();
   const activeFmt = audioValues(profile, v)?.format || '';
@@ -206,7 +210,7 @@ function editVoice(p, i, draft, back) {
    ${numeric('音量', 'volume', -20, 20, '.1', 'dB')}
    ${numeric('音调', 'pitch', -12, 12, 1, '')}
   </div>
-  ${legacyNotice}
+  ${fixedControl}
   ${inline ? '<div id="phonePreview"></div>' : ''}
   ${audioFields(profile, v)}
   ${extraSection}
@@ -231,8 +235,8 @@ function editVoice(p, i, draft, back) {
  }
  ${used ? '<small class="usage">同步更新 ' + used + ' 个方案</small>' : ''}</section>`;
   if (inline) {
-    viewState.exprController?.dispose();
-    viewState.exprController = null;
+    viewState.audition?.dispose();
+    viewState.audition = null;
     viewState.syncDock = null;
     $('#auditionStage').innerHTML = studioPanel(true, { name: v.name, isNew: i == null });
     root.innerHTML = `<div class="tuner-head">
@@ -358,9 +362,9 @@ function editVoice(p, i, draft, back) {
   });
   const release = root.querySelector('#releaseEmotion');
   if (release) release.onclick = () => {
-    legacyEmotion = '';
-    release.parentNode.hidden = true;
-    release.dispatchEvent(new Event('input', { bubbles: true }));
+    const input = root.querySelector('#fixedEmotion');
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
   };
   $('#voice-name').placeholder = '留空使用' + numbered('声音', state.voices, state.voices[i]);
   let useDefault = !!v.use_default_tone,
@@ -451,14 +455,12 @@ function editVoice(p, i, draft, back) {
     });
     return out;
   };
-  let tuning = { ...v.emotion_tuning };
   const read = () => ({
     ...v,
-    emotion_tuning: tuning,
     name: $('#voice-name').value,
     ...(controls
       ? {
-          emotion: legacyEmotion,
+          emotion: root.querySelector('#fixedEmotion')?.value.trim() || '',
           pitch: profile.pitch ? $('#pitch')?.value : undefined,
           tone_missing: missingTone,
           use_default_tone: useDefault,
@@ -531,8 +533,6 @@ function editVoice(p, i, draft, back) {
       caps?.pitch ? normNum(o.pitch, 0) : '',
       String(o.emotion ?? '').trim(),
       normExtra(o.extra),
-      Object.entries(o.emotion_tuning || {}).sort(([a], [b]) => a.localeCompare(b))
-        .map(([key, fields]) => [key, normExtra(fields)]),
     ]);
   };
   // 在同一份编辑草稿中，切换模型再返回时恢复该模型的音色参数。
@@ -658,7 +658,6 @@ function editVoice(p, i, draft, back) {
     $('#error').textContent = '';
     const voice = {
       id: d.id,
-      emotion_tuning: d.emotion_tuning,
       name: d.name.trim() || numbered('声音', state.voices, state.voices[i]),
       active_custom_tts_id: m ? m.id : '',
       tts_provider_id: m ? '' : d.tts_provider_id,
@@ -678,14 +677,8 @@ function editVoice(p, i, draft, back) {
     };
     return saving ? retainPreferences(voice, state.voices[i]) : voice;
   };
-  bindStudio(buildVoice, read, (key, fields) => {
-    tuning = { ...tuning };
-    if (Object.keys(fields).length) tuning[key] = fields;
-    else delete tuning[key];
-    viewState.desk?.update?.();
-  });
-  $('#play').disabled = !controls;
-  if (!controls) $('#playerNote').textContent = '选择语音服务后即可试听。';
+  bindStudio(buildVoice, read);
+  if (!inline) $('#play').disabled = !controls;
   const commit = (leaving = false) => {
     const voice = buildVoice(true);
     if (!voice) return false;

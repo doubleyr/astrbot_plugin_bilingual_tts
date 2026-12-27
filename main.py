@@ -44,7 +44,7 @@ from .defaults import (
 @register(
     PLUGIN_NAME,
     "Amadeus",
-    "单轮双语直出、智能发声、情绪演绎、音频克隆与多音色管理；支持多平台按人格、会话或发言人分方案发声，内置 13 种 TTS 协议。",
+    "单轮双语直出、智能发声、音频克隆与多音色管理；支持多平台按人格、会话或发言人分方案发声，内置 13 种 TTS 协议。",
     PLUGIN_VERSION,
 )
 class BetterTTSPlugin(Star):
@@ -245,24 +245,14 @@ class BetterTTSPlugin(Star):
         self,
         event: AstrMessageEvent,
         text: str = "",
-        language: str = "",
-        emotion: str = "",
-        speed: float = 1.0,
         reply_text: str = "",
-        style: str = "",
-        intensity: float | None = None,
-        score: float | None = None,
+        score: int | None = None,
     ) -> str | None:
         """遵守本轮发声指令，向当前会话发送一条口语语音，同时填写完整正文。
 
         Args:
             text(string): 要朗读的纯口语台词内容，不要包含星号动作描写、代码块或链接。
-            language(string): 语音语言名称（可选，如 日语、英语、中文），留空则沿用插件配置。
-            emotion(string): 当前台词对应的情绪/语调标签（已指定固定情绪时留空，否则按语境填写；如 happy、excited、gentle、shy、proud、sad、angry、surprised、whispering、sarcastic、calm）。
-            speed(number): 相对所选声音的语速倍率（默认 1.0，按本轮允许范围调整）。
-            style(string): 可选演绎风格。
             score(number): 智能判断时提交本轮发声评分，整数 1 至 5。
-            intensity(number): 可选情绪强度，0 到 1。
             reply_text(string): 完整文字回复，不含语音标签；还需其他工具时填空字符串。
         """
         if not self.config.get("enable", True) or self.plans.closing:
@@ -276,7 +266,7 @@ class BetterTTSPlugin(Star):
         try:
             async with self.plans.voice_scope(event):
                 return await self.tools.send_voice_message_tool_scoped(
-                    event, text, language, emotion, speed, reply_text, style, intensity, score
+                    event, text=text, reply_text=reply_text, score=score
                 )
         finally:
             state.tool_running = False
@@ -294,43 +284,8 @@ class BetterTTSPlugin(Star):
             yield result
 
     @filter.permission_type(filter.PermissionType.ADMIN)
-    @btts.command("on")
-    async def btts_on(self, event: AstrMessageEvent):
-        """开启语音回复"""
-        async for result in self.commands.btts_on(event):
-            yield result
-
-    @filter.permission_type(filter.PermissionType.ADMIN)
-    @btts.command("off")
-    async def btts_off(self, event: AstrMessageEvent):
-        """关闭语音回复"""
-        async for result in self.commands.btts_off(event):
-            yield result
-
-    @filter.permission_type(filter.PermissionType.ADMIN)
-    @btts.command("lang")
-    async def btts_lang(self, event: AstrMessageEvent, language: str = ""):
-        """切换当前方案语音语言：/btts lang <语言|跟随正文>"""
-        async for result in self.commands.btts_lang(event, language):
-            yield result
-
-    @filter.permission_type(filter.PermissionType.ADMIN)
-    @btts.command("smart")
-    async def btts_smart(self, event: AstrMessageEvent, switch: str = ""):
-        """切换智能判断 / 按概率触发：/btts smart <on|off>"""
-        async for result in self.commands.btts_smart(event, switch):
-            yield result
-
-    @filter.permission_type(filter.PermissionType.ADMIN)
-    @btts.command("tendency")
-    async def btts_tendency(self, event: AstrMessageEvent, level: str = ""):
-        """调整当前方案发声频率（智能判断填 0/25/50/75/100，按概率填 0–100）：/btts tendency <数值>"""
-        async for result in self.commands.btts_tendency(event, level):
-            yield result
-
-    @filter.permission_type(filter.PermissionType.ADMIN)
-    @btts.command("adv")
-    async def btts_adv(self, event: AstrMessageEvent, switch: str = ""):
-        """切换工具模式 / 简单模式：/btts adv <on|off>"""
-        async for result in self.commands.btts_adv(event, switch):
+    @btts.command("global")
+    async def btts_global(self, event: AstrMessageEvent, switch: str = ""):
+        """全局开启或关闭所有人格与会话的语音回复，使用 /btts global on 或 /btts global off"""
+        async for result in self.commands.btts_global(event, switch):
             yield result

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import math
 import re
 import time
 from typing import Any
@@ -29,11 +28,9 @@ from ..providers import (
     effective_profile,
     endpoint,
     minimax,
-    sanitize_extra,
 )
 from ..providers.common import response_object
-from . import expression
-from .catalog import ProviderCatalog, connection_identity, hosted_model
+from .catalog import ProviderCatalog, connection_identity
 from .cleaning import SpeechCleaner
 from .errors import SpeechQueueFull, preview_error
 from .http import HTTPStatusError, Transport
@@ -242,7 +239,7 @@ class Preview:
             return error_response("无效的请求数据", status_code=400)
 
         if "expression_test" in payload:
-            return await self._expression_test(payload)
+            return error_response("此试听方式已停用，请刷新设置页", status_code=400)
 
         # 试听使用独立参数，兼容旧版请求中附带的清洗规则。
         adv = payload.get("advanced")
@@ -258,121 +255,15 @@ class Preview:
         finally:
             self.plans.turn_voice.reset(token)
 
-    async def _expression_test(self, payload):
-        """Look up saved voices server-side or resolve an unsaved studio draft. Dry runs never translate, synthesize or load clips."""
-        try:
-            role = expression.validate(payload["expression_test"])
-            raw_draft = payload.get("voice_draft")
-            if isinstance(raw_draft, dict):
-                voice = raw_draft
-                is_draft = True
-            else:
-                voice = next((v for v in self.settings.config.get("voice_presets") or []
-                              if v.get("id") == payload.get("voice_ref")), None)
-                is_draft = False
-            if not voice or voice.get("tone_missing") or not (
-                str(voice.get("voice_id") or "").strip()
-                or voice.get("sample_id")
-                or voice.get("use_default_tone")
-            ):
-                raise ValueError("请先选择音色" if is_draft else "请先保存声音并选择音色")
-            cid = str(voice.get("active_custom_tts_id") or "").strip()
-            inline_model = payload.get("custom_tts_model") if is_draft else None
-            if cid or isinstance(inline_model, dict):
-                # Use the same connection snapshot and saved-key checks as ordinary preview.
-                # A new model, proxy or key may still be waiting for config/save.
-                if isinstance(inline_model, dict):
-                    if cid and inline_model.get("id") != cid:
-                        raise ValueError("声音与语音服务不匹配，请重新选择服务")
-                    resolved = self.settings.resolve_saved_key(inline_model)
-                    normalized = normalize_custom_tts_models([resolved])
-                    base_model = normalized[0] if normalized else None
-                else:
-                    base_model = self.plans.get_active_custom_tts_model(cid)
-                if not base_model:
-                    raise ValueError("请先选择或保存语音服务")
-                service = ("direct", base_model["id"])
-                if is_draft:
-                    clean_voice = {
-                        "voice_id": str(voice.get("voice_id") or "").strip()[:200],
-                        "sample_id": str(voice.get("sample_id") or "").strip()[:120],
-                        "sample_text": str(voice.get("sample_text") or "").strip()[:2000],
-                        "emotion": str(voice.get("emotion") or "").strip()[:120],
-                    }
-                    prof = effective_profile(base_model["protocol"], base_model.get("model", ""))
-                    if prof.get("speed") and voice.get("speed") not in (None, ""):
-                        try:
-                            spd = float(voice["speed"])
-                            if math.isfinite(spd):
-                                clean_voice["speed"] = max(prof.get("speed_min", 0.25), min(prof.get("speed_max", 2.0), spd))
-                        except (TypeError, ValueError):
-                            pass
-                    if prof.get("volume") and voice.get("volume") not in (None, ""):
-                        try:
-                            vol = float(voice["volume"])
-                            if math.isfinite(vol):
-                                clean_voice["volume"] = max(-20.0, min(20.0, vol))
-                        except (TypeError, ValueError):
-                            pass
-                    if prof.get("pitch"):
-                        clean_voice["pitch"] = clamp_int(voice.get("pitch"), 0, -12, 12)
-                    clean_voice.update(
-                        audio_options(base_model["protocol"], voice, base_model.get("model", ""))
-                    )
-                    if isinstance(voice.get("extra"), dict):
-                        clean_voice["extra"] = sanitize_extra(base_model["protocol"], voice["extra"])
-                    model = self.plans.apply_voice(base_model, clean_voice)
-                else:
-                    model = self.plans.apply_voice(base_model, voice)
-            else:
-                provider_id = str(voice.get("tts_provider_id") or "").strip()
-                provider = self.catalog.connected_provider(provider_id)
-                if not provider:
-                    raise ValueError("语音服务未连接")
-                opts = dict(voice)
-                if not is_draft:
-                    opts.update(self.catalog.saved_host_options(self.settings.config, provider, voice))
-                elif not opts.get("model_id"):
-                    opts["model_id"] = hosted_model(self.settings.config, provider_id, voice, "")
-                service = ("host", provider_id)
-                model = self.synthesis.provider_model(provider, options=opts)
-            if not is_draft and voice.get("emotion_tuning"):
-                role["_tuning"] = expression.emotion_tuning(voice["emotion_tuning"])
-            model.update(_expression=role, preview_pitch=clamp_int(voice.get("pitch"), 0, -12, 12))
-            result = expression.resolve(model, role)
-            # Never return service config, keys, reference data or advanced options.
-            result.pop("extra")
-            if payload.get("play") is not True:
-                profile = effective_profile(model["protocol"], model.get("model", ""))
-                result["can_speed"] = bool(profile.get("speed"))
-                result["locked"] = bool(model.get("emotion"))
-                strength = {"ssml": "styledegree", "scale": "emotion_scale"}.get(result["kind"])
-                result["locked_strength"] = strength in (model.get("extra") or {})
-                return json_response({"delivery": result})
-        except (TypeError, ValueError, KeyError) as exc:
-            return error_response(str(exc), status_code=400)
-        raw = payload.get("text")
-        if not isinstance(raw, str) or not raw.strip() or len(raw) > 300:
-            return error_response("请输入 1–300 字的目标语言台词", status_code=400)
-        token = self.plans.turn_voice.set(self.settings.parse_config({"custom_tts_models": []}))
-        try:
-            return await self._preview_voice(
-                {"voice_language": SAME_LANG_LABEL, "text": raw, "enable_advanced_tts": True},
-                prepared=model, service=service,
-            )
-        finally:
-            self.plans.turn_voice.reset(token)
-
-    async def _preview_voice(self, payload, *, prepared=None, service=None):
+    async def _preview_voice(self, payload):
         use_advanced = bool(payload.get("enable_advanced_tts", self.plans.get_enable_advanced_tts()))
         provider_id = str(payload.get("tts_provider_id", "") or "").strip()
-        if prepared is None:
-            try:
-                model, service = self._preview_model(payload, use_advanced, provider_id)
-            except ValueError as exc:
-                return error_response(str(exc), status_code=400)
-        else:
-            model = prepared
+        try:
+            model, service = self._preview_model(payload, use_advanced, provider_id)
+        except ValueError as exc:
+            return error_response(str(exc), status_code=400)
+        if "emotion" in payload:
+            model["emotion"] = str(payload["emotion"] or "")[:120]
         check_service = self._service_guard(service)
         speech_text = str(payload.get("text") or "").strip()[:500]
         if not speech_text:
@@ -394,7 +285,7 @@ class Preview:
             async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC, service=service) as remaining:
                 audio, extension = await asyncio.wait_for(
                     self.synthesis.render_audio(
-                        model, speech_text, emotion=str(payload.get("emotion") or "")[:120],
+                        model, speech_text,
                         total_timeout=remaining, check_service=check_service,
                     ),
                     timeout=remaining,

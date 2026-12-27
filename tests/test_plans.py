@@ -133,13 +133,18 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
                 **self.settings._export_routes(),
                 revision=self.settings.revision(),
                 persona_config_version=3,
-                expression_version=2,
+                plan_version=3,
             )
         )
 
     async def save(self, payload):
         with patch.object(module, "web_request", NS(json=AsyncMock(return_value=payload))):
             return await self.settings.api_save_config()
+
+    async def edit_plan(self, **changes):
+        payload = self.payload()
+        payload["voice_plans"][0].update(changes)
+        self.assertTrue((await self.save(payload))["saved"])
 
     def test_first_hit_intersection_and_group_scope(self):
         scoped = dict(
@@ -162,7 +167,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertIs(self.plans.match_plan(pid, e), self.row)
 
-    def test_legacy_and_scoped_ids(self):
+    async def test_legacy_and_scoped_ids(self):
         self.row.update(users=["17", "@a%2Fb/18"], all_sessions=False)
         for e, expected in (
             (event(), True),
@@ -172,13 +177,13 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             (event(sender="@a%2Fb/18"), False),
         ):
             self.assertEqual(self.plans.match_plan("p", e) is self.row, expected)
-        self.assertTrue(self.settings.command_update(self.row, sessions=["main:GroupMessage:55"]))
-        self.assertIs(self.plans.match_plan("p", event(platform="discord")), self.row)
+        await self.edit_plan(sessions=["main:GroupMessage:55"])
+        self.assertIs(self.plans.match_plan("p", event(platform="discord")), self.config["voice_plans"][0])
 
-    async def test_command_changes_accept_new_turn_only(self):
+    async def test_panel_changes_accept_new_turn_only(self):
         e = event()
         async with self.plans.voice_scope(e):
-            self.assertTrue(self.settings.command_update(self.row["settings"], voice_language="英语"))
+            await self.edit_plan(settings=dict(self.row["settings"], voice_language="英语"))
             self.assertEqual(self.plans.get_target_language(), "中文")
             self.assertFalse(self.plans.still_allowed(e))
             async with self.plans.voice_scope(event()):
@@ -240,14 +245,12 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_off_command_does_not_get_undone_by_stale_page(self):
         payload = self.payload()
-        self.assertTrue(self.settings.command_update(self.config, enable=False))
+        self.assertTrue(self.settings.set_enabled(False))
         payload["voice_plans"][0]["name"] = "重命名"
         self.assertTrue((await self.save(payload))["saved"])
         self.assertFalse(self.config["enable"])
         self.assertEqual(self.config["voice_plans"][0]["name"], "重命名")
-        self.assertTrue(
-            self.settings.command_update(self.config["voice_plans"][0]["settings"], speak_probability=0)
-        )
+        await self.edit_plan(settings=dict(self.row["settings"], speak_probability=0))
         self.assertTrue((await self.save(payload))["conflict"])
 
     async def test_failed_writes_leave_no_dangling_edits(self):
@@ -256,17 +259,17 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         payload["voice_presets"][0]["voice_id"] = "b"
         self.config.writable = False
         self.assertEqual((await self.save(payload))["code"], 500)
-        self.assertFalse(self.settings.command_update(self.row["settings"], voice_language="英语"))
+        self.assertFalse(self.settings.set_enabled(False))
         self.assertEqual(self.config, before)
         self.assertEqual(self.row["settings"]["voice_language"], "中文")
         self.config.writable = True
-        self.assertTrue(self.settings.command_update(self.row["settings"], voice_language="法语"))
+        await self.edit_plan(settings=dict(self.row["settings"], voice_language="法语"))
         self.assertEqual(self.plans._plan_voice("p", event())["voice_language"], "法语")
 
     async def test_shared_rule_validated_once_and_expanded_per_plan(self):
         payload = self.payload()
         payload["voice_rules"][0]["custom_clean_rules"] = "test => 测试"
-        payload["voice_plans"] *= 20
+        payload["voice_plans"] = [dict(payload["voice_plans"][0], plan_id=str(i)) for i in range(20)]
         cleaner = self.settings.cleaning
         with patch.object(
             cleaner, "validate_custom_clean_rules", wraps=cleaner.validate_custom_clean_rules
@@ -431,8 +434,8 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         e = event()
         async with self.plans.voice_scope(e):
             self.assertTrue(self.plans.still_allowed(e))
-        self.assertTrue(self.settings.command_update(self.config, enable=False))
-        self.assertTrue(self.settings.command_update(self.config, enable=True))
+        self.assertTrue(self.settings.set_enabled(False))
+        self.assertTrue(self.settings.set_enabled(True))
         async with self.plans.voice_scope(e):
             self.assertFalse(self.plans.voice_enabled())
             self.assertFalse(self.plans.still_allowed(e))
@@ -440,31 +443,134 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.plans.voice_enabled())
 
     async def test_switching_smart_tier_preserves_legacy_probability(self):
-        commands = Commands(
-            config=self.config,
-            plans=self.plans,
-            settings=self.settings,
-            sessions=MagicMock(),
-            rhythm=None,
-        )
-        e = event()
-        e.plain_result = str
-        for command, value in [
-            (commands.btts_smart, "on"),
-            (commands.btts_tendency, "100"),
-            (commands.btts_smart, "off"),
-            (commands.btts_lang, "SAME"),
-            (commands.btts_adv, "off"),
-        ]:
-            results = [result async for result in command(e, value)]
-            self.assertEqual(len(results), 1)
-            self.assertIn("方案「通用」", results[0])
-        async with self.plans.voice_scope(e):
+        for smart in (True, False):
+            payload = self.payload()
+            payload["voice_plans"][0]["settings"].update(
+                enable_smart_judge=smart, speak_tendency=100, enable_advanced_tts=False, voice_language="SAME"
+            )
+            self.assertTrue((await self.save(payload))["saved"])
+        async with self.plans.voice_scope(event()):
             self.assertEqual(self.plans.get_speak_probability(), 37)
             self.assertEqual(self.plans.get_speak_tendency(), 100)
             self.assertFalse(self.plans.get_enable_smart_judge())
             self.assertFalse(self.plans.get_enable_advanced_tts())
             self.assertEqual(self.plans.get_target_language(), "跟随正文")
+
+    async def test_only_global_switch_can_be_changed_from_chat(self):
+        commands = Commands(config=self.config, plans=self.plans, settings=self.settings,
+                            sessions=MagicMock(), rhythm=MagicMock())
+        self.assertEqual({k for k in dir(commands) if k.startswith("btts_")}, {"btts_status", "btts_global"})
+
+        async def invoke(command, *args):
+            e = event()
+            e.plain_result = str
+            result, = [msg async for msg in command(e, *args)]
+            return result
+
+        before = deepcopy(self.config)
+        self.assertIn("当前方案：通用", await invoke(commands.btts_status))
+        self.assertIn("用法", await invoke(commands.btts_global, "other"))
+        self.assertEqual(self.config.writes, 0)
+        self.assertIn("所有人格和会话", await invoke(commands.btts_global, "off"))
+        self.assertEqual(self.config, dict(before, enable=False))
+        self.assertIn("全局语音：关闭", await invoke(commands.btts_status))
+        await invoke(commands.btts_global, "on")
+        self.assertEqual(self.config, before)
+        self.assertEqual(self.config.writes, 2)
+        await self.edit_plan(enabled=False)
+        self.assertIn("未匹配方案", await invoke(commands.btts_status))
+        self.assertIn("全局语音：开启", await invoke(commands.btts_status))
+
+    async def test_retired_values_stay_local_and_follow_their_original_rows(self):
+        self.row.update(expression={"mode": "rich", "prompt": "never expose"}, expression_preset_id="old")
+        self.config["voice_presets"][0].update(emotion_tuning={"happy": {"speed": 1.5}}, speed=1.1)
+        self.config["expression_presets"] = [{"id": "old"}]
+        before = deepcopy(self.config)
+        payload = self.payload()
+        for word in ("expression", "emotion_tuning", "never expose"):
+            self.assertNotIn(word, json.dumps(payload))
+        old = payload["voice_plans"][0]
+        old["name"] = "改名"
+        payload["voice_plans"].insert(0, dict(old, plan_id="copy", enabled=False, draft=True))
+        payload["voice_presets"][0]["emotion_tuning"] = {"bad": True}
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertTrue((await self.save(self.payload()))["saved"])
+        clone, original = self.config["voice_plans"]
+        for key in ("expression", "expression_preset_id"):
+            self.assertNotIn(key, clone)
+            self.assertEqual(original[key], self.row[key])
+        self.assertEqual(self.config["expression_presets"], before["expression_presets"])
+        self.assertEqual(self.config["voice_presets"][0]["emotion_tuning"],
+                         before["voice_presets"][0]["emotion_tuning"])
+        async with self.plans.voice_scope(event()):
+            self.assertNotIn("_expression", self.plans.voice)
+            model = self.plans.get_active_custom_tts_model()
+            self.assertNotIn("emotion_tuning", model)
+            self.assertEqual(model["speed"], 1.1)
+
+    async def test_draft_never_intercepts_existing_plan_and_requires_valid_activation(self):
+        payload = self.payload()
+        draft = dict(payload["voice_plans"][0], plan_id="new", name="新方案", draft=True, enabled=False)
+        payload["voice_plans"].insert(0, draft)
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertEqual(self.plans.match_plan("p", event())["name"], "通用")
+        for change in (dict(draft=True), dict(draft="false"), dict(preset_id=""), dict(rule_id=""),
+                       dict(all_sessions=False), dict(plan_id="legacy-0")):
+            attempt = self.payload()
+            attempt["voice_plans"][0].update(dict(draft=False, enabled=True), **change)
+            self.assertEqual((await self.save(attempt))["code"], 400)
+        for change in (dict(voice_id=""), dict(active_custom_tts_id="absent"),
+                       dict(active_custom_tts_id="", tts_provider_id="offline")):
+            attempt = self.payload()
+            attempt["voice_plans"][0].update(draft=False, enabled=True)
+            attempt["voice_presets"][0].update(change)
+            self.assertEqual((await self.save(attempt))["code"], 400)
+        stale = self.payload()
+        del stale["plan_version"]
+        self.assertIn("刷新", (await self.save(stale))["error"])
+        self.assertEqual(self.config.writes, 1)
+        await self.edit_plan(draft=False, enabled=True)
+        self.assertEqual(self.plans.match_plan("p", event())["name"], "新方案")
+        await self.edit_plan(preset_id="")
+        self.assertFalse(self.plans._plan_voice("p", event())["_enabled"])
+
+    def test_draft_is_inert_even_if_enabled_in_a_hand_edited_file(self):
+        self.config["voice_plans"].insert(0, dict(self.row, draft=True, name="新方案"))
+        self.assertIs(self.plans.match_plan("p", event()), self.row)
+
+    async def test_imported_duplicate_ids_do_not_merge_or_swap_legacy_settings(self):
+        self.row.update(plan_id="legacy-1", expression={"hint": "one"})
+        self.config["voice_plans"].append(dict(self.row, expression={"hint": "two"}))
+        payload = self.payload()
+        self.assertEqual(len({row["plan_id"] for row in payload["voice_plans"]}), 2)
+        payload["voice_plans"].reverse()
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertEqual([r["expression"]["hint"] for r in self.config["voice_plans"]], ["two", "one"])
+
+    async def test_activation_and_new_bindings_share_one_library_read(self):
+        self.config["custom_tts_models"][0]["protocol"] = "fish_audio"
+        self.row.update(draft=True, enabled=False)
+        ids = ["a" * 32, "b" * 32]
+        self.settings.library.sample_ids = MagicMock(return_value=set(ids))
+        payload = self.payload()
+        first = payload["voice_presets"][0]
+        first.update(voice_id="", sample_id=ids[0], sample_text="原文")
+        payload["voice_presets"].append(dict(first, id="two", sample_id=ids[1]))
+        payload["voice_plans"][0].update(enabled=True, draft=False)
+        self.assertTrue((await self.save(payload))["saved"])
+        self.settings.library.sample_ids.assert_called_once_with()
+
+    async def test_activation_rechecks_missing_recording_even_on_existing_voice(self):
+        self.config["custom_tts_models"][0]["protocol"] = "fish_audio"
+        self.config["voice_presets"][0].update(voice_id="", sample_id="a" * 32, sample_text="原文")
+        self.row.update(draft=True, enabled=False)
+        self.settings.library.sample_ids = set
+        self.assertTrue((await self.save(self.payload()))["saved"])
+        attempt = self.payload()
+        attempt["voice_plans"][0].update(draft=False, enabled=True)
+        self.assertIn("参考音频", (await self.save(attempt))["error"])
+        self.settings.library.sample_ids = lambda: {"a" * 32}
+        self.assertTrue((await self.save(attempt))["saved"])
 
     async def test_two_concurrent_hooks_freeze_only_first_resolution(self):
         ready = asyncio.Event()
@@ -625,8 +731,8 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
     async def test_pause_then_resume_cannot_revive_a_pending_plan(self):
         e = event()
         async with self.plans.voice_scope(e):
-            self.assertTrue(self.settings.command_update(self.row, enabled=False))
-            self.assertTrue(self.settings.command_update(self.row, enabled=True))
+            await self.edit_plan(enabled=False)
+            await self.edit_plan(enabled=True)
             self.assertFalse(self.plans.still_allowed(e))
         async with self.plans.voice_scope(event()):
             self.assertTrue(self.plans.voice_enabled())
@@ -650,7 +756,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         live = await self.settings.api_get_config()
         self.assertEqual(live["last_save_id"], "tab1-A")
         self.assertFalse(live["config"]["enable"])
-        self.assertTrue(self.settings.command_update(self.config, enable=True))
+        self.assertTrue(self.settings.set_enabled(True))
         self.assertFalse((await self.settings.api_get_config())["last_save_id"])
 
     async def test_cancel_rejects_in_transit_and_mid_validation_writes(self):
@@ -681,15 +787,15 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.config.writes, 1)
 
     async def test_late_enable_after_switch_round_trip_cannot_override_latest_off(self):
-        self.assertTrue(self.settings.command_update(self.config, enable=False))
+        self.assertTrue(self.settings.set_enabled(False))
         payload = self.payload()
         late = dict(payload, enable=True, save_id="late")
         parse = self.settings._parse_routes
 
         async def interrupted(*args):
             result = await parse(*args)
-            self.assertTrue(self.settings.command_update(self.config, enable=True))
-            self.assertTrue(self.settings.command_update(self.config, enable=False))
+            self.assertTrue(self.settings.set_enabled(True))
+            self.assertTrue(self.settings.set_enabled(False))
             return result
 
         with patch.object(self.settings, "_parse_routes", interrupted):
@@ -702,14 +808,14 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stale_writes_cannot_follow_a_body_round_trip(self):
         stale = self.payload()
-        self.assertTrue(self.settings.command_update(self.row, enabled=False))
-        self.assertTrue(self.settings.command_update(self.row, enabled=True))
+        await self.edit_plan(enabled=False)
+        await self.edit_plan(enabled=True)
         self.assertTrue((await self.save(stale))["conflict"])
 
     async def test_cancellation_after_access_change_fences_only_the_inflight_body(self):
         late = dict(self.payload(), save_id="late")
         late["voice_plans"][0]["name"] = "迟到"
-        self.assertTrue(self.settings.command_update(self.config, enable=False))
+        self.assertTrue(self.settings.set_enabled(False))
         cancel = dict(revision=late["revision"], cancel_save_id=late["save_id"])
         self.assertTrue((await self.save(cancel))["conflict"])
         self.assertTrue((await self.save(late))["conflict"])

@@ -6,6 +6,7 @@ import asyncio
 import os
 import re
 import time
+import unicodedata
 from functools import partial
 from statistics import median
 from weakref import ref
@@ -19,12 +20,14 @@ from ..compat import ResultContentType
 from ..defaults import (
     AFTER_SENT_DELETE_DELAY_SEC,
     CACHE_DELETE_DELAY_SEC,
+    CODE_PATTERN,
     DEFERRED_CACHE_DELETE_DELAY_SEC,
     MEANINGFUL_SPEECH_PATTERN,
     PLUGIN_DISPLAY_NAME,
     TTS_TIMEOUT_SEC,
     TTS_VOICE_ONLY_RETRY_COUNT,
     TTS_VOICE_ONLY_TIMEOUT_SEC,
+    URL_PATTERN,
 )
 from .catalog import ProviderCatalog
 from .cleaning import SpeechCleaner
@@ -45,8 +48,34 @@ from .rhythm import ConversationRhythm
 from .runtime import DeliveryQueue
 from .sessions import SessionDirectory
 from .synthesis import DeferredSpeech, Synthesizer
-from .tags import ReplyText, join_fragments, parse_reply, trim_body
-from .turn import reply_state, voice_allowed
+from .tags import ReplyText, join_fragments, may_have_code, parse_reply, trim_body
+from .turn import FinalBody, reply_state, voice_allowed
+
+
+_LIST_ITEM = re.compile(r"^\s*(?:[-*+•]\s+|\(?[0-9一二三四五六七八九十]+[)、]|\d+\.(?!\d))")
+_NUMBER = re.compile(r"(?:(?<!\d)[-+−])?\d+(?:\.\d+)?%?")
+
+
+def _requires_text(body: str, line: str) -> bool:
+    """Catch observable losses before synthesis. Never infer intent from the user's message."""
+    body, line = (unicodedata.normalize("NFKC", text) for text in (body, line))
+    if URL_PATTERN.search(body) or (may_have_code(body) and CODE_PATTERN.search(body)):
+        return True
+    rows = body.splitlines()
+    if (sum(bool(_LIST_ITEM.match(row)) for row in rows) >= 2
+            or sum("|" in row for row in rows) >= 2):
+        return True
+
+    if _NUMBER.findall(body) != _NUMBER.findall(line):
+        return True
+
+    # Allow short replies and translations to vary in length. Compare only
+    # meaningful characters, counting a wide character as two narrow ones.
+    def width(text):
+        return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text if c.isalnum())
+
+    size = width(body)
+    return size >= 24 and 3 * width(line) < size
 
 
 class ReplyDelivery:
@@ -244,10 +273,6 @@ class ReplyDelivery:
                     self._bind_body(event, result)
                 else:
                     await self.flush_pending_voice(event)
-            elif not state.pending:
-                async with self.plans.voice_scope(event):
-                    if self.plans.get_output_mode() == "voice_only":
-                        result.chain = [item for item in result.chain if not isinstance(item, Plain)]
             return
         if state.attempted or state.tool_running or state.unfinished_tool:
             return
@@ -260,7 +285,7 @@ class ReplyDelivery:
             return
 
         async with self.plans.voice_scope(event):
-            line = self.prepare_line(event, answer.script, answer.score,
+            line = self.prepare_line(event, answer.script, answer.score, body=answer.visible,
                                      source="fallback" if state.mode == "tool" else "simple")
             if not line:
                 return
@@ -275,16 +300,16 @@ class ReplyDelivery:
             if state.pending:
                 self._bind_body(event, result)
             elif sent and (mode == "voice_only" or not has_body):
-                result.chain = [item for item in result.chain if not isinstance(item, Plain)]
+                FinalBody(answer.visible, "").apply(result)
 
-    def prepare_line(self, event, text, score, *, source, **details):
+    def prepare_line(self, event, text, score, *, source, body):
         """A tool and a tagged answer use the same one-shot admission rules."""
         state = reply_state(event)
         if state.attempted or state.send_unknown:
             return ""
         state.attempted = True
         smart = self.plans.get_enable_smart_judge()
-        step(event, "mode", source, score=score if smart else None, **details)
+        step(event, "mode", source, score=score if smart else None)
         if state.blocked:
             return ""
         if (not state.mode or not self.plans.voice_enabled() or not self._can_deliver(event)
@@ -300,7 +325,11 @@ class ReplyDelivery:
         if not text:
             self.rhythm.skip(event, "short")
             return ""
-        return self.clean_line(event, text)
+        line = self.clean_line(event, text)
+        if line and self.plans.get_output_mode() == "voice_only" and _requires_text(body, line):
+            self.rhythm.skip(event, "text_required")
+            return ""
+        return line
 
     def clean_line(self, event, text):
         start = time.monotonic()
@@ -369,21 +398,18 @@ class ReplyDelivery:
                 raise RuntimeError("语音权限已变更")
             start = time.monotonic()
             step(event, "synthesis", "started", budget=timeout, retries=retries)
-            opts = dict(emotion=speech.emotion, style=speech.style, intensity=speech.intensity,
-                        max_retries=retries, total_timeout=remaining)
+            opts = dict(max_retries=retries, total_timeout=remaining)
             try:
                 if self.plans.uses_direct_model():
                     model = self.plans.get_active_custom_tts_model()
                     if not model:
                         raise RuntimeError("语音服务不可用")
-                    work = self.synthesis.synthesize_with_custom_tts(
-                        model, speech.text, speed_override=speech.speed, **opts
-                    )
+                    work = self.synthesis.synthesize_with_custom_tts(model, speech.text, **opts)
                 else:
                     provider = self.catalog.connected_provider(self.plans.voice.get("tts_provider_id"))
                     if not provider:
                         raise RuntimeError("语音服务不可用")
-                    work = self.synthesis.provider_audio(provider, speech.text, speed=speech.speed, **opts)
+                    work = self.synthesis.provider_audio(provider, speech.text, **opts)
                 path = await asyncio.wait_for(work, remaining)
                 if not path:
                     raise RuntimeError("空音频")

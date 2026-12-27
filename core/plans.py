@@ -23,8 +23,6 @@ from ..defaults import (
 )
 from ..providers import AUDIO_PROFILES, effective_profile
 from .catalog import ProviderCatalog, connection_identity
-from .expression import emotion_tuning, playback_role
-from .expression import for_plan as plan_expression
 from .platforms import extract_platform_name
 from .sessions import SessionDirectory, event_text, scoped_sender
 from .turn import reply_state
@@ -46,6 +44,15 @@ class VoiceSnapshot:
     revoked: bool = False
 
 
+def has_selected_tone(preset):
+    """A blank voice ID alone never authorizes a service's default voice."""
+    return not preset.get("tone_missing") and sum((
+        bool(str(preset.get("voice_id") or "").strip()),
+        bool(preset.get("sample_id")),
+        preset.get("use_default_tone") is True,
+    )) == 1
+
+
 class _Routes:
     """Only built after settings change. Keep target priority, never index a chat decision."""
 
@@ -64,7 +71,7 @@ class _Routes:
         }
         self.targets = []
         for row in config.get("voice_plans") or ():
-            if not isinstance(row, dict) or row.get("enabled") is not True:
+            if not isinstance(row, dict) or row.get("enabled") is not True or row.get("draft", False) is not False:
                 continue
             groups = [row.get(k, []) for k in ("personas", "sessions", "users")]
             if not all(isinstance(items, list) and all(isinstance(x, str) for x in items)
@@ -198,13 +205,7 @@ class VoicePlans:
         direct, host = preset.get("active_custom_tts_id"), preset.get("tts_provider_id")
         if bool(direct) == bool(host) or (direct and not self._available_model(direct)):
             return {**off, "_source": name + " · 语音服务待选择"}
-        # A blank voice ID alone never authorizes a service's default voice.
-        selected = sum((
-            bool(str(preset.get("voice_id") or "").strip()),
-            bool(preset.get("sample_id")),
-            preset.get("use_default_tone") is True,
-        ))
-        if preset.get("tone_missing") or selected != 1:
+        if not has_selected_tone(preset):
             return {**off, "_source": name + " · 音色待选择"}
         result = voice_fields(settings)
         result.update({key: preset.get(key, "") for key in SOUND_FIELDS})
@@ -228,15 +229,6 @@ class VoicePlans:
                 result.update(self.catalog.saved_host_options(self.config, provider, preset))
             except ValueError:
                 return {**off, "_source": name + " · 音频格式待检查"}
-        try:
-            delivery = plan_expression(row, self.config.get("expression_presets"))
-            if delivery:
-                delivery = playback_role(delivery, result["enable_advanced_tts"])
-                result["_expression"] = delivery
-                if delivery["mode"] != "fixed" and preset.get("emotion_tuning"):
-                    delivery["_tuning"] = emotion_tuning(preset["emotion_tuning"])
-        except ValueError:
-            logger.warning("演绎配置无效，已沿用原有语音路由")
         result.update(_persona_id=pid, _enabled=True, _plan=True, _source=name)
         return result
 
@@ -399,7 +391,7 @@ class VoicePlans:
         model = dict(model)
         model.pop("format", None)
         for key in ("voice_id", "format", "sample_rate", "speed", "volume", "emotion",
-                    "sample_id", "sample_text", "extra", "_expression"):
+                    "sample_id", "sample_text", "extra"):
             if key in voice:
                 model[key] = voice[key]
         if effective_profile(model["protocol"], model.get("model", "")).get("pitch"):

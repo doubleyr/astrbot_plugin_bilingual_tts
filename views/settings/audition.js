@@ -1,48 +1,21 @@
-import { hostedPreviewVoice, previewAudio } from './preview-audio.js';
-import { exampleLine } from './lines.js';
+import { hostedPreviewVoice, previewAudio, previewPayload } from './preview-audio.js';
 import { montage } from './montage.js';
 import { makeClip, decodeClip, endSample } from './player.js';
 import { $, esc, icon, message, opt } from './components.js';
-import { state, viewState } from './store.js';
-import { controlsFor, modelFor, needsTone, sharedModel } from './models.js';
-import { bounded, bridge } from './bridge.js';
-
-const kinds = {
-  instruction: '自然语言指令',
-  enum: '枚举情绪',
-  legacy: '互斥标签',
-  scale: '情绪强度',
-  ssml: 'SSML 风格',
-  tag: '句首情绪标签',
-  none: '无情绪控制',
-};
+import { state } from './store.js';
+import { controlsFor, languages, needsTone } from './models.js';
 
 function fmtTime(sec) {
   if (!Number.isFinite(sec) || sec <= 0) return '0.0s';
   return sec.toFixed(1) + 's';
 }
 
-export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryPayload, previewHint, setTuning, onStateChange } = {}) {
-  const catalog = state.expressionCatalog;
-  if (!container || !catalog?.emotions) return null;
-  const { defaults, emotions, styles } = catalog;
-
-  const keys = Object.keys(emotions);
-  const original = getDraft().emotion_tuning || {};
-  let adjustments = original;
-  const tuning = key => adjustments[key] || {};
-  const paramsFor = key => ({
-    ...defaults, mode: 'fixed', enabled: !!key,
-    emotion: key || defaults.emotion, ...tuning(key),
-  });
-  const fresh = language => ({ language, text: '', selected: '', params: paramsFor(''), pause: 300 });
-  const example = row => exampleLine(state.samples, row.language, row.selected);
+export function mountInlineAudition(stage, getDraft, { buildVoice, previewHint, onStateChange }) {
+  const fresh = language => ({ language, text: '', pause: 300 });
+  const example = row => state.samples[row.language] || state.samples.中文 || '';
   const spoken = row => row.text.trim() || example(row);
   const script = state.test.script ??= { index: 0, rows: [fresh(state.test.language)] };
   const { rows } = script;
-  for (const row of rows) row.params = paramsFor(row.selected);
-  const draft = rows[script.index];
-  let selected = draft.selected;
   let pending = false;
   const phone = matchMedia('(max-width: 860px)');
   const tell = (msg) => {
@@ -52,41 +25,21 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
   const takes = [];
   let pinned = null;
   let latest = null;
-  let timer = null;
-  let revision = 0;
   let edit = 0;
   let activeAudio = null;
 
-  const field = (id, label, labels) => `<label class="field"><span>${label}</span><div class="select-wrap">
-    <select id="${id}">${Object.entries(labels).map(([k, v]) => opt(k, v, false)).join('')}</select>${icon('down')}</div></label>`;
-
-  const slider = (id, label, min, max, centerMark = false) => `<div class="aud-slider-row">
-    <span>${label}</span>
-    <div class="aud-single-wrap">
-      <div class="aud-single-rail">
-        ${centerMark ? '<span class="dual-center-mark" aria-hidden="true"></span>' : ''}
-        <div class="aud-single-fill" id="${id}Fill"></div>
-      </div>
-      <input type="range" class="aud-single-input" aria-label="调节${label}" min="${min}" max="${max}" id="${id}" step="1">
-    </div>
-    <span class="numeric"><input id="${id}Out" aria-label="${label}" type="number" inputmode="decimal"
-      min="${min / (centerMark ? 100 : 1)}" max="${max / (centerMark ? 100 : 1)}" step="${centerMark ? '.01' : '1'}">
-      <small>${centerMark ? '×' : '%'}</small></span>
-  </div>`;
-
-  container.innerHTML = `<div id="exAudition" class="aud-expr-wrap">
+  const root = stage.querySelector('.aud-body');
+  root.innerHTML = `
     <div class="script-bar">
       <strong id="segmentLabel"></strong>
       <button type="button" class="link" id="addPart">${icon('plus')}添加下一段</button>
     </div>
     <div id="partList" aria-label="选择编辑片段"></div>
     <div class="script-editor">
-      <div id="scriptHeader">
-        <button type="button" id="phoneScene" aria-haspopup="dialog" aria-controls="studioPicker">
-          <span class="cut" id="exSceneLabel"></span>${icon('down')}
-        </button>
+      <div id="scriptHeader"><label for="language">示例语言</label>
+        <div class="select-wrap"><select id="language" aria-label="试听语言">${languages.map(l => opt(l, l, l === state.test.language)).join('')}</select>${icon('down')}</div>
       </div>
-      <textarea id="exText" aria-label="试听台词" maxlength="300" rows="2"></textarea>
+      <textarea id="scriptText" aria-label="试听台词" maxlength="300" rows="2"></textarea>
       <div id="partTools">
         <button type="button" id="partPlay" class="btn soft">${icon('logo')}试听本段</button>
         <button type="button" id="moveUp" class="icon" aria-label="上移本段">${icon('up')}</button>
@@ -96,67 +49,25 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
       <div id="pauseRow">段后停顿<span class="pause-track"><input type="range" aria-label="段后停顿" id="pauseMs" min="0" max="2000" step="50"></span><output id="pauseLabel"></output></div>
       <small id="scriptHint"></small>
     </div>
-    <details class="ex-allowed" id="exFineTune" ${viewState.exprFineTuneOpen ? 'open' : ''}>
-      <summary>
-        <span class="ex-drawer-left cut"><span>情绪参数</span><span class="ex-tag-mini cut" id="exFineSummary"></span></span>
-        ${icon('down')}
-      </summary>
-      <div class="ex-drawer-body">
-        <div class="tune-header"><strong id="tuneLabel"></strong>
-          <button type="button" class="link" id="restoreEmotion">还原此情绪</button>
-        </div>
-        ${field('exStyle', '表达风格', { '': '默认', ...styles })}
-        <div class="aud-sliders">${slider('exIntensity', '情绪强度', 0, 100)}${slider('exSpeed', '语速倍率', 80, 120, true)}</div>
-      </div>
-    </details>
-    <div class="ex-result">
-      <div class="ex-result-head"><strong>生效参数</strong><span class="ex-result-kind" id="exKindBadge">检测中</span></div>
-      <div id="exEffect" role="status"></div>
-    </div>
-    <div class="aud-actions">
-      <button type="button" class="btn primary" id="exPlay">${icon('play')}播放试听</button>
-    </div>
-    <div id="exStatus" role="status"></div>
+    <div id="scriptStatus" role="status"></div>
     <section id="takeHistory" aria-label="A/B 对比">
       <div class="take-heading"><strong>A/B 对比</strong><small id="takeHint" role="status">生成试听后可在这里对比</small></div>
-      <div id="exTakes"></div>
-    </section>
-  </div>`;
+      <div id="takes"></div>
+    </section>`;
 
-  const root = container.querySelector('#exAudition');
   const history = root.querySelector('#takeHistory');
-  const tray = history.querySelector('#exTakes');
-  const textArea = root.querySelector('#exText');
-  const playBtn = root.querySelector('#exPlay');
-  const effect = root.querySelector('#exEffect');
-  const kindBadge = root.querySelector('#exKindBadge');
-  const statusEl = root.querySelector('#exStatus');
-  const fineTuneEl = root.querySelector('#exFineTune');
-  const reset = root.querySelector('#restoreEmotion');
-
+  const tray = history.querySelector('#takes');
+  const textArea = root.querySelector('#scriptText');
+  const playBtn = stage.querySelector('#scriptPlay');
+  const statusEl = root.querySelector('#scriptStatus');
   const editor = $('#voice-name');
   let disposed = false;
   const active = () => !disposed && root.isConnected && editor.isConnected;
-  const current = () => ({
-    ...defaults,
-    enabled: !!selected,
-    mode: 'fixed',
-    emotion: selected || defaults.emotion,
-    style: root.querySelector('#exStyle').value,
-    intensity: Number(root.querySelector('#exIntensity').value) / 100,
-    speed: Number(root.querySelector('#exSpeed').value) / 100,
-  });
-
-  const remember = () => {
-    Object.assign(rows[script.index], { selected, params: current(), text: textArea.value });
-    renderScript();
-  };
   const list = root.querySelector('#partList');
   const pause = root.querySelector('#pauseMs');
   const partPlay = root.querySelector('#partPlay');
   const label = i => String(i + 1).padStart(2, '0');
-  const languageControl = $('#language').parentElement;
-  root.querySelector('#scriptHeader').prepend(languageControl);
+  const languageSelect = root.querySelector('#language');
   const tools = root.querySelector('#partTools');
   function renderScript() {
     const i = script.index;
@@ -167,25 +78,25 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
     list.hidden = tools.hidden = !many;
     list.innerHTML = many ? rows.map((row, j) => `<button type="button" data-part="${j}" aria-pressed="${i === j}" ${pending ? 'disabled' : ''}>
       <b>${label(j)}</b><span class="cut">${esc(spoken(row))}</span>
-      <small>${esc(row.language)} · ${esc(row.selected ? emotions[row.params.emotion] : '原声')}${j + 1 < rows.length ? ' · ' + row.pause / 1000 + 's' : ''}</small></button>`).join('') : '';
+      <small>${esc(row.language)}${j + 1 < rows.length ? ' · ' + row.pause / 1000 + 's' : ''}</small></button>`).join('') : '';
     root.querySelector('#moveUp').disabled = pending || !i;
     root.querySelector('#moveDown').disabled = pending || i === rows.length - 1;
     root.querySelector('#deletePart').disabled = pending;
     root.querySelector('#pauseRow').hidden = i === rows.length - 1;
     pause.value = rows[i].pause;
     root.querySelector('#pauseLabel').textContent = (rows[i].pause / 1000).toFixed(2) + ' 秒';
-    root.querySelector('#scriptHint').textContent = previewHint() ||
+    const voice = getDraft();
+    root.querySelector('#scriptHint').textContent = previewHint(voice) ||
       (many ? '只合成有变化的段落，可能逐段计费。' : '台词和声音设置不变时直接回放。');
     if (!pending) playBtn.innerHTML = icon('logo') + (many ? '试听全段' : '播放试听');
-    partPlay.disabled = pending;
+    playBtn.disabled = partPlay.disabled = pending || !controlsFor(voice) || needsTone(voice);
   }
   function loadPart(index) {
     script.index = index;
     const row = rows[index];
-    selected = row.selected;
     textArea.value = row.text;
-    $('#language').value = state.test.language = row.language;
-    restore(paramsFor(selected));
+    languageSelect.value = state.test.language = row.language;
+    refreshDraft();
   }
   list.onclick = event => {
     const btn = event.target.closest('[data-part]');
@@ -213,216 +124,16 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
   };
   pause.oninput = () => {
     rows[script.index].pause = Number(pause.value);
-    invalidateTake();
-    renderScript();
+    refreshDraft();
   };
 
-  function choices() {
-    const choice = (key, title, detail) => `<button type="button" data-pick="${esc(key)}" aria-pressed="${selected === key}">
-      <span>${esc(title)}</span>
-      ${detail ? '<small>' + esc(detail) + '</small>' : ''}</button>`;
-    return `<div class="preset-options">
-      ${choice('', '原声', '')}
-      ${keys.map(key => {
-        const p = paramsFor(key);
-        const fields = tuning(key);
-        const detail = [styles[fields.style], fields.intensity != null && Math.round(p.intensity * 100) + '%',
-          fields.speed != null && p.speed.toFixed(2) + '×'].filter(Boolean).join(' · ');
-        return choice(key, emotions[key] + (detail ? '*' : ''), detail);
-      }).join('')}
-    </div>`;
-  }
-
-  function select(key) {
-    if (key && !keys.includes(key)) return;
-    selected = key;
-    restore(paramsFor(key));
-  }
-
-  function updateEmotion(fields) {
-    if (!selected) return;
-    setTuning(selected, fields);
-    adjustments = getDraft().emotion_tuning;
-    for (const row of rows) {
-      if (row.selected === selected) row.params = paramsFor(selected);
-    }
-    restore(paramsFor(selected));
-  }
-  reset.onclick = () => updateEmotion({});
-  const controlsByField = [['exStyle','style'], ['exIntensity','intensity'], ['exSpeed','speed']];
-  for (const [id, key] of controlsByField) {
-    const slider = root.querySelector('#' + id);
-    slider.oninput = () => {
-      const fields = { ...tuning(selected) };
-      const value = current()[key];
-      if (value === defaults[key] && original[selected]?.[key] !== value) delete fields[key];
-      else fields[key] = value;
-      updateEmotion(fields);
-    };
-    if (key === 'style') continue;
-    const number = root.querySelector('#' + id + 'Out');
-    const scale = key === 'speed' ? 100 : 1;
-    number.oninput = () => {
-      if (!number.value || !number.validity.valid) return;
-      slider.value = String(Math.round(number.valueAsNumber * scale));
-      slider.oninput();
-    };
-    number.onblur = () => {
-      if (!number.value && !number.validity.badInput) {
-        slider.value = String(Math.round(defaults[key] * 100));
-        slider.oninput();
-      }
-      number.value = (Number(slider.value) / scale).toFixed(scale === 100 ? 2 : 0);
-    };
-    number.onkeydown = e => {
-      if (e.key === 'Enter' && !e.isComposing) {
-        e.preventDefault();
-        number.blur();
-      }
-    };
-  }
-
-  function syncNumbers() {
-    for (const id of ['exIntensity', 'exSpeed']) {
-      const slider = root.querySelector('#' + id);
-      const number = root.querySelector('#' + id + 'Out');
-      number.disabled = slider.disabled;
-      if (number !== document.activeElement)
-        number.value = id === 'exSpeed' ? (Number(slider.value) / 100).toFixed(2) : slider.value;
-    }
-  }
-
-  function buildPayload(draftExpr, voice = getDraft()) {
-    if (!voice) return null;
-    // The editor's per-service draft map is local UI state, never bridge data.
-    const { drafts, emotion_tuning, ...v } = voice;
-    const m = modelFor(v);
-    if (!m) v.model_id = sharedModel(v);
-    const body = { expression_test: draftExpr, voice_draft: v };
-    if (m) body.custom_tts_model = m;
-    if (v.id) body.voice_ref = v.id;
-    return body;
-  }
-
-  function updateSliderFills(r) {
-    const intPct = Math.round(r.intensity * 100);
-    syncNumbers();
-    const intFill = root.querySelector('#exIntensityFill');
-    if (intFill) {
-      intFill.style.left = '0%';
-      intFill.style.width = intPct + '%';
-    }
-
-    const spdPos = ((r.speed - 0.8) / 0.4) * 100;
-    const spdFill = root.querySelector('#exSpeedFill');
-    if (spdFill) {
-      spdFill.style.left = Math.min(50, spdPos).toFixed(2) + '%';
-      spdFill.style.width = Math.abs(spdPos - 50).toFixed(2) + '%';
-    }
-    const fineSum = [
-      emotions[r.emotion],
-      r.style ? styles[r.style] : '',
-      intPct + '%',
-      r.speed.toFixed(2) + '×',
-    ].filter(Boolean).join(' · ');
-    const sumEl = root.querySelector('#exFineSummary');
-    if (sumEl) sumEl.textContent = fineSum;
-  }
-
-  function invalidateTake() {
+  function refreshDraft() {
+    if (!active()) return;
     edit++;
     if (!pending) statusEl.textContent = '';
     if (activeAudio) stopTakes();
-  }
-
-  function paint() {
-    if (!active()) return;
-    const r = current();
-    updateSliderFills(r);
-
-    const emotionButton = root.querySelector('#phoneScene');
-    emotionButton.value = selected;
-    emotionButton.setAttribute('aria-label', '情绪，' + (emotions[selected] || '原声'));
-    root.querySelector('#exSceneLabel').textContent = emotions[selected] || '原声';
-    root.querySelector('#tuneLabel').textContent = emotions[selected] || '';
-    fineTuneEl.hidden = !selected;
-    const edits = tuning(selected);
-    reset.disabled = !Object.keys(edits).length;
-    fineTuneEl.querySelector('.ex-drawer-left > span').textContent = reset.disabled ? '情绪参数' : '情绪参数*';
-    for (const [name, key] of controlsByField) {
-      root.querySelector('#' + name).closest('label, .aud-slider-row').classList.toggle('adjusted', key in edits);
-    }
-    effect.parentNode.hidden = !selected;
-    remember();
-
-    if (active()) onStateChange?.();
-
-    invalidateTake();
-    clearTimeout(timer);
-    const seq = ++revision;
-    const v = getDraft?.();
-    const controls = v && controlsFor(v);
-    if (!controls || needsTone(v)) {
-      effect.parentNode.classList.add('is-warning');
-      kindBadge.textContent = '待配置';
-      effect.innerHTML = `<small>${!controls ? '请先在调音台选择语音服务。' : '请先在调音台选择有效音色。'}</small>`;
-      for (const [id] of controlsByField) root.querySelector('#' + id).disabled = true;
-      syncNumbers();
-      playBtn.disabled = true;
-      return;
-    }
-    playBtn.disabled = pending;
-    // Original-voice playback uses the ordinary preview. There are no
-    // expression settings to resolve or display until an emotion is picked.
-    if (!selected) return;
-    effect.innerHTML = '<small>核对生效参数中…</small>';
-    timer = setTimeout(async () => {
-      if (!active()) return;
-      try {
-        const draft = getDraft();
-        if (!draft) return;
-        const voice = draft.tts_provider_id ? await hostedPreviewVoice(draft) : draft;
-        if (!active() || revision !== seq) return;
-        const body = buildPayload(r, voice);
-        const res = await bounded(bridge.apiPost('tts/preview', body));
-        if (!active() || revision !== seq) return;
-        const d = res?.delivery;
-        if (!d) throw Error(res?.message || '');
-        const constrained = d.locked || d.locked_strength || d.kind === 'none' || !d.can_speed;
-        effect.parentNode.classList.toggle('is-warning', !!constrained);
-        kindBadge.textContent = kinds[d.kind] || '生效';
-        const tags = [
-          d.emotion,
-          d.can_speed && d.speed.toFixed(2) + '×',
-          ...Object.entries(d.strength || {}).map(([k, val]) => k + ' ' + val),
-        ].filter(Boolean);
-        effect.innerHTML = `<div class="ex-result-tags">${
-          tags.length ? tags.map((t) => `<span class="ex-result-tag">${esc(t)}</span>`).join('') : '<span class="ex-result-tag">按默认参数朗读</span>'
-        }</div>${d.notes?.length ? `<small>${esc(d.notes.join('。'))}</small>` : ''}`;
-        root.querySelector('#exStyle').disabled = d.locked || d.kind !== 'instruction';
-        root.querySelector('#exIntensity').disabled = d.locked || d.locked_strength || !['instruction', 'ssml', 'scale'].includes(d.kind);
-        root.querySelector('#exSpeed').disabled = !d.can_speed;
-        syncNumbers();
-        root.querySelector('#exFineSummary').textContent = [
-          d.emotion, d.can_speed && '实际 ' + d.speed.toFixed(2) + '×',
-        ].filter(Boolean).join(' · ') || '按服务默认参数朗读';
-      } catch (err) {
-        if (active() && seq === revision) {
-          effect.parentNode.classList.add('is-warning');
-          for (const [id] of controlsByField) root.querySelector('#' + id).disabled = true;
-          syncNumbers();
-          kindBadge.textContent = '待检查';
-          effect.innerHTML = `<small>${esc(err?.message || '请检查当前声音的服务和音色。')}</small>`;
-        }
-      }
-    }, 150);
-  }
-
-  function restore(r) {
-    root.querySelector('#exStyle').value = r.style;
-    root.querySelector('#exIntensity').value = Math.round(r.intensity * 100);
-    root.querySelector('#exSpeed').value = Math.round(r.speed * 100);
-    paint();
+    renderScript();
+    onStateChange();
   }
 
   function stopTakes() {
@@ -437,7 +148,7 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
       const btn = card.querySelector('.take-play-btn');
       if (btn) btn.innerHTML = icon('play');
     });
-    if (active()) onStateChange?.();
+    if (active()) onStateChange();
   }
 
   function drawComparison() {
@@ -498,14 +209,11 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
   function renderTakes() {
     tray.replaceChildren();
     takes.forEach((t, idx) => {
-      const summary = t.count > 1 ? t.sequence : !t.selected ? t.language + ' · 原声' : [t.language, emotions[t.selected], ...t.settings]
-        .filter(Boolean)
-        .join(' · ');
       const label = idx === 0 ? 'A' : 'B';
       const card = document.createElement('div');
       card.className = 'take-card';
       card.innerHTML = `<div class="take-top">
-          <div class="take-meta"><span class="take-badge">${label}</span><span class="take-summary cut">${esc(summary)}</span></div>
+          <div class="take-meta"><span class="take-badge">${label}</span><span class="take-summary cut">${esc(t.summary)}</span></div>
           <button type="button" class="btn soft take-pin"></button>
           <a class="btn soft take-download" aria-label="下载 ${label}">${icon('download')}下载</a>
         </div>
@@ -555,13 +263,13 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
         fill.style.width = '0%';
         const bar = $('#dockProgressBar');
         if (bar) bar.style.width = '0%';
-        if (active()) onStateChange?.();
+        if (active()) onStateChange();
       };
       audio.onpause = () => {
         if (activeAudio === audio) activeAudio = null;
         card.classList.remove('is-playing');
         pBtn.innerHTML = icon('play');
-        if (active()) onStateChange?.();
+        if (active()) onStateChange();
       };
       audio.onplay = () => {
         if (!card.isConnected || audio.paused) {
@@ -574,7 +282,7 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
         activeAudio = audio;
         card.classList.add('is-playing');
         pBtn.innerHTML = icon('pause');
-        if (active()) onStateChange?.();
+        if (active()) onStateChange();
       };
 
       pBtn.onclick = () => {
@@ -599,20 +307,14 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
     drawComparison();
   }
 
-  fineTuneEl.ontoggle = () => {
-    viewState.exprFineTuneOpen = fineTuneEl.open;
+  languageSelect.onchange = () => {
+    state.test.languageChosen = true;
+    rows[script.index].language = state.test.language = languageSelect.value;
+    refreshDraft();
   };
-
-  function syncLanguage(lang) {
-    if (!active()) return;
-    invalidateTake();
-    rows[script.index].language = lang;
-    remember();
-  }
   textArea.oninput = () => {
-    invalidateTake();
-    remember();
-    onStateChange?.();
+    rows[script.index].text = textArea.value;
+    refreshDraft();
   };
   async function generate(single) {
     if (pending) return;
@@ -627,9 +329,8 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
     const valid = () => active() && seq === edit;
     pending = true;
     renderScript();
-    playBtn.disabled = true;
     playBtn.innerHTML = icon('stop') + '正在合成…';
-    onStateChange?.();
+    onStateChange();
     let step = '';
     try {
       if (v.tts_provider_id) {
@@ -641,9 +342,7 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
         const text = spoken(row);
         step = many ? '第 ' + (rows.indexOf(row) + 1) + ' 段' : '';
         statusEl.textContent = '正在合成' + step + '…';
-        const body = !row.selected ? ordinaryPayload(v, text, '跟随正文') :
-          { ...buildPayload(row.params, v), play: true, text };
-        const result = await previewAudio(row, row.language, body);
+        const result = await previewAudio(row, row.language, previewPayload(v, text));
         if (!valid()) return;
         parts.push(result);
       }
@@ -660,15 +359,15 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
       step = '拼接';
       const audio = parts.length === 1 ? parts[0] : await montage(parts, batch);
       if (!valid()) return;
-      const row = batch[0];
       const next = {
-        sequence: batch.map(item => item.language + (emotions[item.selected] || "原声")).join(" → "),
-        parts, timing, count: batch.length, selected: row.selected,
-        settings: [
-          !root.querySelector('#exStyle').disabled && styles[row.params.style],
-          !root.querySelector('#exIntensity').disabled && Math.round(row.params.intensity * 100) + '%',
-          !root.querySelector('#exSpeed').disabled && row.params.speed.toFixed(2) + '×',
-        ],
+        parts, timing, count: batch.length,
+        summary: [
+          batch.map(item => item.language).join(' → '),
+          v.speed != null && v.speed + '×',
+          v.volume != null && v.volume + ' dB',
+          v.pitch != null && '音调 ' + v.pitch,
+          v.emotion,
+        ].filter(Boolean).join(' · '),
         voice: { name: v.name }, language, mime: audio.mime, audio_base64: audio.audio_base64,
       };
       // A pin keeps both the clip and its letter. Otherwise retain the newest previous take.
@@ -692,9 +391,8 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
       if (active()) {
         if (!valid()) statusEl.textContent = '参数已改变，已停止本次试听。';
         pending = false;
-        playBtn.disabled = !controlsFor(getDraft()) || needsTone(getDraft());
         renderScript();
-        onStateChange?.();
+        onStateChange();
       }
     }
   }
@@ -712,20 +410,11 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
     dispose() {
       disposed = true;
       for (const t of takes) if (t.url) URL.revokeObjectURL(t.url);
-      clearTimeout(timer);
       stopTakes();
     },
-    refreshDraft: () => paint(),
+    refreshDraft,
     stopTakes,
     isPlaying: () => !!(activeAudio && !activeAudio.paused),
     isPending: () => pending,
-    choices,
-    selection: () => selected,
-    select,
-    syncLanguage,
-    triggerQuickPlay() {
-      if (playBtn.disabled) return tell('请先检查当前语音服务和音色。');
-      playBtn.click();
-    },
   };
 }

@@ -18,6 +18,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 
 
+TEXT_REQUIRED = {
+    "link": "下载地址 https://example.org/file",
+    "code": "打开 `config.ini`。",
+    "table": "| 时间 | 地点 |\n| --- | --- |\n| 明天 | 公园 |",
+    "steps": "一、关闭窗口\n二、重新打开",
+    "summary": "从地铁站往南走到红绿灯路口，再左转就能看到邮局了。",
+    "number": "请于 18:45 前到达。",
+}
+
+
 def voice_config(mode, *, tool, smart, probability=100):
     settings = dict(
         enable_advanced_tts=tool,
@@ -69,7 +79,10 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
 
     plugin_type = import_module(ROOT.name + ".main").BetterTTSPlugin
     timeline, texts, history, spoken = [], [], [], []
-    body, script = "明天见。好好休息。", "おやすみ"
+    body = TEXT_REQUIRED.get(problem, "明天见。好好休息。")
+    script = "また明日ね。ゆっくり休んでね。" if mode == "voice_only" else "おやすみ"
+    if problem in TEXT_REQUIRED:
+        script = "わかった"
     supplied = script
     if problem in ("code_only", "mixed_code"):
         supplied = '    print("demo")' + ("\n" + script if problem == "mixed_code" else "")
@@ -135,9 +148,10 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
     assert ("send_voice_message" in req.func_tool.names()) == tool
     if tool:
         schema = req.func_tool.get_tool("send_voice_message").parameters
-        assert "voice_intent" not in schema["properties"]
-        assert ("score" in schema["properties"]) == smart
-        assert ("score" in schema["required"]) == smart
+        fields = {"text", "reply_text"} | ({"score"} if smart else set())
+        assert set(schema["properties"]) == set(schema["required"]) == fields
+        assert ("独立、完整" in schema["properties"]["text"]["description"]) == (mode == "voice_only")
+    assert ("独立、完整" in req.system_prompt) == (mode == "voice_only")
 
     async def model(**kwargs):
         timeline.append("model")
@@ -163,6 +177,9 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
             )
         if tool and problem != "fallback":
             args = dict(reply_text=body)
+            if problem == "full_probability":
+                # An old chat can bias the model to copy obsolete arguments.
+                args.update(language="英语", speed=2, emotion="sad", style="x", intensity=1, score=1)
             if score is not None:
                 args["score"] = score
             if problem != "missing_script":
@@ -189,6 +206,7 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
         return LLMResponse(role="assistant", completion_text=body + f"<voice{attrs}>{line}{indent}</voice>")
 
     async def synth(model, line, **kwargs):
+        assert set(kwargs) == {"max_retries", "total_timeout"}
         timeline.append("synth")
         spoken.append(line)
         await asyncio.sleep(0.005)
@@ -310,6 +328,7 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
     label = (mode, tool, buffer, problem, split, timeline, texts)
     assert timeline.count("model") == 1 + int(problem == "query"), label
     silent = problem in ("low_score", "missing_score", "zero_probability", "text", "missing_script", "code_only")
+    silent |= mode == "voice_only" and problem in TEXT_REQUIRED
     assert timeline.count("synth") == int(not silent), label
     assert spoken == ([] if silent else [script]), (label, spoken)
     unconfirmed = problem in ("rejected", "missing_hook", "body_error", "webchat_body")
@@ -328,7 +347,7 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False, f
     assistant = json.dumps(
         [row.get("content") for row in history if row["role"] == "assistant"], ensure_ascii=False
     )
-    assert assistant.count(body) == 1 and "<voice" not in assistant and "</voice" not in assistant, (label, assistant)
+    assert assistant.count(json.dumps(body, ensure_ascii=False)[1:-1]) == 1 and "<voice" not in assistant and "</voice" not in assistant, (label, assistant)
     assert script not in assistant, (label, assistant)
     if mode != "text_async_voice" and not silent:
         first_send = min(timeline.index(x) for x in ("body_start", "voice") if x in timeline)
@@ -418,6 +437,7 @@ async def main():
                     "text",
                     "webchat_body",
                     "webchat_voice",
+                    *TEXT_REQUIRED,
                 ):
                     await replay(
                         mode,

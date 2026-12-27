@@ -328,7 +328,7 @@ EXTRA_SCHEMAS: dict[str, list[dict]] = {
         dict(key="proxy", label="代理地址 (proxy)", type="text", max_len=256, placeholder="如 http://127.0.0.1:7890（留空沿用服务代理或系统代理）"),
     ],
     "azure": [
-        dict(key="styledegree", label="情绪强度 (styledegree)", type="float", min=0.01, max=2.0, step=0.05, placeholder="1.0", hint="触发情绪时生效，留空由情绪演绎控制"),
+        dict(key="styledegree", label="风格强度 (styledegree)", type="float", min=0.01, max=2.0, step=0.01, placeholder="1.0", hint="仅指定风格时生效，留空使用服务默认值"),
         dict(key="role", label="角色扮演 (role)", type="select", options=[["", "默认"], ["Girl", "Girl（女孩）"], ["Boy", "Boy（男孩）"], ["YoungAdultFemale", "YoungAdultFemale（青年女性）"], ["YoungAdultMale", "YoungAdultMale（青年男性）"], ["OlderAdultFemale", "OlderAdultFemale（中年女性）"], ["OlderAdultMale", "OlderAdultMale（中年男性）"], ["SeniorFemale", "SeniorFemale（老年女性）"], ["SeniorMale", "SeniorMale（老年男性）"]]),
         dict(key="raw_ssml", label="允许内层自定义 SSML 标签", type="bool", hint="开启后文本中的 <break>/<phoneme> 不再转义"),
     ],
@@ -342,7 +342,7 @@ EXTRA_SCHEMAS: dict[str, list[dict]] = {
         dict(key="markdown_filter", label="Markdown 过滤", type="bool"),
         dict(key="timestamp", label="词级时间戳 (timestamp)", type="bool", hint="开启后自动附带 return_url=true 下载音频"),
         dict(key="voice_label_language", label="方言/语种标签 (voice_label.language)", type="select", options=[["", "默认"], ["粤语", "粤语"], ["四川话", "四川话"], ["日语", "日语"]], hint="仅 step-tts-2/mini 支持，与情绪/风格互斥", exclude_prefixes=["stepaudio-"]),
-        dict(key="voice_label_style", label="演绎风格标签 (voice_label.style)", type="text", max_len=64, placeholder="如 温柔 / 叙事", hint="仅 step-tts-2/mini 支持，与情绪/语种互斥", exclude_prefixes=["stepaudio-"]),
+        dict(key="voice_label_style", label="风格标签 (voice_label.style)", type="text", max_len=64, placeholder="如 温柔 / 叙事", hint="仅 step-tts-2/mini 支持，与情绪/语种互斥", exclude_prefixes=["stepaudio-"]),
     ],
     "deepseek": [
         dict(key="filter_markdown", label="Markdown 过滤 (filter_markdown)", type="bool", hint="官方默认开启"),

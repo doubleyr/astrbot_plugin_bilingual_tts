@@ -6,6 +6,7 @@ import sys
 import unittest
 from collections import Counter
 from contextlib import nullcontext
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -47,7 +48,6 @@ def load_services():
         outbound = importlib.import_module("tts_test.core.outbound")
         tools = importlib.import_module("tts_test.core.tools")
         delivery = importlib.import_module("tts_test.core.delivery")
-        expression_module = importlib.import_module("tts_test.core.expression")
 
     class Plain(NS):
         def __init__(self, text):
@@ -75,7 +75,6 @@ def load_services():
         prompts,
         outbound,
         delivery.Synthesizer,
-        expression_module,
     )
 
 
@@ -91,7 +90,6 @@ def load_services():
     prompts_module,
     outbound_module,
     Synthesizer,
-    expression,
 ) = load_services()
 
 
@@ -148,7 +146,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         await self.tool.begin_voice_turn(e, self.run)
 
     async def call(self, reply_text="正文", text="你好"):
-        return await self.tool.send_voice_message_tool_scoped(self.event, text, "", "", 1, reply_text)
+        return await self.tool.send_voice_message_tool_scoped(self.event, text, reply_text)
 
     async def done(self):
         await self.tool.finish_voice_turn(self.event, self.run, None)
@@ -219,17 +217,31 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.delivery.synthesis.provider_audio.assert_awaited_once()
         self.assertEqual(reply_state(self.event).final.body, "正文")
 
-    async def test_equivalent_defaults_share_one_voice_attempt(self):
+    async def test_legacy_options_cannot_change_speech_or_split_a_voice_attempt(self):
         self.decision.tool_calls = [
             NS(id=n, function=NS(name="send_voice_message", arguments={
                 "reply_text": "正文", "text": "你好", **options,
             }))
-            for n, options in enumerate(({}, {"style": "", "speed": 1}))
+            for n, options in enumerate(({}, {"emotion": "sad", "style": "x", "speed": 2, "score": 1}))
         ]
         self.assertIsNone(await self.call())
         await self.done()
         self.delivery.synthesis.provider_audio.assert_awaited_once()
         self.assertEqual([c.id for c in self.decision.tool_calls], [0, 1])
+        self.assertEqual(set(self.delivery.synthesis.provider_audio.await_args.kwargs), {"max_retries", "total_timeout"})
+
+    async def test_conflicting_scores_are_only_relevant_to_smart_judgement(self):
+        self.plans.get_enable_smart_judge.return_value = True
+        reply_state(self.event).threshold = 3
+        self.decision.tool_calls = [
+            NS(function=NS(name="send_voice_message", arguments={"reply_text": "正文", "text": "你好", "score": n}))
+            for n in (1, 5)
+        ]
+        self.assertIsNone(await self.tool.send_voice_message_tool_scoped(self.event, "你好", "正文", score=5))
+        await self.done()
+        self.delivery.synthesis.provider_audio.assert_not_awaited()
+        self.delivery.rhythm.skip.assert_called_once_with(self.event, "conflicting_voice")
+        self.assertEqual(reply_state(self.event).final.body, "正文")
 
     async def test_conflicting_speech_keeps_shared_answer_without_another_turn(self):
         self.decision.tool_calls = [
@@ -309,6 +321,33 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.decision.content, "正文")
         self.turn.emit.assert_called_once()
         self.assertEqual(self.turn.emit.call_args.args[0].content, (image,))
+
+    async def test_voice_only_keeps_necessary_text_with_early_attachment_and_history(self):
+        self.plans.get_output_mode.return_value = "voice_only"
+        image = object()
+        self.event.result = NS(chain=[Plain("正文"), image], result_content_type="llm")
+        await self.delivery.handle_bilingual_tts(self.event)
+        body = "这是完整下载链接 https://example.org"
+        self.assertIsNone(await self.call(reply_text=body, text="请下载。"))
+        await self.done()
+        self.delivery.synthesis.provider_audio.assert_not_awaited()
+        self.delivery.rhythm.skip.assert_called_once_with(self.event, "text_required")
+        self.assertEqual(self.decision.content, body)
+        self.turn.emit.assert_called_once()
+        emitted = self.turn.emit.call_args.args[0].content[0].text
+        self.event.result = NS(chain=[Plain(emitted)], result_content_type="llm")
+        await self.delivery.handle_bilingual_tts(self.event)
+        self.assertEqual(self.event.result.chain, [Plain(body), image])
+
+    async def test_older_host_only_hides_the_answer_it_spoke(self):
+        self.plans.get_output_mode.return_value = "voice_only"
+        reply_state(self.event).native = None
+        with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)):
+            self.assertIsInstance(await self.call("你好", "你好"), str)
+        image = object()
+        self.event.result = NS(chain=[Plain("补充链接 https://example.org"), image, Plain("你好")])
+        await self.delivery.handle_bilingual_tts(self.event)
+        self.assertEqual(self.event.result.chain, [Plain("补充链接 https://example.org"), image])
 
     async def test_completed_earlier_tool_with_buffered_output(self):
         self.run.messages.insert(-1, NS(role="tool"))
@@ -416,7 +455,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.delivery.synthesis.provider_audio.side_effect = RuntimeError("offline")
         self.decision.content = None
         result = await self.tool.send_voice_message_tool_scoped(
-            self.event, "你好", "", "", 1, "[voice]正文<voice score='4'>你好</voice><jp>こんにちは</jp>"
+            self.event, "你好", "[voice]正文<voice score='4'>你好</voice><jp>こんにちは</jp>"
         )
         self.assertIsNone(result)
         await self.done()
@@ -439,7 +478,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.tool.plans.get_output_mode.return_value = "voice_only"
         self.delivery.synthesis.provider_audio.return_value = ""
         self.decision.content = [NS(type="think", text="隐藏"), NS(type="text", text="正文<jp>你好</jp>")]
-        self.assertIsNone(await self.tool.send_voice_message_tool_scoped(self.event, "你好", "", "", 1, ""))
+        self.assertIsNone(await self.tool.send_voice_message_tool_scoped(self.event, "你好", ""))
         await self.done()
         self.turn.emit.assert_not_called()
         self.assertEqual(len(self.run.messages), 2)
@@ -449,7 +488,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.tool.plans.get_output_mode.return_value = "voice_only"
         self.delivery.synthesis.provider_audio.return_value = ""
         self.decision.content = [NS(type="think", text="隐藏")]
-        res = await self.tool.send_voice_message_tool_scoped(self.event, "你好", "", "", 1, "")
+        res = await self.tool.send_voice_message_tool_scoped(self.event, "你好", "")
         self.assertIsInstance(res, str)
         self.assertNotIn("文字回复", res)
 
@@ -465,7 +504,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.decision.content = None
         await self.sent()
         self.assertIsNone(
-            await self.tool.send_voice_message_tool_scoped(self.event, "你好", "", "", 1, "正文<jp>你好</jp>")
+            await self.tool.send_voice_message_tool_scoped(self.event, "你好", "正文<jp>你好</jp>")
         )
         await self.done()
         self.turn.emit.assert_not_called()
@@ -827,7 +866,7 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
             reply_state(event).tool_running = True
             try:
                 tool_ret = await tool.send_voice_message_tool_scoped(
-                    event, speech_text, "", "", 1.0, reply_text
+                    event, speech_text, reply_text
                 )
             finally:
                 reply_state(event).tool_running = False
@@ -951,7 +990,7 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
             run = NS(context=NS(_output_turn=turn, send_to_user=True), run_end_reason="completed",
                      messages=[NS(role="user"), decision])
             await tool.begin_voice_turn(event, run)
-            ret = await tool.send_voice_message_tool_scoped(event, "こんにちは", "", "", 1.0, "完整正文")
+            ret = await tool.send_voice_message_tool_scoped(event, "こんにちは", "完整正文")
             self.assertIsNone(ret)
             await tool.finish_voice_turn(event, run, None)
             self.assertEqual(turn.emit.call_count, int(not narration))
@@ -1094,6 +1133,7 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
                     res = await self._run_simulated_turn(
                         narration=None if timing == "no_narration" else "稍等。",
                         reply_text="答案是 42。<jp>答え</jp>",
+                        speech_text="答えは42です。",
                         output_mode=mode,
                         narration_before_tool=timing == "early",
                         buffer_intermediate=timing == "buffered",
@@ -1156,6 +1196,107 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         event.get_self_id = lambda: "A"
         rhythm.logs.begin(event, plans)
         return plans, rhythm, prompts, tool, delivery, event
+
+    async def test_prompt_and_schema_follow_output_mode_without_model_voice_controls(self):
+        old = {"language": {}, "speed": {}, "style": {}, "emotion": {}, "intensity": {}}
+        shared = NS(tools=[NS(name="send_voice_message", parameters={"properties": old})])
+        for only, advanced, split, smart in product((True, False), repeat=4):
+            with self.subTest(only=only, advanced=advanced, split=split, smart=smart):
+                mode = "voice_only" if only else "text_then_voice"
+                plans, _, prompts, _, _, event = self.stack(output=mode, smart=smart)
+                plans.get_enable_advanced_tts.return_value = advanced
+                plans.is_split_language_mode.return_value = split
+                plans.voice.update(_expression={"mode": "fixed"}, emotion="sad")
+                plans.get_custom_prompt_template.return_value = '<jp emotion="sad">使用{lang}</jp>'
+                plans.get_custom_judge_rules.return_value = "按自定义规则"
+                req = NS(system_prompt="", extra_user_content_parts=[], func_tool=shared if advanced else None)
+                await prompts.inject_voice_prompt_scoped(event, req)
+                message = req.system_prompt
+                if advanced:
+                    schema = req.func_tool.tools[0].parameters
+                    fields = {"reply_text", "text"} | ({"score"} if smart else set())
+                    self.assertEqual(set(schema["properties"]), fields)
+                    self.assertEqual(set(schema["required"]), fields)
+                    hint = schema["properties"]["text"]["description"]
+                    self.assertIn(hint, message)
+                    self.assertNotIn("短语音", req.func_tool.tools[0].description)
+                else:
+                    self.assertEqual("score=" in message, smart)
+                self.assertEqual("按自定义规则" in message, smart)
+                self.assertEqual("使用日语" in message, split)
+                self.assertEqual("独立、完整" in message, only)
+                self.assertEqual("一两句重点" in message, not only)
+                self.assertNotIn("sad", message)
+                self.assertFalse(any(name in message for name in old))
+                self.assertIs(shared.tools[0].parameters["properties"], old)
+
+    async def test_voice_only_checks_full_body_against_the_cleaned_line_once(self):
+        cases = (
+            ("下载 https://example.org", "こちらです"),
+            ("打开 `settings.ini`", "设置文件"),
+            ("示例\n```sh\npwd\n```", "请看示例"),
+            ("日期 | 星期\n--- | ---\n今天 | 周一", "周一"),
+            ("- 备份\n- 安装", "请安装"),
+            ("一、备份\n二、安装", "请安装"),
+            ("1. 备份\n2. 安装", "1. 备份，2. 安装"),
+            ("请先把之前保存的文件复制到一个单独的目录，再关闭窗口。", "好的"),
+            ("明天 18:45 发车", "明天发车"),
+            ("价格是 45.5 元", "价格是 45 元"),
+            ("涨幅 12%", "涨幅 12"),
+            ("气温 -5 度", "气温 5 度"),
+            ("需要 7 天", "需要 7 天"),
+        )
+        for source in ("simple", "fallback", "tool"):
+            for body, script in cases:
+                with self.subTest(source=source, body=body):
+                    plans, rhythm, prompts, tool, delivery, event = self.stack(output="voice_only")
+                    plans.get_skip_regex_rules.return_value = "7"
+                    plans.get_enable_advanced_tts.return_value = source != "simple"
+                    await prompts.inject_voice_prompt_scoped(event, NS(system_prompt="", extra_user_content_parts=[]))
+                    if source == "tool":
+                        await tool.send_voice_message_tool_scoped(event, script, body)
+                    else:
+                        image = object()
+                        raw = Plain(body + "\n<voice>" + script + "</voice>")
+                        result = NS(chain=[image, raw], result_content_type="llm")
+                        await delivery.strip_voice_tags_from_llm_response(event, NS(result_chain=result))
+                        event.result = result
+                        await delivery.handle_bilingual_tts(event)
+                        await delivery.handle_bilingual_tts(event)
+                        self.assertEqual(result.chain, [image, Plain(body)])
+                    self.assertEqual(rhythm.skips, {"text_required": 1})
+                    self.assertEqual(next(rhythm.logs.export())["status"], "text_required")
+                    self.assertEqual(sum(rhythm.decisions.values()), 1)
+                    self.assertFalse(rhythm.in_flight or rhythm.group_last_voice_ts)
+                    delivery.synthesis.provider_audio.assert_not_awaited()
+
+    async def test_voice_only_tag_with_link_keeps_its_only_readable_copy(self):
+        _, rhythm, _, _, delivery, event = self.stack(output="voice_only")
+        reply_state(event).mode = "simple"
+        line = "请看 https://example.org"
+        event.result = NS(chain=[Plain("<voice>" + line + "</voice>")], result_content_type="llm")
+        await delivery.handle_bilingual_tts(event)
+        self.assertEqual(event.result.chain, [Plain(line)])
+        self.assertEqual(rhythm.skips, {"text_required": 1})
+        delivery.synthesis.provider_audio.assert_not_awaited()
+
+    async def test_voice_only_keeps_short_complete_answers_and_translations(self):
+        for body, script in (
+            ("好啊。", "嗯"),
+            ("晚安，明天见。", "おやすみ、また明日ね！"),
+            ("Thanks very much!", "谢谢"),
+            ("明天 １８:４５ 发车", "明日18時45分に発車します。"),
+            ("请把旧文件复制到新文件夹，然后关闭窗口。", "古いファイルを新しいフォルダにコピーしてから閉じてください。"),
+        ):
+            plans, _, prompts, _, delivery, event = self.stack(output="voice_only")
+            plans.get_enable_advanced_tts.return_value = False
+            await prompts.inject_voice_prompt_scoped(event, NS(system_prompt="", extra_user_content_parts=[]))
+            image = object()
+            event.result = NS(chain=[image, Plain(body + "\n<voice>" + script + "</voice>")], result_content_type="llm")
+            with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)):
+                await delivery.handle_bilingual_tts(event)
+            self.assertEqual(event.result.chain, [image])
+            self.assertEqual(delivery.synthesis.provider_audio.await_args.args[1], script)
 
     async def test_no_user_keyword_can_turn_prose_into_speech(self):
         cases = (
@@ -1470,7 +1611,7 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                     req = NS(system_prompt="", extra_user_content_parts=[])
                     await prompts.inject_voice_prompt_scoped(event, req)
                     with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)) as send:
-                        await tool.send_voice_message_tool_scoped(event, "好", "", "", 1, "好啊", score=score)
+                        await tool.send_voice_message_tool_scoped(event, "好", "好啊", score=score)
                     self.assertEqual(send.await_count, int(score == threshold))
                     self.assertEqual(delivery.synthesis.provider_audio.await_count, send.await_count)
 
@@ -1497,7 +1638,7 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(reply_state(event).decision, "probability")
                     with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)) as send:
                         if advanced:
-                            await tool.send_voice_message_tool_scoped(event, "早安", "", "", 1, "好啊")
+                            await tool.send_voice_message_tool_scoped(event, "早安", "好啊")
                         else:
                             response = NS(completion_text="好啊<voice>早安</voice>")
                             await delivery.strip_voice_tags_from_llm_response(event, response)
@@ -1663,15 +1804,3 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*(syn.synthesize_with_custom_tts({}, "好") for _ in range(2)))
             await syn.synthesize_with_custom_tts({}, "好")
         self.assertEqual(local.await_count, 3)
-
-    def test_emotion_levels_and_custom_range(self):
-        with patch.object(expression, "effective_profile", return_value={"speed": True, "emotion": True}):
-            values = []
-            for key in ("subtle", "natural", "lively", "rich"):
-                role = expression.validate({"level": key})
-                d = expression.resolve({"protocol": "azure"}, role, "happy", intensity=.5)
-                values.append(d["strength"]["styledegree"])
-                role["intensity_range"] = [.2, .5]
-                d = expression.resolve({"protocol": "azure"}, role, "happy", intensity=.5)
-                self.assertEqual(d["strength"]["styledegree"], 1)
-            self.assertEqual(values, [.5, 1, 1.3, 1.6])

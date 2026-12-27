@@ -82,9 +82,6 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
 
   /* Studio mobile */
   .audition-hero .ribbon .wave-canvas { height: 88px; }
-  .stage-bar { padding: 11px 14px 6px; }
-  .stage-script { padding: 4px 14px 14px; gap: 9px; }
-  .audition-hero #words { height: 66px; min-height: 58px; }
   .tuner-head { padding: 12px 14px; }
   .tuner-body { padding: 14px 14px 8px; }
   #previewSlot .voice-actions { padding: 11px 14px max(11px, env(safe-area-inset-bottom)); }

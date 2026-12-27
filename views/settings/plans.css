@@ -94,7 +94,19 @@
 
 .pending { display: flex; min-width: 0; color: var(--dim); }
 .disabled .wave, .disabled .name, .disabled .caption { opacity: .55; }
-.disabled .caption:has(.pending) { opacity: 1; }
+.disabled .caption:has(.pending, .draft-label) { opacity: 1; }
+.draft-label {
+  flex: none;
+  color: var(--strong);
+  background: var(--tint);
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-weight: 600;
+}
+.head .launch { min-height: 30px; padding: 3px 10px; }
+.body .plan-hint { display: block; margin-bottom: 14px; color: var(--strong); }
+.scope-summary { overflow-wrap: anywhere; }
+.scope-summary p + p { color: var(--strong); }
 
 .head .trash { color: var(--dim); width: 34px; height: 34px; border-radius: 9px; }
 .head .trash:hover, .head .trash:focus-visible {
@@ -232,7 +244,6 @@
 .limits-card .pair { margin-bottom: 0; gap: 12px; }
 .limits-card .lab { font-size: 12.5px; color: var(--dim); }
 .limits-card input { height: 36px; }
-.ex-cap-tag { color: var(--strong); font-weight: 550; }
 
 .language-edit { display: flex; align-items: center; gap: 4px; }
 .language-edit .icon { flex: none; color: var(--strong); }

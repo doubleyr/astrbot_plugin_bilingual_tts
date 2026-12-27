@@ -10,7 +10,6 @@
 <link rel="stylesheet" href="./library.css">
 <link rel="stylesheet" href="./dialogs.css">
 <link rel="stylesheet" href="./layout.css">
-<link rel="stylesheet" href="./expression.css">
 <link rel="modulepreload" href="./diagnostics.js">
 <link rel="modulepreload" href="./app.js">
 <link rel="modulepreload" href="./bridge.js">
@@ -22,7 +21,6 @@
 <link rel="modulepreload" href="./rules.js">
 <link rel="modulepreload" href="./store.js">
 <link rel="modulepreload" href="./sync.js">
-<link rel="modulepreload" href="./expression.js">
 <link rel="stylesheet" href="./about.css">
 </head>
 <body>
@@ -52,7 +50,7 @@
       <section id="about" aria-label="关于" hidden>
         <div class="guide-intro">
           <a class="repo" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts" target="_blank" rel="noopener noreferrer"><strong>GitHub ↗</strong><span>doubleyr/<wbr>astrbot_plugin_bilingual_tts</span></a>
-<p>支持<strong>单轮双语直出</strong>、<strong>智能发声</strong>、<strong>情绪演绎</strong>、<strong>KV 缓存保护</strong>、<strong>音频克隆</strong>与<strong>多方案管理</strong>，内置 13 种 TTS 协议。</p>
+<p>支持<strong>单轮双语直出</strong>、<strong>智能发声</strong>、<strong>KV 缓存保护</strong>、<strong>音频克隆</strong>与<strong>多方案管理</strong>，内置 13 种 TTS 协议。</p>
 <p>同一聊天模型单轮同时输出正文和语音台词，无需翻译模型。例如文字回「晚安，明天见」，语音说「おやすみ、また明日」。</p>
         </div>
         <nav class="guide-toc" aria-label="使用指南目录">
@@ -63,23 +61,25 @@
 <p class="guide-important"><strong>使用前先去 AstrBot「配置 → AI → 语音回复」关掉原版语音回复</strong>，避免一条消息发两条语音。</p>
 <p>大多数选项默认已是推荐配置，在<strong>「语音方案」</strong>页按下面三步即可完成首次配置：</p>
 <ol type="1">
-<li><strong>新建方案，添加目标</strong>：点<strong>「+ 新建方案」</strong>，在<strong>人格、会话或发言人</strong>中至少选一个目标，点<strong>「创建方案」</strong>。只想在某个群使用，就在「会话」中勾选那个群。</li>
+<li><strong>新建方案，添加目标</strong>：点<strong>「+ 新建方案」</strong>，在<strong>人格、会话或发言人</strong>中至少选一个目标，点<strong>「创建草稿」</strong>。只想在某个群使用，就在「会话」中勾选那个群。</li>
 <li><strong>添加声音</strong>：展开方案，点<strong>「2 声音」</strong>添加声音。选择或添加<strong>语音服务</strong>（新手可直接选免费的 <strong>Edge TTS</strong>，<a href="#about-no-api" data-jump-about="about-no-api">没有 API？</a>），再选<strong>官方内置音色</strong>或上传参考音频。可先试听，满意后点<strong>「添加并选用」</strong>。</li>
-<li><strong>选择语言和输出方式</strong>：按需选<strong>「语音语言」</strong>（默认中文，选「跟随正文」则同语种，也可自定义方言）和<strong>「输出方式」</strong>（默认「文字在前」），<strong>修改自动保存</strong>。</li>
+<li><strong>选择语言和输出方式</strong>：按需选<strong>「语音语言」</strong>（默认中文，选「跟随正文」则同语种，也可自定义方言）和<strong>「输出方式」</strong>（默认「文字在前」）。确认规则后，点方案右上角的<strong>「启用」</strong>，等页面显示「已保存」。</li>
 </ol>
-<p><strong>其他设置</strong>：发声策略、情绪演绎、默认规则、字数上限等保持默认即可，有需要再调整；精细调音、情绪微调和 A/B 对比试听可去<a href="#/studio">声音库</a>。</p>
+<p><strong>其他设置</strong>：发声策略、语音规则、字数上限等可保留默认值。精细调音和 A/B 对比试听可去<a href="#/studio">声音库</a>。</p>
 <p>配好后，在已绑定的会话里对机器人说「晚安」，插件会按方案判断是否配音。在声音库里可以直接试听。</p>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">双语回复</h2><a href="#/plans">打开语音方案 →</a></div>
 <p>在「语音方案 → 语音语言」选目标语种或自定义方言，即可文字与语音分语种输出；选「跟随正文」则同语种。聊天模型单轮同时生成正文和台词，无需额外翻译模型。</p>
 <ul>
-<li><strong>工具模式（默认）</strong>：模型通过语音工具提交正文、台词和演绎参数；智能判断时附带 1–5 分，由插件按门槛决定是否发声。</li>
-<li><strong>简单模式</strong>：模型通过隐藏标签输出台词，无需工具调用，适合不支持工具的模型；演绎锁定为固定档。</li>
+<li><strong>工具模式（默认）</strong>：模型通过语音工具提交完整正文和语音台词。智能判断时附带 1–5 分，由插件按门槛决定是否发声。</li>
+<li><strong>简单模式</strong>：模型通过隐藏标签输出台词，无需工具调用，适合不支持工具的模型。</li>
 <li><strong>KV 缓存保护</strong>：固定系统提示词与工具定义不变，每轮的发声指令和冷却状态走临时上下文（不写入历史），简单模式也会在落盘前剥离语音标签，避免破坏服务端提示词缓存，省 Token、降延迟。</li>
 </ul>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">语音方案</h2><a href="#/plans">打开语音方案 →</a></div>
-<p>多平台、多账号、多角色或不同群聊想用不同声音和语言，建多个方案即可。按<strong>两条规则</strong>匹配：</p>
+<p>新建或复制的方案会保存为<strong>草稿</strong>。选好目标、声音和规则后，点「启用」参与匹配。草稿和已停用的方案不会挡住排在后面的方案。</p>
+<p>移除最后一个会话限制，可能让同一人格在其他群和私聊中生效。扩大范围前请核对页面提示，取消后保留原设置。</p>
+<p>启用的方案按以下规则匹配。</p>
 <ul>
 <li><strong>三分组定范围</strong>（人格 / 会话 / 发言人）：<strong>留空 = 不限</strong>，已填分组<strong>须同时满足</strong>（同组多选命中其一即可；三组全空不生效）。</li>
 <li><strong>越上面优先级越高，先中先生效</strong>：从上往下依次匹配，条件越细放越上面，通用兜底放下面，可拖动排序。</li>
@@ -126,16 +126,14 @@
 <p>每个方案独立配置：</p>
 <ul>
 <li><strong>发声策略</strong>可选智能判断或按概率。智能判断由模型评 1–5 分，极少、偶尔、日常、主动、频繁五档分别要求至少 5、4、3、2、1 分。按概率时每轮只抽一次，未抽中就不配音。0% 从不抽中，100% 每轮都抽中。没有台词时只保留文字，不补读正文。</li>
-<li><strong>情绪演绎</strong>：工具模式默认「自然」，可选固定、克制、自然、生动、丰富；模型随语境决定情绪、风格、强度与语速，点「高级演绎设置」可限定范围或写额外要求。简单模式锁定「固定」档，仅设基础情绪和演绎要求。</li>
-<li><strong>输出方式</strong>默认「文字在前」（合成后先发文字再发语音）。另可选「语音在前」、「正文不等语音」（文字和语音独立发送）或「仅发语音」。</li>
+<li><strong>输出方式</strong>默认「文字在前」（合成后先发文字再发语音）。另可选「语音在前」、「正文不等语音」（文字和语音独立发送）或「仅发语音」。仅发语音时，台词需要能独立回答问题。遇到代码、链接、数字不一致、台词明显过短或发送失败等情况，会保留文字。</li>
 <li><strong>语音规则</strong>：点规则旁的笔图标只改当前方案；点规则选择框可管理共用规则（自定义判断、文本清洗、跳过正则与提示词）。只略过台词中匹配的片段。</li>
 </ul>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">声音库</h2><a href="#/studio">打开声音库 →</a></div>
 <p>同一语音服务下可保存多个声音，支持按名称、音色 ID 或服务搜索。改完后点「保存声音」才会生效，并同步更新所有关联方案；灰色选项表示当前服务或模型不支持。</p>
 <ul>
-<li><strong>基础调音</strong>：语速、音量、音调留空分别按默认值 <code>1×</code>、<code>0 dB</code>、<code>0</code> 处理；点声音名旁的笔图标可改名。旧声音若带情绪锁定，点「解除锁定」并保存可恢复动态演绎。</li>
-<li><strong>情绪参数</strong>：选定情绪后展开「情绪参数」可微调风格、强度和语速倍率；带 <code>*</code> 的项保存后会覆盖该情绪的默认动态值，点「还原此情绪」可清除。</li>
+<li><strong>基础调音</strong>：语速、音量、音调留空分别按默认值 <code>1×</code>、<code>0 dB</code>、<code>0</code> 处理；点声音名旁的笔图标可改名。旧声音若带「服务固定语气」，清空并保存可恢复服务默认值。</li>
 <li><strong>分段与 A/B 对比试听</strong>。未保存的调音也能直接试听，按输入原文朗读，最多编排 4 段并设 0–2 秒段间停顿。当前页面按段缓存同一台词和语言最近两种声音设置，只有需要合成的段落可能计费。调整停顿或顺序只在本地拼接。「A/B 对比」可固定一条作基准，分别回放或下载。</li>
 <li><strong>手机端操作</strong>：底栏可切换声音与一键试听，点左侧箭头或上滑展开「A/B 对比」与下载，顶部按钮保存。</li>
 </ul>
@@ -162,24 +160,21 @@
 </div>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">管理员指令</h2></div>
-<p>以下指令仅管理员可用。调整方案会对共用该方案的会话同步生效。</p>
+<p>仅管理员可用。总开关影响所有人格和会话。语言、模式和发声频率请在「语音方案」中修改。</p>
 <div class="guide-table-wrap">
   <table class="guide-table">
     <thead><tr><th>指令</th><th>说明</th></tr></thead>
     <tbody>
-      <tr><td><code>/btts status</code></td><td>查看当前人格、命中的语音方案与运行状态</td></tr>
-      <tr><td><code>/btts on</code> / <code>/btts off</code></td><td>开启或关闭全局语音回复</td></tr>
-      <tr><td><code>/btts lang 日语</code></td><td>切换当前方案语音语言（填「跟随正文」恢复同语种）</td></tr>
-      <tr><td><code>/btts adv on</code> / <code>off</code></td><td>切换工具模式 / 简单模式</td></tr>
-      <tr><td><code>/btts smart on</code> / <code>off</code></td><td>切换智能判断 / 按概率触发</td></tr>
-      <tr><td><code>/btts tendency 50</code></td><td>调整发声频率（智能判断填 <code>0/25/50/75/100</code>，按概率填 <code>0–100</code>）</td></tr>
+      <tr><td><code>/btts status</code></td><td>查看全局开关、当前人格、命中的方案与运行状态</td></tr>
+      <tr><td><code>/btts global on</code></td><td>全局开启语音回复，各方案保持原启用状态</td></tr>
+      <tr><td><code>/btts global off</code></td><td>全局关闭语音回复，保留各方案设置</td></tr>
     </tbody>
   </table>
 </div>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">常见问题与支持平台</h2><a href="#/general">打开运行诊断 →</a></div>
 <ul>
-<li><strong>试听正常，但聊天时不发语音？</strong> 发 <code>/btts status</code> 检查开关、平台场景与命中方案；方案缺少目标、声音、服务、音色或规则时只发文字，不再往下匹配。</li>
+<li><strong>试听正常，但聊天时不发语音？</strong> 发 <code>/btts status</code> 检查开关、平台场景与命中方案。确认方案已启用、目标正确。命中的方案如果缺少声音、服务、音色或规则，会保留文字，不再往下匹配。</li>
 <li><strong>QQ 官方机器人收不到语音？</strong> QQ 官方机器人（<code>qq_official</code> / <code>qq_official_webhook</code>）仅支持<strong>QQ 群聊与 C2C 私聊</strong>发语音。官方频道与频道私信不支持语音。AstrBot 运行环境须安装 <code>silk-python</code>（<code>pysilk</code>）与 <code>ffmpeg</code>（可在「运行诊断」查看就绪状态）。</li>
 <li><strong>正文发出来了，语音一直没来？</strong> 打开「运行诊断」查看本轮耗时、跳过原因和平台回执，可复制或导出。只有聊天端能确认实际收到。若运行器强制流式输出，正文或标签可能提前显示，后置语音也可能无法发送。单条语音发送超时上限：OneBot / WebChat / Satori 为 15 秒，需远端转码上传的平台为 25 秒，超时不重发。</li>
 <li><strong>新建方案时找不到想选的群或发言人？</strong> 先在该会话里和机器人说一句话，再回「选择目标」点「刷新列表」；发言人支持 QQ 号、QQ 官方 OpenID、飞书 <code>ou_...</code> 等各平台用户 ID。</li>
@@ -293,12 +288,12 @@ export default {
   </article>
   <article class="api-card">
     <div class="api-card-head"><strong>MiniMax</strong><span class="guide-tag">国内直连 · 内置系统音色</span></div>
-    <p>填 API Key 即用（国际站改填 <code>https://api.minimax.io/v1</code>）；支持调参、情绪映射、12 个内置音色与云端复刻。</p>
+    <p>填 API Key 即用（国际站改填 <code>https://api.minimax.io/v1</code>）；支持调参、12 个内置音色与云端复刻。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://platform.minimaxi.com">https://platform.minimaxi.com ↗</a>
   </article>
   <article class="api-card">
     <div class="api-card-head"><strong>小米 MiMo</strong><span class="guide-tag">小米账号登录</span></div>
-    <p>小米账号登录创建 Key，选「小米 MiMo TTS」预设填入即可；内置 5 个官方音色，支持情绪提示与免原文即时克隆。</p>
+    <p>小米账号登录创建 Key，选「小米 MiMo TTS」预设填入即可；内置 5 个官方音色，支持免原文即时克隆。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://platform.xiaomimimo.com">https://platform.xiaomimimo.com ↗</a>
   </article>
   <article class="api-card">
@@ -308,12 +303,12 @@ export default {
   </article>
   <article class="api-card">
     <div class="api-card-head"><strong>阶跃星辰 StepFun</strong><span class="guide-tag">国内直连</span></div>
-    <p>填 Key 即用（Step Plan 订阅改填 <code>https://api.stepfun.com/step_plan/v1</code>）；内置 8 个官方音色，支持多情绪与云端复刻。</p>
+    <p>填 Key 即用（Step Plan 订阅改填 <code>https://api.stepfun.com/step_plan/v1</code>）；内置 8 个官方音色，支持云端复刻。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://platform.stepfun.com">https://platform.stepfun.com ↗</a>
   </article>
   <article class="api-card">
     <div class="api-card-head"><strong>DeepSeek TTS</strong><span class="guide-tag">2 个固定音色</span></div>
-    <p>国内直连，填 Key 即用；内置 <code>stella</code>（女声）/ <code>tide</code>（男声），不支持变速与情绪。</p>
+    <p>国内直连，填 Key 即用；内置 <code>stella</code>（女声）/ <code>tide</code>（男声），不支持变速。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://platform.deepseek.com">https://platform.deepseek.com ↗</a>
   </article>
 </div>
@@ -344,7 +339,7 @@ export default {
   </article>
   <article class="api-card is-warn">
     <div class="api-card-head"><strong>微软 Azure AI Speech</strong><span class="guide-tag is-warn">需建资源并改区域</span></div>
-    <p>有 F0 免费月额度，内置 14 个多情绪音色；须先在 Azure 门户建语音资源拿订阅密钥，并把地址里的 <code>eastus</code> 改为实际区域。</p>
+    <p>有 F0 免费月额度，内置 14 个音色；须先在 Azure 门户建语音资源拿订阅密钥，并把地址里的 <code>eastus</code> 改为实际区域。</p>
     <a class="api-url" rel="noopener noreferrer" target="_blank" href="https://portal.azure.com">https://portal.azure.com ↗</a>
   </article>
   <article class="api-card is-warn">

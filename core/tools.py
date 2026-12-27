@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import time
 import uuid
 
@@ -188,26 +187,7 @@ class SpeechTool:
             f"deferred={int(speech is not None)}"
         )
 
-    @staticmethod
-    def _tool_speed(base, factor, *, smart=False):
-        try:
-            factor = float(factor)
-        except (ValueError, TypeError, OverflowError):
-            return None
-        if not math.isfinite(factor) or factor == 1.0:
-            return None
-        try:
-            base = float(base)
-        except (ValueError, TypeError, OverflowError):
-            return None
-        if not math.isfinite(base):
-            return None
-        # Enabled plans clamp to their own range in expression.resolve (up to ±20%).
-        return base * (factor if smart else max(0.85, min(1.15, factor)))
-
-    async def send_voice_message_tool_scoped(
-        self, event, text, language, emotion, speed, reply_text, style="", intensity=None, score=None
-    ):
+    async def send_voice_message_tool_scoped(self, event, text, reply_text, score=None):
         reply = reply_state(event)
         entered = time.monotonic()
         model_done(event)
@@ -237,9 +217,15 @@ class SpeechTool:
             state.notice = None
             return "当前任务尚未完成，未发送语音。"
 
+        body = plan.body if plan else body_text(reply_text)
+        output_mode = self.plans.get_output_mode()
+
         def finish(status_text: str, *, spoke: bool = False) -> str | None:
             if plan is None:
-                # Hosts without native turn coordination need a tool result.
+                # Hosts without native hooks may supply a different final answer.
+                # Only suppress the exact answer already sent by voice.
+                if spoke and output_mode == "voice_only" and body:
+                    reply.final = FinalBody(body, "")
                 return status_text
             plan.prepare_result(event)
             plan.hide_body = spoke and output_mode == "voice_only"
@@ -247,28 +233,17 @@ class SpeechTool:
             reply.completed = True
             return None
 
-        content(event, "body", plan.body if plan else reply_text)
+        content(event, "body", body)
         score = score if type(score) in (int, float) and score in (1, 2, 3, 4, 5) else None
-        output_mode = self.plans.get_output_mode()
-        if plan and conflicting_voice(plan.decision):
+        if plan and conflicting_voice(plan.decision, smart=self.plans.get_enable_smart_judge()):
             reply.attempted = True
             self.rhythm.skip(event, "conflicting_voice")
             return finish("同一正文的语音参数冲突，保留文字。")
-        speech_text = self.delivery.prepare_line(
-            event, tool_script(text), score, source="tool",
-            emotion=str(emotion or "")[:120], style=str(style or "")[:80],
-            intensity=intensity if type(intensity) in (int, float) and 0 <= intensity <= 1 else None,
-            speed=str(speed)[:20],
-        )
+        speech_text = self.delivery.prepare_line(event, tool_script(text), score, source="tool", body=body)
         if not speech_text:
             return finish("本轮只回复文字。")
 
-        custom_model = self.plans.get_active_custom_tts_model()
-        emotion = self.plans.voice.get("emotion") or emotion
-        base_speed = (custom_model or self.plans.voice).get("speed") or 1.0
-        speed_override = self._tool_speed(base_speed, speed, smart=bool(self.plans.voice.get("_expression")))
-        speech = DeferredSpeech(speech_text, str(emotion or "").strip(), speed_override,
-                                style=style, intensity=intensity)
+        speech = DeferredSpeech(speech_text)
         if output_mode == "text_async_voice":
             reply.pending = speech
             reply.tool_sent = True

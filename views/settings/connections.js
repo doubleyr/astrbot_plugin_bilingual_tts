@@ -130,10 +130,10 @@ const knownModels = {
 };
 const protocolHints = {
   fish_audio: '免费额度高，支持社区音色 ID 与 10–30 秒即时克隆；直连失败可填代理，或改填 Cloudflare 免费转发地址（后缀 /fish）。',
-  openai: '支持 OpenAI 官方及兼容接口（如硅基流动）；gpt-4o-mini-tts 支持情绪指令，tts-1 系列不支持。',
+  openai: '支持 OpenAI 官方及兼容接口（如硅基流动）。',
   minimax: '填国内站 Key（国际站地址改填 api.minimax.io/v1），支持调参与云端复刻。',
-  mimo: '填小米开放平台 Key，支持情绪指令与免原文即时克隆；不支持调语速、音量、音调。',
-  elevenlabs: 'Key 填 xi-api-key；v4 系列不支持调语速，v2 / flash 不支持情绪标签。',
+  mimo: '填小米开放平台 Key，支持免原文即时克隆。不支持调语速、音量、音调。',
+  elevenlabs: 'Key 填 xi-api-key，v4 系列不支持调语速。',
   volcengine: 'Key 填单密钥或「AppID:AccessKey」；旧版 v1 地址改填 .../api/v1/tts。',
   dashscope: '填阿里云百炼 Key；CosyVoice / Qwen-Audio 支持调参与复刻，Qwen3-TTS 固定 WAV。',
   gpt_sovits: '对接 GPT-SoVITS api_v2.py（默认本机 9880），本地部署一般无需 Key。',
@@ -141,7 +141,7 @@ const protocolHints = {
   azure: '把地址中的 eastus 改为你的资源区域，Key 填订阅密钥。',
   gemini: '填 Google AI Studio Key，固定输出 24 kHz WAV，高级参数支持双人对话。',
   stepfun: '填阶跃星辰 Key；Step Plan 订阅地址改填 https://api.stepfun.com/step_plan/v1。',
-  deepseek: '填 DeepSeek Key，内置 stella（女声）/ tide（男声），不支持变速与情绪。',
+  deepseek: '填 DeepSeek Key，内置 stella（女声）/ tide（男声），不支持变速。',
 };
 const presetOptionLabels = {
   edge_tts: 'Edge TTS（免费免 Key · 推荐）',

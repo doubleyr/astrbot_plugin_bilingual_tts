@@ -14,6 +14,7 @@ import {
   help,
   icon,
   list,
+  message,
   numbered,
   ok,
   openSet,
@@ -27,6 +28,9 @@ import {
   fresh,
   languages,
   makePlan,
+  serializePlan,
+  uid,
+  broadensTargets,
   addSession,
   selectSession,
   mergeTargets,
@@ -39,7 +43,6 @@ import {
 import { pages, state, targetIndex } from './store.js';
 import { mountDiagnostics } from './diagnostics.js';
 import { bounded, bridge } from './bridge.js';
-import { expressionPanel } from './expression.js';
 const tendencies = ['极少', '偶尔', '日常', '主动', '频繁'].map((name, i) =>
   [name, `模型评 1–5 分，达到 ${5 - i} 分才会考虑发声。`]
 );
@@ -166,7 +169,7 @@ function targetGroupsHtml(p) {
     ${row('发言人', 2, userChips, '全部成员')}
   </div>`;
 }
-function planCaption(p) {
+function planCaption(p, missing = missingFields(p)) {
   const open = openSet.has(p.id),
     v = state.voices[p.voice];
   const { personas, sessions, users } = p;
@@ -193,40 +196,40 @@ function planCaption(p) {
   const who = wideParts.length
     ? '<span class="wide">' + wideParts.join('<span></span>') + '</span><span class="compact">' + narrowParts.join('<span></span>') + '</span>'
     : '未选择目标';
-  const missing = missingFields(p);
-  const ex = p.expression;
-  const exLabel = state.expressionCatalog?.levels
-    ? !p.advanced
-      ? '简单模式 · 固定'
-      : ex?.mode === 'fixed'
-          ? '固定演绎'
-          : ex && state.expressionCatalog.levels[ex.level]
-            ? state.expressionCatalog.levels[ex.level].name + '演绎'
-            : ''
-    : '';
-  const exTail = exLabel ? `<span class="output-summary ex-cap-tag"><span class="sep"></span>${esc(exLabel)}</span>` : '';
-  return missing.length
+  const draft = p.draft ? '<span class="draft-label">草稿</span>' : '';
+  return draft + (missing.length
     ? `<span class="pending" title="缺少${missing.join('、')}，暂不发声"><span class="cut">待选${missing.join('、')}</span></span>`
     : open
-      ? `${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')}</span><span class="sep"></span><span class="cut">${esc(p.lang)}</span><span class="output-summary"><span class="sep"></span>${p.out}</span>${exTail}`
-      : `${who}<span class="sep"></span>${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')} · ${esc(p.lang)}</span>${exTail}`;
+      ? `${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')}</span><span class="sep"></span><span class="cut">${esc(p.lang)}</span><span class="output-summary"><span class="sep"></span>${p.out}</span>`
+      : `${who}<span class="sep"></span>${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')} · ${esc(p.lang)}</span>`);
 }
 function card(p) {
   const open = openSet.has(p.id);
+  const missing = missingFields(p);
+  const incomplete = !p.enabled && missing.length > 0;
+  const power = p.draft
+    ? `<button type="button" class="btn soft launch" data-a="enabled" ${incomplete ? 'disabled' : ''}>启用</button>`
+    : toggle('enabled', p.enabled, '启用此方案', incomplete);
   return `<article class="card ${open ? 'open' : ''} ${p.enabled ? '' : 'disabled'}" data-id="${p.id}">
  <div class="head" data-a="fold">
  ${action('drag', 'grip', '拖动排序，或按上下键移动', 'handle')}
  ${wave(p.id)}
  <div class="fill">
  <button class="name" data-a="rename" title="${open ? '修改名称' : '展开方案'}"><span class="cut" title="${esc(p.name)}">${esc(p.name)}</span>${icon('pen')}</button>
- <div class="caption">${planCaption(p)}</div></div>
- <div class="tools">${toggle('enabled', p.enabled, '启用此方案')}${action('deletePlan', 'bin', '删除方案', 'icon trash')}${action('fold', 'down', open ? '收起方案' : '展开方案', 'icon fold', `aria-expanded="${open}"`)}</div>
+ <div class="caption">${planCaption(p, missing)}</div></div>
+ <div class="tools">${power}${action('deletePlan', 'bin', '删除方案', 'icon trash')}${action('fold', 'down', open ? '收起方案' : '展开方案', 'icon fold', `aria-expanded="${open}"`)}</div>
  </div>
- <div class="slide editor ${open ? 'shown' : ''}" ${open ? '' : 'inert'}><div class="inner">${open ? planBody(p) : ''}</div></div></article>`;
+ <div class="slide editor ${open ? 'shown' : ''}" ${open ? '' : 'inert'}><div class="inner">${open ? planBody(p, missing) : ''}</div></div></article>`;
 }
-function planBody(p) {
+function planBody(p, missing = missingFields(p)) {
   const v = state.voices[p.voice];
+  const hint = p.draft
+    ? '草稿不参与匹配。选好目标、声音和规则后，点「启用」。'
+    : p.enabled && hasTargets(p) && missing.length
+      ? '方案配置不完整。命中时只发文字，不再匹配后面的方案。'
+      : '';
   return `<div class="body">
+ ${hint ? `<small class="effect plan-hint">${hint}</small>` : ''}
  <div class="group"><div class="lab"><span class="step" aria-hidden="true">1</span>目标</div>
  ${targetGroupsHtml(p)}
  </div>
@@ -248,11 +251,10 @@ function planBody(p) {
    <div class="control"><span class="lab">语音模式${help('mode')}</span>
    <div class="segments glide">${segment('mode',1,p.advanced,'工具模式')}${segment('mode',0,!p.advanced,'简单模式')}</div></div>
    <div class="swap">
-     <small class="effect tool-side">模型调用工具提交正文与台词，可选固定或动态演绎。</small>
-     <small class="effect simple-side">模型用隐藏标签提交台词，固定语气，无需调用工具。</small>
+     <small class="effect tool-side">模型调用工具提交正文与台词。</small>
+     <small class="effect simple-side">模型用隐藏标签提交台词，无需调用工具。</small>
    </div>
  </div>
- ${expressionPanel(p, v)}
  <div class="limits-card"><div class="two pair"><label class="control"><span class="lab">台词字数上限</span><input type="number" min="10" max="2000" data-key="limit" value="${esc(p.limit)}"></label>
  <label class="control"><span class="lab">群冷却（秒 · 0 不限）</span><input type="number" min="0" max="3600" data-key="cooldown" value="${esc(p.cooldown)}"></label></div></div>
  </div>
@@ -278,7 +280,7 @@ function render() {
   $('#new').innerHTML = icon('plus') + '新建方案';
   $('#empty').innerHTML =
     `<div class="steps">${icon('chat')}${icon('right')}${icon('wave')}${icon('right')}${icon('check')}</div>
- <h3>创建第一个语音方案</h3><p>选好目标和声音即可生效，修改自动保存。</p>
+ <h3>创建第一个语音方案</h3><p></p>
  <div class="start-actions"><button class="btn soft" data-a="startVoice">${icon('wave')}打开声音库</button>
  <button class="btn primary" data-a="new">${icon('plus')}新建方案</button></div>`;
   list.innerHTML = state.plans.map(card).join('');
@@ -290,6 +292,7 @@ function refresh(p) {
   const before = animate && node.offsetHeight;
   const fragment = document.createElement('template');
   fragment.innerHTML = card(p);
+  node.classList.toggle('disabled', !p.enabled);
   node.replaceChildren(...fragment.content.firstElementChild.childNodes);
   if (!animate) return;
   const after = node.offsetHeight;
@@ -312,12 +315,77 @@ function rename(p) {
     flushChanges();
   });
 }
+function togglePlan(p) {
+  if (!p.enabled) {
+    const missing = missingFields(p);
+    if (missing.length) {
+      refresh(p);
+      return message('启用前请先配置' + missing.join('、'));
+    }
+    p.draft = false;
+  }
+  p.enabled = !p.enabled;
+  refresh(p);
+  list.querySelector(`[data-id="${p.id}"] [data-a=enabled]`).focus({ preventScroll: true });
+  flushChanges();
+}
+function scopeSummary(targets) {
+  if (!hasTargets(targets)) return '未选择目标，不参与匹配';
+  const group = (key, label, any) => {
+    const ids = targets[key];
+    if (!ids.length || (key === 'sessions' && ids.includes(''))) return any;
+    const names = ids.map(id => {
+      if (key === 'users') return userDisplay(id).title;
+      const name = targetIndex[key].get(id)?.label;
+      return name && name !== id ? `${name}（${id}）` : id;
+    });
+    return label + ' ' + names.join('、');
+  };
+  return [
+    group('personas', '人格', '全部人格'),
+    group('sessions', '会话', '全部会话'),
+    group('users', '发言人', '全部发言人'),
+  ].join(' · ');
+}
+// The editor and the inline remove buttons both stage a proposed scope. Never
+// expose it to an in-flight autosave before the administrator has confirmed it.
+function applyTargets(p, next, create = false) {
+  function commit() {
+    next.sessions.filter(Boolean).forEach(addSession);
+    Object.assign(p, next);
+    if (create) return insertPlan(p);
+    refresh(p);
+    flushChanges();
+  }
+  const clearing = hasTargets(p) && !hasTargets(next);
+  if (!p.enabled || (!clearing && !broadensTargets(p, next))) return commit();
+  const effect = clearing
+    ? '将不再匹配，排在后面的其他方案可能接替。'
+    : '可能匹配到新的人格、会话或发言人。命中后将不再尝试后面的方案。';
+  popup(
+    clearing ? '确认清空目标？' : '确认扩大发声范围？',
+    `<p>「${esc(p.name)}」${effect}</p>
+     <div class="scope-summary"><p><strong>修改前</strong><br>${esc(scopeSummary(p))}</p>
+     <p><strong>修改后</strong><br>${esc(scopeSummary(next))}</p></div>`,
+    ok(clearing ? '确认清空' : '确认扩大范围')
+  );
+  finish(commit);
+  dialog.querySelector('.action [data-a=cancel]').focus();
+  return false;
+}
+function removeTarget(p, group, index) {
+  applyTargets(p, {
+    personas: p.personas, sessions: p.sessions, users: p.users,
+    [group]: p[group].filter((_, i) => i !== index),
+  });
+}
 function chooseTargets(p, create, initialTab) {
   const personas = new Set(p.personas);
   const sessions = new Set(p.sessions);
+  const manualSessions = new Map();
   const users = new Set(p.users);
   popup(
-    create ? '新建方案 · 选择目标' : '选择目标',
+    create ? '新建草稿 · 选择目标' : '选择目标',
     `<small class="effect target-dialog-hint">只想在某个群里使用，就选「会话」。留空的分组不限，选了多个分组时需同时满足。</small><div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button><button id="tab2">发言人</button></div>
  <div id="qqEntry" hidden>
  <small>从列表选择会绑定平台实例。旧裸 ID 请重选或限定具体会话，裸数字默认匹配 OneBot。</small>
@@ -354,7 +422,7 @@ function chooseTargets(p, create, initialTab) {
       numbers();
       return;
     }
-    const options = tab === 0 ? targetIndex.personas : targetIndex.sessions;
+    const options = tab === 0 ? targetIndex.personas : new Map([...manualSessions, ...targetIndex.sessions]);
     const selected = tab === 0 ? personas : sessions;
     $('#choices').innerHTML = [...options]
       .filter(([id, {label, detail = ''}]) => (label + ' ' + id + ' ' + detail).toLowerCase().includes(filter))
@@ -371,7 +439,7 @@ function chooseTargets(p, create, initialTab) {
     $('#tab2').textContent = '发言人' + (count ? ' · ' + count : '');
     const size = personas.size + sessions.size + count;
     dialog.querySelector('[data-a=ok]').textContent =
-      (create ? (size ? '创建方案' : '稍后选目标') : '确定') + (size ? ' (' + size + ')' : '');
+      (create ? (size ? '创建草稿' : '先建草稿') : '确定') + (size ? ' (' + size + ')' : '');
   }
   const typed = () => $('#entries').value.split(/[\s,，;；]+/).filter(Boolean);
   $('#entries').oninput = () => {
@@ -414,7 +482,7 @@ function chooseTargets(p, create, initialTab) {
       input.oninput = () => input.setCustomValidity('');
       return;
     }
-    addSession(val);
+    manualSessions.set(val, { label: val });
     selectSession(sessions, val);
     $('#manual input').value = '';
     $('#search').value = val;
@@ -446,16 +514,7 @@ function chooseTargets(p, create, initialTab) {
       $('#entries').focus();
       return warn(invalid ? '用户 ID 不能包含空白字符且长度应为 1 至 128 位' : '每个方案最多选择 500 位用户');
     }
-    p.users = ids;
-    p.personas = [...personas];
-    p.sessions = [...sessions];
-    if (!create) {
-      refresh(p);
-      flushChanges();
-      return;
-    }
-    p.name = numbered('方案', state.plans);
-    insertPlan(p);
+    return applyTargets(p, { users: ids, personas: [...personas], sessions: [...sessions] }, create);
   });
 }
 function setPlanOpen(plan, yes) {
@@ -565,20 +624,15 @@ function deletePlan(p) {
   );
 }
 function addPlan(copy, voiceIndex) {
-  const p = copy
-    ? { ...structuredClone(copy), id: targetIndex.next++, name: numbered('方案', state.plans) }
-    : makePlan(
-        {
-          name: numbered('方案', state.plans),
-          rule_id: state.rules.find(r => r.id === 'default')?.id || '',
-          enabled: true,
-          personas: [],
-          sessions: [],
-          settings: fresh(state.plans.length ? undefined : state.cfg),
-        },
-        targetIndex.next++
-      );
-  if (!copy) p.expression = structuredClone(state.expressionCatalog?.defaults ?? null);
+  const base = copy ? structuredClone(serializePlan(copy)) : {
+    rule_id: state.rules.find(r => r.id === 'default')?.id || '',
+    personas: [],
+    sessions: [],
+    settings: fresh(state.plans.length ? undefined : state.cfg),
+  };
+  const p = makePlan({
+    ...base, plan_id: uid(), name: numbered('方案', state.plans), draft: true, enabled: false,
+  }, targetIndex.next++);
   if (Number.isInteger(voiceIndex)) p.voice = voiceIndex;
   if (!copy) return chooseTargets(p, true);
   insertPlan(p, copy);
@@ -629,6 +683,8 @@ export {
   refresh,
   rename,
   chooseTargets,
+  removeTarget,
+  togglePlan,
   controlPlan,
   options,
   deletePlan,

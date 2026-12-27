@@ -296,18 +296,23 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         edge = NS(provider_config={"id": "free", "type": "edge_tts"})
         self.assertEqual(self.syn.provider_model(edge)["protocol"], "edge_tts")
 
-    async def test_saved_expression_preview_follows_host_change_without_rewriting_draft(self):
-        cfg = self._host()
-        cfg.update(type="dashscope_tts", model="qwen3-tts-flash")
-        voice = dict(id="preset", tts_provider_id="A", use_default_tone=True, format="mp3", sample_rate=22050)
-        self.preview.settings.config = {"voice_presets": [voice]}
-        payload = {"voice_ref": "preset", "expression_test": {}}
-        result = await self.preview._expression_test(payload)
-        self.assertIn("delivery", result)
-        self.assertEqual(voice["format"], "mp3")
-        # A newly submitted format still requires strict validation.
-        result = await self.preview._expression_test(dict(payload, voice_draft=voice))
-        self.assertEqual(result[1], 400)
+    async def test_retired_preview_cannot_trigger_a_paid_request(self):
+        self.http.request = AsyncMock()
+        payload = {"custom_tts_model": MODEL, "expression_test": {}, "text": "你好"}
+        with patch.object(preview, "web_request", NS(json=AsyncMock(return_value=payload))):
+            self.assertEqual((await self.preview.api_preview_tts())[1], 400)
+        self.http.request.assert_not_awaited()
+
+    async def test_static_voice_settings_only_reach_the_speech_service(self):
+        self._host()
+        options = dict(speed=1.2, emotion="happy", _expression={"invalid": True})
+        hosted = self.syn.provider_model(self.catalog.connected_provider("A"), options=options)
+        self.assertNotIn("_expression", hosted)
+        self.assertEqual(hosted["emotion"], "happy")
+        for model in (dict(MODEL, **options), hosted):
+            self.http.request = AsyncMock(return_value=(200, MP3))
+            await self.syn.render_audio(model, "你好")
+            self.assertEqual(json.loads(self.http.request.await_args.kwargs["data"])["speed"], 1.2)
 
     async def test_hosted_preview_rechecks_service_after_reading_recording(self):
         self.http.request = AsyncMock(return_value=(200, MP3))

@@ -201,7 +201,7 @@ class VoiceManager:
                 v.pop("sample_id", None)
                 v.pop("sample_text", None)
                 v.update(tone_missing=True, voice_id="")
-            if not self.settings.command_update(self.config, voice_presets=presets):
+            if not self.settings.save_detached_presets(presets):
                 raise ValueError("无法保存声音设置，录音已保留。请检查磁盘空间。")
         revision = self.settings.revision()
         self.library.deletion_revision += 1

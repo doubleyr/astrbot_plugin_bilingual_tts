@@ -45,15 +45,17 @@ def _voice_call(call) -> bool:
     return _field(_field(call, "function"), "name") == "send_voice_message"
 
 
-def _voice_args(call):
+def _voice_args(call, *, smart=False):
     args = _field(_field(call, "function"), "arguments")
     try:
         if isinstance(args, str):
             args = json.loads(args)
         if isinstance(args, dict) and args:
             # Normalize omitted tool defaults without rewriting the host's tool history.
-            return {"text": "", "language": "", "emotion": "", "speed": 1.0, "style": "", "intensity": None,
-                    "score": None, **args}
+            values = {"text": args.get("text", ""), "reply_text": args.get("reply_text", "")}
+            if smart:
+                values["score"] = args.get("score")
+            return values
     except (TypeError, ValueError, RecursionError):
         pass
     return None
@@ -81,12 +83,12 @@ def voice_decision(run):
     return decision
 
 
-def conflicting_voice(decision):
+def conflicting_voice(decision, *, smart):
     calls = decision.tool_calls
     if len(calls) < 2:
         return False
-    first = _voice_args(calls[0])
-    return any(_voice_args(call) != first for call in calls[1:])
+    first = _voice_args(calls[0], smart=smart)
+    return any(_voice_args(call, smart=smart) != first for call in calls[1:])
 
 
 def plain_text(result) -> str:

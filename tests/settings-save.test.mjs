@@ -1,17 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadState, state, syncState } from '../views/settings/store.js';
+import { fresh, makePlan } from '../views/settings/models.js';
 
 globalThis.window ??= {};
 const bridge = window.AstrBotPluginView ??= {};
 globalThis.matchMedia = () => ({ matches: false });
-globalThis.document = { querySelector: () => ({ dataset: {}, addEventListener() {}, scrollIntoView() {} }) };
-const { dirty, flushChanges, retryChanges, snapshot } = await import('../views/settings/sync.js');
+const planCheck = {};
+globalThis.document = {
+  querySelector: selector => selector === '#planCheck' ? planCheck :
+    { dataset: {}, addEventListener() {}, scrollIntoView() {} },
+};
+const { dirty, flushChanges, retryChanges, setBaseline } = await import('../views/settings/sync.js');
 
 function setup() {
   loadState({ enabled: false, plans: [], models: [], voices: [], test: {}, hostModels: new Map() });
   const revision = { body: 'plans', access: 'off' };
-  Object.assign(syncState, { revision, baseline: snapshot(), failed: false, conflict: false });
+  Object.assign(syncState, { revision, failed: false, conflict: false });
+  setBaseline();
   const server = { config: { enable: false }, revision };
   const sent = [];
   bridge.apiPost = async (path, body) => {
@@ -27,6 +33,47 @@ function setup() {
   bridge.apiGet = async () => server;
   return { server, sent };
 }
+
+test('a draft keeps its id across saves and its switch waits for the matching receipt', async () => {
+  const { server } = setup();
+  server.config.enable = state.enabled = true;
+  state.rules = [{ id: 'default' }];
+  state.voices = [{ id: 'v', emotion: 'calm' }];
+  setBaseline();
+  const p = makePlan({
+    name: '草稿', enabled: false, draft: true, personas: [], sessions: [], all_sessions: true,
+    rule_id: 'default', preset_id: 'v', settings: fresh(),
+  }, 1);
+  state.plans.push(p);
+  const calls = [];
+  let acknowledge;
+  bridge.apiPost = async (_, body) => {
+    calls.push(body);
+    if (calls.length === 2) await new Promise(resolve => { acknowledge = resolve; });
+    return { saved: true, revision: syncState.revision, access: server.config };
+  };
+  await flushChanges();
+  assert.match(planCheck.textContent, /草稿不参与匹配/);
+  Object.assign(p, { draft: false, enabled: true });
+  const launched = flushChanges();
+  assert.match(planCheck.textContent, /尚未确认/);
+  p.enabled = false;
+  await flushChanges();
+  assert.match(planCheck.textContent, /尚未确认/);
+  acknowledge();
+  await launched;
+  assert.match(planCheck.textContent, /所有方案已停用/);
+  assert.equal(dirty(), false);
+  assert.deepEqual(calls.map(b => [b.voice_plans[0].draft, b.voice_plans[0].enabled]), [
+    [true, false], [false, true], [false, false],
+  ]);
+  for (const body of calls) {
+    assert.equal(body.plan_version, 3);
+    assert.equal(body.voice_plans[0].plan_id, p.planId);
+    assert.equal(body.voice_presets[0].emotion, 'calm');
+    assert.ok(!('expression_version' in body));
+  }
+});
 
 test('a lost reply can be confirmed without sending a second save', async () => {
   const { sent } = setup();
@@ -87,7 +134,7 @@ test('an access-only conflict cancels a pending body save before pausing', async
 test('a queued disable survives a rejected edit and its confirmation survives later failures', async () => {
   const { server } = setup();
   server.config.enable = state.enabled = true;
-  syncState.baseline = snapshot();
+  setBaseline();
   syncState.revision.access = 'on';
   const requests = [];
   bridge.apiPost = async (_, body) => {
@@ -170,7 +217,7 @@ test('disable independently, then save newer edits without a flush loop', async 
   setup();
   state.enabled = true;
   state.voices = [{ id: 'v', tts_provider_id: 'host', format: 'mp3', sample_rate: 22050 }];
-  syncState.baseline = snapshot();
+  setBaseline();
   syncState.revision.access = 'on';
   const calls = [];
   bridge.apiPost = async (_, body) => {

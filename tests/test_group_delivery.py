@@ -112,7 +112,7 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
                                  messages=[NS(role="user"), NS(role="assistant", content="正文",
                                      tool_calls=[{"function": {"name": "send_voice_message"}}])])
                         await tool.begin_voice_turn(event, run)
-                        await tool.send_voice_message_tool_scoped(event, "晚安", "", "", 1, "正文")
+                        await tool.send_voice_message_tool_scoped(event, text="晚安", reply_text="正文")
                         await tool.finish_voice_turn(event, run, None)
                         event.result = NS(chain=[chat.Plain("正文")], result_content_type="llm")
                     else:

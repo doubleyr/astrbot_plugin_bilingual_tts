@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import math
-
 from astrbot.api import AstrBotConfig
 from astrbot.api.event import AstrMessageEvent
 
 from ..defaults import (
     PLUGIN_DISPLAY_NAME,
     PLUGIN_VERSION,
-    SAME_LANG_ALIASES,
-    SAME_LANG_LABEL,
     SAVE_FAILED,
 )
 from .plans import VoicePlans
@@ -26,7 +22,6 @@ from .platforms import (
 from .rhythm import ConversationRhythm
 from .sessions import SessionDirectory
 from .settings import Settings
-from .validation import snap_tendency, speech_probability
 
 
 class Commands:
@@ -77,13 +72,17 @@ class Commands:
 
     async def _btts_status_scoped(self, event):
         self.sessions.record_session_from_event(event)
-        status = "开启" if self.plans.voice_enabled() else "关闭"
+        status = "开启" if self.config.get("enable", True) else "关闭"
+        header = (
+            f"【{PLUGIN_DISPLAY_NAME} v{PLUGIN_VERSION}】\n"
+            f"全局语音：{status}（所有人格和会话）\n"
+            f"当前人格：{self.plans.voice['_persona_id']}\n"
+            f"当前方案：{self.plans.voice['_source']}"
+        )
         if not self.plans.voice.get("_enabled"):
             caps = inspect_event_platform(event)
             return event.plain_result(
-                f"【{PLUGIN_DISPLAY_NAME} v{PLUGIN_VERSION}】\n"
-                f"平台：{caps.label}\n"
-                f"人格：{self.plans.voice['_persona_id']}（{self.plans.voice['_source']}）\n"
+                f"{header}\n平台：{caps.label}\n"
                 "当前只发文字。\n"
                 f"{self.rhythm.delivery_summary()}"
             )
@@ -113,10 +112,8 @@ class Commands:
         cooldown = "冷却中" if self.rhythm.is_group_in_cooldown(event) else "未冷却"
         platform_lines = "\n".join(self._platform_status_lines(event))
         return event.plain_result(
-            f"【{PLUGIN_DISPLAY_NAME} v{PLUGIN_VERSION}】\n"
-            f"{platform_lines}\n"
-            f"人格：{self.plans.voice['_persona_id']}（{self.plans.voice['_source']}）\n"
-            f"状态：{status}（{out_text}）\n"
+            f"{header}\n{platform_lines}\n"
+            f"方案输出：{out_text}\n"
             f"发声策略：{mode_text}\n"
             f"群聊冷却：{cooldown}\n"
             f"{self.rhythm.delivery_summary()}\n"
@@ -125,93 +122,15 @@ class Commands:
             f"语音服务：{pid}"
         )
 
-    def _toggle(self, event, enable):
+    async def btts_global(self, event: AstrMessageEvent, switch: str = ""):
+        """Only the global switch is writable from chat."""
+        choice = switch.strip().lower()
+        if choice not in ("on", "off"):
+            yield event.plain_result("用法为 /btts global on 或 /btts global off，影响所有人格和会话。")
+            return
         self.sessions.record_session_from_event(event)
-        if not self.settings.command_update(self.config, enable=enable):
-            return event.plain_result(SAVE_FAILED)
-        return event.plain_result(f"已{'开启' if enable else '关闭'}{PLUGIN_DISPLAY_NAME}。")
-
-    async def btts_on(self, event: AstrMessageEvent):
-        yield self._toggle(event, True)
-
-    async def btts_off(self, event: AstrMessageEvent):
-        yield self._toggle(event, False)
-
-    async def _edit_plan(self, event, edit, value):
-        self.sessions.record_session_from_event(event)
-        row = self.plans.match_plan(await self.plans.selected_persona(event), event)
-        if not row or not isinstance(row.get("settings"), dict):
-            return event.plain_result("当前会话没有匹配的方案，请先在设置页添加。")
-        settings = row["settings"]
-        try:
-            changes, note = edit(settings, str(value).strip())
-        except ValueError as exc:
-            return event.plain_result(str(exc))
-        if not self.settings.command_update(settings, **changes):
-            return event.plain_result(SAVE_FAILED)
-        return event.plain_result(f"方案「{row['name']}」{note}")
-
-    async def btts_lang(self, event: AstrMessageEvent, language: str = ""):
-        yield await self._edit_plan(event, _language, language)
-
-    async def btts_smart(self, event: AstrMessageEvent, switch: str = ""):
-        yield await self._edit_plan(event, _smart, switch)
-
-    async def btts_tendency(self, event: AstrMessageEvent, level: str = ""):
-        yield await self._edit_plan(event, _frequency, level)
-
-    async def btts_adv(self, event: AstrMessageEvent, switch: str = ""):
-        yield await self._edit_plan(event, _advanced, switch)
-
-
-_ON = {"on", "true", "1", "开", "开启"}
-_OFF = {"off", "false", "0", "关", "关闭"}
-
-
-def _language(settings, value):
-    if not value:
-        raise ValueError("请指定语言，例如：/btts lang 日语 或 /btts lang 跟随正文")
-    language = SAME_LANG_LABEL if value.lower() in SAME_LANG_ALIASES else value[:64]
-    return {"voice_language": language}, f"语音语言已切换为：{language}"
-
-
-def _smart(settings, value):
-    switch = value.lower()
-    if switch in _OFF or switch in ("prob", "probability", "概率"):
-        prob = speech_probability(settings)
-        return {"enable_smart_judge": False}, f"已关闭智能判断，当前按概率触发（{prob}%）。"
-    if switch in _ON or switch in ("smart", "decision", "ai", "智能", "判断"):
-        tier = snap_tendency(settings.get("speak_tendency"))
-        label, _ = VoicePlans.get_tendency_tier(tier)
-        return {"enable_smart_judge": True}, f"已开启智能判断（当前说话倾向：{tier} · {label}）。"
-    raise ValueError("用法：/btts smart on（智能判断）或 /btts smart off（按概率触发）")
-
-
-def _frequency(settings, value):
-    smart = settings.get("enable_smart_judge", True)
-    try:
-        raw = float(value)
-        if not math.isfinite(raw) or not 0 <= raw <= 100:
-            raise ValueError
-        if 0 < raw <= 1 and "." in value:
-            raw *= 100
-    except ValueError:
-        if smart:
-            raise ValueError("智能判断模式下请输入固定档位 0 / 25 / 50 / 75 / 100，例如：/btts tendency 50") from None
-        raise ValueError("按概率模式下请输入 0 到 100 的整数，例如：/btts tendency 35") from None
-    if smart:
-        tier = snap_tendency(raw)
-        label, _ = VoicePlans.get_tendency_tier(tier)
-        # Keep the old probability when a legacy plan used a single shared field.
-        changes = {"speak_tendency": tier, "speak_probability": speech_probability(settings)}
-        return changes, f"说话倾向已更新为：{tier}（智能判断：{label}）"
-    probability = round(raw)
-    return {"speak_probability": probability}, f"触发概率已更新为：{probability}%（按概率触发）"
-
-
-def _advanced(settings, value):
-    if value.lower() in _ON:
-        return {"enable_advanced_tts": True}, "已切换到工具模式。"
-    if value.lower() in _OFF:
-        return {"enable_advanced_tts": False}, "已切换到简单模式。"
-    raise ValueError("请指定开关：/btts adv on 或 /btts adv off")
+        enabled = choice == "on"
+        if not self.settings.set_enabled(enabled):
+            yield event.plain_result(SAVE_FAILED)
+            return
+        yield event.plain_result(f"已{'开启' if enabled else '关闭'}全局语音回复，影响所有人格和会话。")

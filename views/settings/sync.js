@@ -7,7 +7,7 @@ function payload() {
     ...state.cfg,
     enable: state.enabled,
     voice_rules: state.rules,
-    expression_version: 2,
+    plan_version: 3,
     persona_config_version: 3,
     persona_voices: [],
     custom_tts_models: state.models,
@@ -21,6 +21,11 @@ function payload() {
 }
 function snapshot() {
   return JSON.stringify(payload());
+}
+let confirmedPlans = new Set();
+export function setBaseline(saved = payload()) {
+  syncState.baseline = JSON.stringify(saved);
+  confirmedPlans = new Set(saved.voice_plans.filter(p => p.enabled).map(p => p.plan_id));
 }
 function dirty() {
   return !!syncState.baseline && Boolean(
@@ -57,8 +62,8 @@ function updateNotices() {
   updateFirstPlan();
   $('#empty [data-a=startVoice]').hidden = !!state.voices.length;
   $('#empty p').textContent = state.voices.length
-    ? '点「新建方案」选好目标并绑定声音即可生效，修改自动保存。'
-    : '点「新建方案」选好目标，再在方案内添加声音即可生效，其余默认已是推荐配置。';
+    ? '新方案自动保存为草稿。选好目标和声音后，点「启用」参与匹配。'
+    : '先在声音库添加声音，再选目标、创建草稿并启用方案。';
   const box = $('#planCheck'),
     enabled = state.plans.filter((p) => p.enabled);
   const all = enabled.findIndex(
@@ -66,9 +71,15 @@ function updateNotices() {
   );
   const blocked = all < 0 ? 0 : enabled.length - all - 1;
   const hints = [];
-  const confirmed = !syncState.failed && !syncState.saving;
-  if (confirmed && state.enabled && state.plans.length && !enabled.length) hints.push('所有方案已停用。');
-  if (blocked)
+  // A queued reversal can match the baseline while the previous switch is
+  // still in flight. Both the page and the request must agree with the receipt.
+  const changed = enabled.length !== confirmedPlans.size || enabled.some(p => !confirmedPlans.has(p.planId))
+    || pending?.sent.voice_plans.some(row => row.enabled !== confirmedPlans.has(row.plan_id));
+  if (changed) hints.push('方案开关显示本页选择，尚未确认保存。');
+  const confirmed = !changed && !syncState.failed && !syncState.saving;
+  if (confirmed && state.enabled && state.plans.length && !enabled.length)
+    hints.push(state.plans.some(p => p.draft) ? '暂无启用的方案。草稿不参与匹配。' : '所有方案已停用。');
+  if (confirmed && blocked)
     hints.push(
       '「' +
         enabled[all].name +
@@ -229,7 +240,7 @@ async function flushChanges() {
       m.api_key = '';
       m.has_api_key = true;
     }
-    syncState.baseline = JSON.stringify(sent);
+    setBaseline(sent);
     $('#alert').hidden = !result.native_tts_enabled;
     $('#sync').textContent = '已保存';
     $('#sync').dataset.state = 'saved';

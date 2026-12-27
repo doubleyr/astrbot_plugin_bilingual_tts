@@ -12,6 +12,7 @@ const decisions = {
 const skips = {
   invalid_rule: '清洗规则无效', conflicting_voice: '语音参数冲突，已保留正文',
   streaming_order: '流式输出无法保留指定顺序',
+  text_required: '仅语音无法完整表达，保留正文',
   no_tool: '未调用语音工具', no_tag: '未给语音标记', score: '缺少评分或分数不足',
   cooldown: '群聊冷却', short: '没有可朗读内容', long: '超过字数上限',
 };
@@ -42,14 +43,14 @@ const labels = {
 };
 const stages = {
   decision: '判断', mode: '模式', skip: '跳过', model: '等待模型回复',
-  expression: '演绎调整', clean: '台词', queue: '排队', synthesis: '合成', request: '服务请求', parameters: '演绎',
+  clean: '台词', queue: '排队', synthesis: '合成', request: '服务请求', parameters: '声音参数',
   body: '正文', send: '语音发送', delivery: '语音结果',
 };
 const fields = {
-  score: '评分', threshold: '门槛', probability: '概率 %', draw: '抽样值', emotion: '情绪',
-  style: '风格', intensity: '强度', speed: '语速', before: '原字数', after: '处理后', service: '连接',
+  score: '评分', threshold: '门槛', probability: '概率 %', draw: '抽样值', emotion: '固定语气',
+  speed: '语速', before: '原字数', after: '处理后', service: '连接',
   http: 'HTTP', wait_ms: '等待毫秒', limit: '并发上限', budget: '超时秒数', retries: '允许重试', attempt: '第几次', protocol: '协议',
-  model: '模型', voice: '音色', strength: '强度参数', notes: '说明', platform: '平台', message_id: '消息编号',
+  model: '模型', voice: '音色', notes: '说明', platform: '平台', message_id: '消息编号',
   parts: '本次文字段数', required: '总段数', error: '异常', detail: '详情',
 };
 const label = key => Object.hasOwn(labels, key) ? labels[key] : key;

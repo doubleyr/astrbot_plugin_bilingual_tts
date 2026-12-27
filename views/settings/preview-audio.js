@@ -1,5 +1,5 @@
 import { bounded, bridge } from './bridge.js';
-import { audioValues, effectiveProfile, providerFor } from './models.js';
+import { audioValues, effectiveProfile, modelFor, providerFor, sharedModel } from './models.js';
 import { state } from './store.js';
 
 // Resolve once per batch. A host can change models or rotate credentials
@@ -22,6 +22,36 @@ export async function hostedPreviewVoice(voice) {
     else if (!previous?.[key] && saved?.[key] != null) result[key] = saved[key];
   }
   return result;
+}
+
+// Both preview surfaces send only the service and fixed voice settings.
+export function previewPayload(v, text) {
+  const model = modelFor(v);
+  const options = {
+    format: v.format,
+    sample_rate: v.sample_rate,
+    voice_id: v.voice_id,
+    sample_id: v.sample_id,
+    sample_text: v.sample_text,
+    speed: v.speed,
+    volume: v.volume,
+    extra: v.extra || {},
+  };
+  return {
+    text,
+    voice_language: '跟随正文',
+    advanced: {},
+    enable_advanced_tts: !!model,
+    ...(model ? {
+      custom_tts_id: model.id,
+      custom_tts_model: { ...model, ...options },
+    } : {
+      tts_provider_id: v.tts_provider_id,
+      voice_options: { model_id: sharedModel(v), host_revision: v.host_revision, ...options },
+    }),
+    emotion: v.emotion || '',
+    pitch: v.pitch ?? 0,
+  };
 }
 
 // The voice dialog and up to four script rows can share the same line.
@@ -48,15 +78,10 @@ export async function previewAudio(row, language, body) {
   const key = JSON.stringify(body, (field, value) => {
     if (field === 'custom_tts_model' && value)
       return { ...value, name: undefined, api_key: undefined, has_api_key: undefined, proxy: value.proxy || undefined };
-    // A complete draft supersedes voice_ref on the server. Preset IDs and
-    // display names do not change the service, tone, or playback parameters.
-    if (field === 'voice_ref' && body.voice_draft) return undefined;
-    if (field === 'voice_draft' && value) return { ...value, id: undefined, name: undefined };
     return value;
   });
   const { sounds } = cache;
-  // Borrow a matching request, not another row's two A/B slots. Repeated
-  // lines with different emotions must not evict one another on every play.
+  // Borrow a matching request while keeping two independent A/B slots per row.
   const entry = sounds.get(key) ||
     activeLines().find(c => c.line === line && c.sounds.has(key))?.sounds.get(key) ||
     {

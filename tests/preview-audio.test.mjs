@@ -5,7 +5,7 @@ import { loadState } from '../views/settings/store.js';
 
 globalThis.window ??= {};
 const bridge = window.AstrBotPluginView ??= {};
-const { previewAudio, hostedPreviewVoice, invalidateServicePreviews } = await import('../views/settings/preview-audio.js');
+const { previewAudio, previewPayload, hostedPreviewVoice, invalidateServicePreviews } = await import('../views/settings/preview-audio.js');
 
 function mockPreview() {
   const calls = [];
@@ -34,9 +34,10 @@ test('concurrent requests and unchanged segments reuse the same audio', async ()
 test('sound changes take effect, renaming and switching back to A do not resynthesize', async () => {
   const calls = mockPreview();
   const row = {};
-  const play = (id, speed, name) => previewAudio(row, '中文', {
-    text: '台词', voice_draft: { voice_id: id, name }, expression_test: { speed }, play: true,
-  });
+  loadState({ models: [{ id: 'direct' }] });
+  const play = (id, speed, name) => previewAudio(row, '中文', previewPayload({
+    active_custom_tts_id: 'direct', voice_id: id, speed, name,
+  }, '台词'));
   const a = await play('A', 1, '原名');
   assert.notEqual(await play('B', 1), a);
   assert.equal(await play('A', 1, '改名'), a);
@@ -80,22 +81,24 @@ test('repeated lines with three different readings do not evict one another', as
   loadState({ test: { script: { rows } } });
   for (let i = 0; i < 2; i++)
     for (const [index, row] of rows.entries())
-      await previewAudio(row, '中文', { text: '真的', expression_test: { emotion: index } });
+      await previewAudio(row, '中文', { text: '真的', pitch: index });
   assert.equal(calls.length, 3);
 });
 
-test('expression takes share equivalent full drafts, never a different tone or a bare reference', async () => {
+test('the cache includes fixed provider parameters, pitch and clone data, ignoring legacy tuning', async () => {
   const calls = mockPreview();
   const row = {};
-  const play = (id, tone) => previewAudio(row, '中文', {
-    text: '同一句', expression_test: { emotion: 'happy' }, play: true, voice_ref: id,
-    voice_draft: tone ? { id, name: id, voice_id: tone, active_custom_tts_id: 'service' } : undefined,
-  });
-  const first = await play('one', 'tone');
-  assert.equal(await play('two', 'tone'), first);
-  assert.notEqual(await play('two', 'other'), first);
-  assert.notEqual(await play('one'), await play('two'));
-  assert.equal(calls.length, 4);
+  const voice = { id: 'one', active_custom_tts_id: 'service', sample_id: 'clip', sample_text: '原文' };
+  loadState({ models: [{ id: 'service' }] });
+  const play = overrides => previewAudio(row, '中文', previewPayload({ ...voice, ...overrides }, '同一句'));
+  const first = await play();
+  assert.equal(await play({ id: 'two', emotion_tuning: { happy: { speed: 1.2 } } }), first);
+  for (const edit of [{ sample_id: 'new' }, { sample_text: '新原文' }, { emotion: 'cheerful' },
+    { extra: { styledegree: 1.2 } }, { pitch: 2 }, { volume: -3 }]) {
+    assert.notEqual(await play(edit), first);
+    assert.equal(await play(), first);
+  }
+  assert.equal(calls.length, 7);
 });
 
 test('live hosted playback restores preferred tuning and respects explicit model choices', async () => {

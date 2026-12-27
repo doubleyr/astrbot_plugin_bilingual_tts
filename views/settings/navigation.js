@@ -43,8 +43,8 @@ async function showPage() {
   if (viewState.page === 'studio') {
     viewState.studioAdding = false;
     viewState.dockExpanded = false;
-    viewState.exprController?.dispose();
-    viewState.exprController = null;
+    viewState.audition?.dispose();
+    viewState.audition = null;
     viewState.syncDock = null;
     studio.oninput = studio.onchange = null;
     studio.replaceChildren();

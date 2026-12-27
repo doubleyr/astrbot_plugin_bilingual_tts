@@ -40,13 +40,12 @@ from ..providers import (
     effective_profile,
     sanitize_extra,
 )
-from . import expression
 from .catalog import ProviderCatalog, hosted_audio_options
 from .cleaning import SpeechCleaner
 from .files import AudioFiles
 from .library import VoiceLibrary
 from .migration import LEGACY_FREQUENCY, LEGACY_KEYS, is_legacy_plan
-from .plans import VoicePlans
+from .plans import VoicePlans, has_selected_tone
 from .sessions import SessionDirectory
 from .validation import (
     clamp_int,
@@ -99,6 +98,20 @@ class Settings:
         rows = self.config.get("persona_voices", [])
         return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
+    def _saved_plans(self):
+        # Legacy rows have no ID. Give them a stable one until the first panel save,
+        # without rewriting the config just because an administrator opened it.
+        saved = {}
+        for index, row in enumerate(self.config.get("voice_plans") or []):
+            key = row.get("plan_id")
+            if not isinstance(key, str) or not key.strip() or key in saved:
+                # Preserve both rows if an imported file includes duplicate IDs.
+                key = f"legacy-{index}"
+                while key in saved:
+                    key += "-"
+            saved[key] = row
+        return saved
+
     def _export_routes(self):
         # 首次保存后以实际规则库为准，允许用户彻底清空列表。
         rules = list(self.config.get("voice_rules") or [])
@@ -107,20 +120,20 @@ class Settings:
         ):
             rules.insert(0, dict(id="default", name="默认规则", **RULE_DEFAULTS))
         plans = []
-        for row in self.config.get("voice_plans") or []:
-            plan = dict(row)
+        for plan_id, row in self._saved_plans().items():
+            plan = dict(row, plan_id=plan_id, draft=row.get("draft", False))
+            plan.pop("expression", None)
+            plan.pop("expression_preset_id", None)
             if isinstance(row.get("settings"), dict):
                 # Older probability plans stored arbitrary percentages in speak_tendency.
                 plan["settings"] = dict(row["settings"], speak_probability=speech_probability(row["settings"]))
-            try:
-                plan["expression"] = expression.for_plan(row, self.config.get("expression_presets"))
-            except ValueError:
-                plan["expression"] = None
-            plan.pop("expression_preset_id", None)
             plans.append(plan)
         return dict(
             voice_plans=plans,
-            voice_presets=self.config.get("voice_presets") or [],
+            voice_presets=[
+                {k: v for k, v in preset.items() if k != "emotion_tuning"}
+                for preset in self.config.get("voice_presets") or []
+            ],
             voice_rules=rules,
             rule_template=RULE_DEFAULTS,
         )
@@ -148,14 +161,28 @@ class Settings:
         plans = payload.get("voice_plans")
         if not isinstance(voices, list) or not isinstance(plans, list):
             raise ValueError("请刷新设置页，重新载入方案和声音")
-        if any(is_legacy_plan(row) for row in plans):
+        if payload.get("plan_version") != 3 or any(is_legacy_plan(row) for row in plans):
             raise ValueError("方案格式已更新，请刷新设置页后重新保存")
-        if any("expression" in row and row["expression"] is not None
-               for row in self.config.get("voice_plans") or []) and payload.get("expression_version") != 2:
-            raise ValueError("请刷新设置页，以保留情绪演绎参数")
         library = self._parse_rules(payload.get("voice_rules"))
-        presets = await self._parse_presets(voices, by_id, shared)
-        rows = [self._parse_plan(row, library, presets) for row in plans]
+        presets = self._parse_presets(voices, by_id, shared)
+        saved_plans = self._saved_plans()
+        rows = {}
+        activating = set()
+        for incoming in plans:
+            row = self._parse_plan(incoming, library, presets)
+            key = row["plan_id"]
+            if key in rows:
+                raise ValueError("方案标识重复，请刷新设置页")
+            old = saved_plans.get(key, {})
+            # Retired values remain local to their original row, even after reorder/rename.
+            for field in ("expression", "expression_preset_id"):
+                if field in old:
+                    row[field] = old[field]
+            if row["enabled"] and (old.get("enabled") is not True or old.get("draft")):
+                self._check_activation(row, presets, by_id)
+                activating.add(row["preset_id"])
+            rows[key] = row
+        await self._check_samples(presets, activating)
         # 只在保存方案时完成迁移。未被引用的旧模型保留原参数，直到首次用于声音。
         used = {v["active_custom_tts_id"] for v in presets.values()}
         for i, model in enumerate(models):
@@ -172,13 +199,47 @@ class Settings:
                 for key in ("voice_id", "speed", "volume"):
                     model.pop(key, None)
         return dict(
-            voice_plans=rows,
+            voice_plans=list(rows.values()),
             voice_presets=list(presets.values()),
             voice_rules=list(library.values()),
             persona_config_version=3,
             provider_models=[dict(id=k, model=v) for k, v in shared.items()],
             persona_voices=[],
         )
+
+    def _check_activation(self, row, presets, models):
+        # Already active plans can lose a service. Keep their position and text fallback.
+        name = row["name"]
+        if not (row["all_sessions"] or row["personas"] or row["sessions"] or row["users"]):
+            raise ValueError(f"请先为「{name}」选择目标")
+        if not row["rule_id"] or not row["preset_id"]:
+            raise ValueError(f"请先为「{name}」选择声音和规则")
+        voice = presets[row["preset_id"]]
+        direct = models.get(voice["active_custom_tts_id"])
+        host = voice["tts_provider_id"]
+        if not ((direct and direct["protocol"] in AUDIO_PROFILES)
+                or (host and self.catalog.connected_provider(host))):
+            raise ValueError(f"请先为「{name}」选择可用的语音服务")
+        if not has_selected_tone(voice):
+            raise ValueError(f"请先为「{name}」选择音色")
+
+    async def _check_samples(self, presets, activating):
+        # One library read per save, only for new bindings and newly enabled plans.
+        # A missing old recording must not prevent saving unrelated settings.
+        saved = self.plans.routes.presets
+        required = [
+            voice for ref, voice in presets.items() if voice.get("sample_id") and
+            (ref in activating or saved.get(ref, {}).get("sample_id") != voice["sample_id"])
+        ]
+        if not required:
+            return
+        try:
+            samples = await asyncio.to_thread(self.library.sample_ids)
+        except (sqlite3.Error, OSError):
+            raise ValueError("请检查音色库是否可用") from None
+        for voice in required:
+            if voice["sample_id"] not in samples:
+                raise ValueError(f"请为「{voice['name']}」重新选择参考音频")
 
     def _parse_rules(self, raw_rules):
         if not isinstance(raw_rules, list):
@@ -199,8 +260,7 @@ class Settings:
             library[rid] = dict(id=rid, name=label, **fields)
         return library
 
-    async def _parse_presets(self, voices, by_id, shared):
-        sample_ids = None
+    def _parse_presets(self, voices, by_id, shared):
         presets = {}
         for v in voices:
             if not isinstance(v, dict):
@@ -252,15 +312,7 @@ class Settings:
                 sample = check_text(v["sample_id"], 32, True)
                 if sample in self.library.deleting_samples:
                     raise ValueError("参考音频正在删除，请重新选择")
-                # 迁移后样本文件暂缺时仍可保存其它设置，不允许新绑定无效样本。
-                existing = old.get("sample_id") == sample
-                if not existing and sample_ids is None:
-                    try:
-                        # Never wait on SQLite in the event loop. The caller rechecks both revisions.
-                        sample_ids = await asyncio.to_thread(self.library.sample_ids)
-                    except (sqlite3.Error, OSError):
-                        raise ValueError("请检查音色库是否可用") from None
-                if (not existing and sample not in sample_ids) or vid or not (provider or mid):
+                if vid or not (provider or mid):
                     raise ValueError(f"请为「{name}」重新选择参考音频或音色")
                 adapter = codec(protocol) if protocol else None
                 if adapter and not adapter.supports_sample(model_name):
@@ -280,9 +332,8 @@ class Settings:
     @staticmethod
     def _apply_tuning(preset, v, legacy, protocol, model_name, profile, old):
         mid, provider, name = preset["active_custom_tts_id"], preset["tts_provider_id"], preset["name"]
-        tuning = expression.emotion_tuning(v.get("emotion_tuning", {}))
-        if tuning:
-            preset["emotion_tuning"] = tuning
+        if "emotion_tuning" in old:
+            preset["emotion_tuning"] = old["emotion_tuning"]
         if v.get("emotion"):
             preset["emotion"] = check_text(v["emotion"], 120).strip()
         if "pitch" in v:
@@ -336,15 +387,16 @@ class Settings:
             raise ValueError("方案格式无效")
         name = check_text(row.get("name"), 255, True).strip()
         ps, ss = targets(row.get("personas")), targets(row.get("sessions"))
-        if any(type(row.get(k)) is not bool for k in ("enabled", "all_sessions")):
+        if any(type(row.get(k)) is not bool for k in ("enabled", "all_sessions", "draft")):
             raise ValueError(f"方案「{name}」开关格式错误")
+        if row["draft"] and row["enabled"]:
+            raise ValueError(f"草稿「{name}」不能同时启用")
         mode = row.get("target_mode", "and")
         if mode not in ("or", "and"):
             raise ValueError("目标匹配方式无效")
         ref = check_text(row.get("preset_id"), 64)
         if ref not in presets:
             ref = ""
-        delivery = expression.for_plan(row, self.config.get("expression_presets"))
         data = row.get("settings")
         if (
             not isinstance(data, dict)
@@ -370,7 +422,8 @@ class Settings:
             users=normalize_user_id_list(row.get("users", [])),
             all_sessions=row["all_sessions"],
             preset_id=ref,
-            expression=delivery,
+            plan_id=check_text(row.get("plan_id"), 64, True),
+            draft=row["draft"],
             rule_id=rid,
             settings=settings,
         )
@@ -446,7 +499,7 @@ class Settings:
             "access_version": self._access_version,
         }
 
-    def _persist(self, previous, *, nested=False):
+    def _persist(self, previous):
         try:
             self.config.save_config()
         except Exception:
@@ -455,7 +508,7 @@ class Settings:
             return False
         if bool(previous.get("enable", True)) != self._access_values()["enable"]:
             self._access_version += 1
-        if nested or {k: v for k, v in previous.items() if k not in ACCESS_KEYS} != {
+        if {k: v for k, v in previous.items() if k not in ACCESS_KEYS} != {
             k: v for k, v in self.config.items() if k not in ACCESS_KEYS
         }:
             self._write_epoch = secrets.token_hex(16)
@@ -464,21 +517,22 @@ class Settings:
         self._last_write = None
         return True
 
-    def command_update(self, target, **changes):
-        # Commands update only flat switches/values. Restore the same row on failure,
-        # so a subsequent command cannot write into a detached copy.
-        if self.plans.closing:
+    def set_enabled(self, enabled: bool):
+        """The chat command and the panel's emergency switch share this write."""
+        if self.plans.closing or type(enabled) is not bool:
             return False
-        if all(target.get(key) == value for key, value in changes.items()):
+        if self.config.get("enable", True) is enabled:
             return True
         previous = dict(self.config)
-        old_target = dict(target)
-        target.update(changes)
-        if self._persist(previous, nested=target is not self.config):
-            return True
-        target.clear()
-        target.update(old_target)
-        return False
+        self.config["enable"] = enabled
+        return self._persist(previous)
+
+    def save_detached_presets(self, presets):
+        if self.plans.closing:
+            return False
+        previous = dict(self.config)
+        self.config["voice_presets"] = presets
+        return self._persist(previous)
 
     async def api_get_config(self):
         # One lightweight local check per hosted audition, including cache hits.
@@ -507,7 +561,6 @@ class Settings:
                 "library": library,
                 "personas": personas,
                 "routing": self._export_routes(),
-                "expression_catalog": expression.CATALOG,
                 "audio_profiles": AUDIO_PROFILES,
                 "extra_schemas": EXTRA_SCHEMAS,
                 "preview_samples": PREVIEW_SAMPLES,
@@ -678,7 +731,7 @@ class Settings:
                     raise ValueError("仅停用请求包含其他设置")
                 if current != expected:
                     return json_response(conflict)
-                if not self.command_update(self.config, enable=False):
+                if not self.set_enabled(False):
                     return error_response(SAVE_FAILED, status_code=500)
                 return self._record_write(token, save_id)
             raw_models = payload.get("custom_tts_models")

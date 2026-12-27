@@ -28,8 +28,7 @@ import {
   suggestPreviewLanguage,
 } from './models.js';
 import { loadState, state, syncState, targetIndex, viewState } from './store.js';
-import { dirty, flushChanges, retryChanges, snapshot, updateNotices } from './sync.js';
-import { adjustExpression } from './expression.js';
+import { dirty, flushChanges, retryChanges, setBaseline, updateNotices } from './sync.js';
 import { jumpToAbout, showPage, loadStudio, voiceTools } from './navigation.js';
 import {
   addPlan,
@@ -39,7 +38,9 @@ import {
   move,
   options,
   paintFrequency,
+  removeTarget,
   snapProb,
+  togglePlan,
   refresh,
   rename,
   render,
@@ -50,7 +51,7 @@ import { drop } from './drag.js';
 // The track is an inert surface. Only a horizontal drag starting on the thumb
 // changes a range. Native inputs retain keyboard and assistive technology support.
 document.addEventListener('pointerdown', (e) => {
-  const wrap = e.target.closest('.slider-wrap, .prob-track-wrap, .aud-single-wrap, .pause-track');
+  const wrap = e.target.closest('.slider-wrap, .prob-track-wrap, .pause-track');
   if (!wrap || !e.isPrimary || e.button !== 0 || wrap.hasAttribute('data-held')) return;
   const slider = wrap.querySelector('input[type=range]');
   if (slider.disabled) return;
@@ -107,7 +108,6 @@ function loadData(data) {
     models: cfg.custom_tts_models,
     voices: r.voice_presets,
     rules: r.voice_rules,
-    expressionCatalog: data.expression_catalog,
     template: r.rule_template,
     samples: data.preview_samples,
     test: { voice: r.voice_presets.length ? 0 : -1, words: '', language: '日语' },
@@ -123,7 +123,7 @@ function loadData(data) {
   $('#alert').hidden = !data.native_tts_enabled;
   if ($('#masterOff')) $('#masterOff').hidden = state.enabled;
   $('#version').textContent = 'v' + data.version;
-  syncState.baseline = snapshot();
+  setBaseline();
   showPage();
   updateNotices();
 }
@@ -300,8 +300,6 @@ document.addEventListener('click', (e) => {
     note.showModal();
     return;
   }
-  if (p && ['exLevel', 'exAdvanced'].includes(a))
-    return adjustExpression(p, a, btn.dataset.level, refresh);
   if (a === 'editPlanRule') {
     const r = ruleFor(p);
     if (!r) return editRule(null, p);
@@ -325,17 +323,8 @@ document.addEventListener('click', (e) => {
     refresh(p);
     return flushChanges();
   }
-  if (a === 'enabled') {
-    p.enabled = !p.enabled;
-    btn.setAttribute('aria-checked', String(p.enabled));
-    btn.closest('.card').classList.toggle('disabled', !p.enabled);
-    return flushChanges();
-  }
-  if (a === 'remove') {
-    p[btn.dataset.group].splice(Number(btn.dataset.i), 1);
-    refresh(p);
-    return flushChanges();
-  }
+  if (a === 'enabled') return togglePlan(p);
+  if (a === 'remove') return removeTarget(p, btn.dataset.group, Number(btn.dataset.i));
   if (a === 'targets') {
     const tab = btn.dataset.tab != null ? Number(btn.dataset.tab) : undefined;
     return chooseTargets(p, false, tab);
@@ -488,8 +477,8 @@ configureDialogs(() => {
   // popup() removes the editor before the dialog opens. Detach all readers first.
   if (viewState.page === 'studio') {
     viewState.syncDock = null;
-    viewState.exprController?.dispose();
-    viewState.exprController = null;
+    viewState.audition?.dispose();
+    viewState.audition = null;
   }
   voiceTools?.endSample();
   drop(true);

@@ -203,7 +203,7 @@ const player = new Audio();
 let waveMedia = player;
 let sampleUrl = '';
 function endSample(clear = true) {
-  if (viewState.exprController?.isPlaying()) viewState.exprController.stopTakes();
+  if (viewState.audition?.isPlaying()) viewState.audition.stopTakes();
   viewState.generation++;
   viewState.speaking = null;
   waveMedia.pause();
