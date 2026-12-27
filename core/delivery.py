@@ -51,13 +51,13 @@ from .turn import FinalBody, reply_state, voice_allowed, voice_score
 
 # Enclosed digits, dingbats and CJK numerals, including double and dark circles.
 _CIRCLED_NUMBER = re.compile(r"[①-⑳⓪-⓿❶-➓㉈-㉏㉑-㉟㊀-㊉㊱-㊿🄋🄌]")
-_LIST_ITEM = re.compile(r"^[\s>]*(?:[-*+•]\s+|\(?[0-9一二三四五六七八九十]+[)、]|\d+\.(?!\d))")
+_LIST_ITEM = re.compile(r"^[\s>]*(?:[-*+]\s+|[•‣◦▪●]|\(?[0-9一二三四五六七八九十]+[)、]|\d+\.(?!\d))")
 
 
 def _requires_text(body: str) -> bool:
     """Keep material that needs to be copied or read as a structure."""
     # Preserve the marker before NFKC turns e.g. ① into a bare digit.
-    body = unicodedata.normalize("NFKC", _CIRCLED_NUMBER.sub("• ", body))
+    body = unicodedata.normalize("NFKC", _CIRCLED_NUMBER.sub("•", body))
     if URL_PATTERN.search(body) or (may_have_code(body) and CODE_PATTERN.search(body)):
         return True
     rows = body.splitlines()

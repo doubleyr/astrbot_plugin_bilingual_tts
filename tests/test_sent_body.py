@@ -1382,6 +1382,8 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
             ("示例\n```sh\npwd\n```", "请看示例"),
             ("日期 | 星期\n--- | ---\n今天 | 周一", "周一"),
             ("- 备份\n- 安装", "请安装"),
+            ("•备份\n•安装", "先备份再安装"),
+            ("> ●备份\n> ●安装", "先备份再安装"),
             ("一、备份\n二、安装", "请安装"),
             ("1. 备份\n2. 安装", "1. 备份，2. 安装"),
             ("① 备份\n② 安装", "先备份再安装"),
@@ -1417,7 +1419,7 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                     delivery.synthesis.provider_audio.assert_not_awaited()
 
     async def test_voice_only_preserves_list_components_across_attachments(self):
-        for first, second in (("- 备份", "- 安装"), ("①备份", "②安装"),
+        for first, second in (("- 备份", "- 安装"), ("•备份", "•安装"), ("①备份", "②安装"),
                               ("➊备份", "➋安装"), ("> - 备份", "> - 安装")):
             with self.subTest(first=first):
                 _, rhythm, _, _, delivery, event = self.stack(output="voice_only")
@@ -1479,6 +1481,8 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
             ("明天 １８:４５ 发车", "明日18時45分に発車します。"),
             ("请把旧文件复制到新文件夹，然后关闭窗口。", "古いファイルを新しいフォルダにコピーしてから閉じてください。"),
             ("①备份，②安装。", "先备份再安装。"),
+            ("•备份，•安装。", "先备份再安装。"),
+            ("-1℃\n-2℃", "零下一度到零下两度"),
             ("> 晚安\n> 明天见。", "おやすみ、また明日。"),
             ("1.5 米\n2.5 米", "一米五和两米五。"),
         ):
