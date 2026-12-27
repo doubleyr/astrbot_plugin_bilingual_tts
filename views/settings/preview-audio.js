@@ -1,5 +1,5 @@
 import { bounded, bridge } from './bridge.js';
-import { audioValues, effectiveProfile, modelFor, providerFor, serviceProfile } from './models.js';
+import { audioValues, effectiveProfile, modelFor, playbackVolume, providerFor, serviceProfile } from './models.js';
 import { state } from './store.js';
 
 // The modal and the one-line studio editor own the very same draft. Once a
@@ -27,12 +27,14 @@ export async function hostedPreviewVoice(voice) {
     if (!profile?.[key]) delete result[key];
     else if (!previous?.[key] && saved?.[key] != null) result[key] = saved[key];
   }
+  if (result.volume != null) result.volume = playbackVolume(profile, result.volume);
   return result;
 }
 
 // Both preview surfaces send only the service and fixed voice settings.
 export function previewPayload(v, text) {
   const model = modelFor(v);
+  const profile = model?.protocol && serviceProfile(model.protocol, model.model);
   const options = {
     format: v.format,
     sample_rate: v.sample_rate,
@@ -40,7 +42,7 @@ export function previewPayload(v, text) {
     sample_id: v.sample_id || undefined,
     sample_text: (v.sample_id && v.sample_text) || undefined,
     speed: v.speed != null && v.speed !== '' ? Number(v.speed) : undefined,
-    volume: v.volume != null && v.volume !== '' ? Number(v.volume) : undefined,
+    volume: v.volume != null && v.volume !== '' ? playbackVolume(profile, v.volume) : undefined,
     pitch: Number(v.pitch || 0),
     extra: v.extra || {},
   };
@@ -93,11 +95,18 @@ export function invalidateServicePreviews(id) {
       }
 }
 function requestKey(body) {
+  const service = body.custom_tts_model || providerFor(body);
+  const profile = service?.protocol && serviceProfile(service.protocol, body.voice_options?.model_id || service.model);
   // Replacing credentials explicitly invalidates this service. Never keep a
   // plaintext key here or miss the cache when the server acknowledges it.
   return JSON.stringify(body, (field, value) => {
     if (field === 'custom_tts_model' && value)
       return { ...value, name: undefined, api_key: undefined, has_api_key: undefined, proxy: value.proxy || undefined };
+    // Keep dB in the request. Only the cache compares the service's discrete gain levels.
+    if (field === 'voice_options' && profile?.volume && profile.volume_scale) {
+      const db = playbackVolume(profile, value.volume);
+      return { ...value, volume: Math.round(profile.volume_scale * 10 ** (db / 20)) };
+    }
     return value;
   });
 }

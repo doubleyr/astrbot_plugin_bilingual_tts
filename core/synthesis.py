@@ -22,6 +22,7 @@ from ..providers import (
     codec,
     effective_profile,
     endpoint,
+    playback_volume,
     sanitize_extra,
 )
 from ..providers.common import (
@@ -172,8 +173,7 @@ class Synthesizer:
         speed_min = float(profile.get("speed_min", 0.25))
         speed_max = float(profile.get("speed_max", 2.0))
         speed = round(max(speed_min, min(speed_max, speed)), 2) if profile.get("speed") else 1.0
-        raw_volume = model_cfg.get("volume")
-        volume = float(raw_volume) if (profile.get("volume") and raw_volume is not None) else 0.0
+        volume = playback_volume(profile, model_cfg.get("volume"))
 
         provider = codec(protocol)
         pitch = clamp_int(model_cfg.get("preview_pitch"), 0, -12, 12) if profile.get("pitch") else 0

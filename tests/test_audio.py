@@ -125,6 +125,36 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(providers.effective_profile("openai", model)["cloning"], "cloud")
                 self.assertFalse(providers.codec("openai").supports_sample(model))
 
+    def test_preview_volume_scale_matches_every_slider_step_on_the_wire(self):
+        # Convert each protocol's encoded gain to its smallest integer unit.
+        def edge_gain(request):
+            percent = providers.edge_tts.format_prosody(1, request.request.volume, 0)[1]
+            return 100 + int(percent.removesuffix("%"))
+
+        def body(request):
+            return json.loads(request.encoded.payload)
+
+        for protocol, low, high, gain in (
+            ("dashscope", -20, 6, lambda r: body(r)["input"]["volume"]),
+            ("volcengine", -6, 6, lambda r: body(r)["req_params"]["audio_params"]["loudness_ratio"] * 100),
+            ("stepfun", -20, 6, lambda r: body(r)["volume"] * 100),
+            ("edge_tts", -20, 6, edge_gain),
+            ("minimax", -20, 20, lambda r: body(r)["voice_setting"]["vol"] * 100),
+        ):
+            with self.subTest(protocol=protocol):
+                profile = providers.effective_profile(protocol)
+                self.assertEqual(providers.volume_bounds(profile), (low, high))
+                for step in range(-200, 201):
+                    cfg = dict(MODEL, protocol=protocol, volume=step / 10)
+                    request = self.syn._prepare_custom_tts_request(cfg, "你好")
+                    db = max(low, min(high, cfg["volume"]))
+                    self.assertEqual(request.request.volume, db)
+                    self.assertAlmostEqual(gain(request), round(profile["volume_scale"] * 10 ** (db / 20)))
+        for protocol in ("fish_audio", "azure"):
+            profile = providers.effective_profile(protocol)
+            self.assertNotIn("volume_scale", profile)
+            self.assertEqual(providers.volume_bounds(profile), (-20, 20))
+
     async def test_background_queue_preserves_each_turn_and_releases_waiters(self):
         queue = runtime.DeliveryQueue(Counter())
         self.addAsyncCleanup(queue.close)

@@ -291,6 +291,31 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.save(self.copy_voice_for_first_plan(speed=0.85)))["code"], 400)
         self.assertEqual(self.config, before)
 
+    async def test_volume_limits_for_edits_and_saved_preferences(self):
+        self.config["custom_tts_models"][0].update(protocol="volcengine", model="seed-tts-2.0")
+        self.config["voice_presets"][0]["volume"] = -20
+        first, second = self.share_voice_and_rule()
+        for value in (-20, -6.1, 6.1, True):
+            with self.subTest(value=value):
+                payload = self.copy_voice_for_first_plan(volume=value)
+                self.assertEqual((await self.save(payload))["code"], 400)
+        payload = self.copy_voice_for_first_plan(copy_from_id="one", speed=1.2)
+        async with self.plans.voice_scope(first), self.plans.voice_scope(second):
+            self.assertEqual(self.plans.get_active_custom_tts_model()["volume"], -6)
+            self.assertTrue((await self.save(payload))["saved"])
+            self.assertEqual([v["volume"] for v in self.config["voice_presets"]], [-20, -20])
+            self.assertTrue(self.plans.still_allowed(second))
+            for value in (-6.1, 6.1):
+                payload = self.payload()
+                payload["voice_presets"][0]["volume"] = value
+                self.assertEqual((await self.save(payload))["code"], 400)
+            for value in (-6, 6):
+                payload = self.payload()
+                payload["voice_presets"][0]["volume"] = value
+                self.assertTrue((await self.save(payload))["saved"])
+                self.assertEqual(self.config["voice_presets"][0]["volume"], value)
+                self.assertEqual(self.plans.still_allowed(second), value == -6)
+
     async def test_direct_model_switch_adapts_playback_and_preserves_saved_tuning(self):
         self.config["custom_tts_models"][0].update(protocol="dashscope", model="cosyvoice-v3-flash")
         self.config["voice_presets"][0].update(
@@ -305,7 +330,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.config["voice_presets"], [original])
         async with self.plans.voice_scope(first):
             active = self.plans.get_active_custom_tts_model()
-            self.assertEqual((active["format"], active["sample_rate"]), ("wav", 0))
+            self.assertEqual((active["format"], active["sample_rate"], active["volume"]), ("wav", 0, 0))
         for changes in (dict(sample_rate=16000), dict(copy_from_id="missing")):
             payload = self.copy_voice_for_first_plan(**{"copy_from_id": "one", **changes})
             self.assertEqual((await self.save(payload))["code"], 400)
@@ -320,7 +345,8 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         for persona, vid in (("甲", "new"), ("乙", "a")):
             voice = self.plans._plan_voice(persona, event())
             self.assertEqual((voice["format"], voice["sample_rate"], voice["voice_id"]), ("opus", 24000, vid))
-            self.assertEqual((voice["speed"], voice["volume"], voice["pitch"]), (1.6, 7, 3))
+            self.assertEqual((voice["speed"], voice["volume"], voice["pitch"]), (1.6, 6, 3))
+        self.assertEqual([v["volume"] for v in self.config["voice_presets"]], [7, 7])
 
     async def test_local_copy_keeps_host_preferences_only_when_inherited_unchanged(self):
         self.share_voice_and_rule()
@@ -657,7 +683,11 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         cfg["model"] = "cosyvoice-v3-flash"
         live = self.plans._plan_voice("default", event())
         self.assertEqual((live["format"], live["sample_rate"], live["speed"], live["volume"]),
-                         ("opus", 24000, 1.6, 7))
+                         ("opus", 24000, 1.6, 6))
+        self.assertEqual(self.config["voice_presets"][0]["volume"], 7)
+        payload = self.payload()
+        payload["voice_presets"][0]["volume"] = 8
+        self.assertEqual((await self.save(payload))["code"], 400)
         payload = self.payload()
         payload["provider_models"] = [dict(id="host", model="qwen3-tts-flash")]
         self.assertTrue((await self.save(payload))["saved"])
@@ -828,6 +858,55 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     validate_config(cfg)
         self.assertEqual(self.config.writes, 0)
+
+    async def test_host_model_change_does_not_block_unrelated_saves_or_allow_stale_clips(self):
+        host = dict(type="openai_tts_api", id="host", model=defaults.COSYVOICE_MODEL)
+        self.context.get_all_tts_providers = lambda: [NS(provider_config=host)]
+        sample = "b" * 32
+        self.settings.library.sample_ids = MagicMock(return_value={sample})
+        payload = self.payload()
+        payload["voice_presets"].append(dict(
+            id="clip", name="托管录音", tts_provider_id="host", active_custom_tts_id="",
+            voice_id="", sample_id=sample, sample_text="晚安",
+        ))
+        self.assertTrue((await self.save(payload))["saved"])
+        original = deepcopy(self.config["voice_presets"][1])
+        self.settings.library.sample_ids.reset_mock()
+        host["model"] = "tts-1"
+
+        # Even an unused recording used to block turning off the direct plan.
+        await self.edit_plan(status="disabled")
+        self.assertEqual(self.config["voice_plans"][0]["status"], "disabled")
+        self.assertEqual(self.config["voice_presets"][1], original)
+        await self.edit_plan(status="enabled")
+        self.settings.library.sample_ids.assert_not_called()
+        for change in ("bind", "copy", "replace", "edit"):
+            with self.subTest(change=change):
+                payload = self.payload()
+                voice = payload["voice_presets"][1]
+                if change == "bind":
+                    payload["voice_plans"][0]["preset_id"] = "clip"
+                elif change == "copy":
+                    payload["voice_presets"].append(dict(voice, id="copy", copy_from_id="clip"))
+                elif change == "replace":
+                    voice["sample_id"] = "a" * 32
+                else:
+                    voice["sample_text"] = "新原文"
+                self.assertIn("云端音色", (await self.save(payload))["error"])
+
+        host["model"] = defaults.COSYVOICE_MODEL
+        await self.edit_plan(preset_id="clip")
+        self.assertTrue(self.plans._plan_voice("default", event())["_enabled"])
+        host["model"] = "tts-1"
+        self.assertFalse(self.plans._plan_voice("default", event())["_enabled"])
+        await self.edit_plan(status="disabled")
+        payload = self.payload()
+        payload["voice_plans"][0]["status"] = "enabled"
+        self.assertIn("云端音色", (await self.save(payload))["error"])
+        self.assertEqual(self.config["voice_presets"][1], original)
+        host["model"] = defaults.COSYVOICE_MODEL
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertEqual(self.plans._plan_voice("default", event())["sample_id"], sample)
 
     async def test_activation_and_new_bindings_share_one_library_read(self):
         self.config["custom_tts_models"][0]["protocol"] = "fish_audio"

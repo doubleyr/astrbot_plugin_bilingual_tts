@@ -21,6 +21,13 @@ function sharedModel(v) {
 }
 export const ratesFor = (profile, format) =>
   profile.format_rates?.[format] ?? (profile.fixed?.includes(format) ? [0] : profile.rates);
+export function volumeRange(profile) {
+  return [profile?.volume_min ?? -20, profile?.volume_max ?? 20];
+}
+export function playbackVolume(profile, value) {
+  const [min, max] = volumeRange(profile);
+  return Math.max(min, Math.min(max, Number(value ?? 0)));
+}
 export function audioValues(profile, v) {
   if (!profile) return {};
   const format = profile.formats.includes(v.format) ? v.format : profile.formats[0];
@@ -337,7 +344,9 @@ function needsTone(v) {
   if (!v || !controlsFor(v)) return false;
   const tones = [v.voice_id?.trim(), v.sample_id, v.use_default_tone === true].filter(Boolean);
   if (v.tone_missing || tones.length !== 1) return true;
-  return !!v.sample_id && !state.library.some((t) => t.mime && t.id === v.sample_id);
+  return !!v.sample_id && (effectiveProfile(v).cloning !== 'instant' ||
+    (usesText(cloneProtocol(v)) && !v.sample_text) ||
+    !state.library.some((t) => t.mime && t.id === v.sample_id));
 }
 const isCosy = (v) =>
   controlsFor(v)?.protocol === 'openai' && effectiveProfile(v).cloning === 'instant';

@@ -25,12 +25,14 @@ import {
   modelFor,
   modelUsers,
   needsTone,
+  playbackVolume,
   protocols,
   providerFor,
   sharedModel,
   sourceKey,
   uid,
   voiceUsers,
+  volumeRange,
 } from './models.js';
 import { state, syncState, viewState } from './store.js';
 import { copyOrigin, flushChanges, updateFirstPlan } from './sync.js';
@@ -65,6 +67,7 @@ function editVoice(p, i, draft, back) {
   const min = profile?.speed_min ?? 0.25;
   const max = profile?.speed_max ?? 2;
   const volumeSupported = !!profile?.volume;
+  const [volumeMin, volumeMax] = volumeRange(profile);
   const current = sourceKey(v);
   const missing = current && !controls;
   const connections = serviceEntries();
@@ -114,7 +117,7 @@ function editVoice(p, i, draft, back) {
     const cfg = snapMap[id],
       def = cfg.def;
     if (!profile[id]) return '';
-    const raw = v[id];
+    const raw = id === 'volume' ? playbackVolume(profile, v.volume) : v[id];
     const cur = raw === '' || raw == null || !Number.isFinite(Number(raw)) ? def : Number(raw);
     const display = cur === def ? '' : cur;
     if (!inline) return `<label class="field plan-num">${label}
@@ -184,7 +187,7 @@ function editVoice(p, i, draft, back) {
     ? `<div id="direct">
   ${profile.speed || profile.volume || profile.pitch ? `<div class="voice-params">
    ${numeric('语速', 'speed', min, max, '.01', '×')}
-   ${numeric('音量', 'volume', -20, 20, '.1', 'dB')}
+   ${numeric('音量', 'volume', volumeMin, volumeMax, '.1', 'dB')}
    ${numeric('音调', 'pitch', -12, 12, 1, '')}
   </div>` : '<small>当前模型使用固定语速、音量和音调。</small>'}
   ${inline ? '<div id="phonePreview"></div>' : ''}
@@ -482,6 +485,9 @@ function editVoice(p, i, draft, back) {
     }
     for (const key of ['speed', 'volume', 'pitch'])
       if (!profile[key] && saved[key] != null) voice[key] = saved[key];
+    // The editor shows the playable level. A rename must not overwrite an older preference.
+    if (profile.volume && saved.volume != null && Number(voice.volume) === playbackVolume(profile, saved.volume))
+      voice.volume = saved.volume;
     return voice;
   }
   const readDraft = () => retainPreferences(read(), v);
@@ -616,14 +622,14 @@ function editVoice(p, i, draft, back) {
     };
     const d = read();
     if (!controls) return warn('请先选择或添加语音服务');
-    if (needsTone(d)) return warn('尚未选择有效音色。');
     if (d.sample_id && profile.cloning !== 'instant')
       return warn(profile.cloning === 'cloud' ? '请重新选择音色或先创建云端音色' : '当前语音服务不支持参考音频克隆');
     if (d.sample_id && (isCosy(d) || controls.protocol === 'fish_audio') && !d.sample_text)
       return warn('请前往音色管理补充原文后重新选用');
+    if (needsTone(d)) return warn('尚未选择有效音色。');
     if (profile.speed && !$('#speed').checkValidity()) return warn('语速范围为 ' + min + ' 到 ' + max + '，最多两位小数');
     if (volumeSupported && !$('#volume').checkValidity())
-      return warn('音量范围为 -20 到 20 dB，最多一位小数');
+      return warn(`音量范围为 ${volumeMin} 到 ${volumeMax} dB，最多一位小数`);
     if (profile.pitch && $('#pitch') && !$('#pitch').checkValidity()) return warn('音调应为 -12 到 12 的整数');
     for (const el of root.querySelectorAll('[data-extra]')) {
       if (!el.disabled && !el.checkValidity()) {
@@ -665,6 +671,7 @@ function editVoice(p, i, draft, back) {
       const fmt = audioValues(profile, original);
       const adapted = (original.format && original.format !== fmt.format) ||
         (original.sample_rate != null && original.sample_rate !== fmt.sample_rate) ||
+        (original.volume != null && original.volume !== playbackVolume(profile, original.volume)) ||
         ['speed', 'volume'].some(k => !profile[k] && original[k] != null);
       const source = scope.fork ? copyOrigin(original) : original.copy_from_id;
       if (source && (voice.tts_provider_id || adapted)) voice.copy_from_id = source;

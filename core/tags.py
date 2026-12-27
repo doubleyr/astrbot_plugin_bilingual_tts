@@ -147,6 +147,7 @@ class ReplyText:
     script: str = ""
     score: int | None = None
     changed: bool = False
+    body_parts: tuple[str, ...] = ()
 
     @property
     def visible(self):

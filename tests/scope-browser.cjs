@@ -11,7 +11,7 @@ const voice = {
 };
 const rule = defaultRule;
 
-async function openSettings(t, { mobile = false, voices = [voice], ruleId = 'default', count = 2, disabled = false, qwen = false } = {}) {
+async function openSettings(t, { mobile = false, voices = [voice], ruleId = 'default', count = 2, disabled = false, qwen = false, prepare } = {}) {
   const { fresh } = await import('../views/settings/models.js');
   const fixture = {
     version: 'test', revision: { body: 'plans', access: 'on' },
@@ -44,6 +44,7 @@ async function openSettings(t, { mobile = false, voices = [voice], ruleId = 'def
       { key: 'bit_rate', label: 'Opus 码率', type: 'int', min: 6, max: 510, only_format: 'opus', non_qwen3: true },
     ] };
   }
+  prepare?.(fixture);
   return openPanel(t, fixture, config => {
     window.saves = [];
     window.previews = [];
@@ -78,6 +79,21 @@ async function saved(page) {
   await page.waitForSelector('#sync[data-state=saved]', { state: 'attached' });
   return page.evaluate(() => saves.at(-1));
 }
+
+test('an incompatible hosted recording can be disabled and cannot be re-enabled', async t => {
+  const clip = { ...voice, active_custom_tts_id: '', tts_provider_id: 'host', sample_rate: 0 };
+  const page = await openSettings(t, { count: 1, voices: [clip], prepare(config) {
+    config.tts_providers = [{ id: 'host', protocol: 'openai', model: 'tts-1' }];
+    config.audio_profiles.openai = { formats: ['mp3', 'wav'], rates: [0], cloning: 'cloud' };
+  } });
+  assert.match(await page.textContent('.caption'), /音色/);
+  await page.click('[data-a=enabled]');
+  const result = await saved(page);
+  assert.equal(result.voice_plans[0].status, 'disabled');
+  assert.deepEqual(result.voice_presets, [clip]);
+  assert.ok(await page.isDisabled('[data-a=enabled]'));
+});
+
 async function noChange(page) {
   await page.click(await page.isDisabled(accept) ? cancel : accept);
   assert.equal(await page.evaluate(() => saves.length), 0);
@@ -264,6 +280,43 @@ test('a shared service edit lists all users and saves separately from an unsaved
   assert.equal(await page.inputValue('#speed'), '1.1');
   assert.equal(await page.evaluate(() => saves.length), 1);
 });
+
+for (const [protocol, model, min, scale, stored, shown] of [
+  ['dashscope', 'cosyvoice-v3-flash', -20, 50, 20, 6],
+  ['volcengine', 'seed-tts-2.0', -6, 100, -20, -6],
+]) {
+  test(`${protocol} displays effective volume without rewriting a shared preference`, async t => {
+    const page = await openSettings(t, { prepare(fixture) {
+      Object.assign(fixture.config.custom_tts_models[0], { protocol, model });
+      fixture.audio_profiles[protocol] = {
+        formats: ['wav'], rates: [24000], speed: true, volume: true,
+        volume_min: min, volume_max: 6, volume_scale: scale,
+      };
+      fixture.routing.voice_presets = [{
+        id: 'original', name: '原声', active_custom_tts_id: 'service', tts_provider_id: '',
+        voice_id: 'a', format: 'wav', sample_rate: 24000, speed: 1, volume: stored,
+      }];
+    } });
+    await page.click('[data-a=audition]');
+    assert.equal(await page.inputValue('#volume'), String(shown));
+    await page.click('#play');
+    await page.waitForSelector('#download');
+    assert.equal(await page.evaluate(() => previews[0].voice_options.volume), shown);
+    await noChange(page);
+    await page.click('[data-page=studio]');
+    for (const selector of ['#volume', '[data-range=volume]']) {
+      assert.deepEqual(await page.locator(selector).evaluate(el =>
+        [Number(el.min), Number(el.max), el.valueAsNumber]), [min, 6, shown]);
+    }
+    assert.ok(await page.isDisabled('#saveVoice'));
+    await page.fill('#speed', '1.2');
+    await page.click('#saveVoice');
+    assert.deepEqual((await saved(page)).voice_presets.map(v => v.volume), [stored]);
+    await page.fill('#volume', '3');
+    await page.click('#saveVoice');
+    assert.deepEqual((await saved(page)).voice_presets.map(v => v.volume), [3]);
+  });
+}
 
 test('a disabled option on a direct model is not an edit in the plan or studio', async t => {
   const original = {
