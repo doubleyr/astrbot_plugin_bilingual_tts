@@ -2,13 +2,97 @@
 import json
 import unittest
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import test_plans as plan_cases
 import test_sent_body as reply_cases
 
 
 class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_text_completion_counts_only_the_required_parts_once_before_the_hook(self):
+        _, rhythm, _, _, delivery, event = reply_cases.ProductTests().stack()
+        first = reply_cases.Plain("第一段")
+        last = reply_cases.Plain("第二段")
+        event.result = NS(chain=[first, last], result_content_type="llm")
+        await delivery.handle_bilingual_tts(event)
+        for part in [reply_cases.Plain("额外通知"), first, first, reply_cases.Plain("第二段"), last]:
+            await event.send(NS(chain=[part]))
+        row, = rhythm.logs.export()
+        calls = [s for s in row["steps"] if s["stage"] == "body"]
+        self.assertEqual([(s["parts"], s["required"], s["complete"]) for s in calls],
+                         [(1, 2, False), (1, 2, True)])
+        await delivery.on_after_message_sent(event)
+        self.assertEqual(next(rhythm.logs.export())["steps"][-1]["status"], "confirmed")
+
+    async def test_line_token_for_a_notice_does_not_create_text_evidence(self):
+        _, rhythm, _, _, delivery, event = reply_cases.ProductTests().stack()
+        event.result = NS(chain=[reply_cases.Plain("仅进度")], result_content_type="general")
+        with (
+            patch.object(reply_cases.delivery_module, "native_sender", return_value="line"),
+            patch.object(reply_cases.outbound_module, "native_sender", return_value="line"),
+            patch.object(reply_cases.outbound_module, "send_line_body", AsyncMock(return_value=True)) as send,
+        ):
+            await delivery.handle_bilingual_tts(event)
+            await event.send(event.result)
+            await delivery.on_after_message_sent(event)
+            send.assert_awaited_once()
+        self.assertFalse(any(s["stage"] == "body" for s in next(rhythm.logs.export())["steps"]))
+
+    async def test_quote_references_the_matching_turn_without_copying_its_contents(self):
+        plans, rhythm, prompts, _, _, source = reply_cases.ProductTests().stack()
+        rhythm.record_voice_transcript(source, "较早的台词", {"message_id": -123456})
+        newer = NS(get_self_id=source.get_self_id)
+        rhythm.logs.begin(newer, plans)
+        rhythm.record_voice_transcript(newer, "刚刚的台词", {"message_id": 777})
+        rhythm.logs.debug = True
+
+        async def quote():
+            event = NS(get_self_id=source.get_self_id,
+                       message_obj=NS(message=[NS(type="reply", id="-123456", sender_id="A")]))
+            rhythm.logs.begin(event, plans)
+            for _ in range(2):
+                req = NS(system_prompt="", extra_user_content_parts=[])
+                await prompts.inject_voice_prompt_scoped(event, req)
+                self.assertIn("较早的台词", req.extra_user_content_parts[0].text)
+                self.assertNotIn("刚刚的台词", req.extra_user_content_parts[0].text)
+            row = next(rhythm.logs.export())
+            self.assertEqual(row["content"], {})
+            self.assertNotIn("台词", json.dumps(row, ensure_ascii=False))
+            self.assertNotIn("-123456", json.dumps(row))
+            match, = [s for s in row["steps"] if s["stage"] == "quote"]
+            self.assertEqual(match["status"], "matched")
+            return match
+
+        match = await quote()
+        self.assertEqual(match["source_turn"], 1)
+        # Advance the ring past the original but keep its reply in view.
+        for _ in range(rhythm.logs.rows.maxlen - 2):
+            rhythm.logs.begin(NS(), plans)
+        self.assertNotIn("source_turn", json.dumps(list(rhythm.logs.export())))
+        self.assertEqual(match["source_turn"], 1)
+        rhythm.logs.clear()
+        self.assertNotIn("source_turn", await quote())
+
+    async def test_invalid_ambiguous_or_disallowed_quotes_do_not_claim_a_match(self):
+        plans, rhythm, prompts, _, _, source = reply_cases.ProductTests().stack()
+        rhythm.record_voice_transcript(source, "这一条", {"message_id": "m"})
+        for text in ("甲", "乙"):
+            rhythm.record_voice_transcript(source, text, {"message_id": "duplicate"})
+        valid = NS(type="reply", id="m", sender_id="A")
+        for chain, bot, allowed in (
+            ([], "A", True), ([valid, valid], "A", True), ([valid], "B", True),
+            ([NS(type="reply", id="m", sender_id="C")], "A", True),
+            ([NS(type="reply", id="duplicate")], "A", True),
+            ([NS(type="reply", id="unknown")], "A", True), ([valid], "A", False),
+        ):
+            plans.still_allowed.return_value = allowed
+            event = NS(get_self_id=lambda: bot, message_obj=NS(message=chain))
+            rhythm.logs.begin(event, plans)
+            req = NS(system_prompt="", extra_user_content_parts=[])
+            await prompts.inject_voice_prompt_scoped(event, req)
+            self.assertFalse(any("引用语音上下文" in p.text for p in req.extra_user_content_parts))
+            self.assertFalse(any(s["stage"] == "quote" for s in next(rhythm.logs.export())["steps"]))
+
     async def test_snapshot_labels_stay_with_turn_and_credentials_stay_out(self):
         fixture = plan_cases.PlanTests()
         fixture.setUp()

@@ -39,6 +39,15 @@ def content(event, key, text):
         row["content"][key] = str(text)[:10000] + ("…（已截断）" if len(str(text)) > 10000 else "")
 
 
+def quote_matched(event, source_turn):
+    """A turn may prepare multiple model requests for the same reply."""
+    state = existing_reply(event)
+    row = state.log if state else None
+    if row is not None and "_quote" not in row:
+        row["_quote"] = source_turn
+        step_state(state, "quote", "matched")
+
+
 def model_done(event):
     state = existing_reply(event)
     if state and state.model_start is not None:
@@ -83,9 +92,15 @@ class TurnLogs:
         self.rows.clear()
 
     def export(self):
+        retained = {row["id"] for row in self.rows}
         for row in self.rows:
             data = {k: v for k, v in row.items() if not k.startswith("_")}
             data["content_enabled"] = "content" in row
+            # Transcript lookup outlives cleared and evicted diagnostic rows.
+            if (source := row.get("_quote")) in retained:
+                data["steps"] = [
+                    dict(s, source_turn=source) if s["stage"] == "quote" else s for s in row["steps"]
+                ]
             if row["status"] in ("pending", "waiting_body"):
                 data["ms"] = min(elapsed(row["_start"]), row["ms"] + 60000)
                 if data["ms"] - row["ms"] >= 60000:

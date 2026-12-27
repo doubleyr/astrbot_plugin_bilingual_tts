@@ -1604,14 +1604,14 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         rhythm.record_voice_transcript(event, "只在本会话可见", {"message_id": "m"})
         clip = delivery_module.DeferredSpeech("第一")
         self.assertTrue(rhythm.reserve_group(event, clip))
-        self.assertEqual(rhythm.quoted_transcript(event), "只在本会话可见")
+        self.assertEqual(rhythm.match_quote(event).text, "只在本会话可见")
         event.get_self_id = lambda: "B"
         self.assertFalse(rhythm.is_group_in_cooldown(event))
-        self.assertEqual(rhythm.quoted_transcript(event), "")
+        self.assertIsNone(rhythm.match_quote(event))
         event.get_self_id = lambda: "A"
         rhythm.sessions.extract_event_identity.return_value = ("second", "group", "u2", "shared")
         self.assertTrue(rhythm.is_group_in_cooldown(event))
-        self.assertEqual(rhythm.quoted_transcript(event), "")
+        self.assertIsNone(rhythm.match_quote(event))
 
     async def test_static_tool_prompt_under_reentry_and_cooldown(self):
         variants = []

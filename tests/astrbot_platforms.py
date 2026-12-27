@@ -201,6 +201,7 @@ async def check_onebot(event, path, platform, chat, deliver):
     from aiocqhttp import Event
     from astrbot.api.event import MessageChain
     from astrbot.api.message_components import Plain, Record, Reply
+    from astrbot.api.provider import ProviderRequest
     from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
 
     # A wrapping sender still delegates to stock send(), which returns None.
@@ -250,12 +251,22 @@ async def check_onebot(event, path, platform, chat, deliver):
         ]
         row, = plugin.rhythm.logs.export()
         assert [s["message_id"] for s in row["steps"] if s.get("message_id")] == ["voice"]
+        for session in ("7", "8"):
+            follow = event(AiocqhttpMessageEvent, "aiocqhttp", bot=bot, source=raw)
+            follow.session_id = follow.message_obj.sender.user_id = session
+            follow.message_obj.message = [Reply(id="voice", sender_id="42")]
+            request = ProviderRequest(prompt="刚才说了什么？")
+            await plugin.inject_voice_prompt(follow, request)
+            hits = [s for s in next(plugin.rhythm.logs.export())["steps"] if s["stage"] == "quote"]
+            assert [s["source_turn"] for s in hits] == ([row["id"]] if session == "7" else [])
+            assert any("おやすみ" in p.text for p in request.extra_user_content_parts) == (session == "7")
         for mid, sender in (("1", "42"), ("text", "42"), ("-17", "42"), ("voice", "7"), ("voice", "42")):
             target.message_obj.message = [Reply(id=mid, sender_id=sender)]
             expected = "おやすみ" if (mid, sender) == ("voice", "42") else ""
-            assert plugin.rhythm.quoted_transcript(target) == expected
+            match = plugin.rhythm.match_quote(target)
+            assert (match.text if match else "") == expected
         target.session_id = "8"
-        assert not plugin.rhythm.quoted_transcript(target)
+        assert plugin.rhythm.match_quote(target) is None
 
     # Custom transports retain full ownership. Ignore unrelated IDs and raw
     # payloads, and don't turn a rejection into success even if it has an ID.

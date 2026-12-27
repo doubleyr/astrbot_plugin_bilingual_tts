@@ -224,7 +224,7 @@ class ReplyDelivery:
         # an intermediate result is presented outside the normal body path.
         if (result.chain and state.log and not state.receipt
                 and native_sender(getattr(event, "send", None)) == "line"):
-            state.receipt = BodyReceipt(event, result)
+            state.receipt = BodyReceipt(event, result, track_body=False)
 
     async def _decorate(self, event, result, state):
         # Capture before the first await. A pending assistant message does not
@@ -248,13 +248,26 @@ class ReplyDelivery:
             if not matched:
                 return
             state.final = None
+            if not final.body:
+                # The buffer may still contain query progress or attachments.
+                return
             if state.pending:
                 self._bind_body(event, result)
         elif state.completed:
             self._read_chain(result)
             return
         elif state.mode or state.answer or (kind is not None and self.plans.config.get("enable", True)):
-            await self._present_answer(event, result, state)
+            # Query progress can share a buffer with the answer. Only the
+            # answer can authorize speech or start a body measurement.
+            query = state.other_tools or (state.native and state.native.pending_call(other_only=True))
+            shown = self._read_chain(result, fallback=not query)
+            answer = state.answer or shown
+            if query and (not state.answer or not shown.body.strip().endswith(answer.visible.strip())):
+                return
+            content(event, "body", answer.body)
+            if state.mode and not self.plans.closing:
+                if await self._present_voice(event, result, state, answer, shown):
+                    return
 
         if not state.log or not result.chain or state.native:
             return
@@ -264,17 +277,8 @@ class ReplyDelivery:
             if not state.receipt:
                 state.receipt = BodyReceipt(event, result)
 
-    async def _present_answer(self, event, result, state):
-        # Query progress can share a buffer with the answer. Its controls never
-        # authorize speech, even if the model asked for it in that progress text.
-        query = state.other_tools or (state.native and state.native.pending_call(other_only=True))
-        shown = self._read_chain(result, fallback=not query)
-        answer = state.answer or shown
-        if query and (not state.answer or not shown.body.strip().endswith(answer.visible.strip())):
-            return
-        content(event, "body", answer.body)
-        if not state.mode or self.plans.closing:
-            return
+    async def _present_voice(self, event, result, state, answer, shown) -> bool:
+        """Return true only when voice has replaced the final text."""
         if state.tool_sent:
             # Compatibility with hosts without the native turn hooks.
             if state.pending and shown.body and not state.receipt:
@@ -284,36 +288,37 @@ class ReplyDelivery:
                             self._bind_body(event, result)
                 else:
                     await self.flush_pending_voice(event)
-            return
+            return False
         if state.attempted or state.tool_running or state.unfinished_tool:
-            return
+            return False
         if state.mode == "tool" and state.native and state.native.pending_call():
-            return
+            return False
         state.answer = None
         model_done(event)
         if not answer.script:
             self.rhythm.skip(event, "no_tool" if state.mode == "tool" else "no_tag")
-            return
+            return False
 
         async with self.plans.voice_scope(event):
             line = self.prepare_line(event, answer.script, answer.score, body=answer.visible,
                                      source="fallback" if state.mode == "tool" else "simple")
             if not line:
-                return
+                return False
             mode = self.plans.get_output_mode()
             speech = DeferredSpeech(line)
             # A translation alone is readable fallback text, never the body.
             has_body = bool(answer.body.strip())
             if mode == "text_async_voice" and has_body:
                 await self._flush_deferred(event, speech)
-                return
+                return False
             if mode == "text_then_voice" and has_body:
                 if self.start_ordered(event, speech):
                     self._bind_body(event, result)
-                return
+                return False
             sent = await self.speak(event, speech)
             if sent and (mode == "voice_only" or not has_body):
-                FinalBody(answer.visible, "").apply(result)
+                return FinalBody(answer.visible, "").apply(result)
+        return False
 
     def prepare_line(self, event, text, score, *, source, body):
         """A tool and a tagged answer use the same one-shot admission rules."""

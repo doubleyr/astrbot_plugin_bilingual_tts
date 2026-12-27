@@ -119,6 +119,46 @@ test('turn list shows evidence and result first, with expandable detail and scop
   assert.equal(await page.evaluate(() => window.downloaded.counts.sent), 1);
 });
 
+test('timing, callback gaps and quote provenance stay accurate on mobile and through filtering', async t => {
+  const page = await openDiagnostics(t, true);
+  await page.evaluate(() => {
+    const base = snapshot.recent[0];
+    snapshot.recent = [
+      { ...base, id: 12, status: 'no_tool', ms: 4000, steps: [
+        { stage: 'quote', status: 'matched', source_turn: 10, at: 0 },
+        { stage: 'body', status: 'returned', parts: 1, required: 1, at: 1200, complete: true, ms: 400 },
+        { stage: 'body', status: 'confirmed', at: 4000, ms: 3200 },
+      ] },
+      { ...base, id: 10, status: 'sent', ms: 7200, steps: [
+        { stage: 'send', status: 'receipt', at: 2300 },
+        { stage: 'body', status: 'returned', at: 3800, complete: true },
+      ] },
+    ];
+  });
+  await page.click('[aria-label=刷新运行诊断]');
+  await page.waitForSelector('.turn-reference');
+  const rows = page.locator('.runtime li');
+  assert.match(await rows.first().innerText(), /引用了第 10 轮语音[\s\S]*文字 1.20 秒/);
+  assert.doesNotMatch(await rows.first().innerText(), /3\.20 秒|4\.00 秒/);
+  assert.match(await rows.last().innerText(), /语音 2.30 秒[\s\S]*文字 3.80 秒/);
+  await rows.first().locator('summary').click();
+  await rows.first().locator('button').click();
+  assert.match(await page.evaluate(() => window.copied),
+    /记录时长 4.00 秒[\s\S]*引用了第 10 轮语音[\s\S]*距文字接口返回 2.80 秒/);
+  await page.click('[data-panel=stats] summary');
+  const cells = () => page.locator('.turn-latency td').allTextContents();
+  assert.deepEqual(await cells(), ['2', '2.50 秒', '3.80 秒', '1', '2.30 秒', '2.30 秒']);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+    [...document.querySelectorAll('.runtime li, .runtime pre, .turn-latency')]
+      .every(el => el.scrollWidth <= el.clientWidth + 1)));
+  await page.selectOption('[data-filter=status]', 'group-text');
+  assert.deepEqual(await cells(), ['1', '1.20 秒', '1.20 秒', '0', '—', '—']);
+  await page.click('[data-export]');
+  await page.waitForFunction(() => window.downloaded);
+  assert.deepEqual(await page.evaluate(() => downloaded.recent.map(r => r.id)), [12]);
+  assert.equal(await page.evaluate(() => downloaded.recent[0].steps[0].source_turn), 10);
+});
+
 test('small screens, privacy recovery and advanced controls remain separate from browsing', async t => {
   const page = await openDiagnostics(t, true);
   for (const panel of ['stats', 'environment', 'settings'])

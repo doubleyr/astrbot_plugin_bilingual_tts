@@ -154,12 +154,14 @@ class BodyReceipt:
     and prefixing. Observe only this event, without changing the adapter class.
     """
 
-    def __init__(self, event, result, *, cancel_voice=None):
+    def __init__(self, event, result, *, cancel_voice=None, track_body=True):
         self.cancel_voice = cancel_voice
         self.start = time.monotonic()
         self.result = result
-        self.required = None
-        self.delivered = Counter()
+        # A LINE observer can exist solely to share a one-shot reply token
+        # across notices and attachments. Those sends are not the answer.
+        self.remaining = None if track_body else Counter()
+        self.required = 0
         self.original = getattr(event, "send", None)
         self.local = "send" in vars(event)
         native = native_sender(self.original)
@@ -170,8 +172,9 @@ class BodyReceipt:
                 self.restore(event)
                 return await self.original(*args, **kwargs)
             # Splitting happens after decoration, before the first send.
-            if self.required is None:
-                self.required = _plain_ids(result)
+            if self.remaining is None:
+                self.remaining = _plain_ids(result)
+                self.required = self.remaining.total()
             parts = _plain_ids(message)
             started = time.monotonic()
             unknown = False
@@ -196,19 +199,23 @@ class BodyReceipt:
             except DeliveryUnknown:
                 response, unknown = False, True
             except BaseException as exc:
-                if parts:
+                if parts and track_body:
                     step(event, "body", "failed", start=started, error=type(exc).__name__,
                          outcome="unconfirmed" if self.cancel_voice else None)
                     self.cancel(event, restore=native != "line")
                 raise
             failed = rejected(response)
-            if parts:
+            # Count only still missing components of this exact result. Another
+            # plugin can send a notice or repeat a segment on the same event.
+            matched = parts & self.remaining
+            if matched or (failed and parts and track_body):
                 status = "unknown" if unknown else "rejected" if failed else "returned"
-                step(event, "body", status, start=started,
-                     parts=sum(parts.values()), required=sum(self.required.values()),
-                     outcome="unconfirmed" if failed and self.cancel_voice else None)
                 if not failed:
-                    self.delivered.update(parts)
+                    self.remaining -= matched
+                step(event, "body", status, start=started,
+                     parts=matched.total(), required=self.required,
+                     complete=not failed and self.complete(),
+                     outcome="unconfirmed" if failed and self.cancel_voice else None)
             # LINE sends later segments and attachments through the same
             # one-shot token. Keep observing through the host's final hook.
             if parts and failed:
@@ -236,4 +243,4 @@ class BodyReceipt:
                 del event.send
 
     def complete(self):
-        return bool(self.required) and self.required <= self.delivered
+        return bool(self.required) and not self.remaining

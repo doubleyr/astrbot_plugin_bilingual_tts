@@ -18,7 +18,7 @@ from ..defaults import (
     VOICE_ONLY_SCRIPT,
     VOICE_RUBRIC,
 )
-from .diagnostics import step
+from .diagnostics import quote_matched, step
 from .plans import VoicePlans
 from .platforms import check_delivery_allowed
 from .rhythm import ConversationRhythm
@@ -183,11 +183,12 @@ class PromptBuilder:
             self._inject_prompt_to_request(req, "[语音状态] " + hint, dynamic=True)
             return
 
-        if transcript := self.rhythm.quoted_transcript(event):
+        if quote := self.rhythm.match_quote(event):
             self._inject_prompt_to_request(
-                req, f"[引用语音上下文] 用户正在回复你发送的语音，原台词为：「{transcript}」",
+                req, f"[引用语音上下文] 用户正在回复你发送的语音，原台词为：「{quote.text}」",
                 dynamic=True,
             )
+            quote_matched(event, quote.turn)
 
         if not state.decision:
             allowed, reason, _ = check_delivery_allowed(event)

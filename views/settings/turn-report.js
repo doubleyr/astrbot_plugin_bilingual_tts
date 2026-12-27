@@ -44,6 +44,42 @@ const outcomes = {
   expired: ['error', '语音排队超时', '查看运行统计中的等候数量和服务响应速度。'],
 };
 
+// All positions are relative to the same turn. An adapter returning, the
+// host invoking its after-send hook and the user receiving a message differ.
+function responseTimes(steps) {
+  const valid = s => Number.isSafeInteger(s.at) && s.at >= 0;
+  const body = steps.filter(s => s.stage === 'body' && valid(s));
+  const callback = body.find(s => s.status === 'confirmed');
+  let text = body.find(s => s.status === 'returned' && s.complete === true);
+  // Older hosts lack a completion marker. Only use an unambiguous single
+  // return followed by a matching confirmation, never the callback time.
+  if (!text && callback) {
+    const calls = body.filter(s => s.status !== 'waiting_body' && s !== callback);
+    const [s] = calls;
+    if (calls.length === 1 && s.status === 'returned' && s.complete == null &&
+        s.parts > 0 && s.parts === s.required && s.at <= callback.at) text = s;
+  }
+  const voice = steps.find(s => s.stage === 'send' && valid(s) &&
+    ['receipt', 'accepted', 'returned'].includes(s.status));
+  return {
+    text: text?.at,
+    voice: voice?.at,
+    callbackGap: callback && text && callback.at >= text.at ? callback.at - text.at : undefined,
+  };
+}
+
+export function responseStats(reports, channel) {
+  const times = reports.map(r => r.times[channel]).filter(t => t != null).sort((a, b) => a - b);
+  const count = times.length;
+  if (!count) return { count };
+  const mid = Math.floor(count / 2);
+  return {
+    count,
+    median: count % 2 ? times[mid] : Math.round((times[mid - 1] + times[mid]) / 2),
+    p95: times[Math.ceil(count * 0.95) - 1],
+  };
+}
+
 export function turnReport(row) {
   const step = stage => row.steps.find(s => s.stage === stage);
   let result = Object.hasOwn(outcomes, row.status)
@@ -113,5 +149,8 @@ export function turnReport(row) {
     result = ['attention', voice + '，文字发送有异常', '请在聊天端核对正文。'];
   }
   const [group, reason, hint = ''] = result;
-  return { group, reason, hint };
+  const quote = row.steps.find(s => s.stage === 'quote' && s.status === 'matched');
+  const reference = !quote ? '' : Number.isSafeInteger(quote.source_turn) && quote.source_turn > 0
+    ? '引用了第 ' + quote.source_turn + ' 轮语音' : '已匹配引用语音';
+  return { group, reason, hint, reference, times: responseTimes(row.steps) };
 }

@@ -1,6 +1,56 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { turnReport } from '../views/settings/turn-report.js';
+import { responseStats, turnReport } from '../views/settings/turn-report.js';
+
+test('response times come from the last required text and the actual voice interface', () => {
+  const part = { stage: 'body', status: 'returned', at: 250, complete: false };
+  const steps = [
+    part,
+    { stage: 'send', status: 'started', at: 700 },
+    { stage: 'send', status: 'receipt', at: 900 },
+    { stage: 'delivery', status: 'sent', at: 905 },
+    { ...part, at: 1450, complete: true },
+    { stage: 'body', status: 'confirmed', at: 4000, ms: 3800 },
+  ];
+  assert.deepEqual(turnReport({ status: 'sent', ms: 4000, steps }).times,
+    { text: 1450, voice: 900, callbackGap: 2550 });
+  assert.equal(turnReport({ status: 'waiting_body', steps: steps.slice(0, -1) }).times.text, 1450);
+  for (const status of ['unconfirmed', 'rejected', 'failed', 'unknown']) {
+    const incomplete = [part, { stage: 'body', status, at: 500 }, { stage: 'send', status: 'unknown', at: 600 }];
+    assert.deepEqual(turnReport({ status, steps: incomplete }).times,
+      { text: undefined, voice: undefined, callbackGap: undefined });
+  }
+  const legacy = [{ stage: 'body', status: 'returned', at: 900, parts: 1, required: 1 }];
+  assert.equal(turnReport({ steps: legacy }).times.text, undefined);
+  legacy.push({ stage: 'body', status: 'confirmed', at: 960 });
+  assert.equal(turnReport({ steps: legacy }).times.text, 900);
+  legacy[0].required = 2;
+  assert.equal(turnReport({ steps: legacy }).times.text, undefined);
+});
+
+test('filtered response statistics count actual returns, including zero, once per channel', () => {
+  const reports = Array.from({ length: 20 }, (_, i) => turnReport({
+    steps: [{ stage: 'body', status: 'returned', complete: true, at: 19 - i }],
+  }));
+  for (const [i, status] of ['accepted', 'receipt', 'returned'].entries()) {
+    reports.push(turnReport({ steps: [{ stage: 'send', status, at: i + 1 }] }));
+  }
+  assert.deepEqual(responseStats(reports, 'text'), { count: 20, median: 10, p95: 18 });
+  assert.deepEqual(responseStats(reports, 'voice'), { count: 3, median: 2, p95: 3 });
+  assert.deepEqual(responseStats(reports.slice(0, 20), 'voice'), { count: 0 });
+  assert.deepEqual(responseStats([], 'text'), { count: 0 });
+});
+
+test('quote evidence is independent of this turn producing voice or text', () => {
+  const matched = { stage: 'quote', status: 'matched' };
+  for (const status of ['sent', 'no_tool']) {
+    const report = step => turnReport({ status, steps: [step] });
+    assert.equal(report({ ...matched, source_turn: 6 }).reference, '引用了第 6 轮语音');
+    assert.equal(report(matched).reference, '已匹配引用语音');
+    assert.equal(report({ ...matched, status: 'unknown' }).reference, '');
+    assert.equal(report({ ...matched, source_turn: '<img>' }).reference, '已匹配引用语音');
+  }
+});
 
 test('skip, attention, failed delivery and in-flight reports are distinct', () => {
   for (const [group, statuses] of Object.entries({

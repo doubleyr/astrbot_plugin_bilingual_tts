@@ -46,7 +46,17 @@
 }
 .runtime li summary::-webkit-details-marker { display: none; }
 .runtime .turn-time, .runtime .turn-duration, .runtime .turn-info { display: grid; min-width: 0; }
-.runtime .turn-duration { text-align: right; }
+.runtime .turn-duration { text-align: right; min-width: 6.5em; }
+.runtime .turn-phase { display: inline-block; margin-left: 10px; }
+.runtime .turn-reference { color: var(--strong); }
+.turn-latency { width: 100%; border-collapse: collapse; font-size: 13px; margin: 0 0 6px; }
+.turn-latency caption, .runtime [data-panel=stats] > h4 {
+  font-size: 14px; text-align: left; font-weight: 600; margin: 0 0 8px;
+}
+.runtime [data-panel=stats] > h4 { margin-top: 18px; }
+.turn-latency th, .turn-latency td { padding: 7px 4px; text-align: right; border-bottom: 1px solid var(--line); }
+.turn-latency th:first-child { text-align: left; }
+.turn-latency thead th { font-weight: 500; color: var(--dim); background: var(--field); }
 .turn-context { display: flex; gap: 10px; color: var(--dim); min-width: 0; }
 .turn-context strong { color: var(--ink); font-weight: 600; }
 .turn-context small { margin-left: auto; flex: none; }
@@ -83,6 +93,7 @@
   }
   .runtime .turn-time { grid-area: time; display: flex; gap: 6px; align-items: center; }
   .runtime .turn-duration { grid-area: duration; font-size: 12px; color: var(--dim); }
+  .runtime .turn-phase { display: block; margin-left: 0; }
   .runtime .turn-info { grid-area: info; }
   .turn-context { display: grid; gap: 0 8px; grid-template-columns: minmax(0, 1fr) auto; }
   .turn-context span { grid-area: 2 / 1 / auto / -1; }

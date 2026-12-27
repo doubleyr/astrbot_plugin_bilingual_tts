@@ -1,4 +1,4 @@
-import { groups, turnReport } from './turn-report.js';
+import { groups, responseStats, turnReport } from './turn-report.js';
 import { outputs } from './models.js';
 import { esc } from './components.js';
 import { state, targetIndex } from './store.js';
@@ -23,7 +23,7 @@ const results = {
   busy: '繁忙', expired: '已过期', blocked: '状态变化', cancelled: '取消',
 };
 const number = (v) => Number.isSafeInteger(v) && v > 0 ? v : 0;
-const duration = (v) => v == null ? '—' : v >= 1000 ? (number(v) / 1000).toFixed(2) + ' 秒' : number(v) + ' ms';
+const duration = (v) => v == null ? '—' : v >= 1000 ? (Math.round(number(v) / 10) / 100).toFixed(2) + ' 秒' : number(v) + ' ms';
 function distribution(title, labels, counts = {}) {
   const rows = Object.entries(labels).map(([key, label]) => [label, number(counts[key])]);
   const total = rows.reduce((sum, [, count]) => sum + count, 0);
@@ -39,7 +39,7 @@ const labels = {
   simple: '简单模式', tool: '工具模式',
   unfinished: '缺少完整正文或仍有其他工具任务', fallback: '未调用工具，按简单模式处理标签', unchanged: '原样朗读',
   started: '开始', submitted: '已入队', ready: '就绪', returned: '正常返回', rejected: '拒收',
-  failed: '失败', confirmed: '全部文字接口已返回', receipt: '取得消息编号', accepted: '已受理',
+  failed: '失败', confirmed: '宿主已确认正文', receipt: '取得消息编号', accepted: '已受理',
   retry: '等待重试', synthesize: '请求合成', download: '下载音频', resolved: '实际参数',
   ...Object.fromEntries(Object.entries(outputs).map(([id, item]) => [id, item.label])),
 };
@@ -65,21 +65,36 @@ function recording(row) {
   if (row.content_enabled ?? !!row.content) return '记录已开，暂无内容';
   return row.content_enabled === false ? '本轮未开启记录' : '本轮无内容记录';
 }
+function milestones({ text, voice }) {
+  return [['文字', text], ['语音', voice]].filter(([, at]) => at != null)
+    .sort((a, b) => a[1] - b[1]).map(([name, at]) => name + ' ' + duration(at));
+}
 function describe(row, report) {
+  const times = milestones(report.times);
   const lines = [
-    '#' + row.id + '  ' + new Date(row.at).toLocaleString() + '  ' + groups[report.group] + '  总耗时 ' + duration(row.ms),
+    '#' + row.id + '  ' + new Date(row.at).toLocaleString() + '  ' + groups[report.group] + '  记录时长 ' + duration(row.ms),
     report.reason,
+    ...(times.length ? ['接口返回  ' + times.join('  ')] : []),
     ['Bot ' + row.bot, row.chat, row.persona, row.plan, row.preset_name, row.preset,
       label(row.mode), row.tier, label(row.output)].filter(Boolean).join(' · '),
     '正文与台词  ' + recording(row),
   ];
   for (const s of row.steps) {
+    if (s.stage === 'quote' && report.reference) {
+      lines.push('+' + s.at + ' ms  ' + report.reference);
+      continue;
+    }
     const values = Object.entries(s).filter(([k, v]) => fields[k] && v != null && v !== '' &&
       (typeof v !== 'object' || Object.keys(v).length)).map(([k, v]) =>
       fields[k] + ' ' + (k === 'draw' ? v.toFixed(4) :
         typeof v === 'object' ? JSON.stringify(v) : v));
     const status = s.stage === 'clean' && s.status === 'changed' ? '已清洗' : label(s.status);
-    lines.push(['+' + s.at + ' ms', stages[s.stage], status, s.ms == null ? '' : duration(s.ms),
+    const callback = s.stage === 'body' && ['confirmed', 'unconfirmed'].includes(s.status);
+    const elapsed = callback
+      ? (s.status === 'confirmed' && report.times.callbackGap != null
+        ? '距文字接口返回 ' + duration(report.times.callbackGap) : '')
+      : s.ms == null ? '' : duration(s.ms);
+    lines.push(['+' + s.at + ' ms', stages[s.stage], status, elapsed,
       ...values].filter(Boolean).join('  '));
   }
   for (const [k, title] of [['body', '正文'], ['script', '原台词'], ['spoken', '朗读内容']]) {
@@ -107,6 +122,7 @@ function environmentHtml(env) {
 function longestPhase(steps) {
   let longest;
   for (const step of steps) {
+    if (step.stage === 'body' && ['confirmed', 'unconfirmed'].includes(step.status)) continue;
     if (['model', 'clean', 'queue', 'synthesis', 'body', 'send'].includes(step.stage)
         && step.ms >= 1000 && (!longest || step.ms > longest.ms)) longest = step;
   }
@@ -121,22 +137,37 @@ function turnHtml(row, index, report) {
   const chat = [chatName(row.chat), persona].filter(Boolean).join(' · ') || '未记录会话';
   const selected = [row.plan, row.preset_name || row.preset].filter(Boolean).join(' · ');
   const phase = longestPhase(row.steps);
+  const times = milestones(report.times);
   return `<li><details data-index="${index}"><summary>
     <span class="turn-time"><time>${time}</time><small>#${esc(row.id)}</small></span>
     <span class="turn-info">
       <span class="turn-context"><strong class="cut" title="${esc(row.chat || chat)}">${esc(chat)}</strong>
         <span class="cut" title="${esc(selected)}">${esc(selected)}</span>
         <small>${recording(row)}</small></span>
-      <span class="turn-result"><b data-group="${group}">${groups[group]}</b>${esc(reason)}</span>
+      <span class="turn-result"><b data-group="${group}">${groups[group]}</b>${esc(reason)}${phase
+        ? `<small class="turn-phase">最久 · ${phase}</small>` : ''}</span>
+      ${report.reference ? `<small class="turn-reference">${esc(report.reference)}</small>` : ''}
       ${hint ? `<small>${esc(hint)}</small>` : ''}
     </span>
-    <span class="turn-duration">${duration(row.ms)}${phase ? `<small>${phase}</small>` : ''}</span>
+    <span class="turn-duration">${times.length ? times.map(t => `<span>${t}</span>`).join('') : '记录 ' + duration(row.ms)}</span>
     <span class="turn-more">详情</span>
     </summary><button class="btn soft" type="button">复制本轮</button></details></li>`;
+}
+function latencyTable(reports) {
+  const rows = [['text', '文字'], ['voice', '语音']].map(([channel, name]) => {
+    const { count, median, p95 } = responseStats(reports, channel);
+    return `<tr><th scope="row">${name}</th><td>${count}</td><td>${duration(median)}</td><td>${duration(p95)}</td></tr>`;
+  });
+  return `<caption>当前列表的接口返回用时</caption>
+    <thead><tr><th>接口</th><th>轮数</th><th>中位数</th><th>P95</th></tr></thead>
+    <tbody>${rows.join('')}</tbody>`;
 }
 function panels(data) {
   const warnings = data.environment?.warnings || [];
   return `<details data-panel="stats"><summary>运行统计</summary>
+    <table class="turn-latency"></table>
+    <small>从本轮开始计时，只统计正常返回。分段文字取最后一段，P95 表示 95% 的记录在该时间内返回。</small>
+    <h4>本次加载以来</h4>
     <div class="runtimeValues">
       <div><small>后台处理 / 等候</small><strong>${number(data.active)} / ${number(data.waiting)}</strong></div>
       <div><small>本次加载已运行</small><strong>${Math.floor(number(data.uptime)/60)} 分钟</strong></div>
@@ -145,7 +176,7 @@ function panels(data) {
     <div class="distributions">${distribution('发声判断', decisions, data.decisions)}
       ${distribution('语音处理', results, data.counts)}
       ${distribution('合成前跳过', { ...decisions, ...skips, blocked: results.blocked }, data.skips)}</div>
-    <p>本次加载以来每轮只统计一次判断。最近接口正常返回的对话总耗时中位数 ${duration(data.median)}，P95 ${duration(data.p95)}。并行步骤会重叠。</p>
+    <p>每轮只统计一次发声判断。上方筛选仅影响最近对话与接口返回用时。</p>
     </details>
     <details data-panel="environment"><summary>环境检查${warnings.length ? `<b>${warnings.length} 项提醒</b>` : ''}</summary>
       ${environmentHtml(data.environment)}
@@ -198,7 +229,7 @@ export function mountDiagnostics(parent) {
     });
     root.innerHTML = `<div class="logActions"><h4>最近对话 <small data-count></small></h4>
       <button class="btn soft" data-export>导出全部日志</button></div>
-      <small>保留最近 200 轮，重载清空。接口返回无法证明客户端收到。导出时自动刷新，分享前请检查隐私。${data.debug ? '正在记录正文和台词。' : ''}</small>
+      <small>用时从本轮开始算到接口返回，送达情况请在聊天端核对。保留最近 200 轮，重载清空。导出时自动刷新，分享前请检查隐私。${data.debug ? '正在记录正文和台词。' : ''}</small>
       <div class="logFilters">${selects.join('')}</div>
       <small data-sensitive hidden>当前记录含正文或台词。</small>
       <ol></ol>${panels(data)}`;
@@ -235,6 +266,7 @@ export function mountDiagnostics(parent) {
         !v || row[k] === v || (k === 'status' && v === 'group-' + reports.get(row).group)));
       exportButton.textContent = filtered ? '导出筛选记录' : '导出全部日志';
       root.querySelector('[data-count]').textContent = shown.length + ' 轮';
+      root.querySelector('.turn-latency').innerHTML = latencyTable(shown.map(row => reports.get(row)));
       root.querySelector('[data-sensitive]').hidden = !shown.some(row => row.content && Object.keys(row.content).length);
       list.innerHTML = shown.map((row, i) => turnHtml(row, i, reports.get(row))).join('')
         || `<li>${rows.length ? '暂无匹配记录。' : '还没有对话记录。发送消息后，点刷新查看。'}</li>`;

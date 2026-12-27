@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter, OrderedDict
+from dataclasses import dataclass
 from functools import partial
 from weakref import ref
 
@@ -19,7 +20,15 @@ from .diagnostics import TurnLogs, step
 from .platform_receipts import normalized_message_id
 from .plans import VoicePlans
 from .sessions import SessionDirectory
-from .turn import reply_state
+from .turn import existing_reply, reply_state
+
+
+@dataclass(slots=True, repr=False)
+class _Transcript:
+    at: float
+    message_id: str
+    text: str
+    turn: int | None
 
 
 class ConversationRhythm:
@@ -30,7 +39,7 @@ class ConversationRhythm:
         self._last_cooldown_prune_ts: float = 0.0
         # Identical utterances can overlap. A slot belongs to one attempt, not its text.
         self.in_flight: dict[tuple[str, str], set[ref]] = {}
-        self.voice_transcripts: OrderedDict[tuple[str, str], list[tuple[float, str, str]]] = OrderedDict()
+        self.voice_transcripts: OrderedDict[tuple[str, str], list[_Transcript]] = OrderedDict()
         self.delivery_counts = Counter()
         self.decisions = Counter()
         self.skips = Counter()
@@ -133,44 +142,46 @@ class ConversationRhythm:
             return mid
         now = time.monotonic()
         cache = self.voice_transcripts
-        rows = [row for row in cache.pop(key, ()) if now - row[0] <= VOICE_TRANSCRIPT_TTL_SEC]
-        rows.append((now, mid, speech_text))
+        rows = [row for row in cache.pop(key, ()) if now - row.at <= VOICE_TRANSCRIPT_TTL_SEC]
+        state = existing_reply(event)
+        turn = state.log.get("id") if state and state.log else None
+        rows.append(_Transcript(now, mid, speech_text, turn))
         cache[key] = rows[-MAX_SESSION_TRANSCRIPTS:]
         if len(cache) > MAX_RHYTHM_SESSIONS:
             cache.popitem(last=False)
         return mid
 
-    def quoted_transcript(self, event):
+    def match_quote(self, event) -> _Transcript | None:
         key = self._transcript_key(event)
         if not key or key not in self.voice_transcripts:
-            return ""
+            return None
         chain = getattr(getattr(event, "message_obj", None), "message", None) or []
         replies = [c for c in chain if self._component_type(c) == "reply"]
         if len(replies) != 1:
-            return ""
+            return None
         reply = replies[0]
         reply_sender = str(getattr(reply, "sender_id", "") or "").strip()
         # Enforce bot sender check whenever the adapter populates reply.sender_id (e.g. OneBot).
         # Adapters such as QQ Official omit sender_id on Reply, relying on our recorded outgoing ID.
         if reply_sender and reply_sender != key[0]:
-            return ""
+            return None
         mid = normalized_message_id(getattr(reply, "id", None))
         if not mid:
-            return ""
+            return None
         parts = getattr(reply, "chain", None)
         if parts:
             if not any(isinstance(c, Record) or self._component_type(c) == "record" for c in parts):
-                return ""
+                return None
             if any(isinstance(c, Plain) and c.text.strip() for c in parts):
-                return ""
+                return None
         now = time.monotonic()
-        rows = [row for row in self.voice_transcripts[key] if now - row[0] <= VOICE_TRANSCRIPT_TTL_SEC]
+        rows = [row for row in self.voice_transcripts[key] if now - row.at <= VOICE_TRANSCRIPT_TTL_SEC]
         if not rows:
             self.voice_transcripts.pop(key)
-            return ""
+            return None
         self.voice_transcripts[key] = rows
-        matches = [text for _, message_id, text in rows if message_id == mid]
-        return matches[0] if len(matches) == 1 else ""
+        matches = [row for row in rows if row.message_id == mid]
+        return matches[0] if len(matches) == 1 else None
 
     @staticmethod
     def _component_type(component):

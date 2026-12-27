@@ -255,9 +255,17 @@ async def replay(
             return ""
         return str(path)
 
+    def completed_bodies():
+        row, = plugin.rhythm.logs.export()
+        return [s for s in row["steps"] if s["stage"] == "body" and s.get("complete") is True]
+
     async def start_body(text):
         # Progress can precede synthesis or share a message with the final answer.
-        if problem != "query" or body in text:
+        if problem != "query" or body in text or (split and text in body):
+            # An exception here could be swallowed by the host. Record any
+            # premature completion and check it after the presenter finishes.
+            if completed_bodies():
+                timeline.append("early_completion")
             timeline.append("body_start")
             if first == "audio":
                 await ready.wait()
@@ -309,6 +317,8 @@ async def replay(
             EventType.OnAfterMessageSentEvent: plugin.on_after_message_sent,
         }
         if kind == EventType.OnAfterMessageSentEvent:
+            if completed_bodies():
+                timeline.append("complete_before_hook")
             if problem == "missing_hook":
                 return False
             if problem == "cancel_hook":
@@ -423,7 +433,15 @@ async def replay(
     visible = mode != "voice_only" or not voice or problem in ("send", "webchat_voice")
     assert "".join(texts).count(body) == int(visible), label
     if split and visible:
-        assert len(texts) >= 2 and "".join(texts) == body, label
+        assert timeline.count("body_start") >= 2, label
+        assert "".join(texts) == ("查询中" if problem == "query" else "") + body, label
+    # Interface return is independent of the host callback. Only a complete
+    # final answer counts, including when the host skips or cancels its hook.
+    complete = visible and problem not in ("rejected", "body_error", "webchat_body")
+    marks = [s for s in row["steps"] if s["stage"] == "body" and s.get("complete") is True]
+    assert [s["status"] for s in marks] == (["returned"] if complete else []), (label, row)
+    assert "early_completion" not in timeline, label
+    assert timeline.count("complete_before_hook") == int(complete), label
     if mode == "text_then_voice" and not silent:
         expected = {
             "missing_hook": "waiting_body", "body_error": "unconfirmed", "rejected": "unconfirmed",
@@ -518,7 +536,8 @@ async def main():
                         await replay(mode, tool=tool, buffer=buffer, problem=problem)
                         cases += 1
                 await replay(mode, tool=tool, buffer=buffer, problem="query", fragmented=True)
-                cases += 1
+                await replay(mode, tool=tool, buffer=buffer, problem="query", split=True)
+                cases += 2
                 for indent in ("\n    ", "\r\n\t"):
                     await replay(mode, tool=tool, buffer=buffer, problem="fallback", indent=indent)
                     cases += 1
