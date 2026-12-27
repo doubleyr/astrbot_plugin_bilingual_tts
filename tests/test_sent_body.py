@@ -244,6 +244,19 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.delivery.rhythm.skip.assert_called_once_with(self.event, "conflicting_voice")
         self.assertEqual(reply_state(self.event).final.body, "正文")
 
+    async def test_boolean_and_one_are_not_the_same_smart_score(self):
+        self.plans.get_enable_smart_judge.return_value = True
+        reply_state(self.event).threshold = 1
+        self.decision.tool_calls = [
+            NS(function=NS(name="send_voice_message", arguments={"reply_text": "正文", "text": "好", "score": n}))
+            for n in (1, True)
+        ]
+        await self.tool.send_voice_message_tool_scoped(self.event, "好", "正文", score=1)
+        await self.done()
+        self.delivery.synthesis.provider_audio.assert_not_awaited()
+        self.delivery.rhythm.skip.assert_called_once_with(self.event, "conflicting_voice")
+        self.assertEqual(reply_state(self.event).final.body, "正文")
+
     async def test_conflicting_speech_keeps_shared_answer_without_another_turn(self):
         self.decision.tool_calls = [
             NS(function=NS(name="send_voice_message", arguments={"reply_text": "正文", "text": t}))
@@ -1249,9 +1262,20 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(set(schema["required"]), fields)
                     hint = schema["properties"]["text"]["description"]
                     self.assertIn(hint, message)
+                    self.assertNotIn("最多", hint)
+                    self.assertNotIn("空字符串", str(schema))
+                    self.assertIn("先等其他工具完成", message)
                     self.assertNotIn("短语音", req.func_tool.tools[0].description)
                 else:
                     self.assertEqual("score=" in message, smart)
+                    self.assertNotIn("不要在正文中另附台词", message)
+                    example = next(s for s in message.split("`") if s.startswith("<voice"))
+                    parsed = parse_reply(example)
+                    self.assertEqual(parsed.script, "台词")
+                    self.assertEqual(parsed.score, 3 if smart else None)
+                self.assertEqual(message.count("最多 100 字"), 1)
+                self.assertEqual("按完整回复选一档" in message, smart)
+                self.assertEqual("用日语" in message, split)
                 self.assertEqual("按自定义规则" in message, smart)
                 self.assertEqual("使用日语" in message, split)
                 self.assertEqual("独立、完整" in message, only)
@@ -1617,8 +1641,10 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         variants = []
         params = {"properties": {"text": {}, "reply_text": {}}}
         shared = NS(tools=[NS(name="send_voice_message", parameters=params)])
-        for text, cooldown in (("晚安", False), ("只发文字", False), ("晚安", True)):
-            _, rhythm, prompts, _, _, event = self.stack(smart=True)
+        scenarios = (("晚安", False), ("只发文字", False), ("晚安", True))
+        for tier, (text, cooldown) in product((0, 25, 50, 75, 100), scenarios):
+            plans, rhythm, prompts, _, _, event = self.stack(smart=True)
+            plans.get_speak_tendency.return_value = tier
             event.message_str = text
             rhythm.is_group_in_cooldown = lambda _: cooldown
             req = NS(system_prompt="原始", extra_user_content_parts=[], func_tool=shared)
@@ -1626,9 +1652,55 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                 await prompts.inject_voice_prompt_scoped(event, req)
                 variants.append((req.system_prompt, json.dumps(req.func_tool.tools[0].parameters)))
             self.assertEqual(len(req.extra_user_content_parts), 1)
+            dynamic = req.extra_user_content_parts[0].text
+            self.assertIn("冷却" if cooldown else f"达到 {5 - tier // 25}/5", dynamic)
             self.assertEqual(sum(rhythm.decisions.values()), 1)
         self.assertEqual(len(set(variants)), 1)
         self.assertEqual(params, {"properties": {"text": {}, "reply_text": {}}})
+
+    async def test_reentry_replaces_only_our_own_quote_and_instruction(self):
+        plans, rhythm, prompts, _, _, event = self.stack(smart=True)
+        rhythm.match_quote = lambda _: NS(text="早安", turn=9)
+        original = [NS(text="用户原文")]
+        req = NS(system_prompt="人设", extra_user_content_parts=original)
+        await prompts.inject_voice_prompt_scoped(event, req)
+        self.assertEqual(len(original), 1)
+        self.assertEqual(len(req.extra_user_content_parts), 2)
+        temp = req.extra_user_content_parts[-1].text
+        self.assertIn("早安", temp)
+        self.assertIn("达到 3/5", temp)
+        other = NS(text=temp)
+        req.extra_user_content_parts.append(other)
+        req.system_prompt = "前缀" + req.system_prompt + "附加"
+        before = req.system_prompt
+        await prompts.inject_voice_prompt_scoped(event, req)
+        self.assertEqual(req.system_prompt, before)
+        self.assertEqual(len(req.extra_user_content_parts), 3)
+        self.assertEqual(req.extra_user_content_parts[1].text, temp)
+        self.assertIs(req.extra_user_content_parts[2], other)
+        reply_state(event).tool_sent = True
+        await prompts.inject_voice_prompt_scoped(event, req)
+        self.assertIn("不要重复", req.extra_user_content_parts[1].text)
+        self.assertNotIn("达到", req.extra_user_content_parts[1].text)
+        self.assertEqual(req.system_prompt, before)
+        self.assertEqual(sum(rhythm.decisions.values()), 1)
+        plans.still_allowed.return_value = False
+        await prompts.inject_voice_prompt_scoped(event, req)
+        self.assertEqual(req.system_prompt, "前缀人设附加")
+        self.assertEqual(req.extra_user_content_parts, [original[0], other])
+
+    async def test_legacy_host_without_temp_parts_does_not_accumulate_instructions(self):
+        _, rhythm, prompts, _, _, event = self.stack(smart=True)
+        req = NS(system_prompt="人设")
+        for _ in range(3):
+            await prompts.inject_voice_prompt_scoped(event, req)
+        self.assertEqual(req.system_prompt.count("[语音工具调用规则]"), 1)
+        self.assertEqual(req.system_prompt.count("达到 3/5"), 1)
+        self.assertEqual(sum(rhythm.decisions.values()), 1)
+        reply_state(event).attempted = True
+        await prompts.inject_voice_prompt_scoped(event, req)
+        self.assertNotIn("达到 3/5", req.system_prompt)
+        self.assertIn("本轮只回文字", req.system_prompt)
 
     async def test_score_at_and_below_each_threshold(self):
         for tier, threshold in [(0, 5), (25, 4), (50, 3), (75, 2), (100, 1)]:

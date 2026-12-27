@@ -14,6 +14,7 @@ from astrbot.api.message_components import Plain, Record
 from ..defaults import (
     MAX_RHYTHM_SESSIONS,
     MAX_SESSION_TRANSCRIPTS,
+    VALID_TENDENCY_LEVELS,
     VOICE_TRANSCRIPT_TTL_SEC,
 )
 from .diagnostics import TurnLogs, step
@@ -112,7 +113,7 @@ class ConversationRhythm:
 
     @staticmethod
     def threshold(tendency):
-        return {0: 5, 25: 4, 50: 3, 75: 2, 100: 1}[tendency]
+        return len(VALID_TENDENCY_LEVELS) - VALID_TENDENCY_LEVELS.index(tendency)
 
     def _transcript_key(self, event):
         # Keep isolated sessions distinct even though cooldowns are group-wide.

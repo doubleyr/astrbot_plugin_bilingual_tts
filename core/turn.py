@@ -45,6 +45,11 @@ def _voice_call(call) -> bool:
     return _field(_field(call, "function"), "name") == "send_voice_message"
 
 
+def voice_score(raw) -> int | None:
+    """JSON numbers may be integral floats. Booleans are not ratings."""
+    return int(raw) if type(raw) in (int, float) and raw in (1, 2, 3, 4, 5) else None
+
+
 def _voice_args(call, *, smart=False):
     args = _field(_field(call, "function"), "arguments")
     try:
@@ -54,7 +59,7 @@ def _voice_args(call, *, smart=False):
             # Normalize omitted tool defaults without rewriting the host's tool history.
             values = {"text": args.get("text", ""), "reply_text": args.get("reply_text", "")}
             if smart:
-                values["score"] = args.get("score")
+                values["score"] = voice_score(args.get("score"))
             return values
     except (TypeError, ValueError, RecursionError):
         pass
@@ -260,8 +265,6 @@ class ReplyState:
     mode: str = ""
     decision: str = ""
     threshold: int | None = None
-    probability: int | None = None
-    draw: float | None = None
     blocked: str = ""
     skip: str = ""
 

@@ -10,6 +10,7 @@ from .validation import (
     clamp_int,
     legacy_percent,
     normalize_custom_tts_models,
+    plan_options,
     snap_tendency,
 )
 
@@ -93,16 +94,13 @@ class LegacyMigration:
             config["speak_tendency"] = snap_tendency(config.get("speak_tendency", fallback))
 
         adv = config.get("advanced")
-        adv = adv if isinstance(adv, dict) else {}
-        config["advanced"] = {
-            "enable_text_clean": bool(adv.get("enable_text_clean", config.get("enable_text_clean", True))),
-            "custom_clean_rules": str(adv.get("custom_clean_rules") or config.get("custom_clean_rules") or "").strip(),
-            "skip_code_and_url": True if adv.get("skip_code_and_url") is None else bool(adv["skip_code_and_url"]),
-            "skip_regex_rules": str(adv.get("skip_regex_rules") or "").strip(),
-            "max_voice_length": clamp_int(adv.get("max_voice_length", config.get("max_voice_length")), 200, 10, 2000),
-            "group_cooldown": clamp_int(adv.get("group_cooldown"), 0, 0, 3600),
-            "custom_prompt_template": str(adv.get("custom_prompt_template", config.get("custom_prompt_template")) or "").strip(),
-        }
+        adv = dict(adv) if isinstance(adv, dict) else {}
+        # These top-level aliases apply to pre-plan files only.
+        for key in ("max_voice_length", "custom_prompt_template"):
+            adv.setdefault(key, config.get(key))
+        if not adv.get("custom_clean_rules"):
+            adv["custom_clean_rules"] = config.get("custom_clean_rules")
+        config["advanced"] = plan_options({**config, "advanced": adv})["advanced"]
         config.update(LEGACY_FREQUENCY)
         for key in LEGACY_KEYS:
             config.pop(key, None)

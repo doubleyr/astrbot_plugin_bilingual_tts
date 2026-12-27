@@ -256,7 +256,7 @@ class BetterTTSPlugin(Star):
         Args:
             text(string): 要朗读的纯口语台词内容，不要包含星号动作描写、代码块或链接。
             score(number): 智能判断时提交本轮发声评分，整数 1 至 5。
-            reply_text(string): 完整文字回复，不含语音标签；还需其他工具时填空字符串。
+            reply_text(string): 等其他工具完成后提交完整文字回复，不含语音标签。
         """
         if not self.config.get("enable", True) or self.plans.closing:
             if reply_state(event).native is None:

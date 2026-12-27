@@ -28,7 +28,6 @@ from ..defaults import (
     VALID_OUTPUT_MODES,
     VOICE_ADVANCED,
     _rule_values,
-    _with_rule,
 )
 from ..providers import (
     AUDIO_PROFILES,
@@ -51,6 +50,8 @@ from .validation import (
     normalize_custom_tts_models,
     normalize_proxy_url,
     normalize_user_id_list,
+    normalized_rule,
+    plan_options,
     snap_tendency,
     speech_probability,
     target_language,
@@ -477,23 +478,13 @@ class Settings:
             "enable_smart_judge": self.plans.get_enable_smart_judge(),
             "speak_tendency": self.plans.get_speak_tendency(),
             "speak_probability": self.plans.get_speak_probability(),
-            "enable_custom_judge": self.plans.get_enable_custom_judge(),
-            "custom_judge_rules": self.plans.get_custom_judge_rules(),
             "enable_advanced_tts": self.plans.get_enable_advanced_tts(),
             "single_round_tool": True,  # 兼容 v3 配置，运行时不再使用开关
             "active_custom_tts_id": self.plans.get_active_custom_tts_id(),
             "custom_tts_models": models,
             "provider_models": self.config.get("provider_models") or [],
             "output_mode": self.plans.get_output_mode(),
-            "advanced": {
-                "enable_text_clean": self.plans.get_enable_text_clean(),
-                "custom_clean_rules": self.plans.get_custom_clean_rules(),
-                "skip_code_and_url": self.plans.get_skip_code_and_url(),
-                "skip_regex_rules": self.plans.get_skip_regex_rules(),
-                "max_voice_length": self.plans.get_max_voice_length(),
-                "group_cooldown": self.plans.get_group_cooldown(),
-                "custom_prompt_template": self.plans.get_custom_prompt_template(),
-            },
+            **plan_options(self.config),
         }
 
     @staticmethod
@@ -588,22 +579,16 @@ class Settings:
         )
 
     def _validate_rule(self, raw):
-        rule = {}
+        rule = normalized_rule(raw)
         labels = {
             "custom_judge_rules": "自定义判断规则",
             "custom_clean_rules": "自定义清洗规则",
             "skip_regex_rules": "智能跳过正则规则",
             "custom_prompt_template": "自定义提示词模板",
         }
-        for key, default in RULE_DEFAULTS.items():
-            value = raw.get(key, default)
-            if isinstance(default, bool):
-                rule[key] = bool(value)
-                continue
-            text = str(value or "").strip()
-            if len(text) > MAX_TEXT_FIELD_LEN:
-                raise ValueError(f"{labels[key]}长度不能超过 {MAX_TEXT_FIELD_LEN} 字符")
-            rule[key] = text
+        for key, label in labels.items():
+            if len(rule[key]) > MAX_TEXT_FIELD_LEN:
+                raise ValueError(f"{label}长度不能超过 {MAX_TEXT_FIELD_LEN} 字符")
         error = self.cleaning.validate_custom_clean_rules(rule["custom_clean_rules"])
         if not error:
             error = self.cleaning.validate_skip_regex_rules(rule["skip_regex_rules"])
@@ -639,19 +624,7 @@ class Settings:
         except (TypeError, ValueError, OverflowError):
             raise ValueError("触发概率必须是 0 到 100 之间的整数") from None
 
-        adv = payload.get("advanced")
-        adv = adv if isinstance(adv, dict) else {}
-
-        def number(key, default, lo, hi, label):
-            value = adv.get(key)
-            if value in (None, ""):
-                return default
-            try:
-                return max(lo, min(hi, int(value)))
-            except (TypeError, ValueError, OverflowError):
-                raise ValueError(f"{label}必须是整数") from None
-
-        fields = _with_rule({
+        return {
             "voice_language": language,
             "enable_smart_judge": bool(payload.get("enable_smart_judge", smart)),
             "speak_tendency": tendency,
@@ -659,22 +632,11 @@ class Settings:
             "enable_advanced_tts": bool(payload.get("enable_advanced_tts", payload.get("enable_tool_calling", True))),
             "single_round_tool": True,
             "output_mode": mode,
-            "advanced": {
-                "max_voice_length": number("max_voice_length", 200, 10, 2000, "最大语音字数"),
-                "group_cooldown": number("group_cooldown", 0, 0, 3600, "群聊发声间隔"),
-            },
-        }, rule)
-        # AstrBot rewrites the file on reload even if only the field order differs.
-        fields["advanced"] = {key: fields["advanced"][key] for key in VOICE_ADVANCED}
-        return fields
+            **plan_options(payload, validated_rule=rule),
+        }
 
     def parse_config(self, payload):
-        advanced = payload.get("advanced")
-        advanced = dict(advanced) if isinstance(advanced, dict) else {}
-        for key in ("enable_text_clean", "custom_clean_rules"):
-            if key in payload:
-                advanced.setdefault(key, payload[key])
-        rule = self._validate_rule(_rule_values({**payload, "advanced": advanced}))
+        rule = self._validate_rule(_rule_values(payload))
 
         if "custom_tts_models" in payload:
             raw_models = payload["custom_tts_models"]

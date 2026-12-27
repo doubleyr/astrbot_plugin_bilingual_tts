@@ -36,7 +36,9 @@ import {
   deletePlan,
   move,
   options,
-  paintFrequency,
+  chooseSegment,
+  paintOutput,
+  paintProbability,
   removeTarget,
   snapProb,
   togglePlan,
@@ -312,11 +314,7 @@ document.addEventListener('click', (e) => {
   if (a === 'fold' || (a === 'rename' && !openSet.has(p.id))) return controlPlan(p, 'fold');
   if (a === 'rename') return rename(p);
   if (a === 'collapse') return controlPlan(p, 'collapse');
-  if (a === 'mode') {
-    p.advanced = btn.dataset.n === '1';
-    refresh(p);
-    return flushChanges();
-  }
+  if (a === 'mode' || a === 'tendency' || a === 'smart') return chooseSegment(btn, p);
   if (a === 'enabled') return togglePlan(p);
   if (a === 'remove') return removeTarget(p, btn.dataset.group, Number(btn.dataset.i));
   if (a === 'targets') {
@@ -342,12 +340,6 @@ document.addEventListener('click', (e) => {
   if (a === 'deletePlan') return deletePlan(p);
   if (a === 'copy') return addPlan(p);
   if (a === 'options') return options(p);
-  if (a === 'tendency' || a === 'smart') {
-    if (a === 'smart') p.smart = btn.dataset.n === '1';
-    else p.tendency = Number(btn.dataset.n);
-    paintFrequency(btn.closest('.speak-card'), p);
-    flushChanges();
-  }
 });
 list.addEventListener('input', (e) => {
   if (e.target.matches('[data-exact]')) {
@@ -357,7 +349,7 @@ list.addEventListener('input', (e) => {
   if (!e.target.matches('[data-prob]')) return;
   const p = getPlan(e.target.closest('article').dataset.id);
   p.prob = normalizeProb(e.target.value, p.prob);
-  paintFrequency(e.target.closest('.speak-card'), p);
+  paintProbability(e.target.closest('.speak-card'), p);
 });
 list.addEventListener('change', (e) => {
   if (e.target.matches('[data-prob],[data-exact]')) {
@@ -365,10 +357,7 @@ list.addEventListener('change', (e) => {
     if (e.target.matches('[data-exact]')) {
       if (e.target.value !== '' && e.target.validity.valid) plan.prob = Number(e.target.value);
       else message('请填写 0 到 100 的整数，已保留原概率');
-      e.target.value = String(plan.prob);
-      const slider = e.target.closest('article').querySelector('[data-prob]');
-      slider.value = e.target.value;
-      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      paintProbability(e.target.closest('.speak-card'), plan);
     }
     flushChanges();
     return;
@@ -415,7 +404,8 @@ list.addEventListener('change', (e) => {
     return;
   } else {
     p[k] = e.target.value;
-    refresh(p);
+    if (k === 'out') paintOutput(e.target.closest('article'), p);
+    else refresh(p);
   }
   flushChanges();
 });

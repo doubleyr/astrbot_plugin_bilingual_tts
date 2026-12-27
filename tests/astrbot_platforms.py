@@ -256,7 +256,13 @@ async def check_onebot(event, path, platform, chat, deliver):
             follow.session_id = follow.message_obj.sender.user_id = session
             follow.message_obj.message = [Reply(id="voice", sender_id="42")]
             request = ProviderRequest(prompt="刚才说了什么？")
-            await plugin.inject_voice_prompt(follow, request)
+            for _ in range(2):
+                await plugin.inject_voice_prompt(follow, request)
+            part, = request.extra_user_content_parts
+            assert part.model_dump_for_context().get("_no_save") is True
+            assert part.text.count("[引用语音上下文]") == int(session == "7")
+            assert part.text.count("[语音指令]") == 1
+            assert "おやすみ" not in request.system_prompt
             hits = [s for s in next(plugin.rhythm.logs.export())["steps"] if s["stage"] == "quote"]
             assert [s["source_turn"] for s in hits] == ([row["id"]] if session == "7" else [])
             assert any("おやすみ" in p.text for p in request.extra_user_content_parts) == (session == "7")

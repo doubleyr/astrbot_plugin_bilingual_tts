@@ -239,7 +239,6 @@ class SpeechTool:
             return None
 
         content(event, "body", body)
-        score = score if type(score) in (int, float) and score in (1, 2, 3, 4, 5) else None
         if plan and conflicting_voice(plan.decision, smart=self.plans.get_enable_smart_judge()):
             reply.attempted = True
             self.rhythm.skip(event, "conflicting_voice")

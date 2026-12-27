@@ -115,24 +115,72 @@ test('each delivery label, hint and caption refer to the same saved mode on desk
     await page.selectOption(select, width === 375 ? 'text_async_voice' : 'voice_only');
     assert.ok(await page.isVisible('.output-hint'));
     assert.ok(await page.isVisible('.limits-card'));
-    const clipped = await page.locator('article .body').evaluate(body => {
-      const frame = body.getBoundingClientRect();
-      return [...body.querySelectorAll('button, input, select, .lab, .effect, summary')].filter(control => {
-        const box = control.getBoundingClientRect();
-        return box.width && (box.left < frame.left - 1 || box.right > frame.right + 1);
-      }).map(control => control.outerHTML);
-    });
-    assert.deepEqual(clipped, [], `${width}px`);
+    const heading = page.locator('.speak-head');
+    const { height } = await heading.boundingBox();
+    for (const smart of [0, 1]) {
+      await page.click(`[data-a=smart][data-n="${smart}"]`);
+      assert.equal((await heading.boundingBox()).height, height, `${width}px strategy buttons stay in place`);
+      const clipped = await page.locator('article .body').evaluate(body => {
+        const frame = body.getBoundingClientRect();
+        return [...body.querySelectorAll('button, input, select, .lab, .effect, summary, .prob-mark, .exact')].filter(control => {
+          const box = control.getBoundingClientRect();
+          return box.width && (box.left < frame.left - 1 || box.right > frame.right + 1);
+        }).map(control => control.outerHTML);
+      });
+      assert.deepEqual(clipped, [], `${width}px, smart=${smart}`);
+    }
   }
   await page.click('[data-a=mode][data-n="0"]');
   assert.equal((await lastPlans(page))[0].settings.enable_advanced_tts, false);
 });
 
+test('switching policy, mode or output preserves a pending language and focus without committing it', async t => {
+  let other;
+  const page = await openPlans(t, false, ({ routing }) => {
+    other = structuredClone(routing.voice_plans[0]);
+    Object.assign(other, { plan_id: 'other', personas: ['B'], name: '其他方案' });
+    Object.assign(other.settings, { voice_language: '日语', speak_tendency: 75, speak_probability: 12 });
+    routing.voice_plans.push(other);
+  });
+  await page.click(advanced);
+  await page.selectOption('[data-key=lang]', '自定义…');
+  const language = page.getByLabel('语言或方言');
+  await language.fill('闽南语');
+  for (const selector of ['[data-a=mode][data-n="0"]', '[data-a=tendency][data-n="25"]',
+    '[data-a=smart][data-n="0"]', '[data-key=out]']) {
+    const choice = page.locator(selector);
+    await choice.focus();
+    if (selector === '[data-key=out]') await choice.selectOption('voice_only');
+    else await choice.click();
+    assert.equal(await language.isVisible(), true, selector);
+    assert.equal(await language.inputValue(), '闽南语');
+    assert.ok(await choice.evaluate(el => el === document.activeElement), selector);
+  }
+  assert.ok(await page.evaluate(() => calls.every(c => c.voice_plans[0].settings.voice_language === '中文')));
+  assert.equal(await page.evaluate(() => calls.length), 4);
+  await language.press('Enter');
+  const [{ settings }] = await lastPlans(page);
+  assert.equal(settings.voice_language, '闽南语');
+  assert.equal(settings.output_mode, 'voice_only');
+  assert.equal(settings.enable_advanced_tts, false);
+  assert.equal(settings.enable_smart_judge, false);
+  assert.equal(settings.speak_tendency, 25);
+  assert.equal(await page.evaluate(() => calls.length), 5);
+  for (const saved of await page.evaluate(() => calls.map(c => c.voice_plans[1]))) {
+    assert.equal(saved.plan_id, other.plan_id);
+    assert.deepEqual(saved.settings, other.settings);
+  }
+});
+
 test('smart tiers show scenarios, switching to an exact probability keeps both settings', async t => {
   const page = await openPlans(t);
+  const guidance = page.locator('.speak-card .effect');
+  assert.equal(await guidance.count(), 1);
+  assert.equal(await page.isHidden('[data-exact]'), true);
   for (const [value, scenario] of [[0, /强烈情绪/], [25, /安慰/], [50, /闲聊/], [75, /简短问答/], [100, /长回答/]]) {
     await page.click(`[data-a=tendency][data-n="${value}"]`);
-    const text = await page.textContent('.effect.smart-side');
+    assert.equal(await page.getAttribute('[data-a=tendency][aria-pressed=true]', 'data-n'), String(value));
+    const text = await guidance.textContent();
     assert.match(text, scenario);
     assert.doesNotMatch(text, /评分|\d/);
     const [{ settings }] = await lastPlans(page);
@@ -140,14 +188,26 @@ test('smart tiers show scenarios, switching to an exact probability keeps both s
     assert.equal(settings.speak_probability, 50);
   }
   await page.click('[data-a=smart][data-n="0"]');
+  assert.equal(await page.isHidden('[data-a=tendency]'), true);
   for (const [prob, hint] of [[0, /只发文字/], [100, /每轮都尝试/], [37, /37%/]]) {
     await page.fill('[data-exact]', String(prob));
     await page.press('[data-exact]', 'Enter');
-    assert.match(await page.textContent('.effect.prob-side'), hint);
+    assert.match(await guidance.textContent(), hint);
+    if (prob) assert.match(await guidance.textContent(), /不按场景评分/);
     assert.equal(await page.inputValue('[data-prob]'), String(prob));
     assert.equal((await lastPlans(page))[0].settings.speak_probability, prob);
   }
+  const calls = await page.evaluate(() => window.calls.length);
+  await page.fill('[data-exact]', '125');
+  await page.press('[data-exact]', 'Enter');
+  assert.equal(await page.inputValue('[data-exact]'), '37');
+  assert.equal(await page.evaluate(() => window.calls.length), calls);
+  await page.press('[data-prob]', 'ArrowRight');
+  assert.equal(await page.inputValue('[data-exact]'), '38');
+  assert.equal((await lastPlans(page))[0].settings.speak_probability, 38);
+  await page.press('[data-prob]', 'ArrowLeft');
   await page.click('[data-a=smart][data-n="1"]');
+  assert.match(await guidance.textContent(), /长回答/);
   const [{ settings }] = await lastPlans(page);
   assert.ok(settings.enable_smart_judge);
   assert.equal(settings.speak_tendency, 100);

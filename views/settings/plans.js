@@ -46,8 +46,8 @@ import { bounded, bridge } from './bridge.js';
 // Same five levels as SPEAK_TENDENCY_TIERS, described through typical conversations.
 const tendencies = [
   ['极少', '只在表达强烈情绪或撒娇时考虑发声。'],
-  ['偶尔', '有明显情绪，或在安慰、撒娇、吐槽时考虑发声。'],
-  ['日常', '问候、闲聊或交流感受时考虑发声。'],
+  ['偶尔', '表达明显情绪、关心、安慰或吐槽时考虑发声。'],
+  ['日常', '问候、闲聊或情绪交流时考虑发声。'],
   ['主动', '大多数对话都考虑发声，包括简短问答和确认。'],
   ['频繁', '各类对话都考虑发声，包括信息说明和长回答。'],
 ];
@@ -57,27 +57,25 @@ function snapProb(val) {
   for (const n of probSnaps) if (Math.abs(v - n) <= 3) return n;
   return v;
 }
-function probSummary(prob) {
+function strategyHint({ smart, tendency, prob }) {
+  if (smart) return tendencies[tendency / 25][1];
   if (!prob) return '概率为 0%，只发文字。';
-  if (prob === 100) return '每轮都尝试发声。没有可用台词时只发文字。';
-  return `每轮有 ${prob}% 的机会尝试发声。没有可用台词时只发文字。`;
+  const chance = prob === 100 ? '每轮都尝试发声' : `每轮有 ${prob}% 的机会尝试发声`;
+  return chance + '。不按场景评分，没有可用台词时只发文字。';
 }
+const modeHint = p => p.advanced
+  ? '模型调用工具提交正文与台词。'
+  : '模型用隐藏标签提交台词，无需调用工具。';
 const segment = (a, k, selected, title) =>
   `<button type="button" data-a="${a}" data-n="${k}" aria-pressed="${selected}" class="${selected ? 'on' : ''}">${title}</button>`;
 function frequency(p) {
-  const [label, effect] = tendencies[p.tendency / 25];
   return `<div class="speak-card" data-smart="${p.smart}">
     <div class="speak-head">
-      <div class="speak-title"><span class="lab">发声策略</span>
-       <div class="swap">
-        <span class="speak-badge smart-side">${label}</span>
-        <label class="exact prob-side"><input type="number" inputmode="numeric" aria-label="精确触发概率" data-exact style="--digits:${String(p.prob).length}" min="0" max="100" step="1" value="${p.prob}">%</label>
-       </div>
-      </div>
-      <div class="segments speak-mode glide">${segment('smart', 1, p.smart, '智能判断')}${segment('smart', 0, !p.smart, '按概率')}</div>
+      <span class="lab">发声策略</span>
+      <div class="segments speak-mode glide" role="group" aria-label="发声策略">${segment('smart', 1, p.smart, '智能判断')}${segment('smart', 0, !p.smart, '按概率')}</div>
     </div>
-    <div class="swap speak-body">
-      <div class="segments smart-side">${tendencies.map(([name], i) => segment('tendency', i * 25, p.tendency === i * 25, name)).join('')}</div>
+    <div class="speak-body">
+      <div class="segments smart-side" role="group" aria-label="发声频率">${tendencies.map(([name], i) => segment('tendency', i * 25, p.tendency === i * 25, name)).join('')}</div>
       <div class="prob-slider-box prob-side">
        <div class="prob-track-wrap" style="--pct:${p.prob}%">
         <div class="prob-ticks" aria-hidden="true">${probSnaps.map((n) => `<span style="left:${n}%"></span>`).join('')}</div>
@@ -85,31 +83,41 @@ function frequency(p) {
        </div>
        <div class="prob-marks" aria-hidden="true">${probSnaps.map(n => `<span style="left:${n}%" class="prob-mark ${p.prob === n ? 'on' : ''}" data-n="${n}">${n}%</span>`).join('')}</div>
       </div>
+      <label class="exact prob-side"><input type="number" inputmode="numeric" aria-label="精确触发概率" data-exact style="--digits:${String(p.prob).length}" min="0" max="100" step="1" value="${p.prob}">%</label>
     </div>
-    <div class="swap" aria-live="polite">
-      <small class="effect smart-side">${effect}</small>
-      <small class="effect prob-side">${probSummary(p.prob)}</small>
-    </div>
+    <small class="effect" aria-live="polite">${strategyHint(p)}</small>
   </div>`;
 }
-function paintFrequency(root, p) {
-  root.dataset.smart = String(p.smart);
-  const [label, effect] = tendencies[p.tendency / 25];
-  root.querySelector('.speak-badge').textContent = label;
-  root.querySelector('.effect.smart-side').textContent = effect;
-  root.querySelector('.effect.prob-side').textContent = probSummary(p.prob);
+// Update just the changed control. Replacing the card here would discard
+// an uncommitted custom language and move keyboard focus away from the user.
+function chooseSegment(btn, p) {
+  const { a, n } = btn.dataset;
+  const key = a === 'mode' ? 'advanced' : a;
+  const value = key === 'tendency' ? Number(n) : n === '1';
+  if (p[key] === value) return;
+  p[key] = value;
+  for (const item of btn.parentElement.children) {
+    item.classList.toggle('on', item === btn);
+    item.setAttribute('aria-pressed', String(item === btn));
+  }
+  const root = btn.closest('.switches, .speak-card');
+  if (a === 'smart') root.dataset.smart = String(p.smart);
+  root.querySelector('.effect').textContent = a === 'mode' ? modeHint(p) : strategyHint(p);
+  flushChanges();
+}
+function paintProbability(root, p) {
   const exact = root.querySelector('[data-exact]');
   exact.value = String(p.prob);
   exact.style.setProperty('--digits', exact.value.length);
   root.querySelector('[data-prob]').value = String(p.prob);
   root.querySelector('.prob-track-wrap').style.setProperty('--pct', p.prob + '%');
-  for (const item of root.querySelectorAll('[data-n]')) {
-    const key = item.dataset.a;
-    const value = key === 'smart' ? Number(p.smart) : key === 'tendency' ? p.tendency : p.prob;
-    const on = Number(item.dataset.n) === value;
-    item.classList.toggle('on', on);
-    if (key) item.setAttribute('aria-pressed', String(on));
-  }
+  for (const mark of root.querySelectorAll('.prob-mark'))
+    mark.classList.toggle('on', Number(mark.dataset.n) === p.prob);
+  root.querySelector('.effect').textContent = strategyHint(p);
+}
+function paintOutput(card, p) {
+  card.querySelector('.caption').innerHTML = planCaption(p);
+  card.querySelector('.output-hint').textContent = outputs[p.out].hint;
 }
 function parseUserTarget(target) {
   const value = String(target || '');
@@ -244,13 +252,10 @@ function advancedSettings(p, rule) {
  <button class="select fill ${!rule ? 'unfilled' : ''}" data-a="rules" aria-haspopup="dialog"><span class="miniwave">${icon('rule')}</span><span class="cut">${esc(label)}</span>${icon('down')}</button>
  ${state.rules.length ? action('editPlanRule', rule ? 'pen' : 'plus', rule ? '编辑当前方案的规则' : '为当前方案新建规则', 'btn listen') : ''}
  </div></div>
- <div class="switches" data-tool="${p.advanced}">
+ <div class="switches">
    <div class="control"><span class="lab">语音模式${help('mode')}</span>
-   <div class="segments glide">${segment('mode',1,p.advanced,'工具模式')}${segment('mode',0,!p.advanced,'简单模式')}</div></div>
-   <div class="swap">
-     <small class="effect tool-side">模型调用工具提交正文与台词。</small>
-     <small class="effect simple-side">模型用隐藏标签提交台词，无需调用工具。</small>
-   </div>
+   <div class="segments glide" role="group" aria-label="语音模式">${segment('mode',1,p.advanced,'工具模式')}${segment('mode',0,!p.advanced,'简单模式')}</div></div>
+   <small class="effect" aria-live="polite">${modeHint(p)}</small>
  </div>
  </div>
  <div>
@@ -288,7 +293,7 @@ function planBody(p, missing = missingFields(p)) {
  <div class="delivery">
  <div class="control"><span class="lab">语音语言${help('language')}</span>${select('语音语言', 'lang', [...new Set([...languages, p.lang, '自定义…'])], p.lang)}</div>
  <div class="control"><span class="lab">输出方式${help('output')}</span>${select('输出方式', 'out', Object.keys(outputs), p.out, key => outputs[key].label)}</div></div>
- <small class="effect output-hint">${outputs[p.out].hint}</small>
+ <small class="effect output-hint" aria-live="polite">${outputs[p.out].hint}</small>
  ${frequency(p)}
  </div>
  </div>
@@ -727,7 +732,9 @@ export {
   deletePlan,
   addPlan,
   snapProb,
-  paintFrequency,
+  chooseSegment,
+  paintProbability,
+  paintOutput,
   move,
   flip,
   syncOrder,

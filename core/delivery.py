@@ -49,7 +49,7 @@ from .runtime import DeliveryQueue
 from .sessions import SessionDirectory
 from .synthesis import DeferredSpeech, Synthesizer
 from .tags import ReplyText, join_fragments, may_have_code, parse_reply, trim_body
-from .turn import FinalBody, reply_state, voice_allowed
+from .turn import FinalBody, reply_state, voice_allowed, voice_score
 
 
 _LIST_ITEM = re.compile(r"^\s*(?:[-*+•]\s+|\(?[0-9一二三四五六七八九十]+[)、]|\d+\.(?!\d))")
@@ -327,7 +327,8 @@ class ReplyDelivery:
             return ""
         state.attempted = True
         smart = self.plans.get_enable_smart_judge()
-        step(event, "mode", source, score=score if smart else None)
+        score = voice_score(score) if smart else None
+        step(event, "mode", source, score=score)
         if state.blocked:
             return ""
         if (not state.mode or not self.plans.voice_enabled() or not self._can_deliver(event)

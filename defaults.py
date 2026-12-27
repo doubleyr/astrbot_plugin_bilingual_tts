@@ -100,45 +100,44 @@ PREVIEW_SAMPLES = {
     "跟随正文": "你好呀，这是一段语音试听测试。",
 }
 
-VALID_TENDENCY_LEVELS = (0, 25, 50, 75, 100)
-
+# Ordered from the strictest tier to the most permissive one.
 SPEAK_TENDENCY_TIERS = (
     (0, "极少", "强烈情绪或撒娇"),
-    (25, "偶尔", "明显的情绪互动、安慰、撒娇或吐槽"),
+    (25, "偶尔", "明显情绪、关心、安慰、撒娇或吐槽"),
     (50, "日常", "问候、闲聊和情绪互动"),
     (75, "主动", "包括简短问答和确认在内的大多数对话"),
     (100, "频繁", "包括信息说明和长回答在内的各类场景"),
 )
 
+VALID_TENDENCY_LEVELS = tuple(tier[0] for tier in SPEAK_TENDENCY_TIERS)
+
 VOICE_RUBRIC = (
-    "按本轮完整回复评估发声场景，取最符合的一档：1=信息说明或长回答，"
-    "2=简短问答或确认，3=问候或日常闲聊，4=明显情绪、关心、安慰或吐槽，"
-    "5=强烈情绪或撒娇。纯代码、纯链接等不适合朗读时只发文字。"
+    "按完整回复选一档。1=信息说明或长回答，2=简短问答或确认，3=问候或日常闲聊，"
+    "4=明显情绪、关心、安慰或吐槽，5=强烈情绪或撒娇。纯代码或纯链接只发文字。"
 )
 
-COMPANION_SCRIPT = "正文也会显示。台词说一两句重点即可，保留原意、称呼和否定，无需逐句翻译。"
+# The short instruction also describes the tool field. Longer guidance goes
+# only in the system prompt so providers do not receive two identical copies.
+COMPANION_SCRIPT = (
+    "台词说一两句重点即可。",
+    "正文会显示，保留原意、称呼和否定，无需逐句翻译。",
+)
 
 VOICE_ONLY_SCRIPT = (
-    "仅发语音时用户看不到正文。台词必须能独立、完整地回答问题，保留结论、条件、否定和具体数字，"
-    "数字沿用正文的写法。不要只给摘要或结束语。若需链接、代码、表格、多步骤说明，"
-    "或无法在字数限制内完整表达，直接回复完整文字，放弃发声。"
+    "台词须独立、完整回答问题。",
+    "用户只听语音，保留结论、条件、否定和数字原文，不要只给摘要。"
+    "需要链接、代码、表格、多步说明或无法在限字内说完整时，只发完整文字。"
 )
 
 SIMPLE_PROMPT_TEMPLATE = """
 [语音轨道输出规则]
-保持人设和原有语言，正常写出完整正文，不要解释此规则。
-{decision_hint}
-仅在本轮指令允许且适合发声时，在正文末尾换行附加一次 `{tag}台词</voice>`。标签会被隐藏。
-{script_hint}
+用原有语言和人设写完整正文。仅当本轮允许且适合发声时，在末尾另起一行附一次隐藏标签 {tag}
 """.strip()
 
 TOOL_CALLING_PROMPT_TEMPLATE = """
 [语音工具调用规则]
-{decision_hint}
-仅在本轮指令允许且适合发声时调用一次 `send_voice_message`，否则直接回复文字。不要输出 `<voice>` 标签。
-不写过场白，将多人或多项内容合并成一次回复。用正常聊天语言将完整正文填入 `reply_text`，不含标签。
-还需其他工具时等待结果再答，未完成的回复将 `reply_text` 留空。
-`text` 只填写语音台词。{script_hint}
+仅当本轮允许且适合发声时调用一次 `send_voice_message`，否则只回文字。先等其他工具完成。
+不写过场白或语音标签。用原有聊天语言把完整答复合并到 `reply_text`，台词只填 `text`。{score}
 """.strip()
 
 
@@ -180,8 +179,14 @@ RULE_DEFAULTS = {
 
 
 def _rule_values(settings):
+    advanced = settings.get("advanced")
+    advanced = dict(advanced) if isinstance(advanced, dict) else {}
+    # Earlier top-level cleanup fields are fallbacks only.
+    for key in ("enable_text_clean", "custom_clean_rules"):
+        if key in settings:
+            advanced.setdefault(key, settings[key])
     return {
-        k: (settings["advanced"] if k in VOICE_ADVANCED else settings).get(k, default)
+        k: (advanced if k in VOICE_ADVANCED else settings).get(k, default)
         for k, default in RULE_DEFAULTS.items()
     }
 

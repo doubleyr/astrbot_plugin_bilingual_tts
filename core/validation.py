@@ -9,22 +9,27 @@ from typing import Any
 
 from ..defaults import (
     MAX_UMO_LIST_ITEMS,
+    RULE_DEFAULTS,
     SAME_LANG_ALIASES,
     SAME_LANG_LABEL,
     VALID_CUSTOM_FORMATS,
     VALID_TENDENCY_LEVELS,
     VOICE_ADVANCED,
     VOICE_FIELDS,
+    _rule_values,
+    _with_rule,
 )
 from ..providers import AUDIO_PROFILES, codec, effective_profile
 
 
-def clamp_int(raw: Any, default: int, lo: int, hi: int) -> int:
+def clamp_int(raw: Any, default: int, lo: int, hi: int, *, label: str = "") -> int:
     if raw in (None, ""):
         return default
     try:
         val = int(raw)
     except (TypeError, ValueError, OverflowError):
+        if label:
+            raise ValueError(f"{label}必须是整数") from None
         return default
     return max(lo, min(hi, val))
 
@@ -55,6 +60,37 @@ def target_language(raw):
     return SAME_LANG_LABEL if lang.lower() in SAME_LANG_ALIASES else lang
 
 
+def normalized_rule(raw):
+    """Keep the exact booleans and trimmed strings the prompt and cleaner use."""
+    rule = {}
+    for key, default in RULE_DEFAULTS.items():
+        value = raw.get(key, default)
+        if key == "skip_code_and_url" and value is None:
+            value = default
+        rule[key] = bool(value) if isinstance(default, bool) else str(value or "").strip()
+    return rule
+
+
+def plan_options(config, *, validated_rule=None):
+    """Materialize effective options for reading and for a validated panel write."""
+    advanced = config.get("advanced")
+    if not isinstance(advanced, dict):
+        advanced = {}
+    # Reject malformed panel edits. Reading a legacy file uses the normal defaults.
+    saving = validated_rule is not None
+    rule = validated_rule if saving else normalized_rule(_rule_values(config))
+    limits = {
+        "max_voice_length": clamp_int(advanced.get("max_voice_length"), 200, 10, 2000,
+                                      label="最大语音字数" if saving else ""),
+        "group_cooldown": clamp_int(advanced.get("group_cooldown"), 0, 0, 3600,
+                                    label="群聊发声间隔" if saving else ""),
+    }
+    values = _with_rule({"advanced": limits}, rule)
+    # AstrBot rewrites the file on reload even if only field order differs.
+    values["advanced"] = {key: values["advanced"][key] for key in VOICE_ADVANCED}
+    return values
+
+
 def voice_fields(config):
     """Compare active turns using the same effective settings before and after a v3 save."""
     settings = {k: config[k] for k in VOICE_FIELDS if k in config}
@@ -63,10 +99,9 @@ def voice_fields(config):
     settings["speak_probability"] = speech_probability(config)
     settings["speak_tendency"] = snap_tendency(config.get("speak_tendency"))
     settings.pop("single_round_tool", None)
-    advanced = config.get("advanced")
-    if not isinstance(advanced, dict):
-        advanced = {}
-    settings["advanced"] = {k: advanced[k] for k in VOICE_ADVANCED if k in advanced}
+    # Do not compare raw JSON with saved values. For instance, "0" and 0
+    # both mean no cooldown and must not revoke other live turns.
+    settings.update(plan_options({**settings, "advanced": config.get("advanced")}))
     return settings
 
 

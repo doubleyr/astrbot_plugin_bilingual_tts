@@ -244,7 +244,7 @@
   border-radius: 14px;
 }
 .switches .control { flex-wrap: wrap; gap: 6px; }
-.switches > .swap { margin-top: 7px; }
+.switches > .effect { margin-top: 7px; }
 .limits-card { display: grid; gap: 12px; }
 .limits-card .control { gap: 8px; }
 .limits-card input { max-width: 92px; }
@@ -290,19 +290,6 @@
   margin-bottom: 16px;
 }
 .speak-head { min-height: 36px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-.speak-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.speak-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: var(--tint);
-  color: var(--strong);
-  font-size: 12px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-}
 .speak-mode {
   flex: none;
   background: var(--paper);
@@ -311,16 +298,11 @@
   border: 1px solid var(--line);
 }
 .speak-mode button { min-height: 26px; height: 26px; padding: 0 10px; font-size: 12.5px; }
-/* Both sides occupy the same grid cell and contribute to its natural height. */
-.swap { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; }
-.swap > * { grid-area: 1 / 1; min-width: 0; transition: opacity .15s ease; }
-.speak-title .swap { justify-items: start; }
-[data-smart="true"] .prob-side, [data-smart="false"] .smart-side,
-[data-tool="true"] .simple-side, [data-tool="false"] .tool-side {
-  visibility: hidden;
-  pointer-events: none;
-  opacity: 0;
-}
+[data-smart="true"] .prob-side, [data-smart="false"] .smart-side { display: none; }
+.speak-body { display: flex; align-items: center; gap: 6px; min-height: 52px; }
+.speak-body > div { flex: 1; min-width: 0; }
+.speak-body .exact { align-self: flex-start; }
+.speak-card .effect { min-height: 2lh; }
 .speak-body > .segments { background: var(--paper); }
 .speak-body .segments button { padding-inline: 3px; }
 .speak-body .segments button.on { background: var(--tint); box-shadow: none; }
@@ -365,12 +347,11 @@
 
 /* The same card also appears in a narrow desktop column. */
 @container (max-width: 296px) {
-  .speak-head, .speak-title { gap: 6px; }
   .speak-mode button { flex: auto; padding-inline: 7px; }
   .speak-body .segments button { padding-inline: 4px; }
 }
 @container (max-width: 268px) {
-  .speak-head, .speak-title { gap: 4px; }
+  .prob-marks .prob-mark { padding-inline: 1px; }
   .speak-mode button { padding-inline: 4px; font-size: 12px; }
 }
 @media (max-width: 350px) {
@@ -447,8 +428,6 @@
 .switches .glide { display: grid; grid-template-columns: 1fr 1fr; }
 @container (max-width: 285px) {
   .glide button { padding-inline: 5px; }
-  .speak-title { gap: 4px; }
-  .speak-head { gap: 4px; }
 }
 #qqEntry textarea { margin-top: 8px; }
 #dialog:has(#qqEntry) .tabs button { padding-inline: 3px; }

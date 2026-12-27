@@ -41,30 +41,40 @@ class PromptBuilder:
         return "\n在满足上述完整性和格式要求的前提下，按以下双语要求措辞。\n" + text.replace("{lang}", lang)
 
     @staticmethod
-    def _inject_prompt_to_request(req: ProviderRequest, injected: str, dynamic: bool):
-        """按 AstrBot 官方缓存规范注入提示词：
-        - 每轮动态变化的内容走 extra_user_content_parts + mark_as_temp()，保护服务端 KV 缓存且不污染历史；
-        - 长期稳定的规则追加至 system_prompt，保持前缀字节级稳定。
-        """
-        if dynamic and TextPart is not None:
-            extra_parts = getattr(req, "extra_user_content_parts", None)
-            if isinstance(extra_parts, list):
-                if extra_parts and getattr(extra_parts[-1], "text", None) == injected:
-                    return
-                part = TextPart(text=injected)
-                if hasattr(part, "mark_as_temp") and callable(part.mark_as_temp):
-                    marked = part.mark_as_temp()
-                    if marked is not None:
-                        part = marked
-                extra_parts.append(part)
-                return
-
-        if req.system_prompt and req.system_prompt.endswith(injected):
+    def _set_prompt(req: ProviderRequest, rules="", context=""):
+        """Replace only this plugin's contribution when the same request is prepared again."""
+        system = req.system_prompt or ""
+        parts = getattr(req, "extra_user_content_parts", None)
+        pos, previous, old_part = getattr(req, "_btts_prompt", (len(system), "", None))
+        if not previous and not rules:
             return
-        if req.system_prompt:
-            req.system_prompt = f"{req.system_prompt}\n\n{injected}"
-        else:
-            req.system_prompt = injected
+
+        # Never mutate the host's list in place or identify our part by its
+        # text. Other plugins and the user can supply identical content.
+        part = None
+        if context and TextPart is not None and isinstance(parts, list):
+            part = TextPart(text=context)
+            if callable(getattr(part, "mark_as_temp", None)):
+                part = part.mark_as_temp() or part
+        elif context:
+            rules += "\n\n" + context
+        if isinstance(parts, list) and (old_part is not None or part is not None):
+            parts = list(parts)
+            slot = len(parts)
+            if old_part is not None:
+                slot = next((i for i, item in enumerate(parts) if item is old_part), slot)
+            parts[slot:slot + 1] = [part] if part is not None else []
+            req.extra_user_content_parts = parts
+
+        # Preserve text appended after us, even in older hosts that need
+        # the dynamic instruction in system_prompt.
+        if previous and not system.startswith(previous, pos):
+            pos = system.find(previous)
+        if not previous or pos < 0:
+            pos = len(system)
+        block = ("\n\n" if pos and rules else "") + rules
+        req.system_prompt = system[:pos] + block + system[pos + len(previous):]
+        req._btts_prompt = (pos, block, part)
 
     @staticmethod
     def _disable_voice_tool_in_request(req: ProviderRequest):
@@ -92,59 +102,52 @@ class PromptBuilder:
             props = {
                 "reply_text": dict(
                     type="string",
-                    description="正常聊天语言的完整正文，不含语音标签。仅在还需要其他工具时填写空字符串。",
+                    description="完整正文，不含语音标签。",
                 ),
                 "text": dict(type="string", description=script_hint),
             }
             if smart:
                 props["score"] = dict(type="integer", minimum=1, maximum=5,
-                                      description="根据完整回复评估发声场景，填 1 至 5 的整数。")
+                                      description="本轮场景评分。")
             local_tool = copy.copy(tool)
             local_tool.parameters = {
                 "type": "object", "properties": props, "required": list(props), "additionalProperties": False,
             }
-            local_tool.description = (
-                "按语音指令决定是否发声。每轮最多调用一次，同时提交完整正文 reply_text 和语音台词 text。"
-            )
+            local_tool.description = "在本轮允许时，一次提交完整正文和语音台词。"
             local_set = copy.copy(tool_set)
             local_set.tools = list(tools)
             local_set.tools[index] = local_tool
             req.func_tool = local_set
             return
 
-    def _inject_static_prompt(self, req: ProviderRequest, *, tool: bool, smart: bool):
-        """Both generation paths use the same output contract, independent of this turn's decision."""
+    def _static_rules(self, req: ProviderRequest, *, tool: bool, smart: bool) -> str:
+        """Keep all constraints in the prompt even when the host strips tool descriptions."""
         plans = self.plans
         split = plans.is_split_language_mode()
         lang = plans.get_target_language() if split else "与正文相同的语言"
-        script_hint = (
-            f"用{lang}写自然、贴合人设的口语台词，最多 {plans.get_max_voice_length()} 字。"
-            "不写动作描写、链接或代码。不要在正文中另附台词。"
-        )
-        script_hint += VOICE_ONLY_SCRIPT if plans.get_output_mode() == "voice_only" else COMPANION_SCRIPT
-        decision_hint = "遵守本轮的语音指令。"
-        if smart:
-            decision_hint = VOICE_RUBRIC
-            if plans.get_enable_custom_judge() and (rule := plans.get_custom_judge_rules()):
-                decision_hint += f" 附加评分规则为“{rule}”。"
-            decision_hint += "达到本轮门槛时才发声，并如实填写 score（1 至 5 的整数）。"
+        hint, guidance = VOICE_ONLY_SCRIPT if plans.get_output_mode() == "voice_only" else COMPANION_SCRIPT
         if tool:
             try:
-                self._configure_voice_tool(req, smart=smart, script_hint=script_hint)
+                self._configure_voice_tool(req, smart=smart, script_hint=hint)
             except (AttributeError, TypeError, copy.Error) as exc:
                 logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 无法设置单轮必填项，保留原工具 ({type(exc).__name__})")
-            prompt = TOOL_CALLING_PROMPT_TEMPLATE.format(decision_hint=decision_hint, script_hint=script_hint)
+            prompt = TOOL_CALLING_PROMPT_TEMPLATE.format(score="按实际场景填整数 score（1–5）。" if smart else "")
         else:
             self._disable_voice_tool_in_request(req)
-            prompt = SIMPLE_PROMPT_TEMPLATE.format(
-                decision_hint=decision_hint, script_hint=script_hint,
-                tag='<voice score="1~5">' if smart else "<voice>",
-            )
+            tag = ('`<voice score="3">台词</voice>`。3 是问候示例，按实际场景填 1–5 的整数。'
+                   if smart else '`<voice>台词</voice>`。')
+            prompt = SIMPLE_PROMPT_TEMPLATE.format(tag=tag)
+        if smart:
+            prompt += "\n" + VOICE_RUBRIC
+            if plans.get_enable_custom_judge() and (rule := plans.get_custom_judge_rules()):
+                prompt += f"附加评分规则为“{rule}”。"
+        prompt += f"\n台词用{lang}，符合人设，最多 {plans.get_max_voice_length()} 字。用自然口语，不写动作、链接或代码。"
+        prompt += hint + guidance
         if split:
             prompt += self._bilingual_guidance(lang)
-        self._inject_prompt_to_request(req, prompt, dynamic=False)
+        return prompt
 
-    def _decision(self, event, category):
+    def _decision(self, event, category, *, probability=None, draw=None):
         state = reply_state(event)
         if state.decision:
             return
@@ -152,14 +155,34 @@ class PromptBuilder:
         self.rhythm.decisions[category] += 1
         step(event, "decision", category, start=state.deciding,
              outcome=None if category == "eligible" else category,
-             threshold=state.threshold, probability=state.probability,
-             draw=state.draw)
+             threshold=state.threshold, probability=probability, draw=draw)
+
+    def _decide_once(self, event, state, smart):
+        if state.decision:
+            return
+        allowed, reason, _ = check_delivery_allowed(event)
+        if not allowed:
+            state.blocked = reason
+            self._decision(event, "unsupported_platform")
+        elif self.rhythm.is_group_in_cooldown(event):
+            state.blocked = "群聊语音冷却中"
+            self._decision(event, "cooldown")
+        elif smart:
+            state.threshold = self.rhythm.threshold(self.plans.get_speak_tendency())
+            self._decision(event, "eligible")
+        else:
+            chance = self.plans.get_speak_probability()
+            draw = random.random() if 0 < chance < 100 else None
+            if chance == 0 or (draw is not None and draw >= chance / 100):
+                state.blocked = "本轮未抽中"
+            self._decision(event, "probability" if state.blocked else "eligible", probability=chance, draw=draw)
 
     def block_voice_request(self, event, req, reason):
         state = reply_state(event)
         state.mode = ""
         state.blocked = "当前会话未启用语音"
         self._decision(event, reason)
+        self._set_prompt(req)
         self._disable_voice_tool_in_request(req)
 
     async def inject_voice_prompt_scoped(self, event, req):
@@ -175,49 +198,23 @@ class PromptBuilder:
 
         tool = plans.get_enable_advanced_tts()
         smart = plans.get_enable_smart_judge()
-        self._inject_static_prompt(req, tool=tool, smart=smart)
-
+        rules = self._static_rules(req, tool=tool, smart=smart)
         if state.tool_sent or state.attempted:
-            hint = ("本轮语音已处理，不要重复已发送的正文，不要再次调用 `send_voice_message`。"
-                    if state.tool_sent else "本轮只回复文字，不要再次调用语音工具或附加语音标签。")
-            self._inject_prompt_to_request(req, "[语音状态] " + hint, dynamic=True)
+            hint = ("本轮语音已处理，不要重复已发送的正文，不要再次调用语音工具。"
+                    if state.tool_sent else "本轮只回文字，不再调用语音工具或附加语音标签。")
+            self._set_prompt(req, rules, "[语音状态] " + hint)
             return
 
-        if quote := self.rhythm.match_quote(event):
-            self._inject_prompt_to_request(
-                req, f"[引用语音上下文] 用户正在回复你发送的语音，原台词为：「{quote.text}」",
-                dynamic=True,
-            )
-            quote_matched(event, quote.turn)
-
-        if not state.decision:
-            allowed, reason, _ = check_delivery_allowed(event)
-            if not allowed:
-                state.blocked = reason
-                self._decision(event, "unsupported_platform")
-            elif self.rhythm.is_group_in_cooldown(event):
-                state.blocked = "群聊语音冷却中"
-                self._decision(event, "cooldown")
-            elif smart:
-                state.threshold = self.rhythm.threshold(plans.get_speak_tendency())
-                self._decision(event, "eligible")
-            else:
-                state.probability = plans.get_speak_probability()
-                if 0 < state.probability < 100:
-                    state.draw = random.random()
-                if state.probability == 0 or (state.draw is not None and state.draw >= state.probability / 100):
-                    state.blocked = "本轮未抽中"
-                self._decision(event, "probability" if state.blocked else "eligible")
-
+        self._decide_once(event, state, smart)
         if state.blocked:
-            self._inject_prompt_to_request(
-                req, f"[语音状态] 本轮只回文字（{state.blocked}），不要调用语音工具或附加语音标签。",
-                dynamic=True,
-            )
-            return
-
-        state.mode = "tool" if tool else "simple"
-        rule = (f"按场景评分，达到 {state.threshold}/5 才可发声。" if smart
-                else "本轮可以发声。")
-        rule += "不适合发声时直接回复文字。"
-        self._inject_prompt_to_request(req, "[语音指令] " + rule, dynamic=True)
+            hint = f"[语音状态] 本轮只回文字（{state.blocked}），不要调用语音工具或附加语音标签。"
+        else:
+            state.mode = "tool" if tool else "simple"
+            hint = (f"[语音指令] 达到 {state.threshold}/5 且适合朗读时才可发声。"
+                    if smart else "[语音指令] 本轮允许发声，不适合朗读时只回文字。")
+        quote = self.rhythm.match_quote(event)
+        if quote:
+            hint = f"[引用语音上下文] 用户正在回复你发送的语音，原台词为：「{quote.text}」\n{hint}"
+        self._set_prompt(req, rules, hint)
+        if quote:
+            quote_matched(event, quote.turn)

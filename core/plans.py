@@ -18,6 +18,7 @@ from ..defaults import (
     SAME_LANG_ALIASES,
     SOUND_FIELDS,
     SPEAK_TENDENCY_TIERS,
+    VALID_TENDENCY_LEVELS,
     VALID_OUTPUT_MODES,
 )
 from ..providers import AUDIO_PROFILES, effective_profile
@@ -26,8 +27,8 @@ from .platforms import extract_platform_name
 from .sessions import SessionDirectory, event_text, scoped_sender
 from .turn import reply_state
 from .validation import (
-    clamp_int,
     normalize_custom_tts_models,
+    plan_options,
     snap_tendency,
     speech_probability,
     target_language,
@@ -311,8 +312,11 @@ class VoicePlans:
         )
 
     def _get_advanced(self) -> dict[str, Any]:
-        adv = self.voice.get("advanced")
-        return adv if isinstance(adv, dict) else {}
+        # A selected plan and a parsed preview already carry canonical values.
+        current = self.turn_voice.get()
+        if current is not None and "advanced" in current:
+            return current["advanced"]
+        return plan_options(self.voice)["advanced"]
 
     def settings_changed(self):
         """Recheck only live turns, once per successful write. A revoked turn stays revoked."""
@@ -347,12 +351,8 @@ class VoicePlans:
 
     @staticmethod
     def get_tendency_tier(tendency: int) -> tuple[str, str]:
-        val = snap_tendency(tendency, 50)
-        for level, label, rule in SPEAK_TENDENCY_TIERS:
-            if val <= level:
-                return label, rule
-        _, label, rule = SPEAK_TENDENCY_TIERS[-1]
-        return label, rule
+        index = VALID_TENDENCY_LEVELS.index(snap_tendency(tendency))
+        return SPEAK_TENDENCY_TIERS[index][1:]
 
     def get_enable_custom_judge(self) -> bool:
         return bool(self.voice.get("enable_custom_judge", False))
@@ -410,34 +410,22 @@ class VoicePlans:
         return mode if mode in VALID_OUTPUT_MODES else "text_then_voice"
 
     def get_enable_text_clean(self) -> bool:
-        adv = self._get_advanced()
-        if "enable_text_clean" in adv:
-            return bool(adv.get("enable_text_clean", True))
-        return bool(self.voice.get("enable_text_clean", True))
+        return self._get_advanced()["enable_text_clean"]
 
     def get_custom_clean_rules(self) -> str:
-        adv = self._get_advanced()
-        if "custom_clean_rules" in adv:
-            return str(adv.get("custom_clean_rules") or "").strip()
-        return str(self.voice.get("custom_clean_rules", "") or "").strip()
+        return self._get_advanced()["custom_clean_rules"]
 
     def get_skip_code_and_url(self) -> bool:
-        adv = self._get_advanced()
-        val = adv.get("skip_code_and_url", True)
-        return True if val is None else bool(val)
+        return self._get_advanced()["skip_code_and_url"]
 
     def get_skip_regex_rules(self) -> str:
-        adv = self._get_advanced()
-        return str(adv.get("skip_regex_rules", "") or "").strip()
+        return self._get_advanced()["skip_regex_rules"]
 
     def get_max_voice_length(self) -> int:
-        adv = self._get_advanced()
-        return clamp_int(adv.get("max_voice_length"), 200, 10, 2000)
+        return self._get_advanced()["max_voice_length"]
 
     def get_group_cooldown(self) -> int:
-        adv = self._get_advanced()
-        return clamp_int(adv.get("group_cooldown"), 0, 0, 3600)
+        return self._get_advanced()["group_cooldown"]
 
     def get_custom_prompt_template(self) -> str:
-        adv = self._get_advanced()
-        return str(adv.get("custom_prompt_template", "") or "").strip()
+        return self._get_advanced()["custom_prompt_template"]

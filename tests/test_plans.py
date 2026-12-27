@@ -194,6 +194,58 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(voice["advanced"]["custom_clean_rules"], expected)
             self.assertEqual(voice["_preset_id"], "one")
 
+    async def test_normalizing_effective_limits_and_rules_never_revokes_an_unedited_plan(self):
+        settings = self.row["settings"]
+        settings["custom_judge_rules"] = "  "
+        settings["advanced"].update(max_voice_length="100", group_cooldown="0",
+                                    skip_code_and_url=None, custom_clean_rules=" ")
+        first, second = self.share_voice_and_rule()
+        async with self.plans.voice_scope(first), self.plans.voice_scope(second):
+            before = deepcopy(self.plans.voice)
+            self.assertEqual(self.plans.get_max_voice_length(), 100)
+            self.assertEqual(self.plans.get_group_cooldown(), 0)
+            self.assertTrue(self.plans.get_skip_code_and_url())
+            self.assertEqual(self.plans.get_custom_clean_rules(), "")
+            self.assertEqual(self.plans.get_custom_judge_rules(), "")
+            self.assertEqual(self.config.writes, 0)
+            self.assertIsNone(settings["advanced"]["skip_code_and_url"])
+            self.assertTrue((await self.save(self.copy_voice_for_first_plan(speed=0.95)))["saved"])
+            self.assertEqual(self.config.writes, 1)
+            self.assertEqual(self.plans._plan_voice("乙", second), before)
+            self.assertFalse(self.plans.still_allowed(first))
+            self.assertTrue(self.plans.still_allowed(second))
+
+            # A genuine change must still revoke the same live turn.
+            payload = self.payload()
+            payload["voice_plans"][1]["settings"]["advanced"]["group_cooldown"] = 5
+            self.assertTrue((await self.save(payload))["saved"])
+            self.assertFalse(self.plans.still_allowed(second))
+
+    async def test_invalid_new_limits_fail_without_rewriting_current_settings(self):
+        for key in ("group_cooldown", "max_voice_length"):
+            for container in ("root", "plan"):
+                payload = self.payload()
+                settings = payload if container == "root" else payload["voice_plans"][0]["settings"]
+                settings["advanced"][key] = "invalid"
+                result = await self.save(payload)
+                self.assertEqual(result["code"], 400)
+                self.assertIn("必须是整数", result["error"])
+        self.assertEqual(self.config.writes, 0)
+
+    def test_legacy_rule_precedence_and_limit_defaults_match_the_panel(self):
+        self.config.update(
+            enable_text_clean=False, custom_clean_rules="  a => b  ", max_voice_length="9",
+            custom_prompt_template="  语气  ", advanced={"custom_clean_rules": "", "group_cooldown": "bad"},
+        )
+        LegacyMigration(config=self.config).migrate_legacy_config()
+        expected = dict(enable_text_clean=False, custom_clean_rules="a => b", max_voice_length=10,
+                        group_cooldown=0, custom_prompt_template="语气", skip_regex_rules="", skip_code_and_url=True)
+        self.assertEqual(self.config["advanced"], expected)
+        self.assertEqual(self.payload()["advanced"], expected)
+        self.assertEqual(self.plans.get_custom_clean_rules(), "a => b")
+        self.assertFalse(self.plans.get_enable_text_clean())
+        self.assertEqual(self.config.writes, 1)
+
     async def test_shared_edit_revokes_every_affected_turn(self):
         first, second = self.share_voice_and_rule()
         # A legacy preset can inherit a non-default speed from the connection.

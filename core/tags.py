@@ -14,7 +14,27 @@ _CONTROL = re.compile(
     re.IGNORECASE,
 )
 _TOKEN = re.compile(rf"(?P<example>{CODE_PATTERN.pattern})|{_CONTROL.pattern}", re.I | re.M)
-_SCORE = re.compile(r"""\sscore\s*=\s*['"]?([1-5])['"]?(?=\s|$)""", re.I)
+_ATTRIBUTE = re.compile(r"""\s+([\w:.-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=]+)))?(?=\s|$)""")
+
+
+def _tag_score(attrs: str) -> int | None:
+    # Consume whole attributes in order. A score inside a quoted value or
+    # after a malformed attribute cannot authorize the script.
+    pos = 0
+    score = None
+    attrs = attrs.rstrip()
+    while pos < len(attrs):
+        attr = _ATTRIBUTE.match(attrs, pos)
+        if not attr:
+            return None
+        pos = attr.end()
+        if attr[1].lower() != "score":
+            continue
+        value = attr[2] or attr[3] or attr[4]
+        if score is not None or value not in ("1", "2", "3", "4", "5"):
+            return None
+        score = int(value)
+    return score
 
 
 def may_have_code(text):
@@ -157,7 +177,7 @@ def parse_reply(text: str, *, removed: list | None = None) -> ReplyText:
     if not text or ("<" not in text and "[" not in text):
         return ReplyText(text or "")
     body, lines = [], []
-    score = None
+    scores = set()
     start = 0
     for first, closing in _control_spans(text):
         body.append(text[start : first.start()])
@@ -171,10 +191,12 @@ def parse_reply(text: str, *, removed: list | None = None) -> ReplyText:
             if not line:
                 continue
             lines.append(line)
-            if match := _SCORE.search(first["attrs"] or ""):
-                score = max(score or 0, int(match[1]))
+            scores.add(_tag_score(first["attrs"] or ""))
     if not start:
         return ReplyText(text)
     body.append(text[start:])
+    # These fragments share one speech attempt. A high score cannot lend
+    # permission to a missing or differently scored fragment.
+    score = scores.pop() if len(scores) == 1 else None
     separator = "\n" if any(map(may_have_code, lines)) else " "
     return ReplyText(trim_body("".join(body)), separator.join(lines), score, changed=True)
