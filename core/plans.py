@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import math
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
 from astrbot.api import AstrBotConfig, logger
@@ -20,17 +20,61 @@ from ..defaults import (
     SPEAK_TENDENCY_TIERS,
     VALID_OUTPUT_MODES,
 )
-from ..providers import effective_profile
+from ..providers import AUDIO_PROFILES, effective_profile
 from .catalog import ProviderCatalog
-from .expression import emotion_tuning, for_plan as plan_expression, playback_role
-from .sessions import SessionDirectory, scoped_sender
+from .expression import emotion_tuning, playback_role
+from .expression import for_plan as plan_expression
 from .platforms import extract_platform_name
+from .sessions import SessionDirectory, event_text, scoped_sender
+from .turn import reply_state
 from .validation import (
     clamp_int,
     normalize_custom_tts_models,
     snap_tendency,
+    speech_probability,
     voice_fields,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class VoiceSnapshot:
+    """The event holds the chosen voice, not a connection or its credentials."""
+
+    settings: dict
+    recipient: tuple
+    generation: object
+    revision: object
+
+
+class _Routes:
+    """Only built after settings change. Keep target priority, never index a chat decision."""
+
+    def __init__(self, config):
+        self.revision = object()
+        models = normalize_custom_tts_models(config.get("custom_tts_models"), preserve_unknown=True)
+        self.models = {m["id"]: m for m in models}
+        self.presets = {}
+        for preset in config.get("voice_presets") or ():
+            if isinstance(preset, dict) and isinstance(preset.get("id"), str):
+                self.presets.setdefault(preset["id"], preset)
+        self.rules = {
+            rule["id"] for rule in config.get("voice_rules") or ()
+            if isinstance(rule, dict) and isinstance(rule.get("id"), str)
+        }
+        self.targets = []
+        for row in config.get("voice_plans") or ():
+            if not isinstance(row, dict) or row.get("enabled") is not True:
+                continue
+            groups = [row.get(k, []) for k in ("personas", "sessions", "users")]
+            if not all(isinstance(items, list) and all(isinstance(x, str) for x in items)
+                       for items in groups):
+                continue
+            personas, sessions, users = map(frozenset, groups)
+            if row.get("all_sessions") is True:
+                sessions = frozenset()
+            elif not (personas or sessions or users):
+                continue
+            self.targets.append((row, personas, sessions, users))
 
 
 class VoicePlans:
@@ -45,6 +89,7 @@ class VoicePlans:
         self.config = config
         self.closing = False
         self.generation = object()
+        self._routes = None
         self.context = context
         self.catalog = catalog
         self.sessions = sessions
@@ -93,36 +138,31 @@ class VoicePlans:
                 logger.debug(f"[{PLUGIN_DISPLAY_NAME}] 人格解析失败 ({type(exc).__name__})")
         return pid if isinstance(pid, str) and pid and pid != "[%None]" else "default"
 
+    @property
+    def routes(self):
+        if self._routes is None:
+            self._routes = _Routes(self.config)
+        return self._routes
+
     def match_plan(self, pid, event: AstrMessageEvent):
+        """Each selected category must match. Stop at the first hit, including mute/incomplete rows."""
         umo, _, sender, group = self.sessions.extract_event_identity(event)
-        for row in self.config.get("voice_plans") or []:
-            if not isinstance(row, dict) or row.get("enabled") is not True:
+        target = None
+        for row, personas, sessions, users in self.routes.targets:
+            if personas and pid not in personas:
                 continue
-            # Three target groups (personas / sessions / users):
-            # empty group means unrestricted; populated groups must all match;
-            # values within the same group are alternatives; all empty never matches.
-            users = row.get("users", [])
-            personas = row.get("personas", [])
-            sessions = row.get("sessions", [])
-            if not all(isinstance(v, list) for v in (users, personas, sessions)):
+            if sessions and not ((umo and umo in sessions) or (group and group in sessions)):
                 continue
-            matches = []
-            if personas:
-                matches.append(pid in personas)
-            if row.get("all_sessions") is True or sessions:
-                matches.append(row.get("all_sessions") is True or bool(
-                    (umo and umo in sessions) or (group and group in sessions)
-                ))
             if users:
-                target = scoped_sender(event, sender)
-                # Never interpret a scoped token as a bare sender from another adapter.
-                legacy = sender and sender in users and not (sender.startswith("@") and "/" in sender)
-                limited = sessions and row.get("all_sessions") is not True
-                old_qq = sender.isdigit() and extract_platform_name(event) == "aiocqhttp"
-                matches.append(bool((target and target in users) or
-                                    (legacy and (limited or old_qq or row.get("muted")))))
-            if matches and all(matches):
-                return row
+                if target is None:
+                    target = scoped_sender(event, sender)
+                    legacy = sender and not (sender.startswith("@") and "/" in sender)
+                    old_qq = sender.isdigit() and extract_platform_name(event) == "aiocqhttp"
+                scoped_match = target and target in users
+                legacy_match = legacy and sender in users and (sessions or old_qq or row.get("muted"))
+                if not (scoped_match or legacy_match):
+                    continue
+            return row
         return None
 
     def _plan_voice(self, pid, event):
@@ -135,14 +175,9 @@ class VoicePlans:
             return {**off, "_source": name + " · 仅发文字", "_muted": True}
         if not row.get("preset_id") or not row.get("rule_id"):
             return {**off, "_source": name + " · 待配置"}
-        preset = next(
-            (
-                v
-                for v in self.config.get("voice_presets") or []
-                if isinstance(v, dict) and v.get("id") == row["preset_id"]
-            ),
-            None,
-        )
+        if not isinstance(row["preset_id"], str) or not isinstance(row["rule_id"], str):
+            return {**off, "_source": name + " · 配置失效"}
+        preset = self.routes.presets.get(row["preset_id"])
         settings = row.get("settings")
         if (
             not preset
@@ -151,17 +186,10 @@ class VoicePlans:
             or not REQUIRED_PLAN_FIELDS.issubset(settings)
         ):
             return {**off, "_source": name + " · 配置失效"}
-        if not any(
-            isinstance(v, dict) and v.get("id") == row["rule_id"]
-            for v in self.config.get("voice_rules") or []
-        ):
+        if row["rule_id"] not in self.routes.rules:
             return {**off, "_source": name + " · 规则待选择"}
-        if bool(preset.get("active_custom_tts_id")) == bool(preset.get("tts_provider_id")):
-            return {**off, "_source": name + " · 语音服务待选择"}
-        if preset.get("active_custom_tts_id") and not any(
-            isinstance(v, dict) and v.get("id") == preset["active_custom_tts_id"]
-            for v in self.config.get("custom_tts_models") or []
-        ):
+        direct, host = preset.get("active_custom_tts_id"), preset.get("tts_provider_id")
+        if bool(direct) == bool(host) or (direct and not self._available_model(direct)):
             return {**off, "_source": name + " · 语音服务待选择"}
         # A blank voice ID alone never authorizes a service's default voice.
         selected = sum((
@@ -181,9 +209,8 @@ class VoicePlans:
                 if key in preset
             }
         )
-        provider_id = preset.get("tts_provider_id")
-        if not preset.get("active_custom_tts_id"):
-            provider = self.catalog.connected_provider(provider_id)
+        if host:
+            provider = self.catalog.connected_provider(host)
             if provider is None:
                 return {**off, "_source": name + " · 语音服务待选择"}
             result["_protocol"] = self.catalog.provider_protocol(provider)
@@ -191,7 +218,7 @@ class VoicePlans:
                 (
                     r["model"]
                     for r in self.config.get("provider_models") or []
-                    if isinstance(r, dict) and r.get("id") == provider_id and r.get("model")
+                    if isinstance(r, dict) and r.get("id") == host and r.get("model")
                 ),
                 preset.get("model_id", ""),
             )
@@ -213,12 +240,27 @@ class VoicePlans:
             self.get_active_custom_tts_id() and (self.voice.get("_plan") or self.get_enable_advanced_tts())
         )
 
+    def _recipient(self, event):
+        return event_text(event, "get_self_id"), self.sessions.extract_event_identity(event), extract_platform_name(event)
+
     def still_allowed(self, event, *, exact=False):
         if self.closing or not self.config.get("enable", True):
             return False
-        original = getattr(event, "_btts_voice_snapshot", None)
-        if not original or not original.get("_plan"):
-            return True
+        snapshot = reply_state(event).voice
+        if snapshot is None:
+            return False
+        original = snapshot.settings
+        if (not original.get("_plan") or snapshot.generation is not self.generation
+                or snapshot.recipient != self._recipient(event)):
+            return False
+        # Settings and commands invalidate the index synchronously. Host services can
+        # also disappear independently, so check those live even within one turn.
+        if snapshot.revision is self.routes.revision:
+            host = original.get("tts_provider_id")
+            if not host:
+                return True
+            provider = self.catalog.connected_provider(host)
+            return provider is not None and self.catalog.provider_protocol(provider) == original["_protocol"]
         current = self._plan_voice(original["_persona_id"], event)
         if exact:
             return current.get("_enabled", False) and current == original
@@ -248,11 +290,17 @@ class VoicePlans:
     @asynccontextmanager
     async def voice_scope(self, event):
         # 同一事件跨请求、工具和消息装饰阶段复用快照。不同并发任务独立，退出必还原。
-        settings = getattr(event, "_btts_voice_snapshot", None)
-        if settings is None:
-            settings = await self._resolve_voice(event)
-            event._btts_voice_snapshot = settings
-            event._btts_generation = self.generation
+        state = reply_state(event)
+        if state.voice is None:
+            recipient = self._recipient(event)
+            resolved = await self._resolve_voice(event)
+            # Another hook may have resolved this event while persona selection was waiting.
+            if state.voice is None:
+                state.voice = VoiceSnapshot(resolved, recipient, self.generation, self.routes.revision)
+        settings = state.voice.settings
+        if state.voice.generation is not self.generation:
+            # Do not revive queued work after a reload or a service / permission change.
+            settings = {"_enabled": False, "_persona_id": settings["_persona_id"], "_source": "语音设置已变更"}
         token = self.turn_voice.set(settings)
         try:
             yield
@@ -269,6 +317,7 @@ class VoicePlans:
         return adv if isinstance(adv, dict) else {}
 
     def invalidate_runtime_caches(self, previous=None):
+        self._routes = None
         sensitive = ("enable", "custom_tts_models", "provider_models")
         if previous is None or any(previous.get(k) != self.config.get(k) for k in sensitive):
             self.generation = object()
@@ -292,25 +341,10 @@ class VoicePlans:
         return legacy_mode != "probability"
 
     def get_speak_tendency(self) -> int:
-        if "speak_tendency" in self.voice:
-            return snap_tendency(self.voice.get("speak_tendency"), 50)
-        return 50
+        return snap_tendency(self.voice.get("speak_tendency"))
 
     def get_speak_probability(self) -> int:
-        raw = self.voice.get("speak_probability")
-        if raw not in (None, ""):
-            return clamp_int(raw, 50, 0, 100)
-        if "trigger_probability" in self.voice:
-            try:
-                prob = float(self.voice.get("trigger_probability", 1.0))
-                if math.isfinite(prob):
-                    pct = int(round(prob * 100.0)) if prob <= 1.0 else int(round(prob))
-                    return max(0, min(100, pct))
-            except (TypeError, ValueError):
-                pass
-        if "speak_tendency" in self.voice:
-            return clamp_int(self.voice.get("speak_tendency"), 50, 0, 100)
-        return 50
+        return speech_probability(self.voice)
 
     @staticmethod
     def get_tendency_tier(tendency: int) -> tuple[str, str]:
@@ -333,26 +367,31 @@ class VoicePlans:
         return bool(self.voice.get("enable_tool_calling", True))
 
     def get_custom_tts_models(self) -> list[dict[str, Any]]:
-        return normalize_custom_tts_models(self.config.get("custom_tts_models", []))
+        # Callers strip secrets or apply preview controls. Never expose the stored row.
+        return [dict(m) for m in self.routes.models.values()]
 
     def get_active_custom_tts_id(self) -> str:
         return str(self.voice.get("active_custom_tts_id", "") or "").strip()
+
+    def _available_model(self, target_id):
+        model = self.routes.models.get(target_id) if isinstance(target_id, str) else None
+        return model if model and model["protocol"] in AUDIO_PROFILES else None
 
     def get_active_custom_tts_model(self, override_id: str = "") -> dict[str, Any] | None:
         target_id = override_id.strip() or self.get_active_custom_tts_id()
         if not target_id:
             return None
-        m = next((m for m in self.get_custom_tts_models() if m["id"] == target_id), None)
-        if not m:
+        stored = self._available_model(target_id)
+        if not stored:
             return None
+        if not override_id and self.voice.get("_plan"):
+            return self.apply_voice(stored, self.voice)
+        model = dict(stored)
         if not override_id:
-            voice = self.voice
-            voice_id = str(voice.get("voice_id") or "").strip()
-            if voice_id or voice.get("_plan"):
-                m["voice_id"] = voice_id
-            if voice.get("_plan"):
-                return self.apply_voice(m, voice)
-        return m
+            voice_id = str(self.voice.get("voice_id") or "").strip()
+            if voice_id:
+                model["voice_id"] = voice_id
+        return model
 
     @staticmethod
     def apply_voice(model, voice):

@@ -6,6 +6,8 @@ from collections import deque
 from contextvars import ContextVar
 from itertools import count
 
+from .turn import existing_reply, reply_state
+
 current_speech = ContextVar("btts_current_speech", default=None)
 
 
@@ -14,7 +16,8 @@ def elapsed(start):
 
 
 def step(event, stage, status, *, start=None, outcome=None, **fields):
-    row = getattr(event, "_btts_log", None)
+    state = existing_reply(event)
+    row = state.log if state else None
     if row is None:
         return
     ms = elapsed(row["_start"])
@@ -27,15 +30,16 @@ def step(event, stage, status, *, start=None, outcome=None, **fields):
 
 
 def content(event, key, text):
-    row = getattr(event, "_btts_log", None)
+    state = existing_reply(event)
+    row = state.log if state else None
     if row is not None and "content" in row and text:
         row["content"][key] = str(text)[:10000] + ("…（已截断）" if len(str(text)) > 10000 else "")
 
 
 def model_done(event):
-    start = getattr(event, "_btts_model_start", None)
-    if start is not None:
-        event._btts_model_start = None
+    state = existing_reply(event)
+    if state and state.model_start is not None:
+        start, state.model_start = state.model_start, None
         step(event, "model", "returned", start=start)
 
 
@@ -46,10 +50,11 @@ class TurnLogs:
         self.debug = False
 
     def begin(self, event, plans):
-        if getattr(event, "_btts_log", None) is not None:
+        state = reply_state(event)
+        if state.log is not None:
             return
         voice = plans.voice
-        start = getattr(event, "_btts_deciding", time.monotonic())
+        start = state.deciding or time.monotonic()
         row = dict(id=next(self.seq), at=round(time.time() * 1000) - elapsed(start), _start=start,
                    bot=str(getattr(event, "get_self_id", lambda: "")() or ""),
                    chat=str(getattr(event, "unified_msg_origin", "") or ""),
@@ -59,7 +64,7 @@ class TurnLogs:
         if self.debug:
             row["content"] = {}
         self.rows.appendleft(row)
-        event._btts_log = row
+        state.log = row
 
     def clear(self):
         self.rows.clear()

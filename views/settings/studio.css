@@ -212,7 +212,8 @@
   #quickSave { height: 38px; min-width: 58px; padding-inline: 10px; }
   #quickSave:disabled { opacity: 1; color: var(--dim); background: var(--field); }
   #top .top-right { flex-shrink: 0; }
-  main:has(#studio:not([hidden]) #dockDetails) #sync[data-state="saved"] { display: none; }
+  main:has(#studio:not([hidden]) #dockDetails) #sync[data-state="saved"],
+  main:has(#sync:is([data-state="error"], [data-state="saving"])) #voiceBar:has(#quickSave:disabled) { display: none; }
   .studio-split { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .studio-wrap:has(.audition-hero:not(.is-empty)) { padding-bottom: env(safe-area-inset-bottom); }
   .studio-wrap:has(#dockDetails:not([hidden])) { padding-bottom: calc(min(312px, 54dvh) + env(safe-area-inset-bottom)); }

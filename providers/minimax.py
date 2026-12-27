@@ -7,7 +7,7 @@ import uuid
 from typing import Any
 
 from ..defaults import PLUGIN_VERSION
-from .common import Encoded, SpeechInput, encode_json
+from .common import Encoded, SpeechInput, encode_json, response_object
 
 BASE_URL = "https://api.minimaxi.com/v1"
 PATH = "/t2a_v2"
@@ -91,12 +91,19 @@ def ping_params(model_cfg: dict[str, Any]) -> tuple[str, dict[str, str], bytes]:
     return probe_url, headers, payload
 
 
+def check_status(data: dict, *, required=False):
+    info = data.get("base_resp") or {}
+    status = info.get("status_code") if isinstance(info, dict) else None
+    if status is None and not required and isinstance(info, dict):
+        return
+    if type(status) is not int:
+        raise ValueError("MiniMax 未返回有效状态码，请检查服务商后台")
+    if status:
+        raise ValueError(f"MiniMax 请求失败（状态码 {status}），请检查服务权限和参数")
+
+
 def ping_result(data: dict[str, Any]) -> dict[str, Any]:
-    base_resp = data.get("base_resp") or {}
-    if base_resp.get("status_code") not in (None, 0):
-        raise RuntimeError(
-            f"MiniMax 错误 {base_resp.get('status_code')}: {base_resp.get('status_msg', '')}"
-        )
+    check_status(data)
     sys_cnt = len(data.get("system_voice") or [])
     clone_cnt = len(data.get("voice_cloning") or [])
     return {"detail": f"可用音色：系统 {sys_cnt} 个 / 克隆 {clone_cnt} 个"}
@@ -145,14 +152,8 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
 
 
 def decode(raw_resp: bytes, wire_format: str):
-    try:
-        data = json.loads(raw_resp.decode("utf-8"))
-    except Exception as exc:
-        raise RuntimeError(f"MiniMax 返回非 JSON 响应: {exc}") from exc
-    base_resp = data.get("base_resp") or {}
-    mm_code = base_resp.get("status_code")
-    if mm_code not in (None, 0):
-        raise RuntimeError(f"MiniMax 错误 {mm_code}: {base_resp.get('status_msg', '')}")
+    data = response_object(raw_resp)
+    check_status(data)
     audio_field = (data.get("data") or {}).get("audio") or ""
     if isinstance(audio_field, str) and audio_field.startswith(("http://", "https://")):
         return b"", audio_field, False

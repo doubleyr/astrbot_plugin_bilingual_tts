@@ -179,7 +179,7 @@ function minimaxRows(lowUrl) {
   );
 }
 
-function builtinVoicesFor(protocol, model = '', baseUrl = '') {
+function builtinRows(protocol, model, baseUrl) {
   const proto = protocol === 'nimo' ? 'mimo' : protocol;
   const lowModel = String(model || '').trim().toLowerCase();
   const lowUrl = String(baseUrl || '').trim().toLowerCase().replace(/\/+$/, '');
@@ -222,7 +222,11 @@ function builtinVoicesFor(protocol, model = '', baseUrl = '') {
     else if (lowModel.startsWith('seed-tts-1.0')) rows = VOLCENGINE_1_VOICES;
     else rows = VOLCENGINE_2_VOICES;
   }
-  return rows.map(([voice, name, tag, featured, meta, note]) => ({
+  return rows;
+}
+
+function builtinVoicesFor(protocol, model = '', baseUrl = '') {
+  return builtinRows(protocol, model, baseUrl).map(([voice, name, tag, featured, meta, note]) => ({
     voice,
     name,
     tag,
@@ -236,8 +240,8 @@ function builtinVoicesFor(protocol, model = '', baseUrl = '') {
 function builtinVoiceName(protocol, model, voiceId, baseUrl = '') {
   const id = String(voiceId || '').trim();
   if (!id) return '';
-  const hit = builtinVoicesFor(protocol, model, baseUrl).find((item) => item.voice === id);
-  return hit ? hit.name : '';
+  const hit = builtinRows(protocol, model, baseUrl).find(([voice]) => voice === id);
+  return hit?.[1] || '';
 }
 
 export { builtinVoicesFor, builtinVoiceName };

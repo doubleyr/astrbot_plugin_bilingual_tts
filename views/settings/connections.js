@@ -1,9 +1,11 @@
+import { flushChanges } from './sync.js';
 import { $, action, dialog, errorBox, esc, field, icon, ok, opt, popup, warn } from './components.js';
 import { state } from './store.js';
 import {
   CTTS_PRESETS,
   connectionName,
   sourceKey,
+  supportedService,
   modelUsers,
   protocols,
   sharedModel,
@@ -28,7 +30,7 @@ function openConnectionPicker({
       const key = 'm:' + model.id,
         sel = current === key,
         users = modelUsers(model).length;
-      const sub = [protocols[model.protocol], model.model, users ? users + ' 个声音共用' : '暂未绑定声音']
+      const sub = [supportedService(model) ? protocols[model.protocol] : '需重选协议', model.model, users ? users + ' 个声音共用' : '暂未绑定声音']
         .filter(Boolean)
         .join(' · ');
       return `<div class="option-row ${sel ? 'selected' : ''}">
@@ -87,7 +89,7 @@ function openConnectionPicker({
       row = btn.parentElement;
     const cm = key.startsWith('m:') ? state.models.find((o) => 'm:' + o.id === key) : null;
     const ch = key.startsWith('p:') ? hostList.find((o) => 'p:' + o.id === key) : null;
-    btn.onclick = () => onSelect(key, cm, ch);
+    btn.onclick = () => cm && !supportedService(cm) ? onEditModel(cm) : onSelect(key, cm, ch);
     const eBtn = row.querySelector('[data-a=editConn]');
     if (eBtn && cm) eBtn.onclick = () => onEditModel(cm);
     const dBtn = row.querySelector('[data-a=delConn]');
@@ -332,6 +334,7 @@ function editHost(host, v, back) {
     )
       return;
     state.hostModels.set(host.id, value);
+    flushChanges();
     back();
   };
 }
@@ -354,7 +357,9 @@ function editModel(existing, done, back, draft) {
  <small id="connHint" class="conn-hint"></small>
  <div class="conn-row">
   ${field('服务名称', 'm-name', m.name, 80)}
-  <label class="field">协议<div class="select-wrap"><select id="protocol">${Object.entries(protocols)
+  <label class="field">协议<div class="select-wrap"><select id="protocol">
+    ${supportedService(m) ? '' : `<option value="" disabled selected>${esc(m.protocol)}（暂不支持）</option>`}
+    ${Object.entries(protocols)
     .map(([id, label]) => opt(id, label, id === m.protocol))
     .join('')}</select>${icon('down')}</div></label>
  </div>
@@ -405,7 +410,7 @@ function editModel(existing, done, back, draft) {
     } else {
       keyInput.placeholder = '';
     }
-    hint.textContent = protocolHints[proto] || '';
+    hint.textContent = proto ? protocolHints[proto] || '' : '原有设置已保留。请先选择支持的协议，再测试或修改此服务。';
     hint.hidden = !hint.textContent;
     const notice = protocolNotice(proto, urlInput.value, proxyInput.value);
     warnSlot.innerHTML = renderNoticeHtml(notice);
@@ -448,6 +453,9 @@ function editModel(existing, done, back, draft) {
     model: $('#modelId').value.trim(),
   });
   const valid = (o) => {
+    if (!supportedService(o)) return warn('请选择支持的协议。');
+    if (o.protocol === 'edge_tts' && m.has_api_key && !$('#clearKey')?.checked)
+      return warn('Edge TTS 无需密钥。请确认清除原服务的密钥后再切换。');
     const cleartextProxyChanged =
       o.base_url.toLowerCase().startsWith('http://') && (o.proxy || '') !== (m.proxy || '');
     if (o.has_api_key && !o.api_key && (o.base_url !== m.base_url || o.protocol !== m.protocol || cleartextProxyChanged))
@@ -502,6 +510,7 @@ function editModel(existing, done, back, draft) {
     endSample();
     displayVoice();
     state.plans.forEach(refresh);
+    flushChanges();
     done(o);
   };
 }

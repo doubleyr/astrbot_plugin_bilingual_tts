@@ -478,6 +478,8 @@ class VoiceDiscovery:
                 if not 200 <= resp.status < 300:
                     raise ValueError(f"在线查询失败（HTTP {resp.status}），请检查网络、代理或转发白名单")
                 raw = await self.http.read_aiohttp_bytes_limited(resp, _MAX_DISCOVERY_BYTES)
+        except aiohttp.InvalidURL:
+            raise ValueError("在线查询地址无效，请检查连接设置") from None
         except ValueError:
             raise
         except asyncio.TimeoutError:
@@ -783,11 +785,7 @@ class VoiceDiscovery:
         )
         if not isinstance(data, dict):
             raise ValueError("MiniMax 响应格式异常")
-        base_resp = data.get("base_resp") or {}
-        if base_resp.get("status_code") not in (None, 0):
-            raise ValueError(
-                f"MiniMax 错误 {base_resp.get('status_code')}: {base_resp.get('status_msg', '')}"
-            )
+        minimax.check_status(data)
         items = _parse_minimax_items(data, scope)
         return {
             "protocol": "minimax",

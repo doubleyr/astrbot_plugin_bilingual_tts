@@ -10,12 +10,11 @@ from typing import Any
 from ..defaults import (
     MAX_UMO_LIST_ITEMS,
     VALID_CUSTOM_FORMATS,
-    VALID_CUSTOM_PROTOCOLS,
     VALID_TENDENCY_LEVELS,
     VOICE_ADVANCED,
     VOICE_FIELDS,
 )
-from ..providers import codec
+from ..providers import AUDIO_PROFILES, codec
 
 
 def clamp_int(raw: Any, default: int, lo: int, hi: int) -> int:
@@ -23,9 +22,30 @@ def clamp_int(raw: Any, default: int, lo: int, hi: int) -> int:
         return default
     try:
         val = int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(lo, min(hi, val))
+
+
+def legacy_percent(raw):
+    """Old probabilities accepted either fractions or percentages."""
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("触发概率必须是有效数字")
+    value = max(0.0, min(100.0, value))
+    return round(value * 100 if value <= 1 else value)
+
+
+def speech_probability(settings):
+    """Preserve the exact percentage independently of the nearest smart tier."""
+    if settings.get("speak_probability") not in (None, ""):
+        return clamp_int(settings["speak_probability"], 50, 0, 100)
+    if "trigger_probability" in settings:
+        try:
+            return legacy_percent(settings["trigger_probability"])
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return clamp_int(settings.get("speak_tendency"), 50, 0, 100)
 
 
 def voice_fields(config):
@@ -44,10 +64,10 @@ def snap_tendency(raw: Any, default: int = 50) -> int:
         val = float(raw)
         if not math.isfinite(val):
             return default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     clamped = max(0.0, min(100.0, val))
-    snapped = int(round(clamped / 25.0)) * 25
+    snapped = round(clamped / 25.0) * 25
     return snapped if snapped in VALID_TENDENCY_LEVELS else default
 
 
@@ -63,7 +83,8 @@ def normalize_proxy_url(raw: Any) -> str:
     return val
 
 
-def normalize_custom_tts_models(raw: Any) -> list[dict[str, Any]]:
+def normalize_custom_tts_models(raw: Any, *, preserve_unknown=False) -> list[dict[str, Any]]:
+    """Unknown protocols may be displayed for repair, never borrowed for another provider."""
     if not isinstance(raw, list):
         return []
     out: list[dict[str, Any]] = []
@@ -78,9 +99,11 @@ def normalize_custom_tts_models(raw: Any) -> list[dict[str, Any]]:
         protocol = str(item.get("protocol") or "fish_audio").strip().lower()
         if protocol == "nimo":
             protocol = "mimo"
-        if protocol not in VALID_CUSTOM_PROTOCOLS:
-            protocol = "fish_audio"
-        name = str(item.get("name") or "").strip()[:80] or codec(protocol).DISPLAY_NAME
+        if protocol not in AUDIO_PROFILES and not preserve_unknown:
+            continue
+        name = str(item.get("name") or "").strip()[:80]
+        if not name:
+            name = codec(protocol).DISPLAY_NAME if protocol in AUDIO_PROFILES else "待重新选择协议"
         base_url = str(item.get("base_url") or "").strip()[:500]
         api_key = str(item.get("api_key") or "").strip()[:500]
         proxy = normalize_proxy_url(item.get("proxy"))
@@ -93,14 +116,14 @@ def normalize_custom_tts_models(raw: Any) -> list[dict[str, Any]]:
             speed = float(item.get("speed", 1.0))
             if not math.isfinite(speed):
                 speed = 1.0
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             speed = 1.0
         speed = round(max(0.25, min(2.0, speed)), 2)
         try:
             volume = float(item.get("volume", 0.0))
             if not math.isfinite(volume):
                 volume = 0.0
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             volume = 0.0
         volume = round(max(-20.0, min(20.0, volume)), 1)
         out.append(

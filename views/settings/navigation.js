@@ -1,10 +1,19 @@
-import { $, dialog, dismiss, updateBackTop } from './components.js';
+import { $, dialog, dismiss, message, studio, updateBackTop } from './components.js';
 import { pages, syncState, viewState } from './store.js';
 import { updateNotices } from './sync.js';
-import { displayVoice, guardVoice } from './studio.js';
-import { endSample } from './player.js';
 import { drop } from './drag.js';
-function showPage() {
+// Plan editing and diagnostics work even if a voice asset is unavailable.
+export let voiceTools;
+export async function loadStudio() {
+  try {
+    voiceTools ??= await import('./studio.js');
+    return voiceTools;
+  } catch {
+    message('声音库加载失败。请检查网络，确认修改已保存后从侧栏重新打开设置。');
+  }
+}
+
+async function showPage() {
   const id = location.hash.replace(/^#\/?/, '');
   const nextPage = Object.hasOwn(pages, id) ? id : 'plans';
   if (viewState.page === nextPage) return;
@@ -25,7 +34,7 @@ function showPage() {
     const pendingAbout = viewState.aboutTarget;
     viewState.aboutTarget = '';
     location.replace('#/studio');
-    guardVoice(() => {
+    voiceTools.guardVoice(() => {
       if (nextPage === 'about' && pendingAbout) viewState.aboutTarget = pendingAbout;
       location.hash = '/' + nextPage;
     });
@@ -37,14 +46,16 @@ function showPage() {
     viewState.exprController?.dispose();
     viewState.exprController = null;
     viewState.syncDock = null;
+    studio.oninput = studio.onchange = null;
+    studio.replaceChildren();
   }
   cancelAnimationFrame(viewState.studioScrollRaf);
   viewState.studioScrollY = null;
-  if ($('#previewSlot')) $('#previewSlot').style.minHeight = '';
   viewState.desk = null;
   drop(true);
-  endSample();
+  voiceTools?.endSample();
   if (dialog.open) dialog.close();
+  if (viewState.page === 'general') $('#general .runtimeBody').replaceChildren();
   viewState.page = nextPage;
   $('#toast').hidden = true;
   updateNotices();
@@ -56,10 +67,16 @@ function showPage() {
   }
   document.title = '更好的TTS · ' + pages[viewState.page];
   if (viewState.page === 'general') $('#general .runtime button').click();
-  if (viewState.page === 'studio') displayVoice();
-  else {
-    $('#previewSlot').replaceChildren();
-    $('#auditionStage').replaceChildren();
+  if (viewState.page === 'studio') {
+    if (!voiceTools) studio.textContent = '正在加载声音库…';
+    const tools = voiceTools || await loadStudio();
+    if (viewState.page !== 'studio') return;
+    if (!tools) {
+      studio.textContent = '未能加载声音库。请在设置保存后从侧栏重新打开。';
+      return;
+    }
+    tools.displayVoice();
+    updateNotices();
   }
   const targetId = viewState.page === 'about' ? viewState.aboutTarget : '';
   viewState.aboutTarget = '';

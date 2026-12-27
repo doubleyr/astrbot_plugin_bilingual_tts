@@ -1,3 +1,4 @@
+import { flushChanges } from './sync.js';
 import { $, esc, errorBox, finish, icon, ok, opt, popup, warn } from './components.js';
 import { state } from './store.js';
 import { effectiveProfile, needsTone } from './models.js';
@@ -91,7 +92,7 @@ export function expressionPanel(p, voice) {
 export function adjustExpression(p, action, level, refresh) {
   const catalog = state.expressionCatalog;
   const draft = structuredClone(p.expression || catalog.defaults);
-  const save = () => { p.expression = draft; refresh(p); };
+  const save = () => { p.expression = draft; refresh(p); flushChanges(); };
   if (action === 'exLevel') {
     if (!p.advanced) return;
     if (level === 'fixed') {

@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import base64
-import json
 import re
 from typing import Any
 
-from .common import Encoded, SpeechInput, encode_json, pcm16_to_wav_bytes
+from .common import (
+    Encoded,
+    SpeechInput,
+    encode_json,
+    pcm16_to_wav_bytes,
+    response_object,
+)
 
 BASE_URL = "https://api.xiaomimimo.com/v1"
 PATH = "/chat/completions"
@@ -62,10 +67,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
 
 
 def decode(raw_resp: bytes, wire_format: str):
-    try:
-        data = json.loads(raw_resp.decode("utf-8"))
-    except Exception as exc:
-        raise RuntimeError(f"MiMo 返回非 JSON 响应: {exc}") from exc
+    data = response_object(raw_resp)
     choices = data.get("choices")
     choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
     msg_obj = choice.get("message") or {}

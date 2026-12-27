@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
-from .common import Encoded, SpeechInput, encode_json, pcm16_to_wav_bytes
+from .common import (
+    Encoded,
+    SpeechInput,
+    encode_json,
+    pcm16_to_wav_bytes,
+    response_object,
+)
 
 BASE_URL = "https://api.stepfun.com/v1"
 PATH = "/audio/speech"
@@ -126,11 +131,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
 
 def decode(raw_resp: bytes, wire_format: str):
     if wire_format.startswith("url|"):
-        inner_wire = wire_format.split("|", 1)[1]
-        try:
-            data = json.loads(raw_resp.decode("utf-8"))
-        except Exception as exc:
-            raise RuntimeError(f"阶跃星辰返回非 JSON 响应: {exc}") from exc
+        data = response_object(raw_resp)
         dl_url = ((data.get("data") or {}).get("url") or "").strip()
         if dl_url.startswith(("http://", "https://")):
             return b"", dl_url, False

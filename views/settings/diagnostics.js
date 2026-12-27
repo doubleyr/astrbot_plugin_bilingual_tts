@@ -33,7 +33,7 @@ const labels = {
   ...decisions, ...skips, ...results, pending: '处理中', waiting_body: '等待正文回调',
   no_hook: '超过一分钟未见正文回调', incomplete_turn: '超过一分钟未见后续', unconfirmed: '正文未全部确认',
   request: '用户要求语音', normal: '常规', simple: '简单模式', tool: '工具模式',
-  unfinished: '缺少完整正文或仍有其他工具任务', legacy_score: '旧标签采用默认分', fallback: '未调用工具，按简单模式处理标签', changed: '已清洗', unchanged: '原样朗读',
+  unfinished: '缺少完整正文或仍有其他工具任务', legacy_score: '旧标签采用默认分', fallback: '未调用工具，按简单模式处理标签', unchanged: '原样朗读',
   started: '开始', submitted: '已入队', ready: '就绪', returned: '正常返回', rejected: '拒收',
   failed: '失败', confirmed: '全部文字接口已返回', receipt: '取得消息编号', accepted: '已受理',
   retry: '等待重试', synthesize: '请求合成', download: '下载音频', resolved: '实际参数',
@@ -62,7 +62,8 @@ function describe(row) {
       (typeof v !== 'object' || Object.keys(v).length)).map(([k, v]) =>
       fields[k] + ' ' + (k === 'intent' ? label(v) : k === 'draw' ? v.toFixed(4) :
         typeof v === 'object' ? JSON.stringify(v) : v));
-    lines.push(['+' + s.at + ' ms', stages[s.stage], label(s.status), s.ms == null ? '' : duration(s.ms),
+    const status = s.stage === 'clean' && s.status === 'changed' ? '已清洗' : label(s.status);
+    lines.push(['+' + s.at + ' ms', stages[s.stage], status, s.ms == null ? '' : duration(s.ms),
       ...values].filter(Boolean).join('  '));
   }
   for (const [k, title] of [['body', '正文'], ['script', '原台词'], ['spoken', '朗读内容']]) {
@@ -117,9 +118,9 @@ export function mountDiagnostics(parent) {
           value="${number(state.cfg.tts_concurrency) || 4}" aria-label="每个连接并发上限"></label></div>
       </div>
       <details><summary>本次加载统计</summary><div class="distributions">${distribution('发声判断', decisions, data.decisions)}
-        ${distribution('语音处理', results, data.counts)}${distribution('合成前跳过', { ...decisions, ...skips }, data.skips)}</div>
+        ${distribution('语音处理', results, data.counts)}${distribution('合成前跳过', { ...decisions, ...skips, blocked: results.blocked }, data.skips)}</div>
         <p>最近接口正常返回的对话总耗时中位数 ${duration(data.median)}，P95 ${duration(data.p95)}。</p>
-        <p>判断按首次决策统计，点名要语音可以覆盖未抽中和仅应邀。每个连接独立排队，最长 30 秒。并发新值在该连接的队列清空后生效。</p></details>
+        <p>判断按首次决策统计，点名要语音可以覆盖未抽中和仅应邀。每个连接独立排队，最长 30 秒。修改上限后，下次有任务加入或结束时生效。</p></details>
       <div class="logActions"><h4>最近对话</h4><button class="btn soft" data-export>导出全部日志</button>
         <button class="btn" data-clear>清空记录</button></div>
       <small>保留最近 200 轮，重载清空。总耗时从本轮判断算起，并行步骤会重叠。接口返回无法证明客户端收到。</small>
@@ -132,12 +133,25 @@ export function mountDiagnostics(parent) {
       flushChanges();
     };
     const list = root.querySelector('ol');
+    let shown;
+    // Expanded debug records may contain 30,000 characters each. Materialize
+    // one at a time. Copy and export always use the complete record.
+    function detailFor(item) {
+      const existing = item.querySelector('pre');
+      if (existing) return existing;
+      const pre = document.createElement('pre');
+      pre.textContent = describe(shown[item.dataset.index]);
+      return item.insertBefore(pre, item.querySelector('button'));
+    }
+    list.addEventListener('toggle', e => {
+      if (e.target.open) detailFor(e.target);
+    }, true);
     function filter() {
-      const shown = rows.filter(r => Object.entries(selected).every(([k, v]) => !v || r[k] === v));
-      list.innerHTML = shown.map(r => `<li><details><summary><time>${new Date(r.at).toLocaleTimeString('zh-CN', { hour12: false })}</time>
-        <span>#${r.id} · ${esc(r.plan || r.chat)} · ${esc(label(r.status))}</span>
+      shown = rows.filter(r => Object.entries(selected).every(([k, v]) => !v || r[k] === v));
+      list.innerHTML = shown.map((r, i) => `<li><details data-index="${i}"><summary><time>${new Date(r.at).toLocaleTimeString('zh-CN', { hour12: false })}</time>
+        <span>#${esc(r.id)} · ${esc(r.plan || r.chat)} · ${esc(label(r.status))}</span>
         <b class="${r.status === 'sent' ? 'good' : ''}">${duration(r.ms)}</b></summary>
-        <pre>${esc(describe(r))}</pre><button class="btn soft" type="button">复制本轮</button></details></li>`
+        <button class="btn soft" type="button">复制本轮</button></details></li>`
       ).join('') || '<p>暂无匹配记录。</p>';
     }
     filter();
@@ -146,7 +160,7 @@ export function mountDiagnostics(parent) {
     });
     list.onclick = async e => {
       if (!e.target.closest('button')) return;
-      const pre = e.target.closest('li').querySelector('pre');
+      const pre = detailFor(e.target.closest('details'));
       try {
         await navigator.clipboard.writeText(pre.textContent);
         status.textContent = '已复制本轮日志';
@@ -173,7 +187,7 @@ export function mountDiagnostics(parent) {
     status.textContent = '正在更新…';
     try {
       const data = await bounded(payload ? bridge.apiPost('diagnostics', payload) : bridge.apiGet('diagnostics'));
-      if (!section.isConnected) return;
+      if (!section.isConnected || parent.hidden) return;
       render(data);
       status.textContent = '已更新 · ' + new Date().toLocaleTimeString();
     } catch {

@@ -12,31 +12,17 @@
 <link rel="stylesheet" href="./layout.css">
 <link rel="stylesheet" href="./expression.css">
 <link rel="modulepreload" href="./diagnostics.js">
-<link rel="modulepreload" href="./analysis.js">
 <link rel="modulepreload" href="./app.js">
 <link rel="modulepreload" href="./bridge.js">
 <link rel="modulepreload" href="./components.js">
-<link rel="modulepreload" href="./connections.js">
 <link rel="modulepreload" href="./drag.js">
-<link rel="modulepreload" href="./editor.js">
-<link rel="modulepreload" href="./library.js">
 <link rel="modulepreload" href="./models.js">
 <link rel="modulepreload" href="./navigation.js">
 <link rel="modulepreload" href="./plans.js">
-<link rel="modulepreload" href="./player.js">
-<link rel="modulepreload" href="./presets.js">
-<link rel="modulepreload" href="./presets-dashscope.js">
-<link rel="modulepreload" href="./presets-minimax.js">
-<link rel="modulepreload" href="./presets-stepfun.js">
-<link rel="modulepreload" href="./presets-volcengine.js">
 <link rel="modulepreload" href="./rules.js">
 <link rel="modulepreload" href="./store.js">
-<link rel="modulepreload" href="./studio.js">
 <link rel="modulepreload" href="./sync.js">
-<link rel="modulepreload" href="./audio.js">
-<link rel="modulepreload" href="./audition.js">
 <link rel="modulepreload" href="./expression.js">
-<link rel="modulepreload" href="./voices.js">
 <link rel="stylesheet" href="./about.css">
 </head>
 <body>
@@ -77,8 +63,8 @@
 <p class="guide-important"><strong>使用前先去 AstrBot「配置 → AI → 语音回复」关掉原版语音回复</strong>，避免一条消息发两条语音。</p>
 <p>大多数选项默认已是推荐配置，在<strong>「语音方案」</strong>页按下面三步即可完成首次配置：</p>
 <ol type="1">
-<li><strong>新建方案，添加目标</strong>：点<strong>「+ 新建方案」</strong>，勾选要生效的<strong>人格、会话或发言人用户 ID</strong>（留空即不限），点<strong>「创建方案」</strong>。</li>
-<li><strong>添加声音</strong>：展开方案，点<strong>「2 声音」</strong>添加声音。先选<strong>语音服务</strong>（新手可直接选免费的 <strong>Edge TTS</strong>；<a href="#about-no-api" data-jump-about="about-no-api">没有 API？</a>），再选<strong>官方内置音色</strong>或上传参考音频，点<strong>「添加并选用」</strong>。</li>
+<li><strong>新建方案，添加目标</strong>：点<strong>「+ 新建方案」</strong>，在<strong>人格、会话或发言人</strong>中至少选一个目标，点<strong>「创建方案」</strong>。只想在某个群使用，就在「会话」中勾选那个群。</li>
+<li><strong>添加声音</strong>：展开方案，点<strong>「2 声音」</strong>添加声音。选择或添加<strong>语音服务</strong>（新手可直接选免费的 <strong>Edge TTS</strong>，<a href="#about-no-api" data-jump-about="about-no-api">没有 API？</a>），再选<strong>官方内置音色</strong>或上传参考音频。可先试听，满意后点<strong>「添加并选用」</strong>。</li>
 <li><strong>选择语言和输出方式</strong>：按需选<strong>「语音语言」</strong>（默认中文，选「跟随正文」则同语种，也可自定义方言）和<strong>「输出方式」</strong>（默认「文字在前」），<strong>修改自动保存</strong>。</li>
 </ol>
 <p><strong>其他设置</strong>：发声策略、情绪演绎、默认规则、字数上限等保持默认即可，有需要再调整；精细调音、情绪微调和 A/B 对比试听可去<a href="#/studio">声音库</a>。</p>

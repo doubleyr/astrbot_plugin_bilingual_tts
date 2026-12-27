@@ -41,7 +41,7 @@ function openLibrary(visit = null) {
   const choices = [
     ...state.models.map((m) => ({ active_custom_tts_id: m.id })),
     ...state.providers.filter((p) => p.protocol).map((p) => ({ tts_provider_id: p.id })),
-  ];
+  ].filter(controlsFor);
   const show = (id) => {
     const d = choices.find(v => sourceKey(v) === id) || choices[0] || {};
     cloneManager(box, d, choices, visit, show);

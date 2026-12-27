@@ -1,4 +1,4 @@
-import { matchesVoice, voiceSearch } from './voice-search.js';
+import { matchesVoice, toneName, voiceSearch } from './voice-search.js';
 import { state, viewState } from './store.js';
 import {
   connectionName,
@@ -9,14 +9,14 @@ import {
   providerFor,
   sourceKey,
   syncModels,
-  toneName,
   uid,
   voiceDefaults,
   voiceUsers,
 } from './models.js';
 import { flushChanges } from './sync.js';
 import { refresh } from './plans.js';
-import { displayVoice, editVoice, renderShelf } from './studio.js';
+import { editVoice } from './editor.js';
+import { displayVoice, renderShelf } from './studio.js';
 import { endSample } from './player.js';
 import { $, confirmRemoval, dialog, esc, icon, optionRow, popup, wave } from './components.js';
 function detachConnection(model, draft) {
@@ -123,6 +123,7 @@ function chooseSound(p) {
     btn.onclick = () => {
       p.voice = n;
       refresh(p);
+      flushChanges();
       dialog.close();
     };
     row.querySelector('[data-a=modify]').onclick = () => editVoice(null, n, null, back);

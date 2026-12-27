@@ -1,5 +1,5 @@
-import { controlsFor, needsTone, outputs, ruleFor } from './models.js';
-import { state, syncState, targetIndex, textDrafts, viewState } from './store.js';
+import { controlsFor, needsTone, serializePlan } from './models.js';
+import { state, syncState, textDrafts, viewState } from './store.js';
 import { $, dialog, message } from './components.js';
 import { bounded, bridge } from './bridge.js';
 function payload() {
@@ -16,43 +16,16 @@ function payload() {
       if (state.hostModels.has(v.tts_provider_id)) delete v.model_id;
       return v;
     }),
-    voice_plans: state.plans.map((p) => ({
-      name: p.name,
-      rule_id: ruleFor(p)?.id || '',
-      expression: p.expression ?? null,
-      enabled: p.enabled,
-      muted: p.muted,
-      preset_id: state.voices[p.voice]?.id || '',
-      target_mode: 'and',
-      users: p.users,
-      personas: p.targets.filter((i) => i < targetIndex.people).map((i) => targetIndex.keys[i]),
-      sessions: p.targets.filter((i) => i > targetIndex.people).map((i) => targetIndex.keys[i]),
-      all_sessions: p.targets.includes(targetIndex.people),
-      settings: {
-        ...p.settings,
-        voice_language: p.lang,
-        output_mode: outputs[p.out],
-        enable_smart_judge: p.smart,
-        enable_advanced_tts: p.advanced,
-        single_round_tool: true,
-        speak_tendency: p.tendency,
-        speak_probability: p.prob,
-        advanced: { ...p.settings.advanced, max_voice_length: p.limit, group_cooldown: p.cooldown },
-      },
-    })),
+    voice_plans: state.plans.map(serializePlan),
   };
 }
 function snapshot() {
   return JSON.stringify(payload());
 }
 function dirty() {
-  return (
-    !!syncState.baseline &&
-    (textDrafts.size ||
-      syncState.deleting ||
-      syncState.saving ||
-      viewState.desk?.changed ||
-      snapshot() !== syncState.baseline)
+  return !!syncState.baseline && Boolean(
+    textDrafts.size || syncState.deleting || syncState.saving || viewState.desk?.changed ||
+    snapshot() !== syncState.baseline
   );
 }
 function showConflict() {
@@ -65,7 +38,7 @@ function showConflict() {
   $('#failure button').textContent = '查看处理方式';
   if (!dialog.open) $('#failure').scrollIntoView({ block: 'nearest' });
 }
-function updateNotices() {
+export function updateFirstPlan() {
   const quick = $('#firstPlan');
   if (quick)
     quick.hidden = !!(
@@ -78,6 +51,9 @@ function updateNotices() {
       !controlsFor(state.voices[state.test.voice]) ||
       needsTone(state.voices[state.test.voice])
     );
+}
+function updateNotices() {
+  updateFirstPlan();
   $('#empty [data-a=startVoice]').hidden = !!state.voices.length;
   $('#empty p').textContent = state.voices.length
     ? '点「新建方案」选好目标并绑定声音即可生效，修改自动保存。'
@@ -85,10 +61,7 @@ function updateNotices() {
   const box = $('#planCheck'),
     enabled = state.plans.filter((p) => p.enabled);
   const all = enabled.findIndex(
-    (p) =>
-      p.targets.includes(targetIndex.people) &&
-      !p.users.length &&
-      !p.targets.some((i) => i < targetIndex.people)
+    (p) => p.sessions.includes('') && !p.users.length && !p.personas.length
   );
   const blocked = all < 0 ? 0 : enabled.length - all - 1;
   const hints = [];
@@ -116,6 +89,17 @@ function adoptAccess(sent, access) {
   message('已保留其他管理员更新的语音开关');
   return true;
 }
+export function retryChanges() {
+  if (syncState.conflict) return;
+  syncState.failed = false;
+  $('#failure').hidden = true;
+  $('#sync').textContent = '';
+  $('#sync').dataset.state = '';
+  return flushChanges();
+}
+
+// Called only by committed edits. An edit during a save is picked up once
+// the server acknowledges the previous revision, using the latest values.
 async function flushChanges() {
   if (!syncState.baseline) return;
   updateNotices();
@@ -126,6 +110,7 @@ async function flushChanges() {
     return;
   }
   syncState.saving = true;
+  updateFirstPlan();
   $('#sync').textContent = '保存中';
   $('#sync').dataset.state = 'saving';
   try {
@@ -161,7 +146,6 @@ async function flushChanges() {
       m.has_api_key = true;
     }
     syncState.baseline = JSON.stringify(sent);
-    updateNotices();
     $('#alert').hidden = !result.native_tts_enabled;
     $('#sync').textContent = '已保存';
     $('#sync').dataset.state = 'saved';
@@ -181,8 +165,7 @@ async function flushChanges() {
   } finally {
     syncState.saving = false;
     updateNotices();
-    if (!syncState.failed && snapshot() !== syncState.baseline)
-      flushChanges();
+    if (!syncState.failed && snapshot() !== syncState.baseline) flushChanges();
   }
 }
 export { snapshot, updateNotices, flushChanges, showConflict, dirty };

@@ -5,12 +5,11 @@ export let state;
 export function loadState(data) {
   state = data;
 }
+// A persona and a session may share a name. Keep their IDs in separate maps.
 export const targetIndex = {
-  next: undefined,
-  people: undefined,
-  labels: undefined,
-  keys: undefined,
-  details: undefined,
+  next: 0,
+  personas: new Map(),
+  sessions: new Map(),
 };
 export const syncState = {
   baseline: undefined,

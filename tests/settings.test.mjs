@@ -1,0 +1,111 @@
+// Run alongside the preview tests with node --test tests/*.test.mjs.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  addSession, controlsFor, fresh, hasTargets, makePlan, mergeTargets, selectSession, syncModels,
+  serializePlan, suggestPreviewLanguage,
+} from '../views/settings/models.js';
+import { loadState, targetIndex } from '../views/settings/store.js';
+import { builtinVoiceName, builtinVoicesFor } from '../views/settings/presets.js';
+
+function savedPlan() {
+  loadState({ voices: [{ id: 'voice' }], rules: [{ id: 'rule' }] });
+  return {
+    name: '会话方案', enabled: true, muted: false, target_mode: 'and',
+    preset_id: 'voice', rule_id: 'rule', expression: null,
+    personas: ['qq:GroupMessage:12', '旧人格'], sessions: ['qq:GroupMessage:12'],
+    users: ['@qq/123'], all_sessions: false, settings: fresh(),
+  };
+}
+
+test('refresh and renamed groups keep the original targets, even with overlapping IDs', () => {
+  const row = savedPlan();
+  mergeTargets({
+    personas: ['qq:GroupMessage:12'],
+    sessions: [{ umo: 'qq:GroupMessage:123_12', group_id: '12', name: '朋友群' }],
+  }, [row]);
+  const plan = makePlan(row, 0);
+  assert.equal(targetIndex.sessions.get('qq:GroupMessage:12').label, '朋友群');
+  assert.equal(targetIndex.personas.get('qq:GroupMessage:12').label, 'qq:GroupMessage:12');
+  assert.match(targetIndex.personas.get('旧人格').label, /未找到/);
+  addSession('qq:GroupMessage:12');
+  mergeTargets({ personas: ['新人格', '旧人格'], sessions: [] });
+  assert.equal(targetIndex.personas.get('旧人格').label, '旧人格');
+  assert.equal(targetIndex.sessions.get('qq:GroupMessage:12').label, '朋友群');
+  assert.deepEqual(serializePlan(plan), row);
+});
+
+test('a specific conversation and all conversations cannot be newly selected together', () => {
+  const plan = makePlan({ ...savedPlan(), all_sessions: true, personas: [], sessions: [], users: [] }, 0);
+  assert.ok(hasTargets(plan));
+  const selected = new Set(plan.sessions);
+  selectSession(selected, 'qq:GroupMessage:1');
+  selectSession(selected, 'qq:GroupMessage:2');
+  plan.sessions = [...selected];
+  assert.equal(serializePlan(plan).all_sessions, false);
+  assert.deepEqual(serializePlan(plan).sessions, ['qq:GroupMessage:1', 'qq:GroupMessage:2']);
+  selectSession(selected, '');
+  plan.sessions = [...selected];
+  assert.equal(serializePlan(plan).all_sessions, true);
+  assert.deepEqual(serializePlan(plan).sessions, []);
+  plan.sessions = [];
+  assert.equal(hasTargets(plan), false);
+});
+
+test('legacy probability survives switching modes and saving unrelated fields', () => {
+  const row = savedPlan();
+  delete row.settings.speak_probability;
+  row.settings.speak_tendency = 37;
+  row.settings.enable_smart_judge = false;
+  const plan = makePlan(row, 0);
+  plan.smart = true;
+  plan.lang = '英语';
+  const settings = serializePlan(plan).settings;
+  assert.equal(settings.speak_tendency, 25);
+  assert.equal(settings.speak_probability, 37);
+  assert.equal(settings.voice_language, '英语');
+});
+
+test('preview examples follow the plan until the user edits a script or chooses a language', () => {
+  const draft = { language: '日语', words: '' };
+  loadState({ test: draft });
+  suggestPreviewLanguage('中文');
+  assert.equal(draft.language, '中文');
+  draft.script = { rows: [{ language: '中文', text: '' }] };
+  suggestPreviewLanguage('英语');
+  assert.equal(draft.script.rows[0].language, '英语');
+  draft.script.rows[0].text = 'Keep me';
+  suggestPreviewLanguage('日语');
+  assert.deepEqual(draft.script.rows[0], { language: '英语', text: 'Keep me' });
+  draft.script.rows[0].text = '';
+  draft.languageChosen = true;
+  suggestPreviewLanguage('中文');
+  assert.equal(draft.language, '英语');
+});
+
+test('voice search uses the catalog of the selected service, model and region', () => {
+  for (const [protocol, model, url] of [
+    ['edge_tts', 'edge-tts'], ['stepfun', 'stepaudio-3-tts'],
+    ['openai', 'tts-1'], ['minimax', 'speech-2.8-hd', 'https://api.minimax.io'],
+    ['volcengine', 'seed-tts-2.0'], ['dashscope', 'cosyvoice-v3-flash'],
+  ]) {
+    const voices = builtinVoicesFor(protocol, model, url);
+    assert.ok(voices.length > 0);
+    for (const { voice, name } of voices) {
+      assert.equal(builtinVoiceName(protocol, model, voice, url), name);
+    }
+  }
+});
+
+test('unknown services stay editable without enabling preview or erasing their settings', () => {
+  const model = { id: 'old', protocol: 'other', name: '旧服务', speed: 1.2, voice_id: 'abc' };
+  const voice = { active_custom_tts_id: model.id };
+  loadState({ models: [model], voices: [voice], audioProfiles: { edge_tts: {} } });
+  const before = { ...model };
+  syncModels();
+  assert.deepEqual(model, before);
+  assert.equal(controlsFor(voice), null);
+  assert.equal(voice.model, '旧服务');
+  model.protocol = 'edge_tts';
+  assert.equal(controlsFor(voice), model);
+});

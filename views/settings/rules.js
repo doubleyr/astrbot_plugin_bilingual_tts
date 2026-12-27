@@ -17,7 +17,7 @@ import {
 import { state, syncState, viewState } from './store.js';
 import { ruleUsers, uid } from './models.js';
 import { refresh } from './plans.js';
-import { flushChanges } from './sync.js';
+import { flushChanges, retryChanges } from './sync.js';
 const ruleBadge = (r) =>
   `<span class="tile ${r.id === 'default' ? '' : 'hosted'}">${icon(r.id === 'default' ? 'shield' : 'rule')}</span>`;
 function ruleSummary(r) {
@@ -57,6 +57,7 @@ function bindRules(root, p) {
     btn.onclick = () => {
       p.ruleId = r.id;
       refresh(p);
+      flushChanges();
       dialog.close();
     };
     const view = row.querySelector('[data-a=inspect]');
@@ -77,6 +78,7 @@ function bindRules(root, p) {
               plan.ruleId = '';
               refresh(plan);
             }
+            flushChanges();
           },
           back || (() => dialog.close())
         );
@@ -168,13 +170,8 @@ function editRule(existing, p, back, copy, local = false) {
     viewState.dialogBack = null;
     dialog.close();
     for (const plan of users) refresh(plan);
-    if (syncState.failed && !syncState.conflict && !syncState.retrySettings) {
-      syncState.failed = false;
-      $('#failure').hidden = true;
-      $('#sync').textContent = '';
-      $('#sync').dataset.state = '';
-    }
-    flushChanges();
+    if (syncState.failed) retryChanges();
+    else flushChanges();
     return false;
   });
 }

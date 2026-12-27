@@ -56,18 +56,18 @@ class VoiceLibrary:
                 self.sample_reader.close()
                 self.sample_reader = None
 
-    def sample_exists(self, sample_id):
-        """Verify every hit without fetching the BLOB. One serialized, read-only connection.
-        Autocommit + closing each cursor ensures concurrent deletions are immediately visible.
-        """
+    def read_clip(self, sample_id: str) -> tuple[str, str, bytes]:
+        """Share one read-only connection, never keep audio or a read transaction."""
+        if not isinstance(sample_id, str) or not sample_id or sample_id in self.deleting_samples:
+            raise ValueError("参考音频不存在，请重新选择")
         path = self.files.get_plugin_data_dir() / "voice_library.sqlite3"
         with self._sample_lock:
             if self.closing:
-                return False
+                raise RuntimeError("插件已卸载")
             try:
                 stat = path.stat()
             except FileNotFoundError:
-                return False
+                raise ValueError("参考音频不存在，请重新选择") from None
             identity = (path, stat.st_dev, stat.st_ino)
             if self.sample_reader is None or self._reader_identity != identity:
                 if self.sample_reader is not None:
@@ -76,15 +76,18 @@ class VoiceLibrary:
                 self.sample_reader = sqlite3.connect(
                     path.resolve().as_uri() + "?mode=ro",
                     uri=True,
-                    timeout=1,
+                    timeout=3,
                     isolation_level=None,
                     check_same_thread=False,
                 )
                 self._reader_identity = identity
-            with closing(
-                self.sample_reader.execute("SELECT 1 FROM library WHERE id=? AND mime<>''", (sample_id,))
-            ) as cursor:
-                return cursor.fetchone() is not None
+            with closing(self.sample_reader.execute(
+                "SELECT name,mime,audio FROM library WHERE id=? AND audio IS NOT NULL", (sample_id,)
+            )) as cursor:
+                row = cursor.fetchone()
+        if row is None:
+            raise ValueError("参考音频不存在，请重新选择")
+        return row
 
     def sample_ids(self) -> set[str]:
         """Fetch only keys for new bindings, without scanning audio or transcripts."""
@@ -101,6 +104,11 @@ class VoiceLibrary:
         if not isinstance(key, str):
             raise ValueError("条目标识无效")
         path = self.files.get_plugin_data_dir() / "voice_library.sqlite3"
+        if action == "read":
+            name, mime, data = self.read_clip(key)
+            if raw_audio:
+                return data
+            return {"name": name, "mime": mime, "audio": base64.b64encode(data).decode("ascii")}
         if action == "list" and not path.exists():
             return {"items": []}
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -112,19 +120,6 @@ class VoiceLibrary:
             )""")
             db.execute("CREATE TABLE IF NOT EXISTS clip_names (id TEXT PRIMARY KEY, stem TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS clip_texts (id TEXT PRIMARY KEY, transcript TEXT)")
-            if action == "read":
-                row = db.execute(
-                    "SELECT name,mime,audio FROM library WHERE id=? AND audio IS NOT NULL", (key,)
-                ).fetchone()
-                if not row:
-                    raise ValueError("参考音频不存在，请重新选择")
-                if raw_audio:
-                    return row["audio"]
-                return {
-                    "name": row["name"],
-                    "mime": row["mime"],
-                    "audio": base64.b64encode(row["audio"]).decode("ascii"),
-                }
             if action in ("upload", "preset", "rename"):
                 name = req.get("name", "")
                 if not isinstance(name, str) or len(name.strip()) > 80:

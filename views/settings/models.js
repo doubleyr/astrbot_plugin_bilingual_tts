@@ -1,5 +1,4 @@
 import { state, targetIndex } from './store.js';
-import { builtinVoiceName } from './presets.js';
 function sharedModel(v) {
   const host = providerFor(v);
   return (
@@ -32,12 +31,12 @@ const fresh = () => ({
     custom_prompt_template: '',
   },
 });
-const targetIcon = (n) => (n < targetIndex.people ? 'user' : 'chat');
+const hasTargets = p => Boolean(p.personas.length || p.sessions.length || p.users.length);
 const uid = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
 const missingFields = (p) =>
   [
-    !p.targets.length && !p.users.length && '目标',
+    !hasTargets(p) && '目标',
     !p.muted && !state.voices[p.voice] && '声音',
     !p.muted && state.voices[p.voice] && !controlsFor(state.voices[p.voice]) && '语音服务',
     !p.muted && needsTone(state.voices[p.voice]) && '音色',
@@ -46,7 +45,14 @@ const missingFields = (p) =>
 const modelFor = (v) => state.models.find((m) => m.id === v?.active_custom_tts_id);
 const providerFor = (v) =>
   v?.tts_provider_id ? state.providers.find((p) => p.id === v.tts_provider_id) : null;
-const controlsFor = (v) => modelFor(v) || (providerFor(v)?.protocol ? providerFor(v) : null);
+export function supportedService(service) {
+  const protocol = service?.protocol === 'nimo' ? 'mimo' : service?.protocol;
+  return Object.hasOwn(protocols, protocol) && Object.hasOwn(state.audioProfiles, protocol);
+}
+function controlsFor(v) {
+  const service = v?.active_custom_tts_id ? modelFor(v) : providerFor(v);
+  return supportedService(service) ? service : null;
+}
 
 function effectiveProfile(v) {
   const c = controlsFor(v);
@@ -95,6 +101,7 @@ const voiceDefaults = (m) => {
 };
 function syncModels() {
   for (const m of state.models) {
+    if (!supportedService(m)) continue;
     if (state.voices.some((v) => v.active_custom_tts_id === m.id)) {
       delete m.voice_id;
       delete m.speed;
@@ -119,13 +126,8 @@ function normalizeProb(value, fallback = 50) {
 }
 function makePlan(row, id) {
   const s = row.settings;
-  const targets = [
-    ...row.personas.map((k) => targetIndex.keys.indexOf(k)),
-    ...row.sessions.map((k) => targetIndex.keys.indexOf(k, targetIndex.people + 1)),
-  ];
-  if (row.all_sessions) targets.push(targetIndex.people);
   const tendency = normalizeTendency(s.speak_tendency);
-  const prob = normalizeProb(s.speak_probability, tendency);
+  const prob = normalizeProb(s.speak_probability, normalizeProb(s.speak_tendency));
   return {
     id,
     name: row.name,
@@ -133,8 +135,8 @@ function makePlan(row, id) {
     ruleId: row.rule_id || '',
     settings: s,
     voice: state.voices.findIndex((v) => v.id === row.preset_id),
-    targets,
-    targetMode: 'and',
+    personas: [...row.personas],
+    sessions: row.all_sessions ? ['', ...row.sessions] : [...row.sessions],
     users: [...(row.users || [])],
     enabled: row.enabled,
     muted: row.muted,
@@ -148,21 +150,82 @@ function makePlan(row, id) {
     cooldown: s.advanced.group_cooldown,
   };
 }
-function mergeSessions(rows) {
-  for (const row of rows) {
+export function serializePlan(p) {
+  return {
+    name: p.name,
+    rule_id: ruleFor(p)?.id || '',
+    expression: p.expression ?? null,
+    enabled: p.enabled,
+    muted: p.muted,
+    preset_id: state.voices[p.voice]?.id || '',
+    target_mode: 'and',
+    users: p.users,
+    personas: p.personas,
+    sessions: p.sessions.filter(Boolean),
+    all_sessions: p.sessions.includes(''),
+    settings: {
+      ...p.settings,
+      voice_language: p.lang,
+      output_mode: outputs[p.out],
+      enable_smart_judge: p.smart,
+      enable_advanced_tts: p.advanced,
+      single_round_tool: true,
+      speak_tendency: p.tendency,
+      speak_probability: p.prob,
+      advanced: { ...p.settings.advanced, max_voice_length: p.limit, group_cooldown: p.cooldown },
+    },
+  };
+}
+
+// Use a matching example until the user starts a script or chooses a language.
+export function suggestPreviewLanguage(language) {
+  const test = state.test;
+  if (test.languageChosen || test.words || !languages.includes(language)) return;
+  const rows = test.script?.rows;
+  if (rows) {
+    if (rows.length !== 1 || rows[0].text || rows[0].selected) return;
+    rows[0].language = language;
+  }
+  test.language = language;
+}
+
+// Refresh only the display data. Selections, including unsaved ones and offline
+// contacts, keep their original IDs regardless of list order.
+function mergeTargets({ personas = ['default'], sessions = [] }, plans) {
+  const index = targetIndex;
+  if (plans) {
+    index.personas.clear();
+    index.sessions.clear();
+    index.sessions.set('', { label: '全部会话' });
+  }
+  const known = new Set(personas || ['default']);
+  const keys = new Set([...known, ...index.personas.keys()]);
+  for (const p of plans || []) {
+    for (const id of p.personas) keys.add(id);
+    for (const id of p.sessions) addSession(id);
+  }
+  for (const id of keys) {
+    if (!personas && index.personas.has(id)) continue;
+    const label = id === 'default' ? '默认人格' : known.has(id) ? id : id + '（未找到）';
+    index.personas.set(id, { label });
+  }
+  for (const row of sessions) {
     if (!row.umo) continue;
     const parts = row.umo.split(':');
-    const k = row.group_id && parts.length >= 2 ? [parts[0], parts[1], row.group_id].join(':') : row.umo;
-    let i = targetIndex.keys.indexOf(k, targetIndex.people + 1);
-    if (i < 0) {
-      i = targetIndex.keys.length;
-      targetIndex.keys.push(k);
-    }
-    targetIndex.labels[i] = row.name || k;
-    const meta = [row.platform_label, row.chat_type].filter(Boolean).join(' · ');
-    const tail = targetIndex.labels[i] === k ? '' : k;
-    targetIndex.details[i] = [meta, tail].filter(Boolean).join(' · ');
+    const id = row.group_id && parts.length >= 2 ? [parts[0], parts[1], row.group_id].join(':') : row.umo;
+    const label = row.name || id;
+    const detail = [row.platform_label, row.chat_type, label !== id && id].filter(Boolean).join(' · ');
+    index.sessions.set(id, { label, detail });
   }
+}
+export function selectSession(sessions, id) {
+  // A blank ID means all conversations. Never broaden a selection silently.
+  if (id) sessions.delete('');
+  else sessions.clear();
+  sessions.add(id);
+}
+function addSession(id) {
+  if (!targetIndex.sessions.has(id)) targetIndex.sessions.set(id, { label: id });
 }
 const protocols = {
   edge_tts: 'Edge TTS',
@@ -179,7 +242,7 @@ const protocols = {
   azure: '微软 Azure',
   gpt_sovits: 'GPT-SoVITS',
 };
-const modelInfo = (m) => [protocols[m.protocol], m.model].filter(Boolean).join(' · ');
+const modelInfo = (m) => [supportedService(m) ? protocols[m.protocol] : '需重选协议', m.model].filter(Boolean).join(' · ');
 const voiceUsers = (i) => state.plans.filter((p) => p.voice === i);
 const modelUsers = (m) => state.voices.filter((v) => v.active_custom_tts_id === m.id);
 function impactedPlans(voices) {
@@ -295,17 +358,6 @@ function needsTone(v) {
   if (v.sample_id) return !state.library.some((t) => t.mime && t.id === v.sample_id);
   return !v.voice_id?.trim() && !v.use_default_tone;
 }
-function toneName(v) {
-  if (needsTone(v)) return v.sample_id ? '参考音频不可用' : '待选音色';
-  if (v.use_default_tone) return '服务默认音色';
-  if (v.sample_id)
-    return '克隆 · ' + (state.library.find((t) => t.id === v.sample_id)?.name || '参考音频不可用');
-  const preset = state.library.find((t) => t.source === sourceKey(v) && t.voice === v.voice_id && t.voice);
-  if (preset) return preset.name + ' · ' + preset.voice;
-  const ctrl = controlsFor(v);
-  const official = ctrl ? builtinVoiceName(ctrl.protocol, sharedModel(v), v.voice_id, ctrl.base_url || '') : '';
-  return official ? official + ' · ' + v.voice_id : v.voice_id;
-}
 const isCosy = (v) =>
   controlsFor(v)?.protocol === 'openai' && sharedModel(v) === CTTS_PRESETS.siliconflow.model;
 const cloneProtocol = (d) => (isCosy(d) ? 'cosy' : controlsFor(d)?.protocol);
@@ -328,7 +380,8 @@ export {
   voiceDefaults,
   syncModels,
   makePlan,
-  mergeSessions,
+  mergeTargets,
+  addSession,
   outputs,
   ruleFor,
   missingFields,
@@ -336,7 +389,7 @@ export {
   needsTone,
   sourceKey,
   languages,
-  targetIcon,
+  hasTargets,
   cloneProtocol,
   usesText,
   modelUsers,
@@ -345,7 +398,6 @@ export {
   uid,
   providerFor,
   connectionName,
-  toneName,
   clipText,
   protocols,
   CTTS_PRESETS,

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
@@ -12,14 +11,16 @@ from astrbot.api.provider import LLMResponse, ProviderRequest
 from astrbot.api.star import Context, Star, register
 
 from .compat import (
-    HAS_WEB_API, json_response, web_request,
+    HAS_WEB_API,
+    json_response,
+    web_request,
 )
 from .core.catalog import ProviderCatalog
 from .core.cleaning import SpeechCleaner
 from .core.cloning import VoiceManager
 from .core.commands import Commands
-from .core.diagnostics import model_done
 from .core.delivery import ReplyDelivery
+from .core.diagnostics import model_done
 from .core.files import AudioFiles
 from .core.http import Transport
 from .core.library import VoiceLibrary
@@ -32,6 +33,7 @@ from .core.sessions import SessionDirectory
 from .core.settings import Settings
 from .core.synthesis import Synthesizer
 from .core.tools import SpeechTool
+from .core.turn import reply_state
 from .defaults import (
     PLUGIN_DISPLAY_NAME,
     PLUGIN_NAME,
@@ -49,11 +51,11 @@ class BetterTTSPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
         self.config = config
-        self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._cleanup: asyncio.Task | None = None
+        LegacyMigration(config=config).migrate_legacy_config()
         self.files = AudioFiles(config=self.config)
         self.catalog = ProviderCatalog(context=self.context)
         self.http = Transport()
-        self.migration = LegacyMigration(config=self.config)
         self.sessions = SessionDirectory(context=self.context, files=self.files)
         self.library = VoiceLibrary(files=self.files)
         self.plans = VoicePlans(
@@ -90,7 +92,6 @@ class BetterTTSPlugin(Star):
             context=self.context,
             catalog=self.catalog,
             cleaning=self.cleaning,
-            files=self.files,
             http=self.http,
             plans=self.plans,
             settings=self.settings,
@@ -111,19 +112,11 @@ class BetterTTSPlugin(Star):
             cleaning=self.cleaning,
             files=self.files,
             plans=self.plans,
-            prompts=self.prompts,
             rhythm=self.rhythm,
             sessions=self.sessions,
             synthesis=self.synthesis,
         )
         self.tools = SpeechTool(self.delivery)
-        self.migration.migrate_legacy_config()
-        # v1.2 有模型但未记录选择时曾使用第一个模型，保留其原有行为。
-        if not config.get("persona_config_version"):
-            models = self.plans.get_custom_tts_models()
-            if models and not self.plans.get_active_custom_tts_id():
-                config["custom_tts_models"] = models
-                config["active_custom_tts_id"] = models[0]["id"]
         self.sessions.load_known_sessions()
         self.catalog.warn_if_native_tts_enabled()
         self._register_web_routes()
@@ -131,82 +124,57 @@ class BetterTTSPlugin(Star):
     @filter.on_astrbot_loaded()
     async def on_astrbot_loaded(self):
         """AstrBot 启动完成后异步清理陈旧临时音频，避免阻塞插件初始化。"""
-        self._spawn_bg_task(self.files.cleanup_stale_audio_cache_async())
+        if not self.plans.closing and self._cleanup is None:
+            self._cleanup = asyncio.create_task(self.files.cleanup_stale_audio_cache_async())
 
     async def terminate(self):
         """插件卸载或热重载时回收全部后台任务、落盘脏会话并清理挂起临时音频。"""
         # Close admission first. An old instance must not speak after a reload.
         self.plans.closing = True
         self.library.closing = True
+        self.synthesis.close()
+        # AstrBot 4.30.5 retains registered handlers after unload. Leave routes
+        # alone if another instance has already replaced this one.
+        registered = getattr(self.context, "registered_web_apis", None)
+        if isinstance(registered, list):
+            owned = {id(callback) for callback in self._web_handlers}
+            registered[:] = [
+                route for route in registered
+                if not (isinstance(route, (tuple, list)) and len(route) >= 2 and id(route[1]) in owned)
+            ]
+        self._web_handlers.clear()
         await self.delivery.queue.close()
-        tasks = list(self._bg_tasks)
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-        self._bg_tasks.clear()
-        try:
-            await self.sessions.close()
-            await self.files.close()
-        finally:
-            self.rhythm.clear()
-            await self.http.close()
-            await asyncio.to_thread(self.library.close_sample_reader)
-
-    def _spawn_bg_task(self, coro: Any) -> asyncio.Task[Any] | None:
-        try:
-            task = asyncio.create_task(coro)
-            self._bg_tasks.add(task)
-            task.add_done_callback(self._bg_tasks.discard)
-            return task
-        except RuntimeError:
-            return None
-
-    async def api_library(self):
-        return await self.cloning.api_library()
+        if self._cleanup:
+            await asyncio.gather(self._cleanup, return_exceptions=True)
+            self._cleanup = None
+        self.rhythm.clear()
+        results = await asyncio.gather(
+            self.sessions.close(), self.files.close(), self.http.close(),
+            asyncio.to_thread(self.library.close_sample_reader), return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 卸载时有资源未能正常关闭 ({type(result).__name__})")
 
     def _register_web_routes(self):
+        self._web_handlers = []
         if not HAS_WEB_API or not hasattr(self.context, "register_web_api"):
             return
-        try:
-            self.context.register_web_api(
-                f"/{PLUGIN_NAME}/diagnostics", self.api_diagnostics, ["GET", "POST"], "Voice diagnostics"
-            )
-            self.context.register_web_api(
-                f"/{PLUGIN_NAME}/config",
-                self.api_get_config,
-                ["GET"],
-                "Get BetterTTS configuration",
-            )
-            self.context.register_web_api(
-                f"/{PLUGIN_NAME}/config/save",
-                self.api_save_config,
-                ["POST"],
-                "Save BetterTTS configuration",
-            )
-            self.context.register_web_api(
-                f"/{PLUGIN_NAME}/tts/preview",
-                self.api_preview_tts,
-                ["POST"],
-                "Preview TTS audio",
-            )
-            self.context.register_web_api(
-                f"/{PLUGIN_NAME}/tts/ping",
-                self.api_ping_custom_tts,
-                ["POST"],
-                "Test custom TTS connectivity",
-            )
-            self.context.register_web_api(
-                f"/{PLUGIN_NAME}/library", self.api_library, ["POST"], "Manage voice presets and audio"
-            )
-            self.context.register_web_api(
-                f"/{PLUGIN_NAME}/sessions",
-                self.api_get_sessions,
-                ["GET"],
-                "List recorded sessions",
-            )
-        except Exception:
-            logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 注册左侧栏配置页面 Web API 失败。")
+        routes = (
+            ("diagnostics", self.api_diagnostics, ["GET", "POST"], "Voice diagnostics"),
+            ("config", self.settings.api_get_config, ["GET"], "Get configuration"),
+            ("config/save", self.settings.api_save_config, ["POST"], "Save configuration"),
+            ("tts/preview", self.preview.api_preview_tts, ["POST"], "Preview audio"),
+            ("tts/ping", self.preview.api_ping_custom_tts, ["POST"], "Test connectivity"),
+            ("library", self.cloning.api_library, ["POST"], "Manage voices"),
+            ("sessions", self.sessions.api_get_sessions, ["GET"], "List sessions"),
+        )
+        for path, handler, methods, description in routes:
+            try:
+                self.context.register_web_api(f"/{PLUGIN_NAME}/{path}", handler, methods, description)
+                self._web_handlers.append(handler)
+            except Exception as exc:
+                logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 注册设置页接口 {path} 失败 ({type(exc).__name__})")
 
     async def api_diagnostics(self):
         logs = self.rhythm.logs
@@ -218,21 +186,6 @@ class BetterTTSPlugin(Star):
                 if type(payload.get("debug")) is bool:
                     logs.debug = payload["debug"]
         return json_response(self.delivery.diagnostics())
-
-    async def api_get_sessions(self):
-        return await self.sessions.api_get_sessions()
-
-    async def api_get_config(self):
-        return await self.settings.api_get_config()
-
-    async def api_save_config(self):
-        return await self.settings.api_save_config()
-
-    async def api_ping_custom_tts(self):
-        return await self.preview.api_ping_custom_tts()
-
-    async def api_preview_tts(self):
-        return await self.preview.api_preview_tts()
 
     if hasattr(filter, "on_waiting_llm_request"):
         @filter.on_waiting_llm_request()
@@ -246,7 +199,8 @@ class BetterTTSPlugin(Star):
 
     @filter.on_llm_request()
     async def inject_voice_prompt(self, event: AstrMessageEvent, req: ProviderRequest):
-        event._btts_deciding = time.monotonic()
+        state = reply_state(event)
+        state.deciding = time.monotonic()
         try:
             if not self.config.get("enable", True) or self.plans.closing:
                 self.sessions.record_session_from_event(event)
@@ -257,7 +211,7 @@ class BetterTTSPlugin(Star):
                 self.rhythm.logs.begin(event, self.plans)
                 return await self.prompts.inject_voice_prompt_scoped(event, req)
         finally:
-            event._btts_model_start = time.monotonic()
+            state.model_start = time.monotonic()
 
     @filter.on_llm_response(priority=10)
     async def strip_voice_tags_from_llm_response(self, event: AstrMessageEvent, resp: LLMResponse):
@@ -318,19 +272,20 @@ class BetterTTSPlugin(Star):
             reply_text(string): 完整文字回复，不含语音标签；还需其他工具时填空字符串。
         """
         if not self.config.get("enable", True) or self.plans.closing:
-            if getattr(event, "_btts_turn", None) is None:
+            if reply_state(event).native is None:
                 return "语音工具未启用。"
         # 在首次 await 前占用本事件，避免并行工具调用同时通过已发送检查。
-        if getattr(event, "_btts_tool_running", False):
+        state = reply_state(event)
+        if state.tool_running:
             return "本轮正在处理语音，请勿重复调用。"
-        event._btts_tool_running = True
+        state.tool_running = True
         try:
             async with self.plans.voice_scope(event):
                 return await self.tools.send_voice_message_tool_scoped(
                     event, text, language, emotion, speed, reply_text, style, intensity, score, voice_intent
                 )
         finally:
-            event._btts_tool_running = False
+            state.tool_running = False
 
     @filter.command_group("btts")
     def btts(self):

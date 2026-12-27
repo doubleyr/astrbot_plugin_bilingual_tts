@@ -372,6 +372,9 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
       return;
     }
     playBtn.disabled = pending;
+    // Original-voice playback uses the ordinary preview. There are no
+    // expression settings to resolve or display until an emotion is picked.
+    if (!selected) return;
     effect.innerHTML = '<small>核对生效参数中…</small>';
     timer = setTimeout(async () => {
       if (!active()) return;
@@ -718,9 +721,4 @@ export function mountInlineAudition(container, getDraft, { buildVoice, ordinaryP
       playBtn.click();
     },
   };
-}
-
-export function auditionExpression() {
-  $('#exFineTune')?.scrollIntoView({ block: 'center' });
-  viewState.syncDock?.();
 }

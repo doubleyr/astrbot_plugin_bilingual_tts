@@ -17,14 +17,13 @@ from ..defaults import (
     SAME_LANG_LABEL,
     SAVE_FAILED,
     TTS_TIMEOUT_SEC,
-    VALID_TENDENCY_LEVELS,
 )
 from .catalog import ProviderCatalog
 from .errors import preview_error
 from .files import AudioFiles
+from .outbound import rejected
 from .plans import VoicePlans
 from .platforms import (
-    send_record,
     build_voice_record,
     check_delivery_allowed,
     has_ffmpeg,
@@ -32,14 +31,14 @@ from .platforms import (
     inspect_event_platform,
     needs_ffmpeg,
     needs_silk,
+    send_record,
 )
 from .rhythm import ConversationRhythm
 from .sessions import SessionDirectory
 from .settings import Settings
 from .synthesis import Synthesizer
-from .validation import (
-    snap_tendency,
-)
+from .turn import reply_state
+from .validation import snap_tendency, speech_probability
 
 
 class Commands:
@@ -112,7 +111,6 @@ class Commands:
         prob = self.plans.get_speak_probability()
         tier_label, _ = self.plans.get_tendency_tier(tendency)
         adv_on = self.plans.get_enable_advanced_tts()
-        custom_m = self.plans.get_active_custom_tts_model() if self.plans.uses_direct_model() else None
         mode_text = (
             f"智能判断开启（{tendency} · {tier_label}）"
             if smart_on
@@ -120,7 +118,8 @@ class Commands:
         )
         pid = self.plans.voice.get("tts_provider_id", "") or "未选择语音服务"
         if self.plans.uses_direct_model():
-            pid = custom_m["name"] if custom_m else "自定义模型已失效"
+            model = self.plans.get_active_custom_tts_model()
+            pid = model["name"] if model else "自定义模型已失效"
         out_map = {
             "voice_then_text": "语音在前 + 文字",
             "text_async_voice": "正文不等语音",
@@ -144,21 +143,17 @@ class Commands:
             f"语音服务：{pid}"
         )
 
-    async def btts_on(self, event: AstrMessageEvent):
-        """开启语音回复"""
+    def _toggle(self, event, enable):
         self.sessions.record_session_from_event(event)
-        if not self.settings.command_update(self.config, enable=True):
-            yield event.plain_result(SAVE_FAILED)
-            return
-        yield event.plain_result(f"已开启{PLUGIN_DISPLAY_NAME}。")
+        if not self.settings.command_update(self.config, enable=enable):
+            return event.plain_result(SAVE_FAILED)
+        return event.plain_result(f"已{'开启' if enable else '关闭'}{PLUGIN_DISPLAY_NAME}。")
+
+    async def btts_on(self, event: AstrMessageEvent):
+        yield self._toggle(event, True)
 
     async def btts_off(self, event: AstrMessageEvent):
-        """关闭语音回复"""
-        self.sessions.record_session_from_event(event)
-        if not self.settings.command_update(self.config, enable=False):
-            yield event.plain_result(SAVE_FAILED)
-            return
-        yield event.plain_result(f"已关闭{PLUGIN_DISPLAY_NAME}。")
+        yield self._toggle(event, False)
 
     async def btts_say(self, event: AstrMessageEvent, text: str = ""):
         """绕过对话模型直接合成一条测试语音：/btts say <台词>"""
@@ -168,14 +163,17 @@ class Commands:
             caps = inspect_event_platform(event)
             if needs_silk(caps.platform) or caps.platform == "line":
                 try:
-                    await asyncio.wait_for(send_record(event, result.chain[0], self.files), caps.send_timeout_sec)
-                except asyncio.TimeoutError:
-                    yield event.plain_result("发送超时，结果未知，请勿重复发送。")
-                except Exception:
-                    self.files.schedule_cache_cleanup(path, delay=AFTER_SENT_DELETE_DELAY_SEC)
+                    receipt = await asyncio.wait_for(
+                        send_record(event, result.chain[0], self.files), caps.send_timeout_sec
+                    )
+                    if rejected(receipt):
+                        raise RuntimeError("平台拒收")
+                except Exception as exc:
+                    if isinstance(exc, asyncio.TimeoutError) or reply_state(event).send_unknown:
+                        yield event.plain_result("发送结果未知，请勿重复发送。")
+                        return
                     yield event.plain_result("语音发送失败，请检查平台转码与上传日志。")
-                else:
-                    self.files.schedule_cache_cleanup(path, delay=AFTER_SENT_DELETE_DELAY_SEC)
+                self.files.schedule_cache_cleanup(path, delay=AFTER_SENT_DELETE_DELAY_SEC)
                 return
         yield result
         if path:
@@ -192,147 +190,101 @@ class Commands:
         if not speech_text:
             return event.plain_result("请提供测试台词，例如：/btts say 你好呀，这是一条测试语音"), None
         try:
-            custom_model = (
-                self.plans.get_active_custom_tts_model() if self.plans.uses_direct_model() else None
-            )
-            if custom_model:
-                async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC, event) as remaining:
-                    audio_path = await asyncio.wait_for(
-                        self.synthesis.synthesize_with_custom_tts(custom_model, speech_text),
-                        timeout=remaining,
-                    )
-            else:
-                tts_provider = self.catalog.connected_provider(self.plans.voice.get("tts_provider_id"))
-                if not tts_provider:
+            async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC, event) as remaining:
+                if self.plans.uses_direct_model():
+                    model = self.plans.get_active_custom_tts_model()
+                else:
+                    provider = self.catalog.connected_provider(self.plans.voice.get("tts_provider_id"))
+                    model = self.synthesis.provider_model(provider) if provider else None
+                if not model:
                     return event.plain_result("未找到可用的语音服务，请在后台或声音设置中配置。"), None
-                async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC, event) as remaining:
-                    audio_path = await asyncio.wait_for(
-                        self.synthesis.provider_audio(tts_provider, speech_text),
-                        timeout=remaining,
-                    )
+                audio_path = await asyncio.wait_for(
+                    self.synthesis.synthesize_with_custom_tts(model, speech_text), timeout=remaining
+                )
             if not audio_path:
                 return event.plain_result("TTS 合成返回空音频路径。"), None
             self.files.schedule_cache_cleanup(audio_path, delay=CACHE_DELETE_DELAY_SEC)
-            if not self.plans.still_allowed(event):
+            if not self.plans.still_allowed(event, exact=True):
                 return event.plain_result("语音权限已变更，本次不发送。"), None
             return event.chain_result([build_voice_record(audio_path, speech_text)]), audio_path
         except Exception as e:
             return event.plain_result(f"测试语音合成失败。{preview_error(e).replace('试听', '合成')}"), None
 
-    async def _command_voice(self, event):
+    async def _edit_plan(self, event, edit, value):
+        self.sessions.record_session_from_event(event)
         row = self.plans.match_plan(await self.plans.selected_persona(event), event)
-        if row and isinstance(row.get("settings"), dict):
-            return f"方案「{row['name']}」", row["settings"]
-        return None
+        if not row or not isinstance(row.get("settings"), dict):
+            return event.plain_result("当前会话没有匹配的方案，请先在设置页添加。")
+        settings = row["settings"]
+        try:
+            changes, note = edit(settings, str(value).strip())
+        except ValueError as exc:
+            return event.plain_result(str(exc))
+        if not self.settings.command_update(settings, **changes):
+            return event.plain_result(SAVE_FAILED)
+        return event.plain_result(f"方案「{row['name']}」{note}")
 
     async def btts_lang(self, event: AstrMessageEvent, language: str = ""):
-        """切换当前方案语音语言：/btts lang <语言|跟随正文>"""
-        self.sessions.record_session_from_event(event)
-        dest = await self._command_voice(event)
-        if dest is None:
-            yield event.plain_result("当前会话没有匹配的方案，请先在设置页添加。")
-            return
-        label, settings = dest
-        v = str(language or "").strip()
-        if not v:
-            yield event.plain_result("请指定语言，例如：/btts lang 日语 或 /btts lang 跟随正文")
-            return
-        lang = SAME_LANG_LABEL if v.lower() in SAME_LANG_ALIASES or v in SAME_LANG_ALIASES else v[:64]
-        if not self.settings.command_update(settings, voice_language=lang):
-            yield event.plain_result(SAVE_FAILED)
-            return
-        yield event.plain_result(f"{label}语音语言已切换为：{settings['voice_language']}")
+        yield await self._edit_plan(event, _language, language)
 
     async def btts_smart(self, event: AstrMessageEvent, switch: str = ""):
-        """开关智能判断模式：/btts smart <on|off>"""
-        self.sessions.record_session_from_event(event)
-        dest = await self._command_voice(event)
-        if dest is None:
-            yield event.plain_result("当前会话没有匹配的方案，请先在设置页添加。")
-            return
-        label, settings = dest
-        v = str(switch or "").strip().lower()
-        if v in ("off", "false", "0", "prob", "probability", "关", "关闭", "概率"):
-            if not self.settings.command_update(settings, enable_smart_judge=False):
-                yield event.plain_result(SAVE_FAILED)
-                return
-            prob_val = settings.get("speak_probability", settings.get("speak_tendency", 50))
-            yield event.plain_result(f"{label}已关闭智能判断，当前按概率触发（{prob_val}%）。")
-            return
-        if v in ("on", "true", "1", "smart", "decision", "ai", "开", "开启", "智能", "判断"):
-            if not self.settings.command_update(settings, enable_smart_judge=True):
-                yield event.plain_result(SAVE_FAILED)
-                return
-            t = settings.get("speak_tendency", 50)
-            tier_label, _ = self.plans.get_tendency_tier(t)
-            yield event.plain_result(f"{label}已开启智能判断（当前说话倾向：{t} · {tier_label}）。")
-            return
-        yield event.plain_result(
-            "用法：/btts smart on（智能判断）或 /btts smart off（按概率触发）"
-        )
+        yield await self._edit_plan(event, _smart, switch)
 
     async def btts_tendency(self, event: AstrMessageEvent, level: str = ""):
-        """设置当前方案说话倾向档位（0/25/50/75/100）：/btts tendency <档位>"""
-        self.sessions.record_session_from_event(event)
-        dest = await self._command_voice(event)
-        if dest is None:
-            yield event.plain_result("当前会话没有匹配的方案，请先在设置页添加。")
-            return
-        label, settings = dest
-        smart_mode = settings.get("enable_smart_judge", True)
-        try:
-            raw = float(str(level or "").strip())
-            if not math.isfinite(raw):
-                raise ValueError
-            if 0.0 < raw <= 1.0 and "." in str(level):
-                raw *= 100.0
-            if smart_mode:
-                val = snap_tendency(raw, -1)
-                if val not in VALID_TENDENCY_LEVELS:
-                    raise ValueError
-            else:
-                val = int(round(raw))
-                if not 0 <= val <= 100:
-                    raise ValueError
-        except Exception:
-            if smart_mode:
-                yield event.plain_result(
-                    "智能判断模式下请输入固定档位 0 / 25 / 50 / 75 / 100，例如：/btts tendency 50"
-                )
-            else:
-                yield event.plain_result("按概率模式下请输入 0 到 100 的整数，例如：/btts tendency 35")
-            return
-        if smart_mode:
-            if not self.settings.command_update(settings, speak_tendency=val):
-                yield event.plain_result(SAVE_FAILED)
-                return
-            tier_label, _ = self.plans.get_tendency_tier(val)
-            yield event.plain_result(f"{label}说话倾向已更新为：{val}（智能判断：{tier_label}）")
-        else:
-            if not self.settings.command_update(settings, speak_probability=val):
-                yield event.plain_result(SAVE_FAILED)
-                return
-            yield event.plain_result(f"{label}触发概率已更新为：{val}%（按概率触发）")
+        yield await self._edit_plan(event, _frequency, level)
 
     async def btts_adv(self, event: AstrMessageEvent, switch: str = ""):
-        """工具调用与简单模式切换：/btts adv <on|off>"""
-        self.sessions.record_session_from_event(event)
-        dest = await self._command_voice(event)
-        if dest is None:
-            yield event.plain_result("当前会话没有匹配的方案，请先在设置页添加。")
-            return
-        label, settings = dest
-        v = str(switch or "").strip().lower()
-        if v in ("on", "true", "1", "开", "开启"):
-            if not self.settings.command_update(settings, enable_advanced_tts=True):
-                yield event.plain_result(SAVE_FAILED)
-                return
-            yield event.plain_result(f"{label}已切换到工具模式。")
-            return
-        if v in ("off", "false", "0", "关", "关闭"):
-            if not self.settings.command_update(settings, enable_advanced_tts=False):
-                yield event.plain_result(SAVE_FAILED)
-                return
-            yield event.plain_result(f"{label}已切换到简单模式。")
-            return
-        yield event.plain_result("请指定开关：/btts adv on 或 /btts adv off")
+        yield await self._edit_plan(event, _advanced, switch)
+
+
+_ON = {"on", "true", "1", "开", "开启"}
+_OFF = {"off", "false", "0", "关", "关闭"}
+
+
+def _language(settings, value):
+    if not value:
+        raise ValueError("请指定语言，例如：/btts lang 日语 或 /btts lang 跟随正文")
+    language = SAME_LANG_LABEL if value.lower() in SAME_LANG_ALIASES else value[:64]
+    return {"voice_language": language}, f"语音语言已切换为：{language}"
+
+
+def _smart(settings, value):
+    switch = value.lower()
+    if switch in _OFF or switch in ("prob", "probability", "概率"):
+        prob = speech_probability(settings)
+        return {"enable_smart_judge": False}, f"已关闭智能判断，当前按概率触发（{prob}%）。"
+    if switch in _ON or switch in ("smart", "decision", "ai", "智能", "判断"):
+        tier = snap_tendency(settings.get("speak_tendency"))
+        label, _ = VoicePlans.get_tendency_tier(tier)
+        return {"enable_smart_judge": True}, f"已开启智能判断（当前说话倾向：{tier} · {label}）。"
+    raise ValueError("用法：/btts smart on（智能判断）或 /btts smart off（按概率触发）")
+
+
+def _frequency(settings, value):
+    smart = settings.get("enable_smart_judge", True)
+    try:
+        raw = float(value)
+        if not math.isfinite(raw) or not 0 <= raw <= 100:
+            raise ValueError
+        if 0 < raw <= 1 and "." in value:
+            raw *= 100
+    except ValueError:
+        if smart:
+            raise ValueError("智能判断模式下请输入固定档位 0 / 25 / 50 / 75 / 100，例如：/btts tendency 50") from None
+        raise ValueError("按概率模式下请输入 0 到 100 的整数，例如：/btts tendency 35") from None
+    if smart:
+        tier = snap_tendency(raw)
+        label, _ = VoicePlans.get_tendency_tier(tier)
+        # Keep the old probability when a legacy plan used a single shared field.
+        changes = {"speak_tendency": tier, "speak_probability": speech_probability(settings)}
+        return changes, f"说话倾向已更新为：{tier}（智能判断：{label}）"
+    probability = round(raw)
+    return {"speak_probability": probability}, f"触发概率已更新为：{probability}%（按概率触发）"
+
+
+def _advanced(settings, value):
+    if value.lower() in _ON:
+        return {"enable_advanced_tts": True}, "已切换到工具模式。"
+    if value.lower() in _OFF:
+        return {"enable_advanced_tts": False}, "已切换到简单模式。"
+    raise ValueError("请指定开关：/btts adv on 或 /btts adv off")

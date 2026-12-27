@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import time
+from collections import OrderedDict
 from pathlib import Path
-from urllib.parse import quote
 from typing import Any
+from urllib.parse import quote
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
@@ -25,6 +27,17 @@ from ..defaults import (
 from .files import AudioFiles
 from .platforms import extract_platform_name, is_valid_user_id, platform_label
 
+MAX_KNOWN_USERS = 200
+
+
+def event_text(event, getter):
+    """Not every adapter implements each AstrBot identity getter."""
+    try:
+        method = getattr(event, getter, None)
+        return str(method() or "").strip() if callable(method) else ""
+    except Exception:
+        return ""
+
 
 def scoped_sender(event, sender_id):
     umo = str(getattr(event, "unified_msg_origin", "") or "")
@@ -40,8 +53,8 @@ class SessionDirectory:
         self.files = files
         self._sessions_save_lock = asyncio.Lock()
         self._closing = False
-        self._known_sessions: dict[str, dict[str, Any]] = {}
-        self._known_users: dict[str, dict[str, Any]] = {}
+        self._known_sessions: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._known_users: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.sessions_dirty = False
         self._last_sessions_save_ts = 0.0
         self.sessions_save_task: asyncio.Task[Any] | None = None
@@ -49,36 +62,32 @@ class SessionDirectory:
     def load_known_sessions(self):
         try:
             fp = self.files.get_sessions_file()
-            if fp.is_file():
-                data = json.loads(fp.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    loaded: dict[str, dict[str, Any]] = {}
-                    for k, v in data.items():
-                        if isinstance(v, dict) and str(k).strip():
-                            umo = str(k).strip()
-                            loaded[umo] = {
-                                "umo": umo,
-                                "name": str(v.get("name") or umo),
-                                "platform": str(v.get("platform") or "未知"),
-                                "platform_type": str(v.get("platform_type") or ""),
-                                "chat_type": str(v.get("chat_type") or "会话"),
-                                "group_id": str(v.get("group_id") or ""),
-                                "last_seen": float(v.get("last_seen") or 0.0),
-                            }
-                    self._known_sessions = loaded
-                    self._evict_excess_sessions()
-        except Exception:
-            self._known_sessions = {}
-
-    def _evict_excess_sessions(self):
-        if len(self._known_sessions) <= MAX_KNOWN_SESSIONS:
+            data = json.loads(fp.read_text(encoding="utf-8")) if fp.is_file() else {}
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
             return
-        ordered = sorted(
-            self._known_sessions.items(),
-            key=lambda kv: float(kv[1].get("last_seen") or 0.0),
-            reverse=True,
-        )
-        self._known_sessions = dict(ordered[:MAX_KNOWN_SESSIONS])
+        rows = []
+        for key, value in data.items():
+            umo = key.strip()
+            if not umo or not isinstance(value, dict):
+                continue
+            try:
+                seen = float(value.get("last_seen") or 0)
+            except (ValueError, TypeError, OverflowError):
+                seen = 0
+            rows.append((umo, {
+                "umo": umo,
+                "name": str(value.get("name") or umo),
+                "platform": str(value.get("platform") or "未知"),
+                "platform_type": str(value.get("platform_type") or ""),
+                "chat_type": str(value.get("chat_type") or "会话"),
+                "group_id": str(value.get("group_id") or ""),
+                "last_seen": seen if math.isfinite(seen) else 0,
+            }))
+        # Sort once on load. New events only move the touched entry to the end.
+        rows.sort(key=lambda item: item[1]["last_seen"])
+        self._known_sessions = OrderedDict(rows[-MAX_KNOWN_SESSIONS:])
 
     @staticmethod
     def _write_json_atomic(fp: Path, payload: dict[str, Any]):
@@ -119,23 +128,19 @@ class SessionDirectory:
         except asyncio.CancelledError:
             pass
 
-    def _schedule_sessions_save(self, immediate: bool = False):
+    def _schedule_sessions_save(self):
         if self._closing or not self.sessions_dirty:
             return
-        now = time.monotonic()
-        elapsed = now - self._last_sessions_save_ts
-        delay = (
-            0.0
-            if (immediate or elapsed >= SESSIONS_SAVE_DEBOUNCE_SEC)
-            else (SESSIONS_SAVE_DEBOUNCE_SEC - elapsed)
-        )
         if self.sessions_save_task and not self.sessions_save_task.done():
             # Never cancel a file write that may still be running in the executor.
             return
         try:
-            self.sessions_save_task = asyncio.create_task(self._debounced_save_sessions(delay))
+            loop = asyncio.get_running_loop()
         except RuntimeError:
-            pass
+            return
+        elapsed = time.monotonic() - self._last_sessions_save_ts
+        delay = max(0.0, SESSIONS_SAVE_DEBOUNCE_SEC - elapsed)
+        self.sessions_save_task = loop.create_task(self._debounced_save_sessions(delay))
 
     @staticmethod
     def _parse_umo_info(umo: str) -> tuple[str, str, str]:
@@ -155,35 +160,15 @@ class SessionDirectory:
     def extract_event_identity(self, event: AstrMessageEvent) -> tuple[str, str, str, str]:
         """提取事件身份，兼容开启 unique_session 隔离对话后的复合 session_id。"""
         umo = str(getattr(event, "unified_msg_origin", "") or "").strip()
-        group_id = ""
-        sender_id = ""
-        try:
-            if hasattr(event, "get_group_id"):
-                group_id = str(event.get_group_id() or "").strip()
-        except Exception:
-            pass
+        group_id = event_text(event, "get_group_id")
+        sender_id = event_text(event, "get_sender_id")
+        message = getattr(event, "message_obj", None)
         if not group_id:
-            msg_obj = getattr(event, "message_obj", None)
-            if msg_obj is not None:
-                group_id = str(getattr(msg_obj, "group_id", "") or "").strip()
-                if not group_id:
-                    group_obj = getattr(msg_obj, "group", None)
-                    if group_obj is not None:
-                        group_id = str(getattr(group_obj, "group_id", "") or "").strip()
-
-        try:
-            if hasattr(event, "get_sender_id"):
-                sender_id = str(event.get_sender_id() or "").strip()
-        except Exception:
-            pass
+            group = getattr(message, "group", None)
+            group_id = str(getattr(message, "group_id", "") or getattr(group, "group_id", "") or "").strip()
         if not sender_id:
-            try:
-                msg_obj = getattr(event, "message_obj", None)
-                sender_obj = getattr(msg_obj, "sender", None) if msg_obj is not None else None
-                if sender_obj is not None:
-                    sender_id = str(getattr(sender_obj, "user_id", "") or "").strip()
-            except Exception:
-                pass
+            sender = getattr(message, "sender", None)
+            sender_id = str(getattr(sender, "user_id", "") or "").strip()
 
         canonical_group_umo = ""
         if group_id and umo:
@@ -194,99 +179,60 @@ class SessionDirectory:
         return umo, group_id, sender_id, canonical_group_umo
 
     def record_session_from_event(self, event: AstrMessageEvent):
+        if self._closing:
+            return
         umo, group_id, sender_id, _ = self.extract_event_identity(event)
         platform_type = extract_platform_name(event)
         now_wall = time.time()
         platform, chat_type, sid = self._parse_umo_info(umo)
+        message = getattr(event, "message_obj", None)
+        sender = getattr(message, "sender", None)
+        sender_name = event_text(event, "get_sender_name") or str(getattr(sender, "nickname", "") or "").strip()
         target = scoped_sender(event, sender_id)
         if target:
-            sender_name = ""
-            try:
-                if hasattr(event, "get_sender_name"):
-                    sender_name = str(event.get_sender_name() or "").strip()
-            except Exception:
-                pass
-            if not sender_name:
-                try:
-                    msg_obj = getattr(event, "message_obj", None)
-                    sender_obj = getattr(msg_obj, "sender", None) if msg_obj is not None else None
-                    if sender_obj is not None:
-                        sender_name = str(getattr(sender_obj, "nickname", "") or "").strip()
-                except Exception:
-                    pass
-            prev_u = self._known_users.get(target)
-            user_platform = platform_type or (prev_u.get("platform") if prev_u else "") or ""
+            previous = self._known_users.pop(target, {})
             self._known_users[target] = {
                 "target": target,
                 "instance": platform,
                 "user_id": sender_id,
-                "name": sender_name or (prev_u.get("name") if prev_u else "") or sender_id,
-                "platform": user_platform,
-                "last_seen": now_wall,
+                "name": sender_name or previous.get("name") or sender_id,
+                "platform": platform_type or previous.get("platform") or "",
             }
-            if len(self._known_users) > 200:
-                ordered_u = sorted(
-                    self._known_users.items(),
-                    key=lambda kv: float(kv[1].get("last_seen", 0.0)),
-                    reverse=True,
-                )
-                self._known_users = dict(ordered_u[:200])
+            if len(self._known_users) > MAX_KNOWN_USERS:
+                self._known_users.popitem(last=False)
         if not umo:
             return
+        previous = self._known_sessions.get(umo, {})
         if group_id:
             chat_type = "群聊"
-        name = ""
-        try:
-            msg_obj = getattr(event, "message_obj", None)
-            if chat_type == "群聊" and msg_obj is not None:
-                group_obj = getattr(msg_obj, "group", None)
-                group_name = getattr(group_obj, "group_name", "") if group_obj is not None else ""
-                name = str(
-                    group_name
-                    or getattr(msg_obj, "group_name", "")
-                    or group_id
-                    or getattr(msg_obj, "group_id", "")
-                    or ""
-                ).strip()
-            if not name and hasattr(event, "get_sender_name"):
-                name = str(event.get_sender_name() or "").strip()
-        except Exception:
-            pass
-        if not name:
-            name = group_id or sid
-        prev = self._known_sessions.get(umo)
-        resolved_type = platform_type or (prev.get("platform_type") if prev else "") or ""
-        if (
-            prev is None
-            or prev.get("name") != name
-            or prev.get("platform") != platform
-            or prev.get("platform_type") != resolved_type
-            or prev.get("chat_type") != chat_type
-            or prev.get("group_id") != group_id
-        ):
-            self._known_sessions[umo] = {
-                "umo": umo,
-                "name": name,
-                "platform": platform,
-                "platform_type": resolved_type,
-                "chat_type": chat_type,
-                "group_id": group_id,
-                "last_seen": now_wall,
-            }
-            self._evict_excess_sessions()
-            self.sessions_dirty = True
-            self._schedule_sessions_save(immediate=prev is None)
+        if chat_type == "群聊":
+            group = getattr(message, "group", None)
+            name = str(getattr(group, "group_name", "") or getattr(message, "group_name", "") or "").strip()
         else:
-            prev["last_seen"] = now_wall
+            name = sender_name
+        # Sparse events should not replace useful group names with a member name or ID.
+        session = {
+            "umo": umo,
+            "name": name or previous.get("name") or group_id or sid,
+            "platform": platform,
+            "platform_type": platform_type or previous.get("platform_type") or "",
+            "chat_type": chat_type,
+            "group_id": group_id,
+            "last_seen": now_wall,
+        }
+        if previous:
+            previous["last_seen"] = now_wall
+        if previous != session:
+            self._known_sessions[umo] = session
+            if len(self._known_sessions) > MAX_KNOWN_SESSIONS:
+                self._known_sessions.popitem(last=False)
+            self.sessions_dirty = True
+            self._schedule_sessions_save()
+        self._known_sessions.move_to_end(umo)
 
     def collect_known_users(self) -> list[dict[str, Any]]:
-        rows = sorted(
-            self._known_users.values(),
-            key=lambda x: float(x.get("last_seen", 0.0)),
-            reverse=True,
-        )
         out = []
-        for r in rows[:200]:
+        for r in reversed(self._known_users.values()):
             plat = str(r.get("platform") or "")
             row: dict[str, Any] = {
                 "user_id": r["user_id"],

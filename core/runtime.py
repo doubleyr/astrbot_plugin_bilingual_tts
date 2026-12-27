@@ -1,117 +1,116 @@
-"""Per-instance bounded delivery scheduling."""
+"""Bounded background delivery, one active voice per conversation."""
+
 from __future__ import annotations
 
 import asyncio
 import time
-from collections import OrderedDict, deque
+from collections import deque
+from collections.abc import Awaitable, Callable
 from contextvars import Context, copy_context
 from dataclasses import dataclass
-from typing import Awaitable, Callable
 
 from astrbot.api import logger
 
 from ..defaults import TTS_QUEUE_SEC
 from .diagnostics import step
+from .turn import reply_state
 
 MAX_PENDING = 32
 MAX_PENDING_PER_CHAT = 4
 
 
-@dataclass(repr=False)
+@dataclass(repr=False, eq=False)
 class Job:
     submitted: float
-    start: Callable[[float], Awaitable[None]]
+    start: Callable[[float], Awaitable[object]]
     context: Context
     event: object
+    expiry: asyncio.TimerHandle | None = None
 
 
 class DeliveryQueue:
-    """Round-robin across conversations. No idle workers or unbounded per-event tasks."""
+    """Only the conversation that just finished needs to start its next job."""
 
     def __init__(self, counts):
         self.counts = counts
-        self.waiting = OrderedDict()
-        self.active = {}
+        self.waiting: dict[object, deque[Job]] = {}
+        self.active: dict[object, asyncio.Task] = {}
         self.closed = False
-        self.timer = None
         self.idle = asyncio.Event()
         self.idle.set()
 
+    @property
+    def depth(self):
+        return sum(map(len, self.waiting.values()))
+
     @staticmethod
     def _release(event):
-        if join := getattr(event, "_btts_join", None):
+        if join := reply_state(event).join:
             join.set()
 
     def submit(self, key, start, event):
         if self.closed:
             step(event, "queue", "cancelled", outcome="cancelled")
             return self._release(event)
-        self._expire()
         if self.depth + len(self.active) >= MAX_PENDING or len(self.waiting.get(key, ())) >= MAX_PENDING_PER_CHAT:
             self.counts["busy"] += 1
             step(event, "queue", "busy", outcome="busy")
             return self._release(event)
         step(event, "queue", "submitted")
-        self.waiting.setdefault(key, deque()).append(Job(time.monotonic(), start, copy_context(), event))
+        job = Job(time.monotonic(), start, copy_context(), event)
         self.idle.clear()
-        self._pump()
-
-    @property
-    def depth(self):
-        return sum(map(len, self.waiting.values()))
-
-    def _expire(self):
-        cutoff = time.monotonic() - TTS_QUEUE_SEC
-        for key, items in list(self.waiting.items()):
-            while items and items[0].submitted <= cutoff:
-                job = items.popleft()
-                self._release(job.event)
-                self.counts["expired"] += 1
-                step(job.event, "queue", "expired", start=job.submitted, outcome="expired")
-            if not items:
-                del self.waiting[key]
-
-    def _pump(self):
-        if self.timer:
-            self.timer.cancel()
-            self.timer = None
-        if self.closed:
+        if key not in self.active:
+            self._start(key, job)
             return
-        self._expire()
-        while self.waiting:
-            key = next((k for k in self.waiting if k not in self.active), None)
-            if key is None:
-                break
-            items = self.waiting.pop(key)
-            job = items.popleft()
-            if items:
-                self.waiting[key] = items
-            task = job.context.run(asyncio.create_task, job.start(job.submitted))
-            self.active[key] = task
-            task.add_done_callback(lambda t, k=key, e=job.event: self._done(k, t, e))
-        if self.waiting:
-            first = min(items[0].submitted for items in self.waiting.values())
-            self.timer = asyncio.get_running_loop().call_later(
-                max(0, first + TTS_QUEUE_SEC - time.monotonic()), self._pump
-            )
-        elif not self.active:
-            self.idle.set()
+        self.waiting.setdefault(key, deque()).append(job)
+        job.expiry = asyncio.get_running_loop().call_later(
+            TTS_QUEUE_SEC, self._expire, key, job, context=Context()
+        )
+
+    def _start(self, key, job):
+        task = job.context.run(asyncio.create_task, job.start(job.submitted))
+        self.active[key] = task
+        task.add_done_callback(lambda t: self._done(key, t, job.event), context=Context())
+
+    def _expire(self, key, job):
+        job.expiry = None
+        items = self.waiting[key]
+        items.remove(job)
+        if not items:
+            del self.waiting[key]
+        self._release(job.event)
+        self.counts["expired"] += 1
+        step(job.event, "queue", "expired", start=job.submitted, outcome="expired")
 
     def _done(self, key, task, event):
         self._release(event)
         self.active.pop(key, None)
         if not task.cancelled() and (error := task.exception()) is not None:
             logger.warning(f"[更好的TTS] 后台语音任务异常 ({type(error).__name__})")
-        self._pump()
+        while items := self.waiting.get(key):
+            job = items[0]
+            if job.expiry is not None:
+                job.expiry.cancel()
+                job.expiry = None
+            if time.monotonic() - job.submitted >= TTS_QUEUE_SEC:
+                self._expire(key, job)
+                continue
+            items.popleft()
+            if not items:
+                del self.waiting[key]
+            self._start(key, job)
+            break
+        if not self.active:
+            self.idle.set()
 
     async def close(self):
         self.closed = True
-        if self.timer:
-            self.timer.cancel()
-            self.timer = None
         for items in self.waiting.values():
             for job in items:
+                if job.expiry is not None:
+                    job.expiry.cancel()
                 self._release(job.event)
+                step(job.event, "queue", "cancelled", outcome="cancelled")
         self.waiting.clear()
         tasks = list(self.active.values())
         for task in tasks:

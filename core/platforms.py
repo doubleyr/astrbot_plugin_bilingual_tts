@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
 import re
 import shutil
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from astrbot.api.message_components import Record
 
 from ..defaults import PLATFORM_UPLOAD_SEND_TIMEOUT_SEC, VOICE_SEND_TIMEOUT_SEC
 from .outbound import is_stock_webchat, rejected, send_webchat
+from .turn import reply_state
 
 # Exact official adapter IDs from AstrBot v4.30.5 ADAPTER_NAME_2_TYPE.
 PLATFORM_LABELS: dict[str, str] = {
@@ -274,7 +275,7 @@ def _line_route(event):
     else:
         group = getattr(event, "get_group_id", None)
         sender = getattr(event, "get_sender_id", None)
-        target = (group() if callable(group) else None) or (sender() if callable(sender) else None)
+        target = str((group() if callable(group) else None) or (sender() if callable(sender) else None) or "").strip()
     return getattr(api, "push_message", None), target
 
 
@@ -394,17 +395,19 @@ def line_base() -> str:
 
 async def _stock_send(event, chain, platform):
     """Preserve host routing and capture the response before stock send() discards it."""
-    from astrbot.api.event import AstrMessageEvent
     from astrbot.api import logger
+    from astrbot.api.event import AstrMessageEvent
 
     sender = event.send
-    observer = getattr(event, "_btts_receipt", None)
+    observer = reply_state(event).receipt
     if observer and sender is observer.observe:
         sender = observer.original
     method = getattr(sender, "__func__", None)
     module = getattr(method, "__module__", "")
     if platform == "aiocqhttp" and module.endswith(".aiocqhttp_message_event"):
-        from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
+        from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
+            AiocqhttpMessageEvent,
+        )
         if method is not AiocqhttpMessageEvent.send:
             return await sender(chain)
 
@@ -477,7 +480,7 @@ async def send_record(event, record, files):
         if not target or not callable(send):
             raise RuntimeError("LINE 缺少有效收件目标或发送接口")
         if await send(target, messages) is not True:
-            event._btts_send_unknown = True
+            reply_state(event).send_unknown = True
             raise RuntimeError("LINE 未确认语音发送成功")
         try:
             await AstrMessageEvent.send(event, chain)

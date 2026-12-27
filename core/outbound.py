@@ -61,7 +61,8 @@ class BodyReceipt:
     and prefixing. Observe only this event, without changing the adapter class.
     """
 
-    def __init__(self, event, result):
+    def __init__(self, event, result, *, wait_voice=False):
+        self.wait_voice = wait_voice
         self.start = time.monotonic()
         self.result = result
         self.required = None
@@ -87,14 +88,14 @@ class BodyReceipt:
             except BaseException as exc:
                 if parts:
                     step(event, "body", "failed", start=started, error=type(exc).__name__,
-                         outcome="unconfirmed" if getattr(event, "_btts_target_result", None) is result else None)
+                         outcome="unconfirmed" if self.wait_voice else None)
                     self.restore(event)
                 raise
             failed = rejected(response)
             if parts:
                 step(event, "body", "rejected" if failed else "returned", start=started,
                      parts=sum(parts.values()), required=sum(self.required.values()),
-                     outcome="unconfirmed" if failed and getattr(event, "_btts_target_result", None) is result else None)
+                     outcome="unconfirmed" if failed and self.wait_voice else None)
                 if not failed:
                     self.delivered.update(parts)
             if (parts and failed) or self.complete() or not self.required:

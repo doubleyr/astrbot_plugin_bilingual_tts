@@ -3,22 +3,24 @@
 from __future__ import annotations
 
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.message_components import Plain, Record
 
 from ..defaults import (
-    NEGATED_VOICE_REQUEST,
+    CODE_PATTERN,
     INTENT_SPEAK_PATTERN,
-    VOICE_HELP_PATTERN,
     MAX_RHYTHM_SESSIONS,
     MAX_SESSION_TRANSCRIPTS,
+    NEGATED_VOICE_REQUEST,
+    VOICE_HELP_PATTERN,
     VOICE_TRANSCRIPT_TTL_SEC,
 )
+from .diagnostics import TurnLogs, step
 from .plans import VoicePlans
 from .sessions import SessionDirectory
-from .diagnostics import TurnLogs, step
+from .turn import reply_state
 
 
 class ConversationRhythm:
@@ -27,7 +29,7 @@ class ConversationRhythm:
         self.sessions = sessions
         self.group_last_voice_ts: dict[tuple[str, str], float] = {}
         self._last_cooldown_prune_ts: float = 0.0
-        self.voice_transcripts: dict[tuple[str, str], list[tuple[float, str, str]]] = {}
+        self.voice_transcripts: OrderedDict[tuple[str, str], list[tuple[float, str, str]]] = OrderedDict()
         self.delivery_counts = Counter()
         self.decisions = Counter()
         self.skips = Counter()
@@ -43,7 +45,8 @@ class ConversationRhythm:
         try:
             mtype = getattr(event, "get_message_type", None)
             if callable(mtype):
-                mt_str = str(getattr(mtype(), "value", mtype()) or "").lower()
+                value = mtype()
+                mt_str = str(getattr(value, "value", value) or "").lower()
                 if "group" in mt_str and umo:
                     return self.delivery_key(event)
         except Exception:
@@ -107,26 +110,29 @@ class ConversationRhythm:
     def detect_voice_intent(user_msg: str) -> str:
         if not user_msg:
             return ""
+        if "`" in user_msg or "~~~" in user_msg:
+            user_msg = CODE_PATTERN.sub(" ", user_msg)
         if NEGATED_VOICE_REQUEST.search(user_msg):
             return "refuse"
-        # A question about the feature is not an explicit invitation.
-        if VOICE_HELP_PATTERN.search(user_msg):
-            return ""
-        return "request" if INTENT_SPEAK_PATTERN.search(user_msg) else ""
+        # Only check for a help question when the text looks like an invitation.
+        if INTENT_SPEAK_PATTERN.search(user_msg) and not VOICE_HELP_PATTERN.search(user_msg):
+            return "request"
+        return ""
 
     @staticmethod
     def threshold(tendency):
         return {25: 4, 50: 3, 75: 2, 100: 1}.get(tendency)
 
     def allow_intent(self, event, intent):
-        if intent == "refuse" or getattr(event, "_btts_intent", "") == "refuse":
+        state = reply_state(event)
+        if intent == "refuse" or state.intent == "refuse":
             self.skip(event, "refuse")
             return False
         if intent == "request":
-            event._btts_force_speak = True
+            state.intent = "request"
             step(event, "intent", "request", outcome="pending")
-        block = getattr(event, "_btts_soft_block", "")
-        if block and not getattr(event, "_btts_force_speak", False):
+        block = state.invitation_only
+        if block and state.intent != "request":
             self.skip(event, block)
             return False
         return True
@@ -166,11 +172,11 @@ class ConversationRhythm:
             return mid
         now = time.monotonic()
         cache = self.voice_transcripts
-        if key not in cache and len(cache) >= MAX_RHYTHM_SESSIONS:
-            cache.pop(min(cache, key=lambda k: cache[k][-1][0]))
-        rows = [row for row in cache.get(key, ()) if now - row[0] <= VOICE_TRANSCRIPT_TTL_SEC]
+        rows = [row for row in cache.pop(key, ()) if now - row[0] <= VOICE_TRANSCRIPT_TTL_SEC]
         rows.append((now, mid, speech_text))
         cache[key] = rows[-MAX_SESSION_TRANSCRIPTS:]
+        if len(cache) > MAX_RHYTHM_SESSIONS:
+            cache.popitem(last=False)
         return mid
 
     def quoted_transcript(self, event):
@@ -211,10 +217,10 @@ class ConversationRhythm:
         return str(getattr(kind, "value", kind)).lower()
 
     def skip(self, event, reason):
-        if not getattr(event, "_btts_skip_counted", False):
+        if not reply_state(event).skip:
             self.skips[reason] += 1
             step(event, "skip", reason, outcome=reason)
-            event._btts_skip_counted = True
+            reply_state(event).skip = reason
 
     def delivery_summary(self):
         c = self.delivery_counts

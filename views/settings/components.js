@@ -106,7 +106,7 @@ function popup(title, content, footer = '', back = null) {
     if (slot && slot.offsetHeight) slot.style.minHeight = slot.offsetHeight + 'px';
   }
   beforeDialog();
-  $('#previewSlot').replaceChildren();
+  $('#previewSlot')?.replaceChildren();
   viewState.dialogBack = back;
   dialog.innerHTML = `<div class="dialog-title"><h3 id="dialog-title">${esc(title)}</h3>${action('cancel', 'x', '关闭')}</div><div class="dialog-body">${content}</div>${footer ? `<div class="action">${footer}</div>` : ''}`;
   if (!dialog.open) dialog.showModal();

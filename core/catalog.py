@@ -279,8 +279,9 @@ class ProviderCatalog:
             return None
         try:
             for provider in self.context.get_all_tts_providers() or []:
-                entry = self._extract_provider_entry(provider)
-                if entry and entry["protocol"] and entry["id"] == provider_id:
+                # A live permission check needs neither voice metadata nor its JSON settings.
+                pid, _, _ = self._extract_provider_id_and_type(provider)
+                if pid == provider_id and self.provider_protocol(provider):
                     return provider
         except Exception:
             logger.warning("读取 AstrBot 语音连接失败")

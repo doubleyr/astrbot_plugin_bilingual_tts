@@ -19,10 +19,17 @@ from ..compat import (
 )
 from ..defaults import PLUGIN_DISPLAY_NAME
 from .diagnostics import content, model_done, step
-from .platforms import check_delivery_allowed
-from .prompts import PromptBuilder
 from .synthesis import DeferredSpeech
-from .turn import FinalBody, VoiceTurn, body_text, conflicting_voice, narration_of, voice_decision
+from .tags import parse_reply
+from .turn import (
+    FinalBody,
+    VoiceTurn,
+    body_text,
+    conflicting_voice,
+    narration_of,
+    reply_state,
+    voice_decision,
+)
 
 
 class SpeechTool:
@@ -32,9 +39,8 @@ class SpeechTool:
         self.rhythm = delivery.rhythm
 
     async def begin_voice_turn(self, event: AstrMessageEvent, run_context):
-        if not getattr(event, "_btts_trigger", None) and not getattr(
-            event, "_btts_tool_blocked_reason", None
-        ):
+        reply = reply_state(event)
+        if not reply.mode and not reply.blocked:
             return
         if MessageCompleted is None or TextPart is None:
             return
@@ -48,11 +54,11 @@ class SpeechTool:
             and hasattr(run_context, "run_end_reason")
             and isinstance(getattr(run_context, "messages", None), list)
         ):
-            event._btts_turn = VoiceTurn(run_context, turn, tool_timeout=getattr(run_context, "tool_call_timeout", None))
+            reply.native = VoiceTurn(run_context, turn, tool_timeout=getattr(run_context, "tool_call_timeout", None))
 
     @staticmethod
     def before_tool(event, tool):
-        state = getattr(event, "_btts_turn", None)
+        state = reply_state(event).native
         if state is None:
             return
         if tool.name == "send_voice_message":
@@ -61,7 +67,7 @@ class SpeechTool:
             return
         # AstrBot skips on_llm_response for tool decisions. The presenter already
         # owns a separate copy, so clean both the history here and the output later.
-        event._btts_other_tools = True
+        reply_state(event).other_tools = True
         SpeechTool._clean_tool_narration(state)
 
     @staticmethod
@@ -78,7 +84,7 @@ class SpeechTool:
 
     @staticmethod
     def _prepare_single_round(event, reply_text, speech_text) -> VoiceTurn | None:
-        state = getattr(event, "_btts_turn", None)
+        state = reply_state(event).native
         if state is None or state.turn.cancellation_requested or event.is_stopped():
             return None
         decision = voice_decision(state.run)
@@ -92,11 +98,9 @@ class SpeechTool:
         if not state.body:
             # A legacy inline pair or the spoken text itself can supply the
             # missing answer. Unrelated narration alone is not sufficient.
-            segments, _, _, clean, _ = PromptBuilder.extract_tags_from_text(
-                state.narration, empty_fallback=False
-            )
-            if segments or clean.strip() == str(speech_text or "").strip():
-                state.body = clean.strip()
+            answer = parse_reply(state.narration)
+            if answer.script or answer.body.strip() == str(speech_text or "").strip():
+                state.body = answer.body.strip()
         if not state.body:
             return None
         return state
@@ -138,26 +142,27 @@ class SpeechTool:
             logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 单轮回复已回退到事件结果。")
 
     async def finish_voice_turn(self, event: AstrMessageEvent, run_context, response):
+        reply = reply_state(event)
         delivery = self.delivery
-        state = getattr(event, "_btts_turn", None)
+        state = reply.native
         if state is None or state.run is not run_context:
             return
-        event._btts_turn = None
-        if not getattr(event, "_btts_native_completed", False):
+        reply.native = None
+        if not reply.completed:
             return
-        speech = getattr(event, "_btts_deferred", None)
+        speech = reply.pending
         if (
             response is not None
             or run_context.run_end_reason != "completed"
             or state.turn.cancellation_requested
             or event.is_stopped()
         ):
-            event._btts_deferred = event._btts_target_result = None
+            reply.pending = None
             if speech is not None:
                 delivery._abort_deferred(speech)
                 step(event, "delivery", "cancelled", outcome="cancelled")
             if state.queued_narration() and not state.already_sent():
-                event._btts_final_body = FinalBody(state.narration, "")
+                reply.final = FinalBody(state.narration, "")
             return
 
         self._save_body(state, state.body)
@@ -171,11 +176,11 @@ class SpeechTool:
             speech = None
         body = "" if state.hide_body else state.body
         queued = state.queued_narration()
-        event._btts_deferred = None
+        reply.pending = None
         if queued or body:
             # Buffered presenters still own the original MessageCompleted. Rewrite
             # that chain in place, never publish a second copy into the same buffer.
-            event._btts_final_body = FinalBody(
+            reply.final = FinalBody(
                 state.narration if queued else body, body, speech, state.extra
             )
         if not queued and (body or state.extra):
@@ -205,12 +210,13 @@ class SpeechTool:
     async def send_voice_message_tool_scoped(
         self, event, text, language, emotion, speed, reply_text, style="", intensity=None, score=None, voice_intent="normal"
     ):
+        reply = reply_state(event)
         entered = time.monotonic()
         model_done(event)
-        if getattr(event, "_btts_tool_sent", False):
+        if reply.tool_sent:
             return "本轮已安排语音，请勿重复调用。"
 
-        if getattr(event, "_btts_tool_attempted", False):
+        if reply.attempted:
             return "本轮已尝试处理语音，请勿重复调用。"
         try:
             plan = self._prepare_single_round(event, reply_text, text)
@@ -218,11 +224,11 @@ class SpeechTool:
             logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 单轮能力检查失败，沿用原流程 ({type(exc).__name__})")
             plan = None
 
-        state = getattr(event, "_btts_turn", None)
+        state = reply.native
         if state is not None and plan is None:
             # The same decision still has work to do, or supplied no answer.
             # Do not spend the voice attempt or hide the later, actual reply.
-            event._btts_skip_tag_fallback = True
+            reply.unfinished_tool = True
             step(event, "mode", "unfinished", outcome="unfinished")
             self._clean_tool_narration(state)
             if state.extra and not state.turn.cancellation_requested and not event.is_stopped():
@@ -240,52 +246,25 @@ class SpeechTool:
             plan.prepare_result(event)
             plan.hide_body = spoke and output_mode == "voice_only"
             plan.spoke = spoke
-            event._btts_native_completed = True
+            reply.completed = True
             return None
 
-        event._btts_tool_attempted = True
         content(event, "body", plan.body if plan else reply_text)
         score = score if type(score) in (int, float) and score in (1, 2, 3, 4, 5) else None
         intent = voice_intent if voice_intent in ("request", "refuse") else "normal"
-        step(event, "mode", "tool", intent=intent, score=score,
-             emotion=str(emotion or "")[:120], style=str(style or "")[:80],
-             intensity=intensity if type(intensity) in (int, float) and 0 <= intensity <= 1 else None,
-             speed=str(speed)[:20])
         output_mode = self.plans.get_output_mode()
-        if not self.plans.voice_enabled() or not self.plans.get_enable_advanced_tts():
-            if getattr(event, "_btts_trigger", None):
-                self.rhythm.skip(event, "blocked")
-            return finish("语音工具未启用。")
-        if not self.plans.still_allowed(event):
-            self.rhythm.skip(event, "blocked")
-            return finish("当前会话未开放语音权限。")
-        if getattr(event, "_btts_send_unknown", False):
-            return finish("语音发送结果未知。")
-        blocked_reason = str(getattr(event, "_btts_tool_blocked_reason", "") or "")
-        if getattr(event, "_btts_score_rejected", False):
-            return finish("本轮语音评分未达门槛。")
-        if blocked_reason or getattr(event, "_btts_trigger", None) is False:
-            reason_tip = f"（{blocked_reason}）" if blocked_reason else ""
-            return finish(f"本轮禁止发送语音{reason_tip}，未调用语音合成。")
         if plan and conflicting_voice(plan.decision):
+            reply.attempted = True
             self.rhythm.skip(event, "conflicting_voice")
             return finish("同一正文的语音参数冲突，保留文字。")
-        platform_ok, platform_reason, _ = check_delivery_allowed(event, output_mode)
-        if not platform_ok:
-            self.rhythm.skip(event, "unsupported_platform")
-            return finish(f"{platform_reason}。")
-        if not self.rhythm.allow_intent(event, intent):
-            return finish("本轮只回复文字。")
-        if self.plans.get_enable_smart_judge() and not getattr(event, "_btts_force_speak", False):
-            threshold = getattr(event, "_btts_threshold", None) or 3
-            # AstrBot number may arrive as 3 or 3.0. Reject bool, fractions and non-finite values.
-            if score is None or score < threshold:
-                event._btts_score_rejected = True
-                self.rhythm.skip(event, "score")
-                return finish("本轮评分无效或未达门槛。")
-        speech_text = self.delivery.clean_line(event, str(text or "").strip())
+        speech_text = self.delivery.prepare_line(
+            event, str(text or "").strip(), intent, score, source="tool",
+            emotion=str(emotion or "")[:120], style=str(style or "")[:80],
+            intensity=intensity if type(intensity) in (int, float) and 0 <= intensity <= 1 else None,
+            speed=str(speed)[:20],
+        )
         if not speech_text:
-            return finish("没有可朗读的台词或已超出长度限制。")
+            return finish("本轮只回复文字。")
 
         custom_model = self.plans.get_active_custom_tts_model()
         emotion = self.plans.voice.get("emotion") or emotion
@@ -294,8 +273,8 @@ class SpeechTool:
         speech = DeferredSpeech(speech_text, str(emotion or "").strip(), speed_override,
                                 style=style, intensity=intensity)
         if output_mode == "text_async_voice":
-            event._btts_deferred = speech
-            event._btts_tool_sent = True
+            reply.pending = speech
+            reply.tool_sent = True
             return finish("已安排独立发送语音。")
         # Leave time to return None before the native executor cancels the tool
         # and asks the model to handle an exception. User cancellation still propagates.
@@ -304,9 +283,9 @@ class SpeechTool:
             deadline = entered + plan.tool_timeout - min(0.25, plan.tool_timeout * 0.1)
         sent = await self.delivery.speak(event, speech, wait_body=output_mode == "text_then_voice", deadline=deadline)
         if sent:
-            event._btts_tool_sent = True
+            reply.tool_sent = True
             return finish("语音已发送。", spoke=True)
-        if getattr(event, "_btts_deferred", None):
-            event._btts_tool_sent = True
+        if reply.pending:
+            reply.tool_sent = True
             return finish("已合成，等待正文发送。")
         return finish("未确认语音发送，保留正文。")

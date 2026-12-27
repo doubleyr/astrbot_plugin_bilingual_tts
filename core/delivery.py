@@ -15,7 +15,6 @@ from astrbot.api.provider import LLMResponse
 
 from ..compat import ResultContentType
 from ..defaults import (
-    TEXT_FIRST_MODES,
     AFTER_SENT_DELETE_DELAY_SEC,
     CACHE_DELETE_DELAY_SEC,
     DEFERRED_CACHE_DELETE_DELAY_SEC,
@@ -33,17 +32,18 @@ from .files import AudioFiles
 from .outbound import BodyReceipt, rejected
 from .plans import VoicePlans
 from .platforms import (
-    send_record,
     build_voice_record,
     check_delivery_allowed,
     environment_capabilities,
     inspect_event_platform,
+    send_record,
 )
-from .prompts import PromptBuilder
 from .rhythm import ConversationRhythm
-from .sessions import SessionDirectory
 from .runtime import DeliveryQueue
+from .sessions import SessionDirectory
 from .synthesis import DeferredSpeech, Synthesizer
+from .tags import parse_reply
+from .turn import reply_state
 
 
 class ReplyDelivery:
@@ -54,7 +54,6 @@ class ReplyDelivery:
         cleaning: SpeechCleaner,
         files: AudioFiles,
         plans: VoicePlans,
-        prompts: PromptBuilder,
         rhythm: ConversationRhythm,
         sessions: SessionDirectory,
         synthesis: Synthesizer,
@@ -63,7 +62,6 @@ class ReplyDelivery:
         self.cleaning = cleaning
         self.files = files
         self.plans = plans
-        self.prompts = prompts
         self.rhythm = rhythm
         self.sessions = sessions
         self.synthesis = synthesis
@@ -93,317 +91,202 @@ class ReplyDelivery:
         }
 
     async def strip_voice_tags_from_llm_response(self, event: AstrMessageEvent, resp: LLMResponse):
-        """在响应落盘进多轮历史前剥离 <voice> 标签，避免上下文污染与重复 Token 消耗。"""
-        if (
-            self.plans.closing
-            or (not self.plans.config.get("enable", True) and not getattr(event, "_btts_trigger", False))
-        ):
+        """Extract speech before history is saved, preserving inline attachments."""
+        state = reply_state(event)
+        if self.plans.closing or (not self.plans.config.get("enable", True) and not state.mode):
             return
-        completion = getattr(resp, "completion_text", None)
-        if not isinstance(completion, str) or not completion:
+        chain = getattr(resp, "result_chain", None)
+        if getattr(chain, "chain", None):
+            state.answer = self._read_chain(chain)
             return
-        if getattr(event, "_btts_other_tools", False):
-            event._btts_answer_text = completion.strip()
-        segments, found_tag, found_marker, cleaned, voice_score = self.prompts.extract_tags_from_text(
-            completion
-        )
-        if not found_tag and not found_marker:
+        text = getattr(resp, "completion_text", None)
+        if not isinstance(text, str) or not text:
             return
+        answer = state.answer = parse_reply(text)
+        if answer.changed:
+            resp.completion_text = answer.visible
 
-        setattr(
-            event,
-            "_btts_llm_extract",
-            {
-                "voice_segments": segments,
-                "found_tag": found_tag,
-                "found_marker": found_marker,
-                "voice_score": voice_score,
-                "intent": PromptBuilder.tag_intent(completion),
-            },
-        )
-        # 仅有完整台词时，历史保留可读文本。发声成功时避免再把它作为正文发送。
-        if not cleaned and segments:
-            cleaned = " ".join(segments)
-            event._btts_llm_extract["fallback_text"] = cleaned
-        if cleaned:
-            if getattr(event, "_btts_other_tools", False):
-                event._btts_answer_text = cleaned.strip()
-            try:
-                resp.completion_text = cleaned
-            except Exception:
-                pass
+    @staticmethod
+    def _read_chain(result, *, fallback=True):
+        """Remove controls across text fragments without moving attachments or quotes."""
+        if len(result.chain) == 1 and isinstance(result.chain[0], Plain):
+            answer = parse_reply(result.chain[0].text or "")
+            if answer.changed:
+                text = answer.visible if fallback else answer.body
+                result.chain = [Plain(text)] if text else []
+            return answer
 
-    def _clean_text_only(self, result, *, fallback=True):
-        # 保留引用、图片和代码示例。仅有台词时仍保留可读文字。
-        body, speech = [], []
-        changed = False
-        for part in result.chain:
-            if not isinstance(part, Plain):
-                body.append(part)
+        texts = [item.text or "" for item in result.chain if isinstance(item, Plain)]
+        removed = []
+        answer = parse_reply(" ".join(texts), removed=removed)
+        if not answer.changed:
+            return answer
+
+        output = []
+        pos = index = 0
+        for item in result.chain:
+            if not isinstance(item, Plain):
+                output.append(item)
                 continue
-            segments, tag, marker, cleaned, _ = self.prompts.extract_tags_from_text(
-                part.text or "", empty_fallback=fallback
-            )
-            if not tag and not marker:
-                body.append(part)
-                continue
-            changed = True
-            speech.extend(segments)
-            if cleaned:
-                body.append(Plain(cleaned))
-        if changed:
-            if fallback and speech and not any(isinstance(c, Plain) and (c.text or "").strip() for c in body):
-                body.append(Plain(" ".join(speech)))
-            result.chain = body
+            text = item.text or ""
+            end = pos + len(text)
+            start = pos
+            keep = []
+            while index < len(removed) and removed[index][0] < end:
+                left, right = removed[index]
+                if left > start:
+                    keep.append(text[start-pos:left-pos])
+                start = right
+                if right > end:
+                    break
+                index += 1
+            if start < end:
+                keep.append(text[start-pos:])
+            cleaned = "".join(keep)
+            if cleaned.strip():
+                output.append(item if cleaned == text else Plain(cleaned.strip()))
+            pos = end + 1
+        if fallback and not answer.body:
+            first = next(i for i, part in enumerate(result.chain) if isinstance(part, Plain))
+            output.insert(first, Plain(answer.visible))
+        result.chain = output
+        return answer
 
     def _bind_body(self, event, result):
-        previous = getattr(event, "_btts_receipt", None)
-        if previous is not None:
-            previous.restore(event)
-        event._btts_target_result = result
-        event._btts_receipt = BodyReceipt(event, result)
+        state = reply_state(event)
+        if state.receipt:
+            state.receipt.restore(event)
+        state.receipt = BodyReceipt(event, result, wait_voice=True)
         step(event, "body", "waiting_body", outcome="waiting_body")
 
     async def handle_bilingual_tts(self, event):
-        await self._handle_result(event)
+        state = reply_state(event)
+        if not state.decision:
+            self.sessions.record_session_from_event(event)
         result = event.get_result()
-        if (getattr(event, "_btts_log", None) and getattr(result, "chain", None)
-                and ResultContentType is not None and result.result_content_type == ResultContentType.LLM_RESULT
-                and not getattr(event, "_btts_turn", None)):
-            text = " ".join(c.text for c in result.chain if isinstance(c, Plain) and c.text)
-            if text:
-                content(event, "body", text)
-                if getattr(event, "_btts_receipt", None) is None:
-                    event._btts_receipt = BodyReceipt(event, result)
-
-    async def _handle_result(self, event):
-        self.sessions.record_session_from_event(event)
-        # Capture before any await. A pending assistant message is not delivery
-        # confirmation. Re-enter the normal pipeline only after the tool settles.
-        result = event.get_result()
-        state = getattr(event, "_btts_turn", None)
-        tool_turn = getattr(event, "_btts_trigger", None) == "tool_calling" or getattr(
-            event, "_btts_tool_blocked_reason", None
-        )
-        if tool_turn and state is not None:
-            if state.capture(result):
+        if not getattr(result, "chain", None):
+            return
+        # Capture before the first await. A pending assistant message does not
+        # confirm delivery. General notices must not consume the answer.
+        if state.native and (state.mode == "tool" or state.blocked):
+            if state.native.capture(result):
                 return
-            state.presenting = result
-        final = getattr(event, "_btts_final_body", None)
+            state.native.presenting = result
         if self._is_streaming_finish(result):
             self.rhythm.skip(event, "streaming_order")
             return
-        if final is not None:
+        kind = getattr(result, "result_content_type", None)
+        if ResultContentType is not None and kind is not None and kind != ResultContentType.LLM_RESULT:
+            return
+
+        if state.final:
+            final = state.final
             matched = final.apply(result)
-            # A buffered chain can also include tagged output of earlier tools.
-            if getattr(result, "chain", None) and (
-                getattr(event, "_btts_other_tools", False) or getattr(event, "_btts_skip_tag_fallback", False)
-            ):
-                self._clean_text_only(result, fallback=False)
+            if state.other_tools or state.unfinished_tool:
+                self._read_chain(result, fallback=False)
             if not matched:
                 return
-            event._btts_final_body = None
-            if final.speech is not None:
-                # No reservation is held before the host confirms delivery.
-                event._btts_deferred = final.speech
+            state.final = None
+            if final.speech:
+                state.pending = final.speech
                 self._bind_body(event, result)
+        elif state.completed:
+            self._read_chain(result)
             return
-        if getattr(event, "_btts_native_completed", False):
-            # Only FinalBody may hide text or bind a receipt in a completed
-            # native turn. Notices and earlier tool output remain independent.
-            if (
-                getattr(result, "chain", None) and ResultContentType is not None
-                and getattr(result, "result_content_type", None) == ResultContentType.LLM_RESULT
-            ):
-                self._clean_text_only(result)
+        elif state.mode or state.answer or (kind is not None and self.plans.config.get("enable", True)):
+            await self._present_answer(event, result, state)
+
+        if not state.log or not result.chain or state.native or (not state.mode and not state.completed):
             return
-        if getattr(result, "chain", None) and (
-            getattr(event, "_btts_other_tools", False) or (state and state.pending_call(other_only=True))
-        ):
-            # A query's progress message may arrive before or after the answer
-            # hook, or share its buffer. Never use its tags to authorize speech.
-            kind = getattr(result, "result_content_type", None)
-            if ResultContentType is not None and kind is not None and kind != ResultContentType.LLM_RESULT:
-                return
-            self._clean_text_only(result, fallback=False)
-            answer = getattr(event, "_btts_answer_text", "")
-            text = " ".join(c.text for c in result.chain if isinstance(c, Plain) and c.text)
-            if not answer or not text.strip().endswith(answer):
-                return
-        if not getattr(event, "_btts_trigger", False):
-            if deferred := getattr(event, "_btts_deferred", None):
-                event._btts_deferred = event._btts_target_result = None
-                self._abort_deferred(deferred)
-            # 纯文字轮次不解析语音方案，也不改写命令或其他插件的普通消息。
-            result = event.get_result()
-            extracted = getattr(event, "_btts_llm_extract", None)
-            event._btts_llm_extract = None
-            if (self.plans.closing or not self.plans.config.get("enable", True)) and not extracted:
-                return
-            if not result or not result.chain:
-                return
-            if not extracted and not (
-                ResultContentType is not None
-                and getattr(result, "result_content_type", None) == ResultContentType.LLM_RESULT
-            ):
-                return
-            self._clean_text_only(result)
+        text = " ".join(c.text for c in result.chain if isinstance(c, Plain) and c.text)
+        if text:
+            content(event, "body", text)
+            if not state.receipt:
+                state.receipt = BodyReceipt(event, result)
+
+    async def _present_answer(self, event, result, state):
+        # Query progress can share a buffer with the answer. Its controls never
+        # authorize speech, even if the model asked for it in that progress text.
+        query = state.other_tools or (state.native and state.native.pending_call(other_only=True))
+        shown = self._read_chain(result, fallback=not query)
+        answer = state.answer or shown
+        if query and (not state.answer or not shown.body.strip().endswith(answer.visible.strip())):
             return
-        async with self.plans.voice_scope(event):
-            await self.handle_bilingual_tts_scoped(event)
-
-    async def handle_bilingual_tts_scoped(self, event):
-        result = event.get_result()
-        if not result or not result.chain:
+        if not state.mode or self.plans.closing:
             return
-
-        enable = self.plans.voice_enabled()
-        output_mode = self.plans.get_output_mode()
-        platform_ok, _, caps = check_delivery_allowed(event, output_mode)
-
-        stashed = getattr(event, "_btts_llm_extract", None)
-        setattr(event, "_btts_llm_extract", None)
-
-        voice_segments: list[str] = (
-            list(stashed.get("voice_segments", [])) if isinstance(stashed, dict) else []
-        )
-        intent = stashed.get("intent", "normal") if isinstance(stashed, dict) else "normal"
-        found_tag = bool(stashed.get("found_tag")) if isinstance(stashed, dict) else False
-        found_marker = bool(stashed.get("found_marker")) if isinstance(stashed, dict) else False
-        voice_score = stashed.get("voice_score") if isinstance(stashed, dict) else None
-        chain_modified = False
-
-        plain_texts: list[str] = []
-        new_chain = []
-
-        for comp in result.chain:
-            if isinstance(comp, Plain):
-                raw_text = comp.text or ""
-                segs, has_tag, has_marker, cleaned, seg_score = self.prompts.extract_tags_from_text(
-                    raw_text
-                )
-                if has_tag or has_marker:
-                    chain_modified = True
-                    if has_tag:
-                        found_tag = True
-                        tag_intent = PromptBuilder.tag_intent(raw_text)
-                        if tag_intent == "refuse" or intent == "normal":
-                            intent = tag_intent
-                        if seg_score is not None:
-                            voice_score = max(voice_score or 0, seg_score)
-                        for s in segs:
-                            if s not in voice_segments:
-                                voice_segments.append(s)
-                    if has_marker:
-                        found_marker = True
-                    if cleaned:
-                        plain_texts.append(cleaned)
-                        new_chain.append(Plain(cleaned))
+        if state.tool_sent:
+            # Compatibility with hosts without the native turn hooks.
+            if state.pending and shown.body and not state.receipt:
+                if state.pending.audio_path:
+                    self._bind_body(event, result)
                 else:
-                    if raw_text.strip():
-                        plain_texts.append(raw_text.strip())
-                    new_chain.append(comp)
-            else:
-                new_chain.append(comp)
-
-        # 先为禁发、跳过或合成失败准备无标签的文字兜底。
-        # 正常合成继续沿用原来的纯语音路径，其他插件补充的正文照常保留。
-        if isinstance(stashed, dict) and stashed.get("fallback_text") and len(new_chain) == 1:
-            if isinstance(new_chain[0], Plain) and new_chain[0].text.strip() == stashed["fallback_text"]:
-                new_chain = []
-                plain_texts = []
-        if chain_modified and not new_chain and voice_segments:
-            result.chain = [Plain(" ".join(voice_segments))]
-
-        if not enable or not platform_ok or not self.plans.still_allowed(event):
-            self.rhythm.skip(event, "blocked" if platform_ok else "unsupported_platform")
-            if deferred := getattr(event, "_btts_deferred", None):
-                event._btts_deferred = None
-                self._abort_deferred(deferred)
-            if chain_modified and new_chain:
-                result.chain = new_chain
+                    await self.flush_pending_voice(event)
+            elif not state.pending:
+                async with self.plans.voice_scope(event):
+                    if self.plans.get_output_mode() == "voice_only":
+                        result.chain = [item for item in result.chain if not isinstance(item, Plain)]
+            return
+        if state.attempted or state.tool_running or state.unfinished_tool:
+            return
+        if state.mode == "tool" and state.native and state.native.pending_call():
+            return
+        state.answer = None
+        if state.mode == "tool" and not answer.script:
+            self.rhythm.skip(event, state.invitation_only or "no_tool")
             return
 
-        triggered = getattr(event, "_btts_trigger", None)
-        if triggered is False or triggered is None:
-            if deferred := getattr(event, "_btts_deferred", None):
-                event._btts_deferred = None
-                self._abort_deferred(deferred)
-            if chain_modified and new_chain:
-                result.chain = new_chain
-            return
-
-        reply_plain = " ".join(plain_texts).strip()
-        split_mode = self.plans.is_split_language_mode()
-        threshold = int(getattr(event, "_btts_threshold", 3) or 3)
-
-        if getattr(event, "_btts_send_unknown", False):
-            if chain_modified and new_chain:
-                result.chain = new_chain
-            return
-
-        if chain_modified and new_chain:
-            result.chain = new_chain
-        if getattr(event, "_btts_delivery_consumed", False) or getattr(event, "_btts_simple_attempted", False):
-            return
-        if triggered == "tool_calling":
-            if getattr(event, "_btts_tool_sent", False):
-                if output_mode in TEXT_FIRST_MODES:
-                    deferred = getattr(event, "_btts_deferred", None)
-                    if deferred and reply_plain and getattr(event, "_btts_target_result", None) is None:
-                        if output_mode == "text_async_voice":
-                            await self.flush_pending_voice(event, False)
-                        else:
-                            self._bind_body(event, result)
-                elif output_mode == "voice_only":
-                    result.chain = [c for c in new_chain if not isinstance(c, Plain)]
+        async with self.plans.voice_scope(event):
+            model_done(event)
+            script = answer.script
+            if not script and not self.plans.is_split_language_mode() and (answer.marker or state.intent == "request"):
+                script = answer.body
+            if not script:
+                self.rhythm.skip(event, state.invitation_only or "no_tag")
                 return
-            state = getattr(event, "_btts_turn", None)
-            if (getattr(event, "_btts_tool_running", False) or (state and state.pending_call())
-                    or getattr(event, "_btts_tool_attempted", False)
-                    or getattr(event, "_btts_skip_tag_fallback", False)):
+            line = self.prepare_line(event, script, answer.intent, answer.score,
+                                     source="fallback" if state.mode == "tool" else "simple")
+            if not line:
                 return
-            if not found_tag or not voice_segments:
-                self.rhythm.skip(event, getattr(event, "_btts_soft_block", "") or "no_tool")
+            mode = self.plans.get_output_mode()
+            speech = DeferredSpeech(line)
+            # A translation alone is readable fallback text, never the body.
+            has_body = bool(answer.body.strip())
+            if mode == "text_async_voice" and has_body:
+                await self._flush_deferred(event, speech)
                 return
-        model_done(event)
-        content(event, "body", reply_plain)
-        step(event, "mode", "fallback" if triggered == "tool_calling" else "simple",
-             intent=intent, score=voice_score if found_tag and self.plans.get_enable_smart_judge() else None)
+            sent = await self.speak(event, speech, wait_body=mode == "text_then_voice" and has_body)
+            if state.pending:
+                self._bind_body(event, result)
+            elif sent and (mode == "voice_only" or not has_body):
+                result.chain = [item for item in result.chain if not isinstance(item, Plain)]
+
+    def prepare_line(self, event, text, intent, score, *, source, **details):
+        """A tool and a tagged answer use the same one-shot admission rules."""
+        state = reply_state(event)
+        if state.attempted or state.send_unknown:
+            return ""
+        state.attempted = True
+        smart = self.plans.get_enable_smart_judge()
+        step(event, "mode", source, intent=intent, score=score if smart else None, **details)
+        if state.blocked:
+            return ""
+        if (not state.mode or not self.plans.voice_enabled() or not self.plans.still_allowed(event)
+                or (source == "tool" and (state.mode != "tool" or not self.plans.get_enable_advanced_tts()))):
+            self.rhythm.skip(event, "blocked")
+            return ""
+        if not check_delivery_allowed(event, self.plans.get_output_mode())[0]:
+            self.rhythm.skip(event, "unsupported_platform")
+            return ""
         if not self.rhythm.allow_intent(event, intent):
-            return
-        force_speak = getattr(event, "_btts_force_speak", False)
-        if found_tag and self.plans.get_enable_smart_judge() and not force_speak and voice_score is None:
-            # Legacy voice/jp tags were unscored. Label the default explicitly.
-            voice_score = 3
-            step(event, "mode", "legacy_score", score=voice_score)
-        if getattr(event, "_btts_score_rejected", False) or (
-            found_tag and self.plans.get_enable_smart_judge() and not force_speak and voice_score < threshold
-        ):
-            self.rhythm.skip(event, "score")
-            return
-        if found_tag:
-            speech_text = " ".join(voice_segments).strip()
-        elif not split_mode and (found_marker or force_speak):
-            # A buffered result may also contain a progress message from an earlier tool.
-            speech_text = getattr(event, "_btts_answer_text", "") or reply_plain
-        else:
-            self.rhythm.skip(event, "no_tag")
-            return
-        event._btts_simple_attempted = True
-        line = self.clean_line(event, speech_text)
-        if not line:
-            return
-        speech = DeferredSpeech(line)
-        if output_mode == "text_async_voice" and new_chain:
-            event._btts_delivery_consumed = True
-            await self._flush_deferred(event, speech, caps)
-            return
-        sent = await self.speak(event, speech, wait_body=output_mode == "text_then_voice" and bool(new_chain))
-        if getattr(event, "_btts_deferred", None):
-            self._bind_body(event, result)
-        elif sent and (output_mode == "voice_only" or not new_chain):
-            result.chain = [c for c in new_chain if not isinstance(c, Plain)]
+            return ""
+        if smart and state.intent != "request":
+            if source != "tool" and score is None:
+                score = 3
+                step(event, "mode", "legacy_score", score=score)
+            if score is None or score < (state.threshold or 3):
+                self.rhythm.skip(event, "score")
+                return ""
+        return self.clean_line(event, text)
 
     def clean_line(self, event, text):
         start = time.monotonic()
@@ -434,10 +317,9 @@ class ReplyDelivery:
                 self.files.schedule_cache_cleanup(speech.audio_path, delay=AFTER_SENT_DELETE_DELAY_SEC)
 
     def _can_deliver(self, event):
-        turn = getattr(event, "_btts_turn", None)
+        turn = reply_state(event).native
         return (
             not self.plans.closing
-            and getattr(event, "_btts_generation", None) is self.plans.generation
             and self.plans.still_allowed(event, exact=True)
             and not event.is_stopped()
             and not (turn and turn.turn.cancellation_requested)
@@ -450,7 +332,7 @@ class ReplyDelivery:
         # WebChat closes its reply queue at the end of the host pipeline.
         # Start now too, but keep that pipeline alive during the final hook.
         if not caps.allow_background_async:
-            event._btts_join = asyncio.Event()
+            reply_state(event).join = asyncio.Event()
         self.queue.submit(
             self.rhythm.delivery_key(event),
             lambda submitted: self.speak(event, speech, submitted=submitted),
@@ -522,7 +404,7 @@ class ReplyDelivery:
                 # Keep the original grant. A later cooldown cannot discard paid
                 # audio. Do not hold a group slot if the body callback never runs.
                 self.files.schedule_cache_cleanup(path, delay=DEFERRED_CACHE_DELETE_DELAY_SEC)
-                event._btts_deferred = DeferredSpeech(speech.text, audio_path=path, gkey=gkey)
+                reply_state(event).pending = DeferredSpeech(speech.text, audio_path=path, gkey=gkey)
                 status = "waiting_body"
                 step(event, "delivery", status, outcome=status)
                 return False
@@ -557,8 +439,8 @@ class ReplyDelivery:
                 else:
                     detail = preview_error(exc, bool(self.plans.voice.get("sample_id"))).replace("试听", "合成")
             elif status == "send":
-                if isinstance(exc, asyncio.TimeoutError) or getattr(event, "_btts_send_unknown", False):
-                    event._btts_send_unknown = True
+                if isinstance(exc, asyncio.TimeoutError) or reply_state(event).send_unknown:
+                    reply_state(event).send_unknown = True
                     status, detail = "unknown", "发送结果未知，未重发"
                 else:
                     detail = "平台拒收" if str(exc) == "平台拒收" else "语音发送异常"
@@ -580,12 +462,10 @@ class ReplyDelivery:
                         delay = CACHE_DELETE_DELAY_SEC if status == "unknown" else AFTER_SENT_DELETE_DELAY_SEC
                         self.files.schedule_cache_cleanup(path, delay=delay)
 
-    async def flush_pending_voice(self, event, spoke):
-        speech = getattr(event, "_btts_deferred", None)
-        if speech is None or getattr(event, "_btts_delivery_consumed", False):
-            return bool(spoke)
-        event._btts_delivery_consumed = True
-        event._btts_deferred = event._btts_target_result = None
+    async def flush_pending_voice(self, event, spoke=False):
+        speech = reply_state(event).take_pending()
+        if speech is None:
+            return spoke
         async with self.plans.voice_scope(event):
             if not self._can_deliver(event):
                 self._abort_deferred(speech)
@@ -596,25 +476,21 @@ class ReplyDelivery:
 
     async def on_after_message_sent(self, event: AstrMessageEvent):
         current = event.get_result()
-        state = getattr(event, "_btts_turn", None)
-        if state is not None:
-            state.record_sent(current)
-        receipt = getattr(event, "_btts_receipt", None)
-        if receipt is not None and receipt.result is current:
+        state = reply_state(event)
+        if state.native:
+            state.native.record_sent(current)
+        receipt = state.receipt
+        if receipt and receipt.result is current:
+            state.receipt = None
             receipt.restore(event)
-            event._btts_receipt = None
-            step(event, "body", "confirmed" if receipt.complete() else "unconfirmed", start=receipt.start)
-        if join := getattr(event, "_btts_join", None):
+            confirmed = receipt.complete()
+            step(event, "body", "confirmed" if confirmed else "unconfirmed", start=receipt.start)
+            if receipt.wait_voice and state.pending:
+                if confirmed and not self.plans.closing:
+                    await self.flush_pending_voice(event)
+                else:
+                    self._abort_deferred(state.take_pending())
+                    step(event, "delivery", "unconfirmed", outcome="unconfirmed")
+        if join := state.join:
             await join.wait()
-            event._btts_join = None
-        speech = getattr(event, "_btts_deferred", None)
-        target = getattr(event, "_btts_target_result", None)
-        if speech is None or target is None or current is not target:
-            return
-        if self.plans.closing or receipt is None or receipt.result is not current or not receipt.complete():
-            event._btts_delivery_consumed = True
-            event._btts_deferred = event._btts_target_result = None
-            self._abort_deferred(speech)
-            step(event, "delivery", "unconfirmed", outcome="unconfirmed")
-            return
-        await self.flush_pending_voice(event, spoke=False)
+            state.join = None

@@ -1,3 +1,4 @@
+import { toneName } from './voice-search.js';
 import {
   $,
   action,
@@ -28,13 +29,12 @@ import {
   sharedModel,
   sourceKey,
   syncModels,
-  toneName,
   uid,
   voiceDefaults,
   voiceUsers,
 } from './models.js';
 import { state, syncState, viewState } from './store.js';
-import { flushChanges } from './sync.js';
+import { flushChanges, updateFirstPlan } from './sync.js';
 import { refresh } from './plans.js';
 import { bindStudio, displayVoice, guardVoice, renderShelf, studioPanel } from './studio.js';
 import { endSample } from './player.js';
@@ -74,8 +74,8 @@ function editVoice(p, i, draft, back) {
   const host = providerFor(v);
   const currentObj = connections.find((o) => o.key === current);
   const currentLabel = missing
-    ? (v.tts_provider_id || '原服务') + '（未找到）'
-    : currentObj?.name || '请选择语音服务';
+    ? m ? m.name + '（需重选协议）' : (v.tts_provider_id || '原服务') + '（未找到）'
+    : currentObj?.name || (connections.length ? '请选择语音服务' : '添加语音服务');
   const source = `<div class="field connection">
   <div class="source-label"><label>语音服务</label></div>
   <div class="sound">
@@ -92,7 +92,7 @@ function editVoice(p, i, draft, back) {
           .slice(0, 4)
           .map((o, n) => `<button type="button" class="cut" data-api="${n}">${esc(o.name)}</button>`)
           .join('')}</div>`
-      : `<small>${missing ? '请重新选择语音服务' : current ? esc(sharedModel(v) || '默认模型') + ' · ' + count + ' 个声音共用' + (host ? ' · AstrBot 后台托管' : '') : '请先添加语音服务。'}</small>`
+      : `<small>${missing ? (m ? '原协议暂不支持。点右侧编辑按钮选择协议，或改用其他服务。' : '请重新选择语音服务') : current ? esc(sharedModel(v) || '默认模型') + ' · ' + count + ' 个声音共用' + (host ? ' · AstrBot 后台托管' : '') : '首次使用可选免费的 Edge TTS，无需填写密钥。'}</small>`
   }
  </div>`;
 
@@ -540,6 +540,8 @@ function editVoice(p, i, draft, back) {
       tts_provider_id: key.startsWith('p:') ? key.slice(2) : '',
     });
   };
+  const addConnection = (d, cancel) =>
+    editModel(null, model => choose(d, 'm:' + model.id, model), cancel);
   const chooseConnection = (d) => {
     openConnectionPicker({
       current: sourceKey(d),
@@ -547,12 +549,7 @@ function editVoice(p, i, draft, back) {
         if (inline) dialog.close();
         choose(d, key, cm);
       },
-      onAdd: () =>
-        editModel(
-          null,
-          (model) => choose(d, 'm:' + model.id, model),
-          () => chooseConnection(d)
-        ),
+      onAdd: () => addConnection(d, () => chooseConnection(d)),
       onEditModel: (cm) =>
         editModel(
           cm,
@@ -572,7 +569,11 @@ function editVoice(p, i, draft, back) {
       back: () => resume(d),
     });
   };
-  $('#model').onclick = () => chooseConnection(read());
+  $('#model').onclick = () => {
+    const draft = read();
+    if (connections.length) chooseConnection(draft);
+    else addConnection(draft, () => resume(draft));
+  };
   root.querySelectorAll('[data-api]').forEach(
     (btn) =>
       (btn.onclick = () => {
@@ -675,16 +676,7 @@ function editVoice(p, i, draft, back) {
     viewState.desk = { id: v.id, i, isNew: i == null, initial, commit, read, applyTone, changed: i == null };
     const update = () => {
       viewState.desk.changed = i == null || signature(read()) !== signature(initial) || !!root.querySelector(':invalid');
-      if ($('#firstPlan'))
-        $('#firstPlan').hidden = !!(
-          state.plans.length ||
-          i == null ||
-          viewState.desk.changed ||
-          syncState.failed ||
-          syncState.saving ||
-          !controls ||
-          needsTone(v)
-        );
+      updateFirstPlan();
       $('#error').textContent = '';
       $('#voiceState').textContent = i == null ? '未保存' : viewState.desk.changed ? '未保存' : '';
       $('#voiceState').classList.toggle('unsaved', i == null || viewState.desk.changed);

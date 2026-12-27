@@ -9,7 +9,13 @@ import re
 import uuid
 from typing import Any
 
-from .common import Encoded, SpeechInput, encode_json, pcm16_to_wav_bytes
+from .common import (
+    Encoded,
+    SpeechInput,
+    encode_json,
+    pcm16_to_wav_bytes,
+    response_object,
+)
 
 BASE_URL = "https://dashscope.aliyuncs.com"
 PATH = "/api/v1/services/audio/tts/SpeechSynthesizer"
@@ -138,12 +144,9 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
 
 
 def decode(raw_resp: bytes, wire_format: str):
-    try:
-        data = json.loads(raw_resp.decode("utf-8"))
-    except Exception as exc:
-        raise RuntimeError(f"阿里云百炼返回非 JSON 响应: {exc}") from exc
+    data = response_object(raw_resp)
     if data.get("code"):
-        raise RuntimeError(f"阿里云百炼错误 {data.get('code')}: {data.get('message', '')}")
+        raise RuntimeError("阿里云百炼请求失败，请检查语音服务和参数")
     audio = (data.get("output") or {}).get("audio") or {}
     b64 = audio.get("data") or ""
     if isinstance(b64, str) and b64:
@@ -179,7 +182,7 @@ async def create_voice(post, cfg, req, name, sample, decode_clip):
         body={"model": "voice-enrollment", "input": inp},
     )
     if res.get("code"):
-        raise ValueError(f"阿里云百炼复刻失败（{res.get('code')}），请检查音频格式、时长及模型权限")
+        raise ValueError("阿里云百炼复刻失败，请检查音频格式、时长及模型权限")
     voice_id = (res.get("output") or {}).get("voice_id")
     if not isinstance(voice_id, str) or not voice_id.strip():
         raise ValueError("阿里云百炼未返回有效音色 ID")

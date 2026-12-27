@@ -1,3 +1,4 @@
+import { flushChanges } from './sync.js';
 import {
   $,
   action,
@@ -26,17 +27,18 @@ import {
   fresh,
   languages,
   makePlan,
-  mergeSessions,
+  addSession,
+  selectSession,
+  mergeTargets,
   missingFields,
   outputs,
   ruleFor,
   syncModels,
-  targetIcon,
+  hasTargets,
 } from './models.js';
 import { pages, state, targetIndex } from './store.js';
 import { mountDiagnostics } from './diagnostics.js';
 import { bounded, bridge } from './bridge.js';
-import { displayVoice } from './studio.js';
 import { expressionPanel } from './expression.js';
 const tendencies = [
   ['应邀', '仅在明确请求语音时触发。'],
@@ -131,10 +133,8 @@ function userDisplay(target) {
   return { text, title };
 }
 function targetGroupsHtml(p) {
-  const personas = p.targets.filter((i) => i < targetIndex.people);
-  const sessions = p.targets.filter((i) => i >= targetIndex.people);
-  const users = p.users;
-  const hasAny = Boolean(personas.length || sessions.length || users.length);
+  const { users } = p;
+  const hasAny = hasTargets(p);
   const emptyTag = (anyLabel) =>
     hasAny
       ? `<span class="any-tag">${anyLabel}（不限）</span>`
@@ -145,79 +145,46 @@ function targetGroupsHtml(p) {
       <button class="add" data-a="targets" data-tab="${tab}">${icon('plus')}${chips ? '添加' : hasAny ? '限定' : '选择'}</button>
     </div>
   </div>`;
-  const personaChips = personas
-    .map(
-      (i) =>
-        `<span class="chip">${icon('user')}<span class="cut">${esc(targetIndex.labels[i])}</span>${action('remove', 'x', '移除' + targetIndex.labels[i], '', `data-i="${i}"`)}</span>`
-    )
-    .join('');
-  const sessionChips = sessions
-    .map(
-      (i) =>
-        `<span class="chip chat">${icon('chat')}<span class="cut">${esc(targetIndex.labels[i])}</span>${action('remove', 'x', '移除' + targetIndex.labels[i], '', `data-i="${i}"`)}</span>`
-    )
-    .join('');
+  const chips = (group, key) => p[group].map((id, i) => {
+    const { label } = targetIndex[group].get(id);
+    return `<span class="chip ${key === 'chat' ? 'chat' : ''}">${icon(key)}<span class="cut">${esc(label)}</span>${action('remove', 'x', '移除' + label, '', `data-group="${group}" data-i="${i}"`)}</span>`;
+  }).join('');
   const userChips =
     users
       .slice(0, 4)
       .map((uid, i) => {
         const u = userDisplay(uid);
-        return `<span class="chip qq" title="${esc(u.title)}">${icon('user')}<span class="cut">${esc(u.text)}</span>${action('removeUser', 'x', '移除 ' + uid, '', `data-i="${i}"`)}</span>`;
+        return `<span class="chip qq" title="${esc(u.title)}">${icon('user')}<span class="cut">${esc(u.text)}</span>${action('remove', 'x', '移除 ' + uid, '', `data-group="users" data-i="${i}"`)}</span>`;
       })
       .join('') +
     (users.length > 4
       ? `<button class="chip qq" data-a="targets" data-tab="2">共 ${users.length} 人</button>`
       : '');
   const hint = hasAny
-    ? '留空分组默认不限；已填分组须同时满足，列表越靠上越优先。'
+    ? '留空表示不限。选了多个分组时，需同时满足。'
     : '请至少在一个分组中选择目标（三组全空时本方案不生效）。';
   return `<small class="effect target-hint">${hint}</small>
   <div class="target-groups">
-    ${row('人格', 0, personaChips, '全部人格')}
-    ${row('会话', 1, sessionChips, '全部会话')}
+    ${row('人格', 0, chips('personas', 'user'), '全部人格')}
+    ${row('会话', 1, chips('sessions', 'chat'), '全部会话')}
     ${row('发言人', 2, userChips, '全部成员')}
   </div>`;
 }
 function planCaption(p) {
   const open = openSet.has(p.id),
     v = state.voices[p.voice];
-  const personas = p.targets.filter((i) => i < targetIndex.people);
-  const sessions = p.targets.filter((i) => i >= targetIndex.people);
-  const users = p.users;
+  const { personas, sessions, users } = p;
   const wideParts = [];
   const narrowParts = [];
-  if (personas.length) {
-    wideParts.push(
-      icon('user') +
-        '<span class="cut">' +
-        esc(personas.length === 1 ? targetIndex.labels[personas[0]] : personas.length + ' 个人格') +
-        '</span>'
-    );
-    narrowParts.push(
-      icon('user') +
-        esc(
-          personas.length === 1 && !sessions.length && !users.length && targetIndex.labels[personas[0]].length <= 4
-            ? targetIndex.labels[personas[0]]
-            : personas.length
-        )
-    );
+  function summarize(items, group, symbol, suffix, other) {
+    if (!items.length) return;
+    const label = items.length === 1 ? group.get(items[0]).label : items.length + suffix;
+    const short = !other.length && !users.length && label.length <= 4 && items.length === 1;
+    wideParts.push(icon(symbol) + '<span class="cut">' + esc(label) + '</span>');
+    narrowParts.push(icon(symbol) + esc(short ? label : items.length));
   }
-  if (sessions.length) {
-    wideParts.push(
-      icon('chat') +
-        '<span class="cut">' +
-        esc(sessions.length === 1 ? targetIndex.labels[sessions[0]] : sessions.length + ' 个会话') +
-        '</span>'
-    );
-    narrowParts.push(
-      icon('chat') +
-        esc(
-          sessions.length === 1 && !personas.length && !users.length && targetIndex.labels[sessions[0]].length <= 4
-            ? targetIndex.labels[sessions[0]]
-            : sessions.length
-        )
-    );
-  }
+  summarize(personas, targetIndex.personas, 'user', ' 个人格', sessions);
+  summarize(sessions, targetIndex.sessions, 'chat', ' 个会话', personas);
   if (users.length) {
     wideParts.push(
       icon('user') +
@@ -333,12 +300,14 @@ function render() {
 }
 function refresh(p) {
   const node = list.querySelector('[data-id="' + p.id + '"]');
-  const before = node.offsetHeight;
+  const animate = !reduce.matches && openSet.has(p.id) && !$('#plans').hidden;
+  const before = animate && node.offsetHeight;
   const fragment = document.createElement('template');
   fragment.innerHTML = card(p);
   node.replaceChildren(...fragment.content.firstElementChild.childNodes);
+  if (!animate) return;
   const after = node.offsetHeight;
-  if (!reduce.matches && before !== after)
+  if (before !== after)
     node.animate([{ height: before + 'px' }, { height: after + 'px' }], {
       duration: 260,
       easing: 'cubic-bezier(.2,.78,.24,1)',
@@ -354,18 +323,20 @@ function rename(p) {
   finish(() => {
     p.name = $('#title').value.trim() || numbered('方案', state.plans, p);
     refresh(p);
+    flushChanges();
   });
 }
 function chooseTargets(p, create, initialTab) {
-  let draft = new Set(p.targets);
+  const personas = new Set(p.personas);
+  const sessions = new Set(p.sessions);
   const users = new Set(p.users);
   popup(
     create ? '新建方案 · 选择目标' : '选择目标',
-    `<small class="effect target-dialog-hint">分组留空即不限；多组都填须同时满足，同组任一命中即可。</small><div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button><button id="tab2">发言人</button></div>
+    `<small class="effect target-dialog-hint">只想在某个群里使用，就选「会话」。留空的分组不限，选了多个分组时需同时满足。</small><div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button><button id="tab2">发言人</button></div>
  <div id="qqEntry" hidden>
  <small>从列表选择会绑定平台实例。旧裸 ID 请重选或限定具体会话，裸数字默认匹配 OneBot。旧静音规则继续生效。</small>
  <textarea rows="2" id="entries" aria-label="添加发言人用户 ID" placeholder="QQ 号或 @实例ID/用户ID，多个用空格分隔"></textarea></div>${errorBox}
- <input type="search" id="search" placeholder="搜索人格"><div id="choices"></div><div class="row" id="manual" hidden><input placeholder="完整会话 UMO" maxlength="1024"><button class="btn">添加</button></div>`,
+ <input type="search" id="search" aria-label="搜索目标" placeholder="搜索人格"><div id="choices"></div><div class="row" id="manual" hidden><input placeholder="完整会话 UMO" maxlength="1024"><button class="btn">添加</button></div>`,
     '<button id="reloadTargets" class="link">刷新列表</button>' + ok('确定')
   );
   let tab = Number.isInteger(initialTab) && initialTab >= 0 && initialTab <= 2 ? initialTab : 0;
@@ -397,26 +368,22 @@ function chooseTargets(p, create, initialTab) {
       numbers();
       return;
     }
-    $('#choices').innerHTML =
-      targetIndex.labels
-        .map((name, i) => {
-          if (
-            i >= targetIndex.people !== Boolean(tab) ||
-            !(name + ' ' + targetIndex.keys[i] + ' ' + targetIndex.details[i]).toLowerCase().includes(filter)
-          )
-            return '';
-          return `<label class="choice">${icon(targetIcon(i))}<span>${esc(name)}<small>${esc(targetIndex.details[i])}</small></span><input type="checkbox" value="${i}" ${draft.has(i) ? 'checked' : ''}></label>`;
-        })
-        .join('') || '<p style="text-align:center;padding:22px">无匹配结果</p>';
+    const options = tab === 0 ? targetIndex.personas : targetIndex.sessions;
+    const selected = tab === 0 ? personas : sessions;
+    $('#choices').innerHTML = [...options]
+      .filter(([id, {label, detail = ''}]) => (label + ' ' + id + ' ' + detail).toLowerCase().includes(filter))
+      .map(([id, {label, detail = ''}]) =>
+        `<label class="choice">${icon(tab === 0 ? 'user' : 'chat')}<span>${esc(label)}<small>${esc(detail)}</small></span>
+          <input type="checkbox" value="${esc(id)}" ${selected.has(id) ? 'checked' : ''}></label>`
+      ).join('') || '<p style="text-align:center;padding:22px">无匹配结果</p>';
     numbers();
   }
   function numbers() {
-    const a = [...draft].filter((i) => i < targetIndex.people).length;
-    $('#tab0').textContent = '人格' + (a ? ' · ' + a : '');
-    $('#tab1').textContent = '会话' + (draft.size - a ? ' · ' + (draft.size - a) : '');
+    $('#tab0').textContent = '人格' + (personas.size ? ' · ' + personas.size : '');
+    $('#tab1').textContent = '会话' + (sessions.size ? ' · ' + sessions.size : '');
     const count = new Set([...users, ...typed()]).size;
     $('#tab2').textContent = '发言人' + (count ? ' · ' + count : '');
-    const size = draft.size + count;
+    const size = personas.size + sessions.size + count;
     dialog.querySelector('[data-a=ok]').textContent =
       (create ? (size ? '创建方案' : '稍后选目标') : '确定') + (size ? ' (' + size + ')' : '');
   }
@@ -439,31 +406,10 @@ function chooseTargets(p, create, initialTab) {
     try {
       const data = await bounded(bridge.apiGet('config'));
       if (!btn.isConnected || !dialog.open) return;
-      // 插入新人格时同步平移所有会话索引，保留未确认的勾选和其他方案草稿。
-      const incoming = (data.personas || []).filter(
-        (k) => !targetIndex.keys.slice(0, targetIndex.people).includes(k)
-      );
-      if (incoming.length) {
-        const shift = (i) => (i < targetIndex.people ? i : i + incoming.length);
-        for (const plan of state.plans) plan.targets = plan.targets.map(shift);
-        draft = new Set([...draft].map(shift));
-        targetIndex.keys.splice(targetIndex.people, 0, ...incoming);
-        targetIndex.labels.splice(targetIndex.people, 0, ...incoming);
-        targetIndex.details.splice(targetIndex.people, 0, ...incoming.map(() => ''));
-        targetIndex.people += incoming.length;
-      }
-      if (data.personas)
-        for (let i = 0; i < targetIndex.people; i++) {
-          targetIndex.labels[i] =
-            targetIndex.keys[i] === 'default'
-              ? '默认人格'
-              : targetIndex.keys[i] + (data.personas.includes(targetIndex.keys[i]) ? '' : '（未找到）');
-        }
-      mergeSessions(data.sessions);
+      mergeTargets(data);
       state.users = data.users || [];
       state.providers = data.tts_providers;
       syncModels();
-      displayVoice();
       state.plans.forEach(refresh);
       update();
       btn.textContent = '已刷新';
@@ -482,24 +428,22 @@ function chooseTargets(p, create, initialTab) {
       input.oninput = () => input.setCustomValidity('');
       return;
     }
-    let i = targetIndex.keys.indexOf(val, targetIndex.people + 1);
-    if (i === -1) {
-      i = targetIndex.keys.length;
-      targetIndex.keys.push(val);
-      targetIndex.labels.push(val);
-      targetIndex.details.push('');
-    }
-    draft.add(i);
+    addSession(val);
+    selectSession(sessions, val);
     $('#manual input').value = '';
     $('#search').value = val;
     update();
   };
   $('#search').oninput = update;
   $('#choices').onchange = (e) => {
-    const collection = tab === 2 ? users : draft;
-    const i = tab === 2 ? e.target.value : Number(e.target.value);
-    if (e.target.checked) collection.add(i);
-    else collection.delete(i);
+    const selected = [personas, sessions, users][tab];
+    const value = e.target.value;
+    if (!e.target.checked) selected.delete(value);
+    else if (selected === sessions) selectSession(sessions, value);
+    else selected.add(value);
+    if (selected === sessions) {
+      for (const box of $('#choices').querySelectorAll('input:checked')) box.checked = sessions.has(box.value);
+    }
     numbers();
   };
   $('#tab' + tab).click();
@@ -516,11 +460,12 @@ function chooseTargets(p, create, initialTab) {
       $('#entries').focus();
       return warn(invalid ? '用户 ID 不能包含空白字符且长度应为 1 至 128 位' : '每个方案最多选择 500 位用户');
     }
-    p.targetMode = 'and';
     p.users = ids;
-    p.targets = [...draft].sort((a, b) => a - b);
+    p.personas = [...personas];
+    p.sessions = [...sessions];
     if (!create) {
       refresh(p);
+      flushChanges();
       return;
     }
     p.name = numbered('方案', state.plans);
@@ -595,6 +540,7 @@ function move(p, step) {
   state.plans.splice(index, 1);
   state.plans.splice(dest, 0, p);
   syncOrder();
+  flushChanges();
   list.querySelector('[data-id="' + p.id + '"] .handle').focus({ preventScroll: true });
 }
 function options(p) {
@@ -627,6 +573,7 @@ function deletePlan(p) {
 
       list.querySelector('[data-id="' + p.id + '"]').remove();
       $('#count').textContent = state.plans.length;
+      flushChanges();
     },
     () => dialog.close()
   );
@@ -660,10 +607,11 @@ function insertPlan(p, copy) {
   const node = list.querySelector('[data-id="' + p.id + '"]');
   fadeIn(node);
   controlPlan(p, 'fold');
+  flushChanges();
   if (!copy) {
     requestAnimationFrame(() => {
       node
-        .querySelector(p.targets.length || p.users.length ? '[data-a=voices]' : '[data-a=targets]')
+        .querySelector(hasTargets(p) ? '[data-a=voices]' : '[data-a=targets]')
         .focus({ preventScroll: true });
       node.scrollIntoView({ block: 'start', behavior: reduce.matches ? 'instant' : 'smooth' });
     });
@@ -687,6 +635,7 @@ function insertPlan(p, copy) {
     btn.querySelector('.cut').textContent = p.name;
     btn.querySelector('.cut').title = p.name;
     input.replaceWith(btn);
+    flushChanges();
   };
 }
 

@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import copy
-import json
 import sqlite3
 
 from astrbot.api import AstrBotConfig
@@ -16,10 +14,8 @@ from ..compat import (
     json_response,
     web_request,
 )
-from ..defaults import (
-    COSYVOICE_MODEL,
-)
-from ..providers import codec, effective_profile, endpoint
+from ..providers import codec, effective_profile, endpoint, minimax
+from ..providers.common import response_object
 from .catalog import ProviderCatalog
 from .http import Transport
 from .library import VoiceLibrary
@@ -108,18 +104,9 @@ class VoiceManager:
             if not 200 <= resp.status < 300:
                 raise ValueError(f"语音服务返回 HTTP {resp.status}，请检查接口、权限和音频要求")
             raw = await self.http.read_aiohttp_bytes_limited(resp, 2 * 1024 * 1024)
-        try:
-            result = json.loads(raw)
-        except ValueError:
-            raise ValueError("语音服务未返回 JSON 数据") from None
-        if not isinstance(result, dict):
-            raise ValueError("语音服务响应格式错误")
+        result = response_object(raw)
         if proto == "minimax":
-            status = (result.get("base_resp") or {}).get("status_code")
-            if type(status) is not int:
-                raise ValueError("MiniMax 未返回有效状态码，请检查服务商后台")
-            if status != 0:
-                raise ValueError(f"MiniMax 请求失败（状态码 {status}），请检查克隆权限、音频时长和格式")
+            minimax.check_status(result, required=True)
         return result
 
     async def _create_cloud_voice(self, req):
@@ -135,16 +122,19 @@ class VoiceManager:
             raise ValueError("请检查语音服务、协议和模型是否支持云端创建")
         if not isinstance(req.get("name", ""), str) or len(req.get("name", "")) > 80:
             raise ValueError("名称最多 80 字")
-        clip = await asyncio.to_thread(self.library.execute, {"action": "read", "id": req.get("id")})
-        sample = (base64.b64decode(clip["audio"]), clip["mime"])
-        name = req.get("name", "").strip() or clip["name"]
+        filename, mime, data = await asyncio.to_thread(self.library.read_clip, req.get("id"))
+        sample = (data, mime)
+        name = req.get("name", "").strip() or filename
         voice = await codec(proto).create_voice(
             self._voice_api, cfg, req, name, sample, self.library.decode_clip
         )
+        return await self._save_cloud_voice(source, name, voice)
+
+    async def _save_cloud_voice(self, source, name, voice):
+        # A successful cloud operation must not be repeated after a local save failure.
+        preset = {"action": "preset", "source": source, "name": name or voice, "voice": voice}
         try:
-            saved = await asyncio.to_thread(
-                self.library.execute, dict(action="preset", source=source, name=name, voice=voice)
-            )
+            saved = await asyncio.to_thread(self.library.execute, preset)
         except (OSError, sqlite3.Error, ValueError):
             return {"voice": voice, "unsaved": True}
         return {**saved, "voice": voice}
@@ -194,13 +184,7 @@ class VoiceManager:
             ),
             25,
         )
-        try:
-            saved = await asyncio.to_thread(
-                self.library.execute, dict(action="preset", source=source, name=name or voice, voice=voice)
-            )
-        except (OSError, sqlite3.Error, ValueError):
-            return {"voice": voice, "unsaved": True}
-        return {**saved, "voice": voice}
+        return await self._save_cloud_voice(source, name, voice)
 
     async def api_library(self):
         req = await web_request.json(default=None)
@@ -229,7 +213,7 @@ class VoiceManager:
                     return error_response("已有云端音色正在创建，请等待结果，勿重复提交", status_code=409)
                 self._clone_busy = True
                 try:
-                    # Isolate slow file uploads from the four slots reserved for speech.
+                    # Keep slow file uploads outside the speech queue.
                     return json_response(await asyncio.wait_for(self._create_cloud_voice(req), 95))
                 except ValueError:
                     raise
@@ -241,6 +225,8 @@ class VoiceManager:
         except asyncio.TimeoutError:
             return error_response("在线请求超时，请检查网络连接或代理设置", status_code=504)
         except ValueError as exc:
+            if aiohttp is not None and isinstance(exc, aiohttp.InvalidURL):
+                return error_response("语音服务地址无效，请检查连接设置", status_code=400)
             return error_response(str(exc), status_code=400)
         except (OSError, sqlite3.Error):
             return error_response("音色库读写失败，请检查插件数据目录", status_code=500)

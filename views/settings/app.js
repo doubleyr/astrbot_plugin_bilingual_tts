@@ -20,18 +20,18 @@ import {
 import {
   languages,
   makePlan,
-  mergeSessions,
+  mergeTargets,
   normalizeProb,
   ruleFor,
   ruleUsers,
   sharedModel,
   syncModels,
+  suggestPreviewLanguage,
 } from './models.js';
 import { loadState, state, syncState, targetIndex, viewState } from './store.js';
-import { dirty, flushChanges, snapshot, updateNotices } from './sync.js';
+import { dirty, flushChanges, retryChanges, snapshot, updateNotices } from './sync.js';
 import { adjustExpression } from './expression.js';
-import { auditionExpression } from './audition.js';
-import { jumpToAbout, showPage } from './navigation.js';
+import { jumpToAbout, showPage, loadStudio, voiceTools } from './navigation.js';
 import {
   addPlan,
   chooseTargets,
@@ -45,13 +45,9 @@ import {
   rename,
   render,
 } from './plans.js';
-import { displayVoice, guardVoice, inlineStudio, setVoiceDeleter, setVoiceEditor, setupStudio } from './studio.js';
 import { bounded, bridge } from './bridge.js';
-import { drawWave, endSample } from './player.js';
-import { addFromSource, chooseSound, deleteVoice } from './voices.js';
-import { editVoice } from './editor.js';
 import { chooseRule, editRule } from './rules.js';
-import { drag, drop } from './drag.js';
+import { drop } from './drag.js';
 // The track is an inert surface. Only a horizontal drag starting on the thumb
 // changes a range. Native inputs retain keyboard and assistive technology support.
 document.addEventListener('pointerdown', (e) => {
@@ -99,21 +95,7 @@ function loadData(data) {
   const cfg = data.config,
     r = data.routing;
   if (!r?.rule_template || !data.audio_profiles || !data.preview_samples?.['日语']) throw Error('请重载插件并刷新页面');
-  const known = data.personas || ['default'];
-  targetIndex.keys = Array.from(new Set([...known, ...r.voice_plans.flatMap((x) => x.personas)]));
-  targetIndex.people = targetIndex.keys.length;
-  targetIndex.labels = targetIndex.keys.map((k) =>
-    k === 'default' ? '默认人格' : known.includes(k) ? k : k + '（未找到）'
-  );
-  targetIndex.details = targetIndex.keys.map(() => '');
-  targetIndex.keys.push('');
-  targetIndex.labels.push('全部会话');
-  targetIndex.details.push('');
-  mergeSessions(data.sessions);
-  for (const row of r.voice_plans)
-    for (const umo of row.sessions) {
-      if (!targetIndex.keys.includes(umo, targetIndex.people + 1)) mergeSessions([{ umo }]);
-    }
+  mergeTargets(data, r.voice_plans);
   loadState({
     audioProfiles: data.audio_profiles,
     extraSchemas: data.extra_schemas || {},
@@ -141,8 +123,8 @@ function loadData(data) {
   openSet.clear();
   if (state.plans.length) openSet.add(state.plans[0].id);
   if (state.plans[0]?.voice >= 0) state.test.voice = state.plans[0].voice;
+  suggestPreviewLanguage(state.plans[0]?.lang);
   render();
-  setupStudio();
   $('#alert').hidden = !data.native_tts_enabled;
   if ($('#masterOff')) $('#masterOff').hidden = state.enabled;
   $('#version').textContent = 'v' + data.version;
@@ -173,10 +155,10 @@ async function init() {
 }
 dialog.addEventListener('close', () => {
   if (!dialog.open) {
-    endSample();
+    voiceTools?.endSample();
     dialog.replaceChildren();
     viewState.dialogBack = null;
-    if (viewState.page === 'studio' && !$('#previewSlot').childElementCount) inlineStudio();
+    if (viewState.page === 'studio' && $('#previewSlot:empty')) voiceTools.inlineStudio();
     updateBackTop();
   }
 });
@@ -285,21 +267,9 @@ document.addEventListener('click', (e) => {
     });
     return;
   }
-  if (a === 'retry') {
-    syncState.failed = false;
-    $('#failure').hidden = true;
-    $('#sync').textContent = '';
-    $('#sync').dataset.state = '';
-    return flushChanges();
-  }
+  if (a === 'retry') return retryChanges();
   if (a === 'startVoice') {
-    window.addEventListener(
-      'hashchange',
-      () => {
-        if (viewState.page === 'studio' && !state.voices.length) $('#another').click();
-      },
-      { once: true }
-    );
+    viewState.studioAdding = !state.voices.length;
     location.hash = '/studio';
     return;
   }
@@ -316,14 +286,7 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (a === 'new') return addPlan();
-  if (a === 'another')
-    return guardVoice(() => {
-      viewState.studioAdding = true;
-      const seed = state.voices[state.test.voice];
-      displayVoice();
-      if (seed) addFromSource(null, seed);
-      $('#previewSlot').scrollIntoView({ block: 'nearest', behavior: reduce.matches ? 'instant' : 'smooth' });
-    });
+  if (a === 'another') return voiceTools.addVoice();
   if (a === 'hint') {
     const [title, content] = info[btn.dataset.key];
     // A separate dialog keeps the editor, focus and unsaved controls intact.
@@ -341,9 +304,6 @@ document.addEventListener('click', (e) => {
     note.showModal();
     return;
   }
-  if (a === 'tryExpression') {
-    return auditionExpression();
-  }
   if (p && ['exLevel', 'exAdvanced'].includes(a))
     return adjustExpression(p, a, btn.dataset.level, refresh);
   if (a === 'editPlanRule') {
@@ -357,8 +317,7 @@ document.addEventListener('click', (e) => {
     state.enabled = !state.enabled;
     const sw = $('#top .switch[data-a="master"]');
     if (sw) sw.setAttribute('aria-checked', String(state.enabled));
-    if ($('#masterOff')) $('#masterOff').hidden = state.enabled;
-    return;
+    return flushChanges();
   }
   if (!p) return;
   if (a === 'fold' || (a === 'rename' && !openSet.has(p.id))) return controlPlan(p, 'fold');
@@ -367,30 +326,40 @@ document.addEventListener('click', (e) => {
   if (a === 'mode') {
     p.advanced = btn.dataset.n === '1';
     refresh(p);
-    return;
-  }
-  if (a === 'removeUser') {
-    p.users.splice(Number(btn.dataset.i), 1);
-    refresh(p);
-    return;
+    return flushChanges();
   }
   if (a === 'enabled') {
     p.enabled = !p.enabled;
     btn.setAttribute('aria-checked', String(p.enabled));
     btn.closest('.card').classList.toggle('disabled', !p.enabled);
-    return;
+    return flushChanges();
   }
   if (a === 'remove') {
-    p.targets = p.targets.filter((i) => i !== Number(btn.dataset.i));
+    p[btn.dataset.group].splice(Number(btn.dataset.i), 1);
     refresh(p);
-    return;
+    return flushChanges();
   }
   if (a === 'targets') {
     const tab = btn.dataset.tab != null ? Number(btn.dataset.tab) : undefined;
     return chooseTargets(p, false, tab);
   }
-  if (a === 'voices') return state.voices.length ? chooseSound(p) : editVoice(p);
+  if (a === 'voices') {
+    btn.disabled = true;
+    const name = btn.querySelector('.cut');
+    const title = name.textContent;
+    name.textContent = '正在加载声音库…';
+    loadStudio().then(tools => {
+      btn.disabled = false;
+      name.textContent = title;
+      if (!tools || !btn.isConnected || dialog.open || viewState.page !== 'plans' || !openSet.has(p.id)) return;
+      suggestPreviewLanguage(p.lang);
+      if (state.voices.length) tools.chooseSound(p);
+      else tools.editVoice(p);
+    });
+    return;
+  }
   if (a === 'audition') {
+    suggestPreviewLanguage(p.lang);
     state.test.voice = p.voice;
     viewState.studioAdding = false;
     location.hash = '/studio';
@@ -403,6 +372,7 @@ document.addEventListener('click', (e) => {
     if (a === 'smart') p.smart = btn.dataset.n === '1';
     else p.tendency = Number(btn.dataset.n);
     paintFrequency(btn.closest('.speak-card'), p);
+    flushChanges();
   }
 });
 list.addEventListener('input', (e) => {
@@ -472,10 +442,12 @@ list.addEventListener('change', (e) => {
     };
     input.focus();
     input.select();
+    return;
   } else {
     p[k] = e.target.value;
     refresh(p);
   }
+  flushChanges();
 });
 document.addEventListener('keydown', (e) => {
   if ($('#leaveVoice').open) return;
@@ -505,30 +477,16 @@ document.addEventListener('keydown', (e) => {
     move(getPlan(e.target.closest('article').dataset.id), e.key === 'ArrowUp' ? -1 : 1);
   }
 });
-let dirtyTimer;
-for (const event of ['click', 'change', 'pointerup', 'keydown', 'focusout']) {
-  document.addEventListener(
-    event,
-    (e) => {
-      if (e.type === 'keydown' && !e.target.closest('.handle')) return;
-      if (dialog.open && e.type !== 'click') return;
-      if (e.type === 'pointerup' && !drag) return;
-      clearTimeout(dirtyTimer);
-      dirtyTimer = setTimeout(flushChanges, 0);
-    },
-    true
-  );
-}
 if (backTopBtn) {
   backTopBtn.onclick = () => window.scrollTo({ top: 0, behavior: reduce.matches ? 'instant' : 'smooth' });
 }
 window.addEventListener('scroll', updateBackTop, { passive: true });
 window.addEventListener('resize', () => {
   updateBackTop();
-  if (viewState.page === 'studio' || dialog.open) drawWave();
+  if (viewState.page === 'studio' || dialog.open) voiceTools?.drawWave();
 });
 window.addEventListener('beforeunload', (e) => {
-  if (!syncState.allowReload && (dirty() || viewState.desk?.changed || $('#cloneManager')?.dataset.busy === 'true')) {
+  if (!syncState.allowReload && (dirty() || $('#cloneManager')?.dataset.busy === 'true')) {
     e.preventDefault();
     e.returnValue = '';
   }
@@ -540,9 +498,7 @@ configureDialogs(() => {
     viewState.exprController?.dispose();
     viewState.exprController = null;
   }
-  endSample();
+  voiceTools?.endSample();
   drop(true);
 });
-setVoiceEditor(editVoice);
-setVoiceDeleter(deleteVoice);
 init();

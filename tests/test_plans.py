@@ -1,0 +1,445 @@
+"""Offline settings, route selection and live authorization through the plugin's public writes."""
+
+import asyncio
+import importlib
+import json
+import sys
+import unittest
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, MagicMock, patch
+
+
+def load_modules():
+    root = Path(__file__).resolve().parents[1]
+    package = NS(
+        __path__=[str(root)], __spec__=importlib.machinery.ModuleSpec("tts_cfg", None, is_package=True)
+    )
+    modules = {"tts_cfg": package}
+    for name in (
+        "astrbot",
+        "astrbot.api",
+        "astrbot.api.star",
+        "astrbot.api.event",
+        "astrbot.api.message_components",
+        "tts_cfg.compat",
+    ):
+        modules[name] = MagicMock()
+    with patch.dict(sys.modules, modules):
+        settings = importlib.import_module("tts_cfg.core.settings")
+        migration = importlib.import_module("tts_cfg.core.migration")
+        defaults = importlib.import_module("tts_cfg.defaults")
+        commands = importlib.import_module("tts_cfg.core.commands")
+    settings.json_response = lambda value: value
+    settings.error_response = lambda message, status_code: {"error": message, "code": status_code}
+    return settings, migration.LegacyMigration, defaults, commands.Commands
+
+
+module, LegacyMigration, defaults, Commands = load_modules()
+
+
+class Config(dict):
+    writes = 0
+    writable = True
+
+    def save_config(self):
+        if not self.writable:
+            raise OSError
+        self.writes += 1
+
+
+def event(instance="main", group="55", sender="17", platform="aiocqhttp"):
+    return NS(
+        unified_msg_origin=f"{instance}:GroupMessage:{group}_{sender}",
+        get_sender_id=lambda: sender,
+        get_self_id=lambda: "bot",
+        get_group_id=lambda: group,
+        get_platform_name=lambda: platform,
+    )
+
+
+def fixture():
+    settings = defaults._with_rule(
+        dict(
+            voice_language="中文",
+            enable_advanced_tts=True,
+            enable_smart_judge=False,
+            speak_tendency=37,
+            output_mode="text_then_voice",
+            advanced=dict(max_voice_length=100, group_cooldown=0),
+        ),
+        defaults.RULE_DEFAULTS,
+    )
+    return Config(
+        enable=True,
+        persona_config_version=3,
+        expression_presets=[],
+        voice_rules=[dict(id="standard", name="规则", **defaults.RULE_DEFAULTS)],
+        voice_plans=[
+            dict(
+                enabled=True,
+                muted=False,
+                all_sessions=True,
+                personas=[],
+                sessions=[],
+                users=[],
+                name="通用",
+                preset_id="one",
+                rule_id="standard",
+                settings=settings,
+            )
+        ],
+        voice_presets=[
+            dict(name="声音", id="one", tts_provider_id="", active_custom_tts_id="direct", voice_id="a")
+        ],
+        custom_tts_models=[
+            dict(
+                id="direct",
+                name="服务",
+                protocol="openai",
+                model="tts-1",
+                base_url="https://example.invalid",
+                api_key="saved value",
+            )
+        ],
+    )
+
+
+class PlanTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.config = config = fixture()
+        self.row = config["voice_plans"][0]
+        self.context = context = NS()
+        self.sessions = module.SessionDirectory(context=context, files=None)
+        catalog = module.ProviderCatalog(context=context)
+        self.plans = module.VoicePlans(
+            config=config, context=context, catalog=catalog, sessions=self.sessions
+        )
+        self.settings = module.Settings(
+            config=config,
+            catalog=catalog,
+            sessions=self.sessions,
+            files=None,
+            plans=self.plans,
+            cleaning=module.SpeechCleaner(plans=self.plans),
+            library=NS(deletion_revision=0, deleting_samples=set()),
+        )
+
+    def payload(self):
+        return deepcopy(
+            dict(
+                **self.settings._export_normalized_config(),
+                **self.settings._export_routes(),
+                revision=self.settings.revision(),
+                persona_config_version=3,
+                expression_version=2,
+            )
+        )
+
+    async def save(self, payload):
+        with patch.object(module, "web_request", NS(json=AsyncMock(return_value=payload))):
+            return await self.settings.api_save_config()
+
+    def test_first_hit_intersection_and_group_scope(self):
+        scoped = dict(
+            self.row,
+            personas=["p"],
+            sessions=["main:GroupMessage:55"],
+            users=["@main/17"],
+            muted=True,
+            all_sessions=False,
+        )
+        self.config["voice_plans"] = [dict(self.row, all_sessions=False), scoped, self.row]
+        self.assertTrue(self.plans._plan_voice("p", event())["_muted"])
+        for pid, e in (
+            ("q", event()),
+            ("p", event(group="56")),
+            ("p", event(sender="18")),
+            ("p", event(instance="other")),
+            ("p", event(sender="")),
+        ):
+            self.assertIs(self.plans.match_plan(pid, e), self.row)
+
+    def test_legacy_and_scoped_ids(self):
+        self.row.update(users=["17", "@a%2Fb/18"], all_sessions=False)
+        for e, expected in (
+            (event(), True),
+            (event(platform="discord"), False),
+            (event(instance="a/b", sender="18", platform="discord"), True),
+            (event(instance="a/b", sender="19"), False),
+            (event(sender="@a%2Fb/18"), False),
+        ):
+            self.assertEqual(self.plans.match_plan("p", e) is self.row, expected)
+        self.assertTrue(self.settings.command_update(self.row, muted=True))
+        self.assertIs(self.plans.match_plan("p", event(platform="discord")), self.row)
+        self.assertTrue(
+            self.settings.command_update(self.row, muted=False, sessions=["main:GroupMessage:55"])
+        )
+        self.assertIs(self.plans.match_plan("p", event(platform="discord")), self.row)
+
+    async def test_command_changes_accept_new_turn_only(self):
+        e = event()
+        async with self.plans.voice_scope(e):
+            self.assertTrue(self.settings.command_update(self.row["settings"], voice_language="英语"))
+            self.assertEqual(self.plans.get_target_language(), "中文")
+            self.assertFalse(self.plans.still_allowed(e, exact=True))
+            async with self.plans.voice_scope(event()):
+                self.assertEqual(self.plans.get_target_language(), "英语")
+            self.assertEqual(self.plans.get_target_language(), "中文")
+        self.assertIs(self.plans.voice, self.config)
+
+    async def test_recipient_must_not_change(self):
+        for key, value in (
+            ("get_self_id", lambda: "other"),
+            ("get_sender_id", lambda: "other"),
+            ("unified_msg_origin", "other:GroupMessage:55_17"),
+        ):
+            e = event()
+            async with self.plans.voice_scope(e):
+                self.assertTrue(self.plans.still_allowed(e))
+                setattr(e, key, value)
+                self.assertFalse(self.plans.still_allowed(e))
+
+    async def test_host_availability_is_live(self):
+        self.config["voice_presets"][0].update(active_custom_tts_id="", tts_provider_id="host")
+        providers = [NS(provider_config={"type": "openai_tts_api", "id": "host"})]
+        self.context.get_all_tts_providers = lambda: providers
+        e = event()
+        async with self.plans.voice_scope(e):
+            self.assertTrue(self.plans.still_allowed(e))
+            providers.clear()
+            self.assertFalse(self.plans.still_allowed(e))
+
+    async def test_edit_while_waiting_and_replay_of_saved_request(self):
+        e = event()
+        async with self.plans.voice_scope(e):
+            payload = self.payload()
+            self.assertNotIn("saved value", json.dumps(payload))
+            self.assertEqual(self.plans.get_active_custom_tts_model()["api_key"], "saved value")
+            payload["voice_presets"][0]["voice_id"] = "b"
+            self.assertTrue((await self.save(payload))["saved"])
+            self.assertTrue((await self.save(payload))["saved"])
+            self.assertEqual(self.config.writes, 1)
+            self.assertEqual(self.plans.get_active_custom_tts_model()["voice_id"], "a")
+            self.assertFalse(self.plans.still_allowed(e))
+        async with self.plans.voice_scope(event()):
+            self.assertEqual(self.plans.get_active_custom_tts_model()["voice_id"], "b")
+            self.assertEqual(self.plans.get_active_custom_tts_model()["api_key"], "saved value")
+
+    async def test_secrets_do_not_follow_a_changed_endpoint(self):
+        for change in (dict(base_url="https://other.invalid"), dict(protocol="mimo"), dict(id="other")):
+            payload = self.payload()
+            payload["custom_tts_models"][0].update(change)
+            self.assertEqual((await self.save(payload))["code"], 400)
+        self.assertEqual(self.config.writes, 0)
+
+    async def test_off_command_does_not_get_undone_by_stale_page(self):
+        payload = self.payload()
+        self.assertTrue(self.settings.command_update(self.config, enable=False))
+        payload["voice_plans"][0]["name"] = "重命名"
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertFalse(self.config["enable"])
+        self.assertEqual(self.config["voice_plans"][0]["name"], "重命名")
+        self.assertTrue(
+            self.settings.command_update(self.config["voice_plans"][0]["settings"], speak_probability=0)
+        )
+        self.assertTrue((await self.save(payload))["conflict"])
+
+    async def test_failed_writes_leave_no_dangling_edits(self):
+        before = deepcopy(self.config)
+        payload = self.payload()
+        payload["voice_presets"][0]["voice_id"] = "b"
+        self.config.writable = False
+        self.assertEqual((await self.save(payload))["code"], 500)
+        self.assertFalse(self.settings.command_update(self.row["settings"], voice_language="英语"))
+        self.assertEqual(self.config, before)
+        self.assertEqual(self.row["settings"]["voice_language"], "中文")
+        self.config.writable = True
+        self.assertTrue(self.settings.command_update(self.row["settings"], voice_language="法语"))
+        self.assertEqual(self.plans._plan_voice("p", event())["voice_language"], "法语")
+
+    async def test_shared_rule_validated_once_and_expanded_per_plan(self):
+        payload = self.payload()
+        payload["voice_rules"][0]["custom_clean_rules"] = "test => 测试"
+        payload["voice_plans"] *= 20
+        cleaner = self.settings.cleaning
+        with patch.object(
+            cleaner, "validate_custom_clean_rules", wraps=cleaner.validate_custom_clean_rules
+        ) as validate:
+            self.assertTrue((await self.save(payload))["saved"])
+            self.assertEqual(validate.call_count, 2)  # One root and one rule, independent of plan count.
+        schema = json.loads((Path(__file__).resolve().parents[1] / "_conf_schema.json").read_text())
+        self.assertEqual(set(self.config), set(schema))
+        self.assertEqual(list(self.config["advanced"]), list(schema["advanced"]["items"]))
+        for row in self.config["voice_plans"]:
+            settings = row["settings"]
+            self.assertEqual(set(settings), defaults.PLAN_FIELDS)
+            self.assertEqual(settings["advanced"]["custom_clean_rules"], "test => 测试")
+            self.assertEqual(settings["speak_probability"], 37)
+            self.assertEqual(settings["speak_tendency"], 25)
+
+    async def test_unreferenced_rule_still_requires_validation(self):
+        payload = self.payload()
+        payload["voice_rules"].append(
+            dict(payload["voice_rules"][0], id="free", custom_clean_rules=r"(a) => \2")
+        )
+        self.assertEqual((await self.save(payload))["code"], 400)
+        self.assertEqual(self.config.writes, 0)
+
+    def test_legacy_probabilities_and_service_migration(self):
+        for value, probability in ((0, 0), (0.37, 37), (76, 76), (1, 100)):
+            config = Config(
+                trigger_mode="probability",
+                trigger_probability=value,
+                custom_tts_models=[dict(id="first", protocol="nimo")],
+            )
+            migration = LegacyMigration(config=config)
+            migration.migrate_legacy_config()
+            migration.migrate_legacy_config()
+            self.assertEqual(config["speak_probability"], probability)
+            self.assertIn(config["speak_tendency"], defaults.VALID_TENDENCY_LEVELS)
+            self.assertFalse(config["enable_smart_judge"])
+            self.assertEqual(config["active_custom_tts_id"], "first")
+            self.assertEqual(config["custom_tts_models"][0]["protocol"], "mimo")
+            self.assertEqual(config.writes, 1)
+
+    async def test_unknown_protocol_never_routes_to_another_service(self):
+        model = self.config["custom_tts_models"][0]
+        model.update(protocol="unavailable", other={"preserve": "value"})
+        voice = self.config["voice_presets"][0]
+        voice["extra"] = {"preserve": 1}
+        self.assertFalse(self.plans._plan_voice("p", event())["_enabled"])
+        self.assertIsNone(self.plans.get_active_custom_tts_model("direct"))
+        self.assertEqual(module.normalize_custom_tts_models([model]), [])
+        payload = self.payload()
+        self.assertNotIn("saved value", json.dumps(payload))
+        self.assertEqual(payload["custom_tts_models"][0]["protocol"], "unavailable")
+        payload["voice_plans"][0]["name"] = "其他修改"
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertEqual(self.config["custom_tts_models"][0], model)
+        self.assertEqual(self.config["voice_presets"][0], voice)
+
+    async def test_unavailable_host_keeps_tuning(self):
+        self.context.get_all_tts_providers = list
+        voice = self.config["voice_presets"][0]
+        voice.update(active_custom_tts_id="", tts_provider_id="offline", extra={"styledegree": 0.8})
+        payload = self.payload()
+        payload["voice_plans"][0]["name"] = "其他修改"
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertEqual(self.config["voice_presets"][0]["extra"], {"styledegree": 0.8})
+        self.assertFalse(self.plans._plan_voice("p", event())["_enabled"])
+
+    async def test_reenabled_plugin_does_not_reuse_old_turn(self):
+        e = event()
+        async with self.plans.voice_scope(e):
+            self.assertTrue(self.plans.still_allowed(e))
+        self.assertTrue(self.settings.command_update(self.config, enable=False))
+        self.assertTrue(self.settings.command_update(self.config, enable=True))
+        async with self.plans.voice_scope(e):
+            self.assertFalse(self.plans.voice_enabled())
+            self.assertFalse(self.plans.still_allowed(e))
+        async with self.plans.voice_scope(event()):
+            self.assertTrue(self.plans.voice_enabled())
+
+    async def test_switching_smart_tier_preserves_legacy_probability(self):
+        commands = Commands(
+            config=self.config,
+            plans=self.plans,
+            settings=self.settings,
+            sessions=MagicMock(),
+            catalog=None,
+            files=None,
+            rhythm=None,
+            synthesis=None,
+        )
+        e = event()
+        e.plain_result = str
+        for command, value in [
+            (commands.btts_smart, "on"),
+            (commands.btts_tendency, "100"),
+            (commands.btts_smart, "off"),
+            (commands.btts_lang, "SAME"),
+            (commands.btts_adv, "off"),
+        ]:
+            results = [result async for result in command(e, value)]
+            self.assertEqual(len(results), 1)
+            self.assertIn("方案「通用」", results[0])
+        async with self.plans.voice_scope(e):
+            self.assertEqual(self.plans.get_speak_probability(), 37)
+            self.assertEqual(self.plans.get_speak_tendency(), 100)
+            self.assertFalse(self.plans.get_enable_smart_judge())
+            self.assertFalse(self.plans.get_enable_advanced_tts())
+            self.assertEqual(self.plans.get_target_language(), "跟随正文")
+
+    async def test_two_concurrent_hooks_freeze_only_first_resolution(self):
+        ready = asyncio.Event()
+        resume = asyncio.Event()
+        e = event()
+
+        async def delayed(_):
+            ready.set()
+            await resume.wait()
+            return "late"
+
+        async def resolve():
+            async with self.plans.voice_scope(e):
+                return self.plans.voice["_persona_id"]
+
+        with patch.object(self.plans, "selected_persona", delayed):
+            slow = asyncio.create_task(resolve())
+            await ready.wait()
+        self.assertEqual(await resolve(), "default")
+        resume.set()
+        self.assertEqual(await slow, "default")
+
+    async def test_reference_deletion_during_save_does_not_leave_stale_binding(self):
+        library = self.settings.library
+        sample_id = "b" * 32
+
+        def ids_while_deleting():
+            library.deletion_revision += 1
+            return {sample_id}
+
+        library.sample_ids = ids_while_deleting
+        self.config["custom_tts_models"][0]["protocol"] = "fish_audio"
+        payload = self.payload()
+        payload["voice_presets"][0].update(voice_id="", sample_id=sample_id, sample_text="参考音频")
+        self.assertTrue((await self.save(payload))["conflict"])
+        self.assertEqual(self.config.writes, 0)
+        self.assertNotIn("sample_id", self.config["voice_presets"][0])
+
+    async def test_missing_group_metadata_does_not_replace_group_name(self):
+        e = event()
+        e.message_obj = NS(group=NS(group_name="朋友"))
+        e.get_sender_name = lambda: "小明"
+        with patch.object(self.sessions, "_schedule_sessions_save"):
+            self.sessions.record_session_from_event(e)
+            e.message_obj = None
+            self.sessions.record_session_from_event(e)
+        self.assertEqual(self.sessions.collect_all_sessions()[0]["name"], "朋友")
+        self.assertEqual(self.sessions.collect_known_users()[0]["name"], "小明")
+
+    async def test_bounded_sessions_coalesce_disk_writes_and_flush_on_close(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "known.json"
+            directory = self.sessions
+            directory.files = NS(get_sessions_file=lambda: path)
+            path.write_text(json.dumps({"old": {"last_seen": "bad"}, "new": {"name": "ok"}}))
+            directory.load_known_sessions()
+            self.assertEqual(len(directory.collect_all_sessions()), 2)
+            for i in range(600):
+                directory.record_session_from_event(event(group=str(i), sender=str(i)))
+            await asyncio.wait_for(directory.sessions_save_task, 2)
+            self.assertEqual(len(json.loads(path.read_text())), 500)
+            directory.record_session_from_event(event(group="101", sender="101"))
+            directory.record_session_from_event(event(group="600", sender="600"))
+            self.assertEqual(len(directory.collect_known_users()), 200)
+            self.assertEqual(directory.collect_known_users()[1]["user_id"], "101")
+            await asyncio.sleep(0)
+            self.assertFalse(directory.sessions_save_task.done())
+            await asyncio.wait_for(directory.close(), 2)
+            persisted = json.loads(path.read_text())
+            self.assertIn("main:GroupMessage:600_600", persisted)
+            self.assertNotIn("main:GroupMessage:100_100", persisted)

@@ -3,12 +3,19 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from astrbot.api.message_components import Plain
 
 from ..compat import ResultContentType
-from .prompts import PromptBuilder
+from .tags import ReplyText, parse_reply
+
+if TYPE_CHECKING:
+    from asyncio import Event
+
+    from .outbound import BodyReceipt
+    from .plans import VoiceSnapshot
+    from .synthesis import DeferredSpeech
 
 
 def normalized(text: str) -> str:
@@ -18,7 +25,7 @@ def normalized(text: str) -> str:
 def body_text(text: str) -> str:
     if not isinstance(text, str):
         return ""
-    return PromptBuilder.extract_tags_from_text(text.strip(), empty_fallback=False)[3].strip()
+    return parse_reply(text).body.strip()
 
 
 def narration_of(decision) -> str:
@@ -201,7 +208,7 @@ class FinalBody:
     """The next matching chain is either queued narration or a fresh MessageCompleted."""
     expected: str
     body: str
-    speech: Any = None
+    speech: DeferredSpeech | None = None
     extra: list = field(default_factory=list)
 
     def apply(self, result) -> bool:
@@ -223,3 +230,57 @@ class FinalBody:
             chain.insert(first, Plain(self.body))
         result.chain = [*chain, *self.extra]
         return True
+
+
+@dataclass(slots=True, repr=False)
+class ReplyState:
+    """One event owns its decision, answer and at most one voice attempt."""
+
+    # Request. Only the initial decision can roll the dice.
+    voice: VoiceSnapshot | None = None
+    mode: str = ""
+    decision: str = ""
+    intent: str = ""
+    threshold: int | None = None
+    probability: int | None = None
+    draw: float | None = None
+    blocked: str = ""
+    invitation_only: str = ""
+    skip: str = ""
+
+    # Native agent and presenter run concurrently.
+    native: VoiceTurn | None = None
+    other_tools: bool = False
+    unfinished_tool: bool = False
+    tool_running: bool = False
+    completed: bool = False
+    final: FinalBody | None = None
+    answer: ReplyText | None = None
+
+    # Delivery. Take pending speech before awaiting the adapter.
+    attempted: bool = False
+    tool_sent: bool = False
+    pending: DeferredSpeech | None = None
+    receipt: BodyReceipt | None = None
+    send_unknown: bool = False
+    join: Event | None = None
+
+    # Diagnostics live only as long as the event or its bounded log entry.
+    deciding: float | None = None
+    model_start: float | None = None
+    log: dict | None = None
+
+    def take_pending(self):
+        speech, self.pending = self.pending, None
+        return speech
+
+
+def existing_reply(event) -> ReplyState | None:
+    return getattr(event, "_btts_reply", None)
+
+
+def reply_state(event) -> ReplyState:
+    state = existing_reply(event)
+    if state is None:
+        event._btts_reply = state = ReplyState()
+    return state

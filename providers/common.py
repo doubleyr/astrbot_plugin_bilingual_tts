@@ -41,6 +41,17 @@ def encode_json(body, extension, wire_format="", *, url="", cleanup_paths=()):
     )
 
 
+def response_object(raw: bytes | str) -> dict[str, Any]:
+    """Parse a service response without exposing any response text on failure."""
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise ValueError("语音服务未返回有效的 JSON 数据") from None
+    if not isinstance(data, dict):
+        raise ValueError("语音服务响应格式错误")
+    return data
+
+
 def raw_audio(data, wire_format):
     return data, "", False
 

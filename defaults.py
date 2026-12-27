@@ -7,22 +7,18 @@ PLUGIN_DISPLAY_NAME = "更好的TTS"
 PLUGIN_VERSION = "1.7.1"
 COSYVOICE_MODEL = "FunAudioLLM/CosyVoice2-0.5B"
 
-VOICE_TAG_PATTERN = re.compile(
-    r"<(?P<tag>voice|jp)(?=[\s>])(?P<attrs>[^>]*)>(?P<body>[\s\S]*?)</(?P=tag)>",
-    re.IGNORECASE,
-)
-UNCLOSED_TAG_PATTERN = re.compile(r"</?(?:voice|jp)(?:\s+[^>]*)?>", re.IGNORECASE)
-VOICE_MARKER_PATTERN = re.compile(r"\[voice\]", re.IGNORECASE)
 MEANINGFUL_SPEECH_PATTERN = re.compile(r"[^\W_]")
 # A negative request must not count as an invitation to speak.
 NEGATED_VOICE_REQUEST = re.compile(
-    r"(?:别|不要|不用|不想|不许|请勿|禁止|暂停|关闭|关掉|停掉|停用|取消|拒绝|不方便听)"
-    r"\s*(?:再|老|继续)?\s*(?:给我)?\s*(?:自动)?\s*(?:发|用|回|放|来|使用|发送|播放)?(?:条|一条|一段|个|一个)?\s*语音"
+    r"(?:别|不要|不用|不需要|不想|不许|请勿|禁止|暂停|关闭|关掉|停掉|停用|取消|拒绝|不方便听)"
+    r"\s*(?:再|老|继续)?\s*(?:给我)?\s*(?:自动)?\s*(?:发|用|回|放|听|来|使用|发送|播放)?(?:一?[条段个])?\s*语音"
     r"|(?:别|不要|不用|请勿)\s*(?:再)?\s*(?:念|读|说)出来"
-    r"|(?:打字|文字回复)(?:就行|就好|即可)|只(?:用|要|发|回)文字"
+    r"|(?:打字|文字(?:回复)?)(?:就行|就好|即可)|只(?:打字|(?:用|要|发|回)文字)"
+    r"|(?:现在|这会儿|我)?不方便听(?:语音)?(?:[，。！？,.!?、\s]|$)"
+    r"|(?:请|麻烦|还是)(?:你)?(?:用文字(?:回复|回答|说)|打字)(?:吧|就好|就行|[，。！？,.!?、\s]|$)"
 )
 INTENT_SPEAK_PATTERN = re.compile(
-    r"(?:用|发|回|来条|来一段|切换成?)\s*语音(?:说|回|念|读|聊聊)?"
+    r"(?:(?:用|发|回|想听|切换成?)\s*(?:一?[条段个])?|来一?[条段个])\s*语音(?!识别|输入|转文字|合成|助手|模型|服务|接口|功能|设置)"
     r"|(?:念|读)出来(?:听听)?|说出来听听|开口说话"
 )
 VOICE_HELP_PATTERN = re.compile(
@@ -36,7 +32,7 @@ CODE_PATTERN = re.compile(
     r"|(?<!`)(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)",
     re.MULTILINE,
 )
-MD_LINK_PATTERN = re.compile(r"\[([^\]]+)\]\((?:https?://|www\.)[^)]+\)")
+MD_LINK_PATTERN = re.compile(r"\[([^\[\]]+)\]\((?:https?://|www\.)[^)]+\)")
 URL_PATTERN = re.compile(r"(?:https?://|www\.)[^\s，。！？；、<>「」“”]+", re.IGNORECASE)
 MD_BOLD_PATTERN = re.compile(r"\*\*([^*\n]+?)\*\*")
 STAR_ACTION_PATTERN = re.compile(r"(?<!\*)\*[^*\n]{1,40}\*(?!\*)")
@@ -47,10 +43,9 @@ WHITESPACE_PATTERN = re.compile(r"\s+")
 SAME_LANG_LABEL = "跟随正文"
 SAME_LANG_ALIASES = frozenset({"跟随正文", "跟随正文（不翻译）", "不翻译", "原语言", "same", "none"})
 
-TEXT_FIRST_MODES = ("text_then_voice", "text_async_voice")
-VALID_OUTPUT_MODES = ("voice_then_text", *TEXT_FIRST_MODES, "voice_only")
+VALID_OUTPUT_MODES = ("text_then_voice", "voice_then_text", "text_async_voice", "voice_only")
 
-AUDIO_CACHE_EXTS = frozenset({".wav", ".mp3", ".ogg", ".silk", ".flac", ".aac", ".m4a"})
+AUDIO_CACHE_EXTS = frozenset({".wav", ".mp3", ".ogg", ".silk", ".flac", ".aac", ".m4a", ".opus"})
 AFTER_SENT_DELETE_DELAY_SEC = 5.0
 CACHE_DELETE_DELAY_SEC = 180.0
 DEFERRED_CACHE_DELETE_DELAY_SEC = 600.0
@@ -70,21 +65,6 @@ TTS_VOICE_ONLY_RETRY_COUNT = 2
 TTS_RETRY_BACKOFF_SEC = 0.8
 TTS_TRANSIENT_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
 
-VALID_CUSTOM_PROTOCOLS = (
-    "fish_audio",
-    "openai",
-    "minimax",
-    "mimo",
-    "elevenlabs",
-    "volcengine",
-    "dashscope",
-    "gpt_sovits",
-    "edge_tts",
-    "azure",
-    "gemini",
-    "stepfun",
-    "deepseek",
-)
 VALID_CUSTOM_FORMATS = ("mp3", "wav", "opus", "flac", "pcm16", "ogg", "aac")
 
 AUDIO_MIME_MAP = {

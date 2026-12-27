@@ -1,5 +1,7 @@
-import { matchesVoice, voiceSearch } from './voice-search.js';
-import { $, dialog, esc, icon, message, opt, studio, wave } from './components.js';
+import { editVoice } from './editor.js';
+import { addFromSource, deleteVoice } from './voices.js';
+import { matchesVoice, toneName, voiceSearch } from './voice-search.js';
+import { $, dialog, esc, icon, message, opt, reduce, studio, wave } from './components.js';
 import { state, viewState } from './store.js';
 import { drawWave, endSample, player, sampleUrl, setSample, soundArt, startWaveLoop, waveMedia } from './player.js';
 import {
@@ -11,9 +13,7 @@ import {
   needsTone,
   protocols,
   sharedModel,
-  toneName,
   usesText,
-  voiceUsers,
 } from './models.js';
 import { bounded } from './bridge.js';
 import { mountInlineAudition } from './audition.js';
@@ -71,7 +71,7 @@ function showPicker(title, content, choose, voiceAt = null) {
       sheet.close();
       if (!remove) return $('#another').click();
       const index = Number(remove.dataset.removeVoice);
-      if (index < 0) return $('#voiceShelf [data-discard-temp]')?.click();
+      if (index < 0) return discardDraft();
       return requestVoiceRemoval(index);
     }
     const item = e.target.closest('[data-pick]');
@@ -87,10 +87,18 @@ function showPicker(title, content, choose, voiceAt = null) {
   }
 }
 
+function usageCounts() {
+  const counts = new Map();
+  for (const p of state.plans) counts.set(p.voice, 1 + (counts.get(p.voice) || 0));
+  return counts;
+}
+
 function showVoices(current, draft) {
+  const counts = usageCounts();
   const row = (v, i) => {
     const chosen = current === i;
-    const used = i < 0 ? 0 : voiceUsers(i).length;
+    const used = i < 0 ? 0 : counts.get(i);
+    const detail = esc(voiceDetail(v));
     const tag = i < 0 ? '未保存' : used ? used + ' 方案' : '';
     return `<div class="v-item${chosen ? ' selected' : ''}${!controlsFor(v) || needsTone(v) ? ' warn' : ''}"
         ><button type="button" class="v-item-main" data-pick="${i}" aria-pressed="${chosen}">
@@ -98,7 +106,7 @@ function showVoices(current, draft) {
       <span class="v-item-copy">
         <span class="v-item-top"><strong class="cut">${esc(v.name || (i < 0 ? '新建声音' : '未命名声音'))}</strong>
           ${tag ? '<span class="v-item-used">' + tag + '</span>' : ''}</span>
-        <small class="cut" title="${esc(voiceDetail(v))}">${esc(voiceDetail(v))}</small>
+        <small class="cut" title="${detail}">${detail}</small>
       </span>
     </button>
     <button type="button" class="icon v-item-del" data-remove-voice="${i}"
@@ -171,18 +179,17 @@ function setupStudio() {
     <div id="previewSlot"></div>
    </div>
   </div>`;
-  displayVoice();
+  $('#quickSave').onclick = () => $('#saveVoice')?.click();
 }
-function voiceCard(v, i) {
+function voiceCard(v, i, used) {
   const c = controlsFor(v),
     prof = effectiveProfile(v),
-    sel = !viewState.studioAdding && state.test.voice === i,
-    used = voiceUsers(i).length;
+    sel = !viewState.studioAdding && state.test.voice === i;
   const protoLabel = c ? protocols[c.protocol] || c.protocol : '';
   const warn = !c || needsTone(v);
   const meta = !c
     ? '需选语音服务'
-    : needsTone(v)
+    : warn
       ? [protoLabel, '需选音色'].filter(Boolean).join(' · ')
       : [
           protoLabel,
@@ -203,14 +210,14 @@ function voiceCard(v, i) {
  </div>`;
 }
 function requestVoiceRemoval(i) {
-  if (!deleteVoiceAction || !state.voices[i]) return;
-  guardVoice(() => deleteVoiceAction(i, () => dialog.close()));
+  if (!state.voices[i]) return;
+  guardVoice(() => deleteVoice(i, () => dialog.close()));
 }
 function renderShelf() {
+  if (viewState.page !== 'studio') return;
   const shelf = $('#voiceShelf');
   const total = state.voices.length;
   const hasAny = total > 0 || viewState.studioAdding;
-  $('#quickSave').onclick = () => $('#saveVoice')?.click();
   shelf.hidden = !hasAny;
   if (!hasAny) {
     shelf.replaceChildren();
@@ -226,76 +233,64 @@ function renderShelf() {
       visibleIndices[limit - 1] = state.test.voice;
     }
   }
-  const cards = state.voices.map(voiceCard);
-  if (viewState.studioAdding) {
-    cards.unshift(`<div class="v-item temp selected">
-   <button type="button" class="v-item-main" aria-pressed="true">
-    <span class="wave" style="--accent:#8c83ff">${icon('spark')}</span>
-    <span class="v-item-copy">
-     <span class="v-item-top"><strong class="cut">临时新声音</strong><span class="v-item-used">未保存</span></span>
-
-    </span>
-   </button>
-   <button type="button" class="icon v-item-del" data-discard-temp aria-label="放弃临时新声音" title="放弃临时新声音">${icon('x')}</button>
-  </div>`);
-  }
+  const counts = usageCounts();
+  const temporary = viewState.studioAdding ? `<div class="v-item temp selected">
+    <button type="button" class="v-item-main" aria-pressed="true">
+      <span class="wave" style="--accent:#8c83ff">${icon('spark')}</span>
+      <span class="v-item-copy">
+        <span class="v-item-top"><strong class="cut">临时新声音</strong><span class="v-item-used">未保存</span></span>
+      </span>
+    </button>
+    <button type="button" class="icon v-item-del" data-discard-temp aria-label="放弃临时新声音" title="放弃临时新声音">${icon('x')}</button>
+  </div>` : '';
   const hiddenCount = total - visibleIndices.length;
   shelf.innerHTML = `<div class="roster-head">
    <div class="gather"><strong>全部声音</strong></div>
    ${voiceSearch}
    ${collapsible ? `<button type="button" class="link" id="toggleRoster">${expanded ? '收起列表' : `展开全部 ${total} 个（还有 ${hiddenCount} 个）`}</button>` : ''}
   </div>
-  <div class="roster-grid">${cards.join('')}</div>
+  <div class="roster-grid"></div>
   <small class="empty-library" hidden>没有匹配的声音</small>`;
   const search = shelf.querySelector('.voice-search');
-  const visible = new Set(visibleIndices);
-  search.oninput = () => {
+  const grid = shelf.querySelector('.roster-grid');
+  const toggle = shelf.querySelector('#toggleRoster');
+  function filter() {
     const term = search.value.trim().toLowerCase();
-    if (collapsible) $('#toggleRoster').hidden = !!term;
-    const temp = shelf.querySelector('.temp');
-    if (temp) temp.hidden = !!term;
-    let found = false;
-    shelf.querySelectorAll('[data-voice]').forEach(btn => {
-      const i = Number(btn.dataset.voice);
-      const show = term ? matchesVoice(state.voices[i], term) : visible.has(i);
-      btn.parentElement.hidden = !show;
-      found ||= show;
-    });
-    shelf.querySelector('.empty-library').hidden = !term || found;
+    if (toggle) toggle.hidden = !!term;
+    const indices = term
+      ? state.voices.flatMap((v, i) => matchesVoice(v, term) ? [i] : [])
+      : visibleIndices;
+    grid.innerHTML = (term ? '' : temporary) +
+      indices.map(i => voiceCard(state.voices[i], i, counts.get(i))).join('');
+    shelf.querySelector('.empty-library').hidden = !term || indices.length > 0;
+  }
+  search.oninput = filter;
+  filter();
+  if (toggle) toggle.onclick = () => {
+    viewState.rosterExpanded = !viewState.rosterExpanded;
+    renderShelf();
   };
-  search.oninput();
-  if ($('#toggleRoster')) {
-    $('#toggleRoster').onclick = () => {
-      viewState.rosterExpanded = !viewState.rosterExpanded;
-      renderShelf();
-    };
-  }
-  shelf.querySelectorAll('[data-voice]').forEach((btn) => {
-    const i = Number(btn.dataset.voice);
-    btn.onclick = () => switchVoice(i);
+  grid.onclick = e => {
+    const button = e.target.closest('button');
+    if (!button) return;
+    if (button.hasAttribute('data-voice')) switchVoice(Number(button.dataset.voice));
+    if (button.hasAttribute('data-del-voice')) requestVoiceRemoval(Number(button.dataset.delVoice));
+    if (button.hasAttribute('data-discard-temp')) discardDraft();
+  };
+}
+
+function discardDraft() {
+  guardVoice(() => {
+    viewState.studioAdding = false;
+    viewState.desk = null;
+    displayVoice();
   });
-  shelf.querySelectorAll('[data-del-voice]').forEach((btn) => {
-    const i = Number(btn.dataset.delVoice);
-    btn.onclick = (e) => {
-      e.stopPropagation();
-      requestVoiceRemoval(i);
-    };
-  });
-  const discardBtn = shelf.querySelector('[data-discard-temp]');
-  if (discardBtn) {
-    discardBtn.onclick = (e) => {
-      e.stopPropagation();
-      guardVoice(() => {
-        viewState.studioAdding = false;
-        viewState.desk = null;
-        displayVoice();
-      });
-    };
-  }
 }
 function displayVoice() {
   if (state.voices.length && !state.voices[state.test.voice]) state.test.voice = 0;
   if (!state.voices.length) state.test.voice = -1;
+  if (viewState.page !== 'studio') return;
+  if (!$('#previewSlot')) setupStudio();
   $('#voiceCount').textContent = state.voices.length;
   $('#another').hidden = viewState.studioAdding;
   renderShelf();
@@ -649,11 +644,12 @@ function bindStudio(read, draft, setTuning) {
     if (e.target.id !== 'voice-name') reset();
     if (isHero) {
       syncDock();
-      if (e.target.closest('#previewSlot')) viewState.exprController?.refreshDraft();
+      if (e.target !== editor && e.target.closest('#previewSlot')) viewState.exprController?.refreshDraft();
     }
   };
   scope.oninput = scope.onchange = onEdit;
   $('#language').onchange = (e) => {
+    t.languageChosen = true;
     t.language = e.target.value;
     reset();
     words.placeholder = state.samples[t.language] || '';
@@ -725,22 +721,17 @@ function bindStudio(read, draft, setTuning) {
   };
   if (isHero) syncDock();
 }
-let editVoice;
-let deleteVoiceAction;
-export function setVoiceEditor(callback) {
-  editVoice = callback;
-}
-export function setVoiceDeleter(callback) {
-  deleteVoiceAction = callback;
+function addVoice() {
+  guardVoice(() => {
+    viewState.studioAdding = true;
+    const seed = state.voices[state.test.voice];
+    if (seed) {
+      renderShelf();
+      addFromSource(null, seed);
+    } else displayVoice();
+    $('#previewSlot').scrollIntoView({ block: 'nearest', behavior: reduce.matches ? 'instant' : 'smooth' });
+  });
 }
 
-export {
-  setupStudio,
-  guardVoice,
-  displayVoice,
-  inlineStudio,
-  renderShelf,
-  editVoice,
-  studioPanel,
-  bindStudio,
-};
+export { chooseSound } from './voices.js';
+export { editVoice, addVoice, drawWave, endSample, guardVoice, displayVoice, inlineStudio, renderShelf, studioPanel, bindStudio };

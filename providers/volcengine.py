@@ -7,7 +7,14 @@ import json
 import uuid
 from typing import Any
 
-from .common import Encoded, SpeechInput, encode_json, pcm16_to_wav_bytes, pop_bearer_key
+from .common import (
+    Encoded,
+    SpeechInput,
+    encode_json,
+    pcm16_to_wav_bytes,
+    pop_bearer_key,
+    response_object,
+)
 
 BASE_URL = "https://openspeech.bytedance.com"
 PATH = "/api/v3/tts/unidirectional"
@@ -165,13 +172,10 @@ def decode(raw_resp: bytes, wire_format: str):
         raise RuntimeError("火山引擎未返回有效响应")
 
     if wire_format.startswith("v1"):
-        try:
-            data = json.loads(text)
-        except Exception as exc:
-            raise RuntimeError(f"火山引擎返回非 JSON 响应: {exc}") from exc
+        data = response_object(text)
         code = data.get("code")
         if code not in (None, 3000):
-            raise RuntimeError(f"火山引擎错误 {code}: {data.get('message', '')}")
+            raise RuntimeError("火山引擎请求失败，请检查语音服务和参数")
         b64 = data.get("data") or ""
         if not b64:
             raise RuntimeError("火山引擎未返回有效音频数据")
@@ -190,13 +194,10 @@ def decode(raw_resp: bytes, wire_format: str):
             line = line[5:].strip()
             if not line or line == "[DONE]":
                 continue
-        try:
-            obj = json.loads(line)
-        except Exception as exc:
-            raise RuntimeError(f"火山引擎返回无法解析的流数据: {exc}") from exc
+        obj = response_object(line)
         code = obj.get("code")
         if code not in (None, 0, 20000000):
-            raise RuntimeError(f"火山引擎错误 {code}: {obj.get('message', '')}")
+            raise RuntimeError("火山引擎请求失败，请检查语音服务和参数")
         b64 = obj.get("data")
         if isinstance(b64, str) and b64:
             chunks.append(base64.b64decode(b64))
