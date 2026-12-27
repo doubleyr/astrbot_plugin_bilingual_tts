@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from contextvars import Context, copy_context
 from dataclasses import dataclass
@@ -15,7 +15,9 @@ from ..defaults import TTS_QUEUE_SEC
 from .diagnostics import step
 from .turn import reply_state
 
-MAX_PENDING = 32
+# One stalled service must not take every place before independent service queues run.
+MAX_PER_SERVICE = 64
+MAX_PENDING = 2 * MAX_PER_SERVICE
 MAX_PENDING_PER_CHAT = 4
 
 
@@ -25,6 +27,7 @@ class Job:
     start: Callable[[float], Awaitable[object]]
     context: Context
     event: object
+    service: object
     expiry: asyncio.TimerHandle | None = None
 
 
@@ -35,6 +38,8 @@ class DeliveryQueue:
         self.counts = counts
         self.waiting: dict[object, deque[Job]] = {}
         self.active: dict[object, asyncio.Task] = {}
+        self.services = Counter()
+        self.waiting_for_slot = set()
         self.closed = False
         self.idle = asyncio.Event()
         self.idle.set()
@@ -48,16 +53,19 @@ class DeliveryQueue:
         if join := reply_state(event).join:
             join.set()
 
-    def submit(self, key, start, event):
+    def submit(self, key, start, event, service=None):
         if self.closed:
             step(event, "queue", "cancelled", outcome="cancelled")
             return self._release(event)
-        if self.depth + len(self.active) >= MAX_PENDING or len(self.waiting.get(key, ())) >= MAX_PENDING_PER_CHAT:
+        if (self.services[service] >= MAX_PER_SERVICE
+                or len(self.waiting.get(key, ())) >= MAX_PENDING_PER_CHAT
+                or self.depth + len(self.active) >= MAX_PENDING):
             self.counts["busy"] += 1
             step(event, "queue", "busy", outcome="busy")
             return self._release(event)
         step(event, "queue", "submitted")
-        job = Job(time.monotonic(), start, copy_context(), event)
+        job = Job(time.monotonic(), start, copy_context(), event, service)
+        self.services[service] += 1
         self.idle.clear()
         if key not in self.active:
             self._start(key, job)
@@ -70,7 +78,13 @@ class DeliveryQueue:
     def _start(self, key, job):
         task = job.context.run(asyncio.create_task, job.start(job.submitted))
         self.active[key] = task
-        task.add_done_callback(lambda t: self._done(key, t, job.event), context=Context())
+        task.add_done_callback(lambda t: self._done(key, t, job), context=Context())
+
+    def _finish(self, job):
+        self.services[job.service] -= 1
+        if not self.services[job.service]:
+            del self.services[job.service]
+        self._release(job.event)
 
     def _expire(self, key, job):
         job.expiry = None
@@ -78,12 +92,12 @@ class DeliveryQueue:
         items.remove(job)
         if not items:
             del self.waiting[key]
-        self._release(job.event)
+        self._finish(job)
         self.counts["expired"] += 1
         step(job.event, "queue", "expired", start=job.submitted, outcome="expired")
 
-    def _done(self, key, task, event):
-        self._release(event)
+    def _done(self, key, task, job):
+        self._finish(job)
         self.active.pop(key, None)
         if not task.cancelled() and (error := task.exception()) is not None:
             logger.warning(f"[更好的TTS] 后台语音任务异常 ({type(error).__name__})")
@@ -109,7 +123,7 @@ class DeliveryQueue:
             for job in items:
                 if job.expiry is not None:
                     job.expiry.cancel()
-                self._release(job.event)
+                self._finish(job)
                 step(job.event, "queue", "cancelled", outcome="cancelled")
         self.waiting.clear()
         tasks = list(self.active.values())

@@ -1,10 +1,11 @@
 // Run with node --test tests/preview-audio.test.mjs (Node 22.7+).
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { loadState } from '../views/settings/store.js';
 
-const bridge = {};
-globalThis.window = { AstrBotPluginView: bridge };
-const { previewAudio } = await import('../views/settings/preview-audio.js');
+globalThis.window ??= {};
+const bridge = window.AstrBotPluginView ??= {};
+const { previewAudio, invalidateServicePreviews } = await import('../views/settings/preview-audio.js');
 
 function mockPreview() {
   const calls = [];
@@ -53,4 +54,32 @@ test('an empty response or a failed request can be retried', async () => {
   const calls = mockPreview();
   await play();
   assert.deepEqual(calls, ['重试']);
+});
+
+test('the dialog and studio share identical previews, scoped to the current service and key', async () => {
+  const calls = mockPreview();
+  const dialog = {}, row = {};
+  loadState({ test: dialog });
+  const play = (owner, id, key = '', edits) => previewAudio(owner, '中文', {
+    text: '你好', custom_tts_model: { id, api_key: key, has_api_key: !key, ...edits },
+  });
+  const first = play(dialog, 'a', 'temporary');
+  dialog.script = { rows: [row] };
+  assert.equal(await play(row, 'a'), await first);
+  assert.equal(await play(row, 'a', '', { name: '改名', proxy: '' }), await first);
+  const other = await play(row, 'b');
+  invalidateServicePreviews('a');
+  assert.equal(await play(dialog, 'b'), other);
+  assert.notEqual(await play(row, 'a', 'replacement'), await first);
+  assert.equal(calls.length, 3);
+});
+
+test('repeated lines with three different readings do not evict one another', async () => {
+  const calls = mockPreview();
+  const rows = [{}, {}, {}];
+  loadState({ test: { script: { rows } } });
+  for (let i = 0; i < 2; i++)
+    for (const [index, row] of rows.entries())
+      await previewAudio(row, '中文', { text: '真的', expression_test: { emotion: index } });
+  assert.equal(calls.length, 3);
 });

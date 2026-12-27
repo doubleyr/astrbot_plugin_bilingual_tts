@@ -188,22 +188,28 @@ async def create_voice(post, cfg, req, name, sample, decode_clip):
         raise ValueError("阿里云百炼未返回有效音色 ID")
     voice_id = voice_id.strip()
 
-    for _ in range(15):
-        await asyncio.sleep(2)
-        status_res = await post(
-            cfg,
-            "api/v1/services/audio/tts/customization",
-            body={
-                "model": "voice-enrollment",
-                "input": {
-                    "action": "query_voice",
-                    "voice_id": voice_id,
+    async def wait_for_review():
+        for _ in range(15):
+            await asyncio.sleep(2)
+            result = await post(
+                cfg,
+                "api/v1/services/audio/tts/customization",
+                body={
+                    "model": "voice-enrollment",
+                    "input": {"action": "query_voice", "voice_id": voice_id},
                 },
-            },
-        )
-        status = ((status_res.get("output") or {}).get("status") or "").upper()
-        if status == "OK":
-            return voice_id
-        if status in ("UNDEPLOYED", "FAILED"):
-            raise ValueError("阿里云百炼音色复刻未通过审核，请更换清晰单人录音重试")
-    return voice_id
+            )
+            status = ((result.get("output") or {}).get("status") or "").upper()
+            if status in ("OK", "UNDEPLOYED", "FAILED"):
+                return status
+
+    # Creation has already succeeded. Keep the ID even if polling fails or runs out of time.
+    try:
+        status = await asyncio.wait_for(wait_for_review(), timeout=40)
+    except Exception:
+        status = None
+    if status == "OK":
+        return voice_id
+    if status in ("UNDEPLOYED", "FAILED"):
+        raise ValueError("阿里云百炼音色复刻未通过审核，请更换清晰单人录音重试")
+    return {"voice": voice_id, "pending": True, "saved": False}

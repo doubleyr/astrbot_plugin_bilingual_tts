@@ -14,8 +14,12 @@ _CONTROL = re.compile(
     re.IGNORECASE,
 )
 _TOKEN = re.compile(rf"(?P<example>{CODE_PATTERN.pattern})|{_CONTROL.pattern}", re.I | re.M)
-_INTENT = re.compile(r"""\sintent\s*=\s*['"]?(request|refuse)['"]?(?=\s|$)""", re.I)
 _SCORE = re.compile(r"""\sscore\s*=\s*['"]?([1-5])['"]?(?=\s|$)""", re.I)
+
+
+def may_have_code(text):
+    """Fast path for ordinary prose, shared with the speech cleaner."""
+    return "`" in text or "~~~" in text or "    " in text or "\t" in text
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,8 +27,6 @@ class ReplyText:
     body: str
     script: str = ""
     score: int | None = None
-    intent: str = "normal"
-    marker: bool = False
     changed: bool = False
 
     @property
@@ -36,12 +38,10 @@ def parse_reply(text: str, *, removed: list | None = None) -> ReplyText:
     if not text or ("<" not in text and "[" not in text):
         return ReplyText(text or "")
     body, lines = [], []
-    marker = False
     score = None
-    intent = "normal"
     opening = None
     start = 0
-    pattern = _TOKEN if "`" in text or "~~~" in text else _CONTROL
+    pattern = _TOKEN if may_have_code(text) else _CONTROL
     for token in pattern.finditer(text):
         if token.lastgroup == "example":
             continue
@@ -50,7 +50,6 @@ def parse_reply(text: str, *, removed: list | None = None) -> ReplyText:
         body.append(text[start : token.start()])
         start = token.end()
         if token["marker"]:
-            marker = True
             opening = None
         elif not token["close"]:
             opening = token
@@ -67,12 +66,9 @@ def parse_reply(text: str, *, removed: list | None = None) -> ReplyText:
             lines.append(line)
             if match := _SCORE.search(attrs):
                 score = max(score or 0, int(match[1]))
-            if match := _INTENT.search(attrs):
-                if intent != "refuse":
-                    intent = match[1].lower()
         else:
             opening = None
     if not start:
         return ReplyText(text)
     body.append(text[start:])
-    return ReplyText("".join(body).strip(), " ".join(lines), score, intent, marker, True)
+    return ReplyText("".join(body).strip(), " ".join(lines), score, changed=True)

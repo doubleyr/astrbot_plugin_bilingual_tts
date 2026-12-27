@@ -5,18 +5,18 @@ function sharedModel(v) {
     modelFor(v)?.model ||
     state.hostModels.get(v.tts_provider_id) ||
     v.model_id ||
-    Object.values(CTTS_PRESETS).find((o) => o.protocol === host?.protocol)?.model ||
+    host?.model ||
     ''
   );
 }
 const outputs = { 文字在前: 'text_then_voice', 语音在前: 'voice_then_text', 正文不等语音: 'text_async_voice', 仅发语音: 'voice_only' };
 const languages = ['跟随正文', '中文', '日语', '英语', '韩语', '粤语'];
-const fresh = () => ({
+const fresh = (legacy) => ({
   voice_language: '中文',
   output_mode: 'text_then_voice',
   speak_tendency: 50,
-  speak_probability: 50,
-  enable_smart_judge: true,
+  speak_probability: legacy?.enable_smart_judge === false ? normalizeProb(legacy.speak_probability) : 50,
+  enable_smart_judge: legacy?.enable_smart_judge !== false,
   enable_custom_judge: false,
   custom_judge_rules: '',
   enable_advanced_tts: true,
@@ -37,10 +37,10 @@ const uid = () =>
 const missingFields = (p) =>
   [
     !hasTargets(p) && '目标',
-    !p.muted && !state.voices[p.voice] && '声音',
-    !p.muted && state.voices[p.voice] && !controlsFor(state.voices[p.voice]) && '语音服务',
-    !p.muted && needsTone(state.voices[p.voice]) && '音色',
-    !p.muted && !ruleFor(p) && '规则',
+    !state.voices[p.voice] && '声音',
+    state.voices[p.voice] && !controlsFor(state.voices[p.voice]) && '语音服务',
+    needsTone(state.voices[p.voice]) && '音色',
+    !ruleFor(p) && '规则',
   ].filter(Boolean);
 const modelFor = (v) => state.models.find((m) => m.id === v?.active_custom_tts_id);
 const providerFor = (v) =>
@@ -139,7 +139,6 @@ function makePlan(row, id) {
     sessions: row.all_sessions ? ['', ...row.sessions] : [...row.sessions],
     users: [...(row.users || [])],
     enabled: row.enabled,
-    muted: row.muted,
     lang: s.voice_language,
     advanced: s.enable_advanced_tts !== false,
     smart: s.enable_smart_judge !== false,
@@ -156,7 +155,6 @@ export function serializePlan(p) {
     rule_id: ruleFor(p)?.id || '',
     expression: p.expression ?? null,
     enabled: p.enabled,
-    muted: p.muted,
     preset_id: state.voices[p.voice]?.id || '',
     target_mode: 'and',
     users: p.users,

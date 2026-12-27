@@ -305,7 +305,7 @@ function cloneManager(box, d, choices, visit, show) {
         ? `<label class="key-reset"><input type="checkbox" id="dsPreprocess"> 音频预处理（降噪与人声增强，enable_preprocess）</label>`
         : ''
     }
-    <small>创建时会将录音发给「${esc(label(d))}」，返回的音色 ID 自动存为预设。</small>`
+    <small>创建时会将录音发给「${esc(label(d))}」，确认创建成功后自动保存预设。</small>`
        : ''
    }
   </section>
@@ -1427,12 +1427,25 @@ function cloneManager(box, d, choices, visit, show) {
       body,
       (r) => {
         if (!r.voice) throw Error('未返回云端音色 ID，请先核对语音服务后台');
-        input.value = r.voice;
+        if (!r.pending) {
+          input.value = r.voice;
+          useDefault = false;
+        }
         search.value = '';
-        useDefault = archive = false;
+        archive = false;
         clips = false;
         stop();
         render();
+        if (r.pending) {
+          msg.textContent = '已提交，尚未确认音色可用。请稍后到服务后台查看，勿重复创建。请复制音色 ID，确认可用后手动填入。';
+          const id = document.createElement('input');
+          id.readOnly = true;
+          id.setAttribute('aria-label', '待确认的音色 ID');
+          id.value = r.voice;
+          id.onclick = () => id.select();
+          msg.append(id);
+          return;
+        }
         msg.textContent = r.unsaved
           ? '已创建，但保存预设失败。请记下音色 ID：' + r.voice
           : '已创建并保存为预设。';

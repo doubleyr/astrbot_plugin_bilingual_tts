@@ -44,7 +44,7 @@ from .catalog import ProviderCatalog
 from .cleaning import SpeechCleaner
 from .files import AudioFiles
 from .library import VoiceLibrary
-from .migration import LEGACY_KEYS
+from .migration import LEGACY_FREQUENCY, LEGACY_KEYS, is_legacy_plan
 from .plans import VoicePlans
 from .sessions import SessionDirectory
 from .validation import (
@@ -144,6 +144,8 @@ class Settings:
         plans = payload.get("voice_plans")
         if not isinstance(voices, list) or not isinstance(plans, list):
             raise ValueError("请刷新设置页，重新载入方案和声音")
+        if any(is_legacy_plan(row) for row in plans):
+            raise ValueError("方案格式已更新，请刷新设置页后重新保存")
         if any("expression" in row and row["expression"] is not None
                for row in self.config.get("voice_plans") or []) and payload.get("expression_version") != 2:
             raise ValueError("请刷新设置页，以保留情绪演绎参数")
@@ -239,6 +241,8 @@ class Settings:
                 # 多个旧声音的模型不一致时，保留原值直至用户明确统一。
                 if provider not in shared and model_name:
                     preset["model_id"] = model_name
+                if host and not model_name:
+                    model_name = self.catalog.provider_model_name(host)
             profile = effective_profile(protocol, model_name) if protocol else None
             if v.get("sample_id"):
                 sample = check_text(v["sample_id"], 32, True)
@@ -315,7 +319,7 @@ class Settings:
             raise ValueError("方案格式无效")
         name = check_text(row.get("name"), 255, True).strip()
         ps, ss = targets(row.get("personas")), targets(row.get("sessions"))
-        if any(type(row.get(k)) is not bool for k in ("enabled", "muted", "all_sessions")):
+        if any(type(row.get(k)) is not bool for k in ("enabled", "all_sessions")):
             raise ValueError(f"方案「{name}」开关格式错误")
         mode = row.get("target_mode", "and")
         if mode not in ("or", "and"):
@@ -343,7 +347,6 @@ class Settings:
         return dict(
             name=name,
             enabled=row["enabled"],
-            muted=row["muted"],
             personas=ps,
             sessions=ss,
             target_mode="and",
@@ -429,9 +432,8 @@ class Settings:
         except Exception:
             self.config.clear()
             self.config.update(previous)
-            self.plans.invalidate_runtime_caches()
             return False
-        self.plans.invalidate_runtime_caches(previous)
+        self.plans.settings_changed()
         self._last_write = None
         return True
 
@@ -459,10 +461,13 @@ class Settings:
         except (OSError, sqlite3.Error):
             library = []
             unavailable = True
+        revision = self.revision()
+        last = self._last_write
         return json_response(
             {
                 "version": PLUGIN_VERSION,
-                "revision": self.revision(),
+                "revision": revision,
+                "last_save_id": last[2] if last and last[1] == revision else "",
                 "library_unavailable": unavailable,
                 "library": library,
                 "personas": personas,
@@ -603,7 +608,7 @@ class Settings:
             expected = payload.get("revision")
             current = self.revision()
             token = self._digest(payload)
-            if self._last_write == (token, current):
+            if self._last_write and self._last_write[:2] == (token, current):
                 return self._save_result(current)
             conflict = {"saved": False, "conflict": True}
             if not isinstance(expected, dict) or expected.get("body") != current["body"]:
@@ -635,12 +640,14 @@ class Settings:
 
         previous = dict(self.config)
         self.config.update(parsed)
+        self.config.update(LEGACY_FREQUENCY)
         for key in (*LEGACY_KEYS, "audition_presets", "session_overrides"):
             self.config.pop(key, None)
         if not self._persist(previous):
             return error_response(SAVE_FAILED, status_code=500)
         revision = self.revision()
-        self._last_write = (token, revision)
+        save_id = payload.get("save_id")
+        self._last_write = (token, revision, save_id if isinstance(save_id, str) and len(save_id) <= 64 else "")
         return self._save_result(revision)
 
     def _save_result(self, revision):

@@ -24,7 +24,6 @@ import {
   normalizeProb,
   ruleFor,
   ruleUsers,
-  sharedModel,
   syncModels,
   suggestPreviewLanguage,
 } from './models.js';
@@ -113,10 +112,6 @@ function loadData(data) {
     samples: data.preview_samples,
     test: { voice: r.voice_presets.length ? 0 : -1, words: '', language: '日语' },
   });
-  for (const host of state.providers) {
-    const ids = new Set(state.voices.filter((v) => v.tts_provider_id === host.id).map(sharedModel));
-    if (ids.size === 1 && !state.hostModels.has(host.id)) state.hostModels.set(host.id, [...ids][0]);
-  }
   syncModels();
   state.plans = r.voice_plans.map(makePlan);
   targetIndex.next = state.plans.length;
@@ -408,10 +403,6 @@ list.addEventListener('change', (e) => {
       p[k] = Math.max(Number(e.target.min), Math.min(Number(e.target.max), Math.round(parsed)));
     }
     e.target.value = p[k];
-  } else if (k === 'out') {
-    p.muted = e.target.value === '仅发文字';
-    if (!p.muted) p.out = e.target.value;
-    refresh(p);
   } else if (k === 'lang' && e.target.value === '自定义…') {
     const wrap = e.target.closest('.select-wrap');
     wrap.hidden = true;

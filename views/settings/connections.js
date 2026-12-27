@@ -16,6 +16,7 @@ import { bounded, bridge } from './bridge.js';
 import { refresh } from './plans.js';
 import { displayVoice } from './studio.js';
 import { endSample } from './player.js';
+import { invalidateServicePreviews } from './preview-audio.js';
 function openConnectionPicker({
   current = '',
   onSelect,
@@ -50,10 +51,7 @@ function openConnectionPicker({
       const key = 'p:' + h.id,
         sel = current === key;
       const users = state.voices.filter((o) => o.tts_provider_id === h.id).length;
-      const hModel =
-        state.hostModels.get(h.id) ||
-        Object.values(CTTS_PRESETS).find((o) => o.protocol === h.protocol)?.model ||
-        '';
+      const hModel = state.hostModels.get(h.id) || h.model;
       const sub = [protocols[h.protocol], hModel, users ? users + ' 个声音共用' : '', 'AstrBot 托管']
         .filter(Boolean)
         .join(' · ');
@@ -100,7 +98,7 @@ function openConnectionPicker({
 }
 const knownModels = {
   openai: ['gpt-4o-mini-tts', 'tts-1', 'tts-1-hd'],
-  fish_audio: ['s1', 's2-pro', 'speech-1.5'],
+  fish_audio: ['s1', 's3-pro', 's2-pro', 'speech-1.5'],
   minimax: ['speech-2.8-hd', 'speech-2.8-turbo', 'speech-02-hd', 'speech-02-turbo'],
   mimo: ['mimo-v2.5-tts', 'mimo-v2.5-tts-voicedesign'],
   elevenlabs: ['eleven_multilingual_v2', 'eleven_flash_v2_5', 'eleven_v3', 'eleven_v4', 'eleven_v4_turbo'],
@@ -225,11 +223,12 @@ function renderNoticeHtml(notice) {
   if (!notice) return '';
   return `<div class="conn-warn${notice.warn ? ' is-warn' : ''}" role="${notice.warn ? 'alert' : 'status'}"><strong>${esc(notice.title)}</strong><span>${esc(notice.body)}</span></div>`;
 }
-function modelFields(value) {
+const probeHint = '可手填模型 ID，或点「测试连接」获取列表。测试时可能会试读“你好”并产生费用。';
+function modelFields(value = '') {
   return `<div class="field"><label for="catalog">语音模型</label>
   <div class="select-wrap"><select id="catalog"></select>${icon('down')}</div>
   <input id="modelId" aria-label="自定义模型 ID" maxlength="120" placeholder="输入模型 ID" value="${esc(value)}">
-  <small id="probeStatus" role="status">点「测试连接」获取模型列表，也可以手填模型 ID。</small></div>`;
+  <small id="probeStatus" role="status">${probeHint}</small></div>`;
 }
 function bindCatalog(protocol, request) {
   const picker = $('#catalog'),
@@ -254,7 +253,7 @@ function bindCatalog(protocol, request) {
   const reset = () => {
     generation++;
     btn.disabled = false;
-    status.textContent = '点「测试连接」获取模型列表，也可以手填模型 ID。';
+    status.textContent = probeHint;
     fill();
   };
   for (const el of dialog.querySelectorAll('#url,#key,#proxy,#preset,#protocol')) {
@@ -315,7 +314,7 @@ function editHost(host, v, back) {
     `<p>${esc(host.label || host.id)} · ${esc(protocols[host.protocol])}</p>
   <small>API 地址和 Key 由 AstrBot 管理。</small>
   ${hostNotice}
-  ${modelFields(sharedModel(v))}
+  ${modelFields(v.tts_provider_id === host.id ? sharedModel(v) : state.hostModels.get(host.id) || host.model)}
   <small class="usage">${conflict ? '旧声音使用了不同模型。确认后将统一模型。' : ''}此设置影响共用服务的 ${used.length} 个声音。</small>${errorBox}`,
     '<button class="btn soft" id="ping">测试连接</button>' + ok('确定'),
     back
@@ -426,8 +425,11 @@ function editModel(existing, done, back, draft) {
     const proto = $('#protocol').value;
     $('#modelId').value = (knownModels[proto] || [''])[0];
     if (!existing) {
-      const preset = Object.values(CTTS_PRESETS).find((o) => o.protocol === proto);
-      if (preset) $('#url').value = preset.base_url;
+      const preset = CTTS_PRESETS[proto] || Object.values(CTTS_PRESETS).find((o) => o.protocol === proto);
+      if (preset && $('#url').value !== preset.base_url) {
+        $('#url').value = preset.base_url;
+        $('#key').value = '';
+      }
     }
     syncProtoUI();
   };
@@ -504,6 +506,8 @@ function editModel(existing, done, back, draft) {
         }
       }
     }
+    if (existing && ((existing.api_key || '') !== o.api_key || !!existing.has_api_key !== o.has_api_key))
+      invalidateServicePreviews(existing.id);
     if (existing) Object.assign(existing, o);
     else state.models.push(o);
     syncModels();

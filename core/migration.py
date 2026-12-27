@@ -8,16 +8,23 @@ from ..defaults import PLUGIN_DISPLAY_NAME
 from ..providers import AUDIO_PROFILES
 from .validation import (
     clamp_int,
+    legacy_percent,
     normalize_custom_tts_models,
     snap_tendency,
-    speech_probability,
 )
 
+# AstrBot removes unknown keys before the plugin starts. Empty sentinels
+# preserve old values through that pass without triggering another migration.
+LEGACY_FREQUENCY = {"trigger_mode": "", "trigger_probability": -1}
 LEGACY_KEYS = (
     "custom_language", "dual_output", "voice_first", "decision_provider_id",
     "enable_text_clean", "custom_clean_rules", "max_voice_length", "custom_prompt_template",
-    "trigger_mode", "trigger_probability", "judge_provider_id", "enable_tool_calling",
+    "judge_provider_id", "enable_tool_calling",
 )
+
+
+def is_legacy_plan(row):
+    return isinstance(row, dict) and "muted" in row
 
 
 class LegacyMigration:
@@ -25,6 +32,21 @@ class LegacyMigration:
         self.config = config
 
     def migrate_legacy_config(self):
+        changed = self._upgrade_settings()
+        # Keep the first matching plan and its scope. An empty voice selection
+        # cannot start speaking or pass a turn to a lower-priority plan.
+        for row in self.config.get("voice_plans") or ():
+            if is_legacy_plan(row):
+                if row.pop("muted"):
+                    row["preset_id"] = ""
+                changed = True
+        if changed:
+            try:
+                self.config.save_config()
+            except Exception as exc:
+                logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 迁移旧配置保存失败 ({type(exc).__name__})")
+
+    def _upgrade_settings(self):
         """Keep the original voice selection and support the pre-plan configuration."""
         config = self.config
         # v1.2 selected the first connection implicitly. Never apply this to a newer, empty selection.
@@ -38,8 +60,10 @@ class LegacyMigration:
                         models[i] = dict(saved, id=model["id"])
                 config["custom_tts_models"] = models
                 config["active_custom_tts_id"] = models[0]["id"]
-        if not any(k in config for k in LEGACY_KEYS):
-            return
+        old_mode = config.get("trigger_mode")
+        old_probability = config.get("trigger_probability", -1)
+        if not old_mode and old_probability == -1 and not any(k in config for k in LEGACY_KEYS):
+            return False
 
         language = str(config.get("custom_language") or "").strip()
         if language and not str(config.get("voice_language") or "").strip():
@@ -47,13 +71,15 @@ class LegacyMigration:
         if "dual_output" in config or "voice_first" in config:
             mode = "voice_then_text" if config.get("voice_first", True) else "text_then_voice"
             config.setdefault("output_mode", mode if config.get("dual_output", True) else "voice_only")
-        if "trigger_mode" in config:
-            config.setdefault("enable_smart_judge", str(config["trigger_mode"]).strip() != "probability")
+        if old_mode in ("probability", "smart"):
+            config["enable_smart_judge"] = old_mode == "smart"
         if "enable_tool_calling" in config:
             config.setdefault("enable_advanced_tts", bool(config["enable_tool_calling"]))
-        if "trigger_probability" in config:
-            # 0% still means invitation only. Do not round a probability to a smart tier.
-            probability = speech_probability(config)
+        if old_probability != -1:
+            try:
+                probability = legacy_percent(old_probability)
+            except (TypeError, ValueError, OverflowError):
+                probability = 50
             config["speak_probability"] = probability
             fallback = 50 if config.get("enable_smart_judge", True) else probability
             config["speak_tendency"] = snap_tendency(config.get("speak_tendency", fallback))
@@ -69,9 +95,7 @@ class LegacyMigration:
             "group_cooldown": clamp_int(adv.get("group_cooldown"), 0, 0, 3600),
             "custom_prompt_template": str(adv.get("custom_prompt_template", config.get("custom_prompt_template")) or "").strip(),
         }
+        config.update(LEGACY_FREQUENCY)
         for key in LEGACY_KEYS:
             config.pop(key, None)
-        try:
-            config.save_config()
-        except Exception as exc:
-            logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 迁移旧配置保存失败 ({type(exc).__name__})")
+        return True

@@ -4,17 +4,14 @@ from __future__ import annotations
 
 import time
 from collections import Counter, OrderedDict
+from weakref import WeakValueDictionary
 
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.message_components import Plain, Record
 
 from ..defaults import (
-    CODE_PATTERN,
-    INTENT_SPEAK_PATTERN,
     MAX_RHYTHM_SESSIONS,
     MAX_SESSION_TRANSCRIPTS,
-    NEGATED_VOICE_REQUEST,
-    VOICE_HELP_PATTERN,
     VOICE_TRANSCRIPT_TTL_SEC,
 )
 from .diagnostics import TurnLogs, step
@@ -29,6 +26,8 @@ class ConversationRhythm:
         self.sessions = sessions
         self.group_last_voice_ts: dict[tuple[str, str], float] = {}
         self._last_cooldown_prune_ts: float = 0.0
+        # Keep a place while synthesizing/sending, without retaining abandoned replies.
+        self.in_flight = WeakValueDictionary()
         self.voice_transcripts: OrderedDict[tuple[str, str], list[tuple[float, str, str]]] = OrderedDict()
         self.delivery_counts = Counter()
         self.decisions = Counter()
@@ -61,45 +60,32 @@ class ConversationRhythm:
         for k in expired:
             self.group_last_voice_ts.pop(k, None)
 
-    def is_group_in_cooldown(self, event: AstrMessageEvent) -> bool:
-        cooldown = self.plans.get_group_cooldown()
-        if cooldown <= 0:
-            return False
-        gkey = self._get_group_key(event)
-        if not gkey:
-            return False
-        last_ts = self.group_last_voice_ts.get(gkey)
-        return last_ts is not None and (time.monotonic() - last_ts) < cooldown
+    def is_group_in_cooldown(self, event):
+        interval = self.plans.get_group_cooldown()
+        key = self._get_group_key(event) if interval else ""
+        return bool(key and self._busy(key, interval))
 
-    def try_reserve_group_cooldown(
-        self, event: AstrMessageEvent
-    ) -> tuple[bool, tuple[str, str] | str, tuple[float, float | None] | None]:
-        """原子预占群冷却时间槽，防止高并发群聊多条消息同时绕过冷却。"""
-        cooldown = self.plans.get_group_cooldown()
-        if cooldown <= 0:
-            return True, "", None
-        gkey = self._get_group_key(event)
-        if not gkey:
-            return True, "", None
-        now = time.monotonic()
-        self._prune_expired_cooldowns(now)
-        prev_ts = self.group_last_voice_ts.get(gkey)
-        if prev_ts is not None and (now - prev_ts) < cooldown:
-            return False, gkey, None
-        self.group_last_voice_ts[gkey] = now
-        return True, gkey, (now, prev_ts)
+    def _busy(self, key, interval):
+        last = self.group_last_voice_ts.get(key)
+        return key in self.in_flight or (last is not None and time.monotonic() - last < interval)
 
-    def rollback_group_cooldown(self, gkey, reservation: tuple[float, float | None] | None):
-        if not gkey or reservation is None:
-            return
-        reserved_at, prev_ts = reservation
-        # 旧请求超时期间，另一条消息可能已成功预占下一次冷却。
-        if self.group_last_voice_ts.get(gkey) != reserved_at:
-            return
-        if prev_ts is None:
-            self.group_last_voice_ts.pop(gkey, None)
-        else:
-            self.group_last_voice_ts[gkey] = prev_ts
+    def reserve_group(self, event, speech):
+        """Empty key means no cooldown. None means another turn owns this group."""
+        interval = self.plans.get_group_cooldown()
+        key = self._get_group_key(event) if interval else ""
+        if key:
+            if self._busy(key, interval):
+                return None
+            self.in_flight[key] = speech
+        return key
+
+    def finish_group(self, key, speech, sent=False):
+        if key and self.in_flight.get(key) is speech:
+            del self.in_flight[key]
+            if sent:
+                now = time.monotonic()
+                self.group_last_voice_ts[key] = now
+                self._prune_expired_cooldowns(now)
 
     def delivery_key(self, event: AstrMessageEvent, *, group=False):
         umo, group_id, _, canonical = self.sessions.extract_event_identity(event)
@@ -107,35 +93,8 @@ class ConversationRhythm:
         return (str(bot or ""), (canonical or umo or group_id) if group else umo)
 
     @staticmethod
-    def detect_voice_intent(user_msg: str) -> str:
-        if not user_msg:
-            return ""
-        if "`" in user_msg or "~~~" in user_msg:
-            user_msg = CODE_PATTERN.sub(" ", user_msg)
-        if NEGATED_VOICE_REQUEST.search(user_msg):
-            return "refuse"
-        # Only check for a help question when the text looks like an invitation.
-        if INTENT_SPEAK_PATTERN.search(user_msg) and not VOICE_HELP_PATTERN.search(user_msg):
-            return "request"
-        return ""
-
-    @staticmethod
     def threshold(tendency):
-        return {25: 4, 50: 3, 75: 2, 100: 1}.get(tendency)
-
-    def allow_intent(self, event, intent):
-        state = reply_state(event)
-        if intent == "refuse" or state.intent == "refuse":
-            self.skip(event, "refuse")
-            return False
-        if intent == "request":
-            state.intent = "request"
-            step(event, "intent", "request", outcome="pending")
-        block = state.invitation_only
-        if block and state.intent != "request":
-            self.skip(event, block)
-            return False
-        return True
+        return {0: 5, 25: 4, 50: 3, 75: 2, 100: 1}[tendency]
 
     def _transcript_key(self, event):
         # Keep isolated sessions distinct even though cooldowns are group-wide.
@@ -237,3 +196,4 @@ class ConversationRhythm:
         self.delivery_counts.clear()
         self.voice_transcripts.clear()
         self.group_last_voice_ts.clear()
+        self.in_flight.clear()

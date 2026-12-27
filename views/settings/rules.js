@@ -126,8 +126,8 @@ function editRule(existing, p, back, copy, local = false) {
     local ? '编辑当前方案的规则' : existing ? '编辑语音规则' : copy ? '复制语音规则' : '新建语音规则',
     `<div class="rule-editor">${info}${summary}<div class="rule-grid">
   ${section('chat', '自定义判断', '智能判断开启时，模型会参考这些条件给发声场景打分。', custom, 'enable_custom_judge')}
-  ${section('spark', '文本清洗', '朗读前自动去掉网址、格式符号和动作描写；自定义替换每行一条（原词 => 替换词，只写原词则删除）。', optional('自定义替换', 'custom_clean_rules', clean), 'enable_text_clean')}
-  ${section('shield', '跳过代码和链接', '只略过台词中的代码和链接，其他部分照常朗读。额外条件单独生效。', optional('额外跳过条件', 'skip_regex_rules', skip), 'skip_code_and_url')}
+  ${section('spark', '文本清洗', '朗读前去掉格式符号和动作描写。自定义替换每行一条（原词 => 替换词，只写原词则删除）。', optional('自定义替换', 'custom_clean_rules', clean), 'enable_text_clean')}
+  ${section('shield', '跳过代码和链接', '开启后只略过台词中的代码和网址，其他部分照常朗读。关闭后不再自动跳过。额外条件单独生效。', optional('额外跳过条件', 'skip_regex_rules', skip), 'skip_code_and_url')}
   ${section('rule', '双语提示词', '两种模式共用，指定语音语言后生效；{lang} 代表目标语种，格式标签由插件自动处理。', optional('自定义台词要求', 'custom_prompt_template', prompt))}
   </div>${errorBox}</div>`,
     ok(local ? '保存规则' : p ? '创建并选用' : existing ? '确定' : '创建规则'),

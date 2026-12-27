@@ -208,7 +208,7 @@ class SpeechTool:
         return base * (factor if smart else max(0.85, min(1.15, factor)))
 
     async def send_voice_message_tool_scoped(
-        self, event, text, language, emotion, speed, reply_text, style="", intensity=None, score=None, voice_intent="normal"
+        self, event, text, language, emotion, speed, reply_text, style="", intensity=None, score=None
     ):
         reply = reply_state(event)
         entered = time.monotonic()
@@ -251,14 +251,13 @@ class SpeechTool:
 
         content(event, "body", plan.body if plan else reply_text)
         score = score if type(score) in (int, float) and score in (1, 2, 3, 4, 5) else None
-        intent = voice_intent if voice_intent in ("request", "refuse") else "normal"
         output_mode = self.plans.get_output_mode()
         if plan and conflicting_voice(plan.decision):
             reply.attempted = True
             self.rhythm.skip(event, "conflicting_voice")
             return finish("同一正文的语音参数冲突，保留文字。")
         speech_text = self.delivery.prepare_line(
-            event, str(text or "").strip(), intent, score, source="tool",
+            event, str(text or "").strip(), score, source="tool",
             emotion=str(emotion or "")[:120], style=str(style or "")[:80],
             intensity=intensity if type(intensity) in (int, float) and 0 <= intensity <= 1 else None,
             speed=str(speed)[:20],

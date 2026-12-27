@@ -52,8 +52,8 @@ def _voice_args(call):
             args = json.loads(args)
         if isinstance(args, dict) and args:
             # Normalize omitted tool defaults without rewriting the host's tool history.
-            return {"language": "", "emotion": "", "speed": 1.0, "style": "", "intensity": None,
-                    "score": None, "voice_intent": "normal", **args}
+            return {"text": "", "language": "", "emotion": "", "speed": 1.0, "style": "", "intensity": None,
+                    "score": None, **args}
     except (TypeError, ValueError, RecursionError):
         pass
     return None
@@ -240,12 +240,10 @@ class ReplyState:
     voice: VoiceSnapshot | None = None
     mode: str = ""
     decision: str = ""
-    intent: str = ""
     threshold: int | None = None
     probability: int | None = None
     draw: float | None = None
     blocked: str = ""
-    invitation_only: str = ""
     skip: str = ""
 
     # Native agent and presenter run concurrently.

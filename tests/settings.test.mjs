@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   addSession, controlsFor, fresh, hasTargets, makePlan, mergeTargets, selectSession, syncModels,
-  serializePlan, suggestPreviewLanguage,
+  missingFields, outputs, serializePlan, sharedModel, suggestPreviewLanguage,
 } from '../views/settings/models.js';
 import { loadState, targetIndex } from '../views/settings/store.js';
 import { builtinVoiceName, builtinVoicesFor } from '../views/settings/presets.js';
@@ -11,7 +11,7 @@ import { builtinVoiceName, builtinVoicesFor } from '../views/settings/presets.js
 function savedPlan() {
   loadState({ voices: [{ id: 'voice' }], rules: [{ id: 'rule' }] });
   return {
-    name: '会话方案', enabled: true, muted: false, target_mode: 'and',
+    name: '会话方案', enabled: true, target_mode: 'and',
     preset_id: 'voice', rule_id: 'rule', expression: null,
     personas: ['qq:GroupMessage:12', '旧人格'], sessions: ['qq:GroupMessage:12'],
     users: ['@qq/123'], all_sessions: false, settings: fresh(),
@@ -52,6 +52,17 @@ test('a specific conversation and all conversations cannot be newly selected tog
   assert.equal(hasTargets(plan), false);
 });
 
+test('an unassigned plan keeps its scope and needs a voice in every output mode', () => {
+  const row = { ...savedPlan(), preset_id: '' };
+  assert.deepEqual(Object.values(outputs), ['text_then_voice', 'voice_then_text', 'text_async_voice', 'voice_only']);
+  for (const output_mode of Object.values(outputs)) {
+    row.settings.output_mode = output_mode;
+    const plan = makePlan(row, 0);
+    assert.deepEqual(missingFields(plan), ['声音']);
+    assert.deepEqual(serializePlan(plan), row);
+  }
+});
+
 test('legacy probability survives switching modes and saving unrelated fields', () => {
   const row = savedPlan();
   delete row.settings.speak_probability;
@@ -64,6 +75,16 @@ test('legacy probability survives switching modes and saving unrelated fields', 
   assert.equal(settings.speak_tendency, 25);
   assert.equal(settings.speak_probability, 37);
   assert.equal(settings.voice_language, '英语');
+});
+
+test('the first manually created plan can inherit an old probability, including zero', () => {
+  for (const probability of [0, 37]) {
+    const first = fresh({ enable_smart_judge: false, speak_probability: probability });
+    assert.equal(first.enable_smart_judge, false);
+    assert.equal(first.speak_probability, probability);
+  }
+  assert.equal(fresh().enable_smart_judge, true);
+  assert.equal(fresh({ enable_smart_judge: true, speak_probability: 37 }).speak_probability, 50);
 });
 
 test('preview examples follow the plan until the user edits a script or chooses a language', () => {
@@ -95,6 +116,22 @@ test('voice search uses the catalog of the selected service, model and region', 
       assert.equal(builtinVoiceName(protocol, model, voice, url), name);
     }
   }
+});
+
+test('a hosted connection uses its actual model unless the user chose a different one', () => {
+  const provider = { id: 'host', protocol: 'openai', model: 'tts-1' };
+  const voice = { tts_provider_id: provider.id };
+  const hostModels = new Map();
+  loadState({ providers: [provider], models: [], voices: [voice], hostModels });
+  syncModels();
+  assert.equal(sharedModel(voice), 'tts-1');
+  assert.equal(hostModels.size, 0);
+  delete provider.model;
+  assert.equal(sharedModel(voice), '');
+  voice.model_id = 'tts-1-hd';
+  assert.equal(sharedModel(voice), 'tts-1-hd');
+  hostModels.set(provider.id, 'gpt-4o-mini-tts');
+  assert.equal(sharedModel(voice), 'gpt-4o-mini-tts');
 });
 
 test('unknown services stay editable without enabling preview or erasing their settings', () => {

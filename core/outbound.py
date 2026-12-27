@@ -7,6 +7,7 @@ from collections import Counter
 from astrbot.api.message_components import Plain
 
 from .diagnostics import step
+from .turn import reply_state
 
 
 def rejected(response):
@@ -17,12 +18,37 @@ def rejected(response):
 
 
 def is_stock_webchat(sender):
+    if getattr(sender, "_btts_webchat", None) is True:
+        return True
     method = getattr(sender, "__func__", None)
     if not (getattr(method, "__module__", "") or "").endswith(".webchat_event"):
         return False
     from astrbot.core.platform.sources.webchat.webchat_event import WebChatMessageEvent
 
     return method is WebChatMessageEvent.send
+
+
+def guard_webchat_close(event, join):
+    """Only hold this request's end frame. Failed body sends may have no callback."""
+    original = getattr(event, "send", None)
+    if not is_stock_webchat(original):
+        return
+    local = "send" in vars(event)
+
+    async def send(message):
+        if message is None:
+            try:
+                await join.wait()
+            finally:
+                if getattr(event, "send", None) is send:
+                    if local:
+                        event.send = original
+                    else:
+                        del event.send
+        return await original(message)
+
+    send._btts_webchat = True
+    event.send = send
 
 
 async def send_webchat(event, chain):
@@ -61,8 +87,8 @@ class BodyReceipt:
     and prefixing. Observe only this event, without changing the adapter class.
     """
 
-    def __init__(self, event, result, *, wait_voice=False):
-        self.wait_voice = wait_voice
+    def __init__(self, event, result, *, cancel_voice=None):
+        self.cancel_voice = cancel_voice
         self.start = time.monotonic()
         self.result = result
         self.required = None
@@ -71,13 +97,13 @@ class BodyReceipt:
         self.local = "send" in vars(event)
 
         async def observe(*args, **kwargs):
-            if event.get_result() is not result:
+            message = args[0] if args else kwargs.get("message", kwargs.get("chain"))
+            if event.get_result() is not result or (message is None and is_stock_webchat(self.original)):
                 self.restore(event)
                 return await self.original(*args, **kwargs)
             # Splitting happens after decoration, before the first send.
             if self.required is None:
                 self.required = _plain_ids(result)
-            message = args[0] if args else kwargs.get("message", kwargs.get("chain"))
             parts = _plain_ids(message)
             started = time.monotonic()
             try:
@@ -88,23 +114,31 @@ class BodyReceipt:
             except BaseException as exc:
                 if parts:
                     step(event, "body", "failed", start=started, error=type(exc).__name__,
-                         outcome="unconfirmed" if self.wait_voice else None)
-                    self.restore(event)
+                         outcome="unconfirmed" if self.cancel_voice else None)
+                    self.cancel(event)
                 raise
             failed = rejected(response)
             if parts:
                 step(event, "body", "rejected" if failed else "returned", start=started,
                      parts=sum(parts.values()), required=sum(self.required.values()),
-                     outcome="unconfirmed" if failed and self.wait_voice else None)
+                     outcome="unconfirmed" if failed and self.cancel_voice else None)
                 if not failed:
                     self.delivered.update(parts)
-            if (parts and failed) or self.complete() or not self.required:
+            if parts and failed:
+                self.cancel(event)
+            elif self.complete() or not self.required:
                 self.restore(event)
             return response
 
         self.observe = observe
         if callable(self.original):
             event.send = observe
+
+    def cancel(self, event):
+        # A failed adapter may never run the host's after-send hook.
+        self.restore(event)
+        if self.cancel_voice and (speech := reply_state(event).take_pending()):
+            self.cancel_voice(speech)
 
     def restore(self, event):
         if getattr(event, "send", None) is self.observe:

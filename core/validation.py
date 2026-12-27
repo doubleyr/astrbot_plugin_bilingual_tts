@@ -14,7 +14,7 @@ from ..defaults import (
     VOICE_ADVANCED,
     VOICE_FIELDS,
 )
-from ..providers import AUDIO_PROFILES, codec
+from ..providers import AUDIO_PROFILES, codec, effective_profile
 
 
 def clamp_int(raw: Any, default: int, lo: int, hi: int) -> int:
@@ -109,9 +109,10 @@ def normalize_custom_tts_models(raw: Any, *, preserve_unknown=False) -> list[dic
         proxy = normalize_proxy_url(item.get("proxy"))
         model = str(item.get("model") or "").strip()[:120]
         voice_id = str(item.get("voice_id") or "").strip()[:200]
-        fmt = str(item.get("format") or "mp3").strip().lower()
+        default_format = effective_profile(protocol, model).get("formats", ["mp3"])[0]
+        fmt = str(item.get("format") or default_format).strip().lower()
         if fmt not in VALID_CUSTOM_FORMATS:
-            fmt = "mp3"
+            fmt = default_format
         try:
             speed = float(item.get("speed", 1.0))
             if not math.isfinite(speed):

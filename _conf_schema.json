@@ -63,9 +63,21 @@
     "default": "日语",
     "invisible": true
   },
+  "trigger_mode": {
+    "description": "旧版触发方式（仅升级时读取）",
+    "type": "string",
+    "default": "",
+    "invisible": true
+  },
+  "trigger_probability": {
+    "description": "旧版触发概率（仅升级时读取）",
+    "type": "float",
+    "default": -1,
+    "invisible": true
+  },
   "enable_smart_judge": {
     "description": "智能判断说话时机",
-    "hint": "由模型按当前场景评分，发声门槛只取决于所选档位。用户明确要求语音时可跳过评分。",
+    "hint": "由模型按当前场景评分，发声门槛只取决于所选档位。",
     "obvious_hint": false,
     "type": "bool",
     "default": true,
@@ -73,7 +85,7 @@
   },
   "speak_tendency": {
     "description": "说话倾向",
-    "hint": "智能判断按应邀、偶尔、日常、主动、总是五档选择场景。按概率时使用独立的触发概率。",
+    "hint": "智能判断按极少、偶尔、日常、主动、频繁五档选择场景。按概率时使用独立的触发概率。",
     "obvious_hint": false,
     "type": "int",
     "slider": {

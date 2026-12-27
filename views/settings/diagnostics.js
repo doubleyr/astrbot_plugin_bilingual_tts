@@ -4,15 +4,15 @@ import { flushChanges } from './sync.js';
 import { bridge, bounded } from './bridge.js';
 
 const decisions = {
-  eligible: '交给模型判断', disabled: '总开关关闭', unmatched: '未匹配方案',
-  incomplete: '方案缺少配置', muted_plan: '仅发文字', changed: '方案已更改',
+  eligible: '等待模型回复', disabled: '总开关关闭', unmatched: '未匹配方案',
+  incomplete: '方案缺少配置', changed: '方案已更改',
   unsupported_platform: '当前平台或场景不支持',
-  refuse: '用户只要文字', cooldown: '群聊冷却', invite: '仅应邀', probability: '未抽中',
+  cooldown: '群聊冷却', probability: '未抽中',
 };
 const skips = {
   invalid_rule: '清洗规则无效', conflicting_voice: '语音参数冲突，已保留正文',
   streaming_order: '流式输出无法保留指定顺序',
-  no_tool: '未调用语音工具', no_tag: '未给语音标记', score: '评分未通过',
+  no_tool: '未调用语音工具', no_tag: '未给语音标记', score: '缺少评分或分数不足',
   cooldown: '群聊冷却', short: '没有可朗读内容', long: '超过字数上限',
 };
 const results = {
@@ -32,20 +32,20 @@ function distribution(title, labels, counts = {}) {
 const labels = {
   ...decisions, ...skips, ...results, pending: '处理中', waiting_body: '等待正文回调',
   no_hook: '超过一分钟未见正文回调', incomplete_turn: '超过一分钟未见后续', unconfirmed: '正文未全部确认',
-  request: '用户要求语音', normal: '常规', simple: '简单模式', tool: '工具模式',
-  unfinished: '缺少完整正文或仍有其他工具任务', legacy_score: '旧标签采用默认分', fallback: '未调用工具，按简单模式处理标签', unchanged: '原样朗读',
+  simple: '简单模式', tool: '工具模式',
+  unfinished: '缺少完整正文或仍有其他工具任务', fallback: '未调用工具，按简单模式处理标签', unchanged: '原样朗读',
   started: '开始', submitted: '已入队', ready: '就绪', returned: '正常返回', rejected: '拒收',
   failed: '失败', confirmed: '全部文字接口已返回', receipt: '取得消息编号', accepted: '已受理',
   retry: '等待重试', synthesize: '请求合成', download: '下载音频', resolved: '实际参数',
   text_then_voice: '文字在前', voice_then_text: '语音在前', voice_only: '仅发语音', text_async_voice: '正文不等语音',
 };
 const stages = {
-  decision: '判断', intent: '意愿', mode: '模式', skip: '跳过', model: '等待模型回复',
+  decision: '判断', mode: '模式', skip: '跳过', model: '等待模型回复',
   expression: '演绎调整', clean: '台词', queue: '排队', synthesis: '合成', request: '服务请求', parameters: '演绎',
   body: '正文', send: '语音发送', delivery: '语音结果',
 };
 const fields = {
-  score: '评分', threshold: '门槛', probability: '概率 %', draw: '抽样值', intent: '意愿', emotion: '情绪',
+  score: '评分', threshold: '门槛', probability: '概率 %', draw: '抽样值', emotion: '情绪',
   style: '风格', intensity: '强度', speed: '语速', before: '原字数', after: '处理后', service: '连接',
   http: 'HTTP', wait_ms: '等待毫秒', limit: '并发上限', budget: '超时秒数', retries: '允许重试', attempt: '第几次', protocol: '协议',
   model: '模型', voice: '音色', strength: '强度参数', notes: '说明', platform: '平台', message_id: '消息编号',
@@ -60,7 +60,7 @@ function describe(row) {
   for (const s of row.steps) {
     const values = Object.entries(s).filter(([k, v]) => fields[k] && v != null && v !== '' &&
       (typeof v !== 'object' || Object.keys(v).length)).map(([k, v]) =>
-      fields[k] + ' ' + (k === 'intent' ? label(v) : k === 'draw' ? v.toFixed(4) :
+      fields[k] + ' ' + (k === 'draw' ? v.toFixed(4) :
         typeof v === 'object' ? JSON.stringify(v) : v));
     const status = s.stage === 'clean' && s.status === 'changed' ? '已清洗' : label(s.status);
     lines.push(['+' + s.at + ' ms', stages[s.stage], status, s.ms == null ? '' : duration(s.ms),
@@ -120,7 +120,7 @@ export function mountDiagnostics(parent) {
       <details><summary>本次加载统计</summary><div class="distributions">${distribution('发声判断', decisions, data.decisions)}
         ${distribution('语音处理', results, data.counts)}${distribution('合成前跳过', { ...decisions, ...skips, blocked: results.blocked }, data.skips)}</div>
         <p>最近接口正常返回的对话总耗时中位数 ${duration(data.median)}，P95 ${duration(data.p95)}。</p>
-        <p>判断按首次决策统计，点名要语音可以覆盖未抽中和仅应邀。每个连接独立排队，最长 30 秒。修改上限后，下次有任务加入或结束时生效。</p></details>
+        <p>每轮只统计一次判断。每个连接独立排队，最长 30 秒。修改上限后，下次有任务加入或结束时生效。</p></details>
       <div class="logActions"><h4>最近对话</h4><button class="btn soft" data-export>导出全部日志</button>
         <button class="btn" data-clear>清空记录</button></div>
       <small>保留最近 200 轮，重载清空。总耗时从本轮判断算起，并行步骤会重叠。接口返回无法证明客户端收到。</small>
@@ -186,13 +186,24 @@ export function mountDiagnostics(parent) {
     root.inert = true;
     status.textContent = '正在更新…';
     try {
-      const data = await bounded(payload ? bridge.apiPost('diagnostics', payload) : bridge.apiGet('diagnostics'));
+      let data;
+      try {
+        data = await bounded(payload ? bridge.apiPost('diagnostics', payload) : bridge.apiGet('diagnostics'));
+      } catch (error) {
+        // A lost reply does not tell us whether recording actually stopped.
+        if (payload?.debug == null || parent.hidden) throw error;
+        data = await bounded(bridge.apiGet('diagnostics'));
+      }
       if (!section.isConnected || parent.hidden) return;
       render(data);
-      status.textContent = '已更新 · ' + new Date().toLocaleTimeString();
+      status.textContent = payload?.debug != null && payload.debug !== data.debug
+        ? '修改未生效，已显示当前记录状态，请重试。'
+        : '已更新 · ' + new Date().toLocaleTimeString();
     } catch {
-      if (payload && 'debug' in payload) root.querySelector('[type=checkbox]').checked = !payload.debug;
-      status.textContent = '更新失败，请刷新重试。';
+      if (payload?.debug != null) root.replaceChildren();
+      status.textContent = payload?.debug != null
+        ? '无法确认是否记录正文和台词，请点击刷新核对。'
+        : '更新失败，请刷新重试。';
     } finally {
       refresh.disabled = root.inert = false;
     }

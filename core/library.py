@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import sqlite3
 import threading
 import uuid
 from contextlib import closing
 
+from ..providers.common import compressed_audio_format, wav_has_frames
 from .files import AudioFiles
 
 
@@ -22,20 +24,7 @@ class VoiceLibrary:
         self.closing = False
 
     @staticmethod
-    def _is_mp3_sample(raw: bytes) -> bool:
-        # 跳过 ID3v2 元数据，确认首个 MPEG Layer III 帧头。
-        offset = 0
-        if raw.startswith(b"ID3"):
-            if any(n > 127 for n in raw[6:10]):
-                return False
-            offset = 10 + sum(n << shift for n, shift in zip(raw[6:10], (21, 14, 7, 0)))
-        if offset + 4 >= len(raw):
-            return False
-        a, b, c = raw[offset : offset + 3]
-        return a == 255 and b & 0xE6 == 0xE2 and b & 0x18 != 8 and c >> 4 not in (0, 15) and c & 12 != 12
-
-    @classmethod
-    def decode_clip(cls, encoded):
+    def decode_clip(encoded):
         if not isinstance(encoded, str) or len(encoded) > 5592408:
             raise ValueError("请上传不超过 4 MiB 的 MP3 或 WAV")
         try:
@@ -44,9 +33,11 @@ class VoiceLibrary:
             raise ValueError("无法读取音频数据") from None
         if not 44 < len(raw) <= 4194304:
             raise ValueError("音频为空、过短或超过 4 MiB")
-        if raw.startswith(b"RIFF") and raw[8:12] == b"WAVE" and b"fmt " in raw and b"data" in raw:
+        if raw.startswith(b"RIFF") and raw[8:12] == b"WAVE":
+            if not wav_has_frames(raw):
+                raise ValueError("参考音频为空，请重新上传")
             return raw, "audio/wav"
-        if cls._is_mp3_sample(raw):
+        if compressed_audio_format(raw) == "mp3":
             return raw, "audio/mpeg"
         raise ValueError("仅支持 MP3 和 WAV 音频")
 
@@ -87,6 +78,8 @@ class VoiceLibrary:
                 row = cursor.fetchone()
         if row is None:
             raise ValueError("参考音频不存在，请重新选择")
+        if row[1] == "audio/wav" and not wav_has_frames(row[2]):
+            raise ValueError("参考音频为空，请重新上传")
         return row
 
     def sample_ids(self) -> set[str]:
@@ -96,6 +89,16 @@ class VoiceLibrary:
             return set()
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
             return {key for (key,) in db.execute("SELECT id FROM library WHERE mime<>''")}
+
+    async def ensure_available(self, sample_id: str, revision: int):
+        """Only recheck disk if a deletion overlapped reading or uploading this clip."""
+        if revision != self.deletion_revision:
+            revision = self.deletion_revision
+            if sample_id not in await asyncio.to_thread(self.sample_ids):
+                raise ValueError("参考音频不存在，请重新选择")
+        if sample_id in self.deleting_samples or revision != self.deletion_revision:
+            raise ValueError("参考音频正在变更，请重新选择")
+        return revision
 
     def execute(self, req, *, raw_audio=False):
         """样本和预设独立于方案保存。索引查询不读取音频。"""

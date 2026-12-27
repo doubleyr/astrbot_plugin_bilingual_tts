@@ -16,7 +16,7 @@ from ..compat import (
 )
 from ..providers import codec, effective_profile, endpoint, minimax
 from ..providers.common import response_object
-from .catalog import ProviderCatalog
+from .catalog import ProviderCatalog, connection_identity
 from .http import Transport
 from .library import VoiceLibrary
 from .plans import VoicePlans
@@ -122,12 +122,31 @@ class VoiceManager:
             raise ValueError("请检查语音服务、协议和模型是否支持云端创建")
         if not isinstance(req.get("name", ""), str) or len(req.get("name", "")) > 80:
             raise ValueError("名称最多 80 字")
-        filename, mime, data = await asyncio.to_thread(self.library.read_clip, req.get("id"))
+        destination = connection_identity(cfg)
+        sample_id = req.get("id")
+        revision = self.library.deletion_revision
+        filename, mime, data = await asyncio.to_thread(self.library.read_clip, sample_id)
         sample = (data, mime)
         name = req.get("name", "").strip() or filename
-        voice = await codec(proto).create_voice(
-            self._voice_api, cfg, req, name, sample, self.library.decode_clip
-        )
+
+        def current():
+            try:
+                return connection_identity(self._library_connection(source)) == destination
+            except ValueError:
+                return False
+
+        async def post(service, operation, **kwargs):
+            nonlocal revision
+            revision = await self.library.ensure_available(sample_id, revision)
+            if not current():
+                raise ValueError("语音服务已停用或变更，请重新选择服务")
+            return await self._voice_api(service, operation, **kwargs)
+
+        voice = await codec(proto).create_voice(post, cfg, req, name, sample, self.library.decode_clip)
+        if isinstance(voice, dict) and voice.get("pending"):
+            return voice
+        if not current():
+            return {"voice": voice, "pending": True, "saved": False}
         return await self._save_cloud_voice(source, name, voice)
 
     async def _save_cloud_voice(self, source, name, voice):

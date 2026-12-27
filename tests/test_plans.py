@@ -80,7 +80,6 @@ def fixture():
         voice_plans=[
             dict(
                 enabled=True,
-                muted=False,
                 all_sessions=True,
                 personas=[],
                 sessions=[],
@@ -148,11 +147,12 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             personas=["p"],
             sessions=["main:GroupMessage:55"],
             users=["@main/17"],
-            muted=True,
+            preset_id="",
             all_sessions=False,
         )
         self.config["voice_plans"] = [dict(self.row, all_sessions=False), scoped, self.row]
-        self.assertTrue(self.plans._plan_voice("p", event())["_muted"])
+        self.assertIs(self.plans.match_plan("p", event()), scoped)
+        self.assertFalse(self.plans._plan_voice("p", event())["_enabled"])
         for pid, e in (
             ("q", event()),
             ("p", event(group="56")),
@@ -172,11 +172,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             (event(sender="@a%2Fb/18"), False),
         ):
             self.assertEqual(self.plans.match_plan("p", e) is self.row, expected)
-        self.assertTrue(self.settings.command_update(self.row, muted=True))
-        self.assertIs(self.plans.match_plan("p", event(platform="discord")), self.row)
-        self.assertTrue(
-            self.settings.command_update(self.row, muted=False, sessions=["main:GroupMessage:55"])
-        )
+        self.assertTrue(self.settings.command_update(self.row, sessions=["main:GroupMessage:55"]))
         self.assertIs(self.plans.match_plan("p", event(platform="discord")), self.row)
 
     async def test_command_changes_accept_new_turn_only(self):
@@ -184,7 +180,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         async with self.plans.voice_scope(e):
             self.assertTrue(self.settings.command_update(self.row["settings"], voice_language="英语"))
             self.assertEqual(self.plans.get_target_language(), "中文")
-            self.assertFalse(self.plans.still_allowed(e, exact=True))
+            self.assertFalse(self.plans.still_allowed(e))
             async with self.plans.voice_scope(event()):
                 self.assertEqual(self.plans.get_target_language(), "英语")
             self.assertEqual(self.plans.get_target_language(), "中文")
@@ -349,10 +345,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             plans=self.plans,
             settings=self.settings,
             sessions=MagicMock(),
-            catalog=None,
-            files=None,
             rhythm=None,
-            synthesis=None,
         )
         e = event()
         e.plain_result = str
@@ -426,9 +419,13 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             path = Path(folder) / "known.json"
             directory = self.sessions
             directory.files = NS(get_sessions_file=lambda: path)
-            path.write_text(json.dumps({"old": {"last_seen": "bad"}, "new": {"name": "ok"}}))
+            path.write_text(json.dumps({
+                "old": {"last_seen": "bad"}, "new": {"name": "ok"},
+                "_muted": [["bot", "main:GroupMessage:55", "17"]],
+            }))
             directory.load_known_sessions()
             self.assertEqual(len(directory.collect_all_sessions()), 2)
+            self.assertTrue(self.plans._plan_voice("p", event())["_enabled"])
             for i in range(600):
                 directory.record_session_from_event(event(group=str(i), sender=str(i)))
             await asyncio.wait_for(directory.sessions_save_task, 2)
@@ -441,5 +438,96 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(directory.sessions_save_task.done())
             await asyncio.wait_for(directory.close(), 2)
             persisted = json.loads(path.read_text())
+            self.assertNotIn("_muted", persisted)
             self.assertIn("main:GroupMessage:600_600", persisted)
             self.assertNotIn("main:GroupMessage:100_100", persisted)
+
+    async def test_old_text_plan_keeps_its_scope_and_cannot_fall_through(self):
+        first = dict(self.row, muted=True, all_sessions=False, users=["17", "@main/18"])
+        self.config["voice_plans"] = [first, dict(self.row, muted=False)]
+        voices = deepcopy(self.config["voice_presets"])
+        old_page = self.payload()
+        migration = LegacyMigration(config=self.config)
+        migration.migrate_legacy_config()
+        migration.migrate_legacy_config()
+        self.assertEqual(self.config.writes, 1)
+        self.assertEqual(self.config["voice_presets"], voices)
+        self.assertEqual(self.config["voice_plans"], [
+            dict(self.row, all_sessions=False, users=["17", "@main/18"], preset_id=""), self.row,
+        ])
+        self.assertTrue((await self.save(old_page))["conflict"])
+        old_page["revision"] = self.settings.revision()
+        self.assertIn("刷新", (await self.save(old_page))["error"])
+        self.assertTrue((await self.save(self.payload()))["saved"])
+        for e in (event(), event(platform="discord"), event(sender="18")):
+            self.assertFalse(self.plans._plan_voice("p", e)["_enabled"])
+        for e in (event(sender="19"), event(instance="other", sender="18")):
+            self.assertTrue(self.plans._plan_voice("p", e)["_enabled"])
+
+    def test_failed_migration_write_still_keeps_old_text_plan_unconfigured(self):
+        self.config.writable = False
+        self.row["muted"] = True
+        LegacyMigration(config=self.config).migrate_legacy_config()
+        self.assertEqual(self.row["preset_id"], "")
+        self.assertFalse(self.plans._plan_voice("p", event())["_enabled"])
+
+    async def test_removing_a_voice_revokes_pending_work_even_if_restored(self):
+        e = event()
+        async with self.plans.voice_scope(e):
+            self.assertTrue(self.plans.still_allowed(e))
+            for ref in ("", "one"):
+                payload = self.payload()
+                payload["voice_plans"][0]["preset_id"] = ref
+                self.assertTrue((await self.save(payload))["saved"])
+                self.assertFalse(self.plans.still_allowed(e))
+                self.assertEqual(self.plans._plan_voice("p", event())["_enabled"], bool(ref))
+
+    async def test_recheck_only_settings_affecting_this_reply(self):
+        self.assertTrue((await self.save(self.payload()))["saved"])
+        e = event()
+        async with self.plans.voice_scope(e):
+            payload = self.payload()
+            payload["voice_plans"][0]["name"] = "方案改名"
+            payload["custom_tts_models"][0]["name"] = "服务改名"
+            payload["custom_tts_models"].append(dict(id="other", name="other", protocol="edge_tts"))
+            self.assertTrue((await self.save(payload))["saved"])
+            self.assertTrue(self.plans.still_allowed(e))
+            payload = self.payload()
+            payload["custom_tts_models"][0].update(base_url="https://changed.invalid", api_key="new")
+            self.config.writable = False
+            self.assertEqual((await self.save(payload))["code"], 500)
+            self.assertTrue(self.plans.still_allowed(e))
+            self.config.writable = True
+            self.assertTrue((await self.save(payload))["saved"])
+            self.assertFalse(self.plans.still_allowed(e))
+
+    async def test_pause_then_resume_cannot_revive_a_pending_plan(self):
+        e = event()
+        async with self.plans.voice_scope(e):
+            self.assertTrue(self.settings.command_update(self.row, enabled=False))
+            self.assertTrue(self.settings.command_update(self.row, enabled=True))
+            self.assertFalse(self.plans.still_allowed(e))
+        async with self.plans.voice_scope(event()):
+            self.assertTrue(self.plans.voice_enabled())
+
+    async def test_hosted_service_address_must_still_match(self):
+        self.config["voice_presets"][0].update(active_custom_tts_id="", tts_provider_id="host")
+        cfg = dict(type="openai_tts_api", id="host", api_base="https://old.invalid/v1", model="tts-1")
+        self.context.get_all_tts_providers = lambda: [NS(provider_config=cfg)]
+        e = event()
+        async with self.plans.voice_scope(e):
+            self.assertEqual(self.plans.voice["model_id"], "tts-1")
+            self.assertTrue(self.plans.still_allowed(e))
+            cfg["api_base"] = "https://new.invalid/v1"
+            self.assertFalse(self.plans.still_allowed(e))
+
+    async def test_lost_save_is_identified_until_another_write(self):
+        payload = dict(self.payload(), enable=False, save_id="tab1-A")
+        self.assertTrue((await self.save(payload))["saved"])
+        self.settings.library.execute = lambda _: {"items": []}
+        self.context.get_all_tts_providers = list
+        live = await self.settings.api_get_config()
+        self.assertEqual(live["last_save_id"], "tab1-A")
+        self.assertFalse(live["config"]["enable"])
+        self.assertTrue(self.settings.command_update(self.config, enable=True))
+        self.assertFalse((await self.settings.api_get_config())["last_save_id"])

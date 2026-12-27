@@ -18,6 +18,30 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 
 
+def voice_config(mode, *, tool, smart, probability=100):
+    settings = dict(
+        enable_advanced_tts=tool,
+        enable_smart_judge=smart,
+        speak_tendency=50,
+        speak_probability=probability,
+        enable_custom_judge=False,
+        custom_judge_rules="",
+        voice_language="日语",
+        advanced={},
+        output_mode=mode,
+    )
+    return dict(
+        enable=True,
+        persona_config_version=2,
+        voice_rules=[dict(id="r")],
+        custom_tts_models=[dict(id="service", protocol="edge_tts")],
+        voice_presets=[dict(id="p", active_custom_tts_id="service", tts_provider_id="", voice_id="voice")],
+        voice_plans=[
+            dict(name="本地", enabled=True, all_sessions=True, preset_id="p", rule_id="r", settings=settings)
+        ],
+    )
+
+
 async def replay(mode, *, tool, buffer, problem="", narration="", split=False):
     from astrbot.api.event import AstrMessageEvent, ResultContentType
     from astrbot.api.message_components import Plain, Record
@@ -45,27 +69,12 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False):
     plugin_type = import_module(ROOT.name + ".main").BetterTTSPlugin
     timeline, texts, history, spoken = [], [], [], []
     body, script = "明天见。好好休息。", "おやすみ"
-    prompt = "只发文字" if problem == "refuse" else "晚安"
-    settings = dict(
-        enable_advanced_tts=tool,
-        enable_smart_judge=True,
-        speak_tendency=50,
-        enable_custom_judge=False,
-        custom_judge_rules="",
-        voice_language="日语",
-        advanced={},
-        output_mode=mode,
-    )
-    config = dict(
-        enable=True,
-        persona_config_version=2,
-        voice_rules=[dict(id="r")],
-        custom_tts_models=[dict(id="service", protocol="edge_tts")],
-        voice_presets=[dict(id="p", active_custom_tts_id="service", tts_provider_id="", voice_id="voice")],
-        voice_plans=[
-            dict(name="本地", enabled=True, all_sessions=True, preset_id="p", rule_id="r", settings=settings)
-        ],
-    )
+    prompt = "请发语音" if problem in ("low_score", "zero_probability", "text") else "晚安"
+    smart = problem not in ("zero_probability", "full_probability", "text", "missing_script")
+    score = 2 if problem == "low_score" else 4
+    if not smart or problem == "missing_score":
+        score = None
+    config = voice_config(mode, tool=tool, smart=smart, probability=0 if problem == "zero_probability" else 100)
     host = dict(astrbot_config)
     host["platform_settings"] = copy.deepcopy(host["platform_settings"])
     host["platform_settings"].update(reply_with_mention=False, reply_with_quote=False)
@@ -118,6 +127,11 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False):
     req = ProviderRequest(prompt=prompt, func_tool=tools, conversation=NS(token_usage=0, cid="x"))
     await plugin.inject_voice_prompt(event, req)
     assert ("send_voice_message" in req.func_tool.names()) == tool
+    if tool:
+        schema = req.func_tool.get_tool("send_voice_message").parameters
+        assert "voice_intent" not in schema["properties"]
+        assert ("score" in schema["properties"]) == smart
+        assert ("score" in schema["required"]) == smart
 
     async def model(**kwargs):
         timeline.append("model")
@@ -135,14 +149,22 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False):
         if problem == "text":
             return LLMResponse(role="assistant", completion_text=body)
         if tool and problem != "fallback":
+            args = dict(reply_text=body)
+            if score is not None:
+                args["score"] = score
+            if problem != "missing_script":
+                args["text"] = script
             return LLMResponse(
                 role="assistant",
                 completion_text=narration,
-                tools_call_args=[dict(text=script, reply_text=body, score=4)],
+                tools_call_args=[args],
                 tools_call_name=["send_voice_message"],
                 tools_call_ids=["b"],
             )
-        return LLMResponse(role="assistant", completion_text=body + f'<voice score="4">{script}</voice>')
+        if problem == "missing_script":
+            return LLMResponse(role="assistant", completion_text=body + "<voice></voice>")
+        attrs = f' score="{score}"' if score is not None else ""
+        return LLMResponse(role="assistant", completion_text=body + f"<voice{attrs}>{script}</voice>")
 
     async def synth(model, line, **kwargs):
         timeline.append("synth")
@@ -258,7 +280,7 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False):
 
     label = (mode, tool, buffer, problem, split, timeline, texts)
     assert timeline.count("model") == 1 + int(problem == "query"), label
-    silent = problem in ("refuse", "text")
+    silent = problem in ("low_score", "missing_score", "zero_probability", "text", "missing_script")
     assert timeline.count("synth") == int(not silent), label
     assert spoken == ([] if silent else [script]), (label, spoken)
     unconfirmed = problem in ("rejected", "missing_hook", "body_error", "webchat_body")
@@ -286,14 +308,58 @@ async def replay(mode, *, tool, buffer, problem="", narration="", split=False):
             assert timeline.index("voice") < timeline.index("body"), label
 
 
+async def check_old_settings():
+    # Load through the host: it removes keys outside the current schema before plugin startup.
+    from astrbot.api import AstrBotConfig
+    from astrbot.core import astrbot_config
+
+    migrate = import_module(ROOT.name + ".core.migration").LegacyMigration
+    schema = json.loads((ROOT / "_conf_schema.json").read_text())
+    for percent in (0, 37):
+        path = Path.cwd() / "old.json"
+        path.write_text(json.dumps(dict(enable=False, trigger_mode="probability", trigger_probability=percent / 100)))
+        for _ in range(2):
+            config = AstrBotConfig(config_path=str(path), schema=schema)
+            migrate(config=config).migrate_legacy_config()
+            assert not config["enable"] and not config["enable_smart_judge"]
+            assert config["speak_probability"] == percent and not config["voice_plans"]
+
+    # The old first plan used a shared voice. Clearing its selection must
+    # neither activate the catch-all for this group nor edit the shared voice.
+    plugin_type = import_module(ROOT.name + ".main").BetterTTSPlugin
+    old = voice_config("text_then_voice", tool=True, smart=True)
+    default = old["voice_plans"][0]
+    scoped = dict(default, name="旧方案", all_sessions=False, sessions=["offline:GroupMessage:7"])
+    old["voice_plans"] = [dict(scoped, muted=True), dict(default, muted=False)]
+    path = Path.cwd() / "old_plans.json"
+    path.write_text(json.dumps(old))
+    for _ in range(3):
+        config = AstrBotConfig(config_path=str(path), schema=schema)
+        plugin = plugin_type(NS(get_config=lambda **kw: astrbot_config), config)
+        try:
+            assert config["voice_plans"] == [dict(scoped, preset_id=""), default]
+            assert config["voice_presets"] == old["voice_presets"]
+            for group, enabled in (("7", False), ("8", True)):
+                event = NS(unified_msg_origin=f"offline:GroupMessage:{group}")
+                assert plugin.plans._plan_voice("default", event)["_enabled"] is enabled
+            config.save_config()
+        finally:
+            await plugin.terminate()
+
+
 async def main():
+    await check_old_settings()
     cases = 0
     for mode in ("text_then_voice", "voice_then_text", "voice_only", "text_async_voice"):
         for tool in (True, False):
             for buffer in (False, True):
                 for problem in (
                     "",
-                    "refuse",
+                    "low_score",
+                    "missing_score",
+                    "zero_probability",
+                    "full_probability",
+                    "missing_script",
                     "synth",
                     "empty",
                     "send",

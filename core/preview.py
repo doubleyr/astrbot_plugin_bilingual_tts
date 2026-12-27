@@ -10,9 +10,6 @@ import re
 import time
 from typing import Any
 
-from astrbot.api import logger
-from astrbot.api.star import Context
-
 from ..compat import (
     error_response,
     json_response,
@@ -21,9 +18,7 @@ from ..compat import (
 from ..defaults import (
     AUDIO_MIME_MAP,
     MEANINGFUL_SPEECH_PATTERN,
-    PLUGIN_DISPLAY_NAME,
     PREVIEW_SAMPLES,
-    PREVIEW_TRANSLATE_TIMEOUT_SEC,
     SAME_LANG_ALIASES,
     SAME_LANG_LABEL,
     TTS_QUEUE_SEC,
@@ -38,7 +33,7 @@ from ..providers import (
 )
 from ..providers.common import response_object
 from . import expression
-from .catalog import ProviderCatalog
+from .catalog import ProviderCatalog, connection_identity
 from .cleaning import SpeechCleaner
 from .errors import SpeechQueueFull, preview_error
 from .http import HTTPStatusError, Transport
@@ -52,11 +47,14 @@ from .validation import (
 )
 
 
+class _ServiceChanged(ValueError):
+    pass
+
+
 class Preview:
     def __init__(
         self,
         *,
-        context: Context,
         catalog: ProviderCatalog,
         cleaning: SpeechCleaner,
         http: Transport,
@@ -64,7 +62,6 @@ class Preview:
         settings: Settings,
         synthesis: Synthesizer,
     ):
-        self.context = context
         self.catalog = catalog
         self.cleaning = cleaning
         self.http = http
@@ -72,39 +69,22 @@ class Preview:
         self.settings = settings
         self.synthesis = synthesis
 
-    async def _translate_for_preview(self, text: str, target_lang: str) -> str:
-        if not hasattr(self.context, "llm_generate"):
-            return text
-        chat_id = ""
-        if hasattr(self.context, "get_current_chat_provider_id"):
-            try:
-                chat_id = str(await self.context.get_current_chat_provider_id(umo="") or "").strip()
-            except Exception:
-                chat_id = ""
-        if not chat_id:
-            chats = self.catalog.list_chat_providers()
-            if chats:
-                chat_id = chats[0]["id"]
-        if not chat_id:
-            return text
+    def _service_guard(self, service):
+        """A draft can differ from disk. Cancel if the saved connection changes while waiting."""
+        kind, key = service
 
-        prompt = (
-            f"请把下面这句话转换成自然、口语化的{target_lang}台词，"
-            f"只输出转换后的台词本身，不要任何解释、引号或动作描写：\n{text}"
-        )
-        try:
-            resp = await asyncio.wait_for(
-                self.context.llm_generate(chat_provider_id=chat_id, prompt=prompt),
-                timeout=PREVIEW_TRANSLATE_TIMEOUT_SEC,
-            )
-            out = str(getattr(resp, "completion_text", "") or "").strip()
-            return out if out else text
-        except asyncio.TimeoutError:
-            logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 试听转换语言超时")
-            return text
-        except Exception as e:
-            logger.warning(f"[{PLUGIN_DISPLAY_NAME}] 试听转换语言失败 ({type(e).__name__})")
-            return text
+        def identity():
+            if kind == "host":
+                return self.catalog.provider_identity(self.catalog.connected_provider(key))
+            return connection_identity(self.plans.get_active_custom_tts_model(key))
+
+        original = identity()
+
+        def check():
+            if (kind == "host" and not original) or identity() != original:
+                raise _ServiceChanged("语音服务已停用或变更，请重新选择服务")
+
+        return check
 
     async def _ping_minimax_async(self, model_cfg: dict[str, Any]) -> dict[str, Any]:
         url, headers, payload = minimax.ping_params(model_cfg)
@@ -182,8 +162,8 @@ class Preview:
                 return error_response("语音服务不可用", status_code=400)
             try:
                 model_cfg = self.catalog.connection_request(provider, {"model_id": payload.get("model_id")})
-            except ValueError:
-                return error_response("请检查 AstrBot 语音服务地址", status_code=400)
+            except ValueError as exc:
+                return error_response(str(exc), status_code=400)
         else:
             raw_model = payload.get("custom_tts_model")
             if isinstance(raw_model, dict):
@@ -201,12 +181,15 @@ class Preview:
         if not model_cfg.get("base_url") and model_cfg.get("protocol") != "edge_tts":
             return error_response("请先填写 API 地址", status_code=400)
 
+        service = ("host", hosted) if hosted else ("direct", model_cfg["id"])
+        check_service = self._service_guard(service)
         t0 = time.monotonic()
         try:
             try:
                 models = await asyncio.wait_for(self._discover_models(model_cfg), timeout=5)
             except Exception:
                 models = []
+            check_service()
             if models:
                 return json_response(
                     {"ok": True, "models": models, "latency_ms": int((time.monotonic() - t0) * 1000)}
@@ -221,10 +204,11 @@ class Preview:
                 latency_ms = int((time.monotonic() - t0) * 1000)
                 return json_response({"ok": True, "latency_ms": latency_ms, **info})
 
-            service = ("host", hosted) if hosted else ("direct", model_cfg["id"])
             async with self.synthesis.speech_slot(13.0, service=service) as remaining:
                 audio, _ = await asyncio.wait_for(
-                    self.synthesis.render_audio(model_cfg, "你好", total_timeout=min(12.0, remaining)),
+                    self.synthesis.render_audio(
+                        model_cfg, "你好", total_timeout=min(12.0, remaining), check_service=check_service
+                    ),
                     timeout=remaining,
                 )
             latency_ms = int((time.monotonic() - t0) * 1000)
@@ -235,7 +219,9 @@ class Preview:
             return error_response("语音服务繁忙，请稍后再试", status_code=503)
         except asyncio.TimeoutError:
             return error_response("连通测试超时（>12s），请检查接口地址、代理或网络", status_code=504)
-        except (ValueError, HTTPStatusError) as exc:
+        except _ServiceChanged as exc:
+            return error_response(str(exc), status_code=400)
+        except (ValueError, RuntimeError) as exc:
             return error_response(preview_error(exc).replace("试听", "连接测试"), status_code=400)
         except Exception as exc:
             if model_cfg.get("proxy") or re.search(r"proxy|tunnel connection failed", str(exc), re.I):
@@ -244,7 +230,7 @@ class Preview:
 
     async def api_preview_tts(self):
         try:
-            return await asyncio.wait_for(self._preview_request(), timeout=TTS_QUEUE_SEC + 35)
+            return await asyncio.wait_for(self._preview_request(), timeout=TTS_QUEUE_SEC + TTS_TIMEOUT_SEC + 5)
         except asyncio.TimeoutError:
             return error_response("试听超时，请稍后重试", status_code=504)
 
@@ -386,27 +372,15 @@ class Preview:
                 return error_response(str(exc), status_code=400)
         else:
             model = prepared
-        raw_text = str(payload.get("text", "") or "").strip()[:500]
-        target_lang = str(payload.get("voice_language", "") or self.plans.get_target_language()).strip()[
-            :64
-        ]
-        if target_lang.lower() in SAME_LANG_ALIASES or target_lang in SAME_LANG_ALIASES:
-            target_lang = SAME_LANG_LABEL
-
-        if raw_text and raw_text == PREVIEW_SAMPLES.get(target_lang):
-            # 内置台词已经使用目标语言，不需要额外调用翻译模型。
-            speech_text = raw_text
-        elif not raw_text:
-            if target_lang in PREVIEW_SAMPLES:
-                speech_text = PREVIEW_SAMPLES[target_lang]
-            else:
-                speech_text = await self._translate_for_preview(
-                    "你好呀，这是一段语音试听测试。", target_lang
-                )
-        elif target_lang not in (SAME_LANG_LABEL, "中文"):
-            speech_text = await self._translate_for_preview(raw_text, target_lang)
-        else:
-            speech_text = raw_text
+        check_service = self._service_guard(service)
+        speech_text = str(payload.get("text") or "").strip()[:500]
+        if not speech_text:
+            language = str(payload.get("voice_language") or self.plans.get_target_language()).strip()[:64]
+            if language.lower() in SAME_LANG_ALIASES:
+                language = SAME_LANG_LABEL
+            speech_text = PREVIEW_SAMPLES.get(language)
+            if not speech_text:
+                return error_response("当前语言暂无示例，请填写试听台词", status_code=400)
 
         if self.plans.get_enable_text_clean():
             speech_text = self.cleaning.clean_speech_text(speech_text)
@@ -419,7 +393,8 @@ class Preview:
             async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC, service=service) as remaining:
                 audio, extension = await asyncio.wait_for(
                     self.synthesis.render_audio(
-                        model, speech_text, emotion=str(payload.get("emotion") or "")[:120], total_timeout=remaining
+                        model, speech_text, emotion=str(payload.get("emotion") or "")[:120],
+                        total_timeout=remaining, check_service=check_service,
                     ),
                     timeout=remaining,
                 )
@@ -432,11 +407,13 @@ class Preview:
             return error_response("语音服务繁忙，请稍后再试", status_code=503)
         except asyncio.TimeoutError:
             return error_response("试听合成超时，请检查语音服务", status_code=504)
+        except _ServiceChanged as exc:
+            return error_response(str(exc), status_code=400)
         except Exception as exc:
             return error_response(preview_error(exc, bool(model.get("sample_id"))), status_code=502)
 
     def _preview_model(self, payload, use_advanced, provider_id):
-        """Resolve the selected connection before any optional translation."""
+        """Resolve a saved connection or an unsaved voice draft."""
         if use_advanced:
             inline = payload.get("custom_tts_model")
             if isinstance(inline, dict):

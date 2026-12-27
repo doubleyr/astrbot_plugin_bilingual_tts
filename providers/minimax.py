@@ -103,7 +103,7 @@ def check_status(data: dict, *, required=False):
 
 
 def ping_result(data: dict[str, Any]) -> dict[str, Any]:
-    check_status(data)
+    check_status(data, required=True)
     sys_cnt = len(data.get("system_voice") or [])
     clone_cnt = len(data.get("voice_cloning") or [])
     return {"detail": f"可用音色：系统 {sys_cnt} 个 / 克隆 {clone_cnt} 个"}

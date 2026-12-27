@@ -2,42 +2,30 @@
 
 from __future__ import annotations
 
-import asyncio
 import math
 
 from astrbot.api import AstrBotConfig
 from astrbot.api.event import AstrMessageEvent
 
 from ..defaults import (
-    AFTER_SENT_DELETE_DELAY_SEC,
-    CACHE_DELETE_DELAY_SEC,
     PLUGIN_DISPLAY_NAME,
     PLUGIN_VERSION,
     SAME_LANG_ALIASES,
     SAME_LANG_LABEL,
     SAVE_FAILED,
-    TTS_TIMEOUT_SEC,
 )
-from .catalog import ProviderCatalog
-from .errors import preview_error
-from .files import AudioFiles
-from .outbound import rejected
 from .plans import VoicePlans
 from .platforms import (
-    build_voice_record,
     check_delivery_allowed,
     has_ffmpeg,
     has_silk_encoder,
     inspect_event_platform,
     needs_ffmpeg,
     needs_silk,
-    send_record,
 )
 from .rhythm import ConversationRhythm
 from .sessions import SessionDirectory
 from .settings import Settings
-from .synthesis import Synthesizer
-from .turn import reply_state
 from .validation import snap_tendency, speech_probability
 
 
@@ -46,22 +34,16 @@ class Commands:
         self,
         *,
         config: AstrBotConfig,
-        catalog: ProviderCatalog,
-        files: AudioFiles,
         plans: VoicePlans,
         rhythm: ConversationRhythm,
         sessions: SessionDirectory,
         settings: Settings,
-        synthesis: Synthesizer,
     ):
         self.config = config
-        self.catalog = catalog
-        self.files = files
         self.plans = plans
         self.rhythm = rhythm
         self.sessions = sessions
         self.settings = settings
-        self.synthesis = synthesis
 
     async def btts_status(self, event: AstrMessageEvent):
         """查看当前语音插件状态、说话倾向与群冷却"""
@@ -70,8 +52,8 @@ class Commands:
         yield result
 
     @staticmethod
-    def _platform_status_lines(event: AstrMessageEvent, output_mode: str) -> list[str]:
-        ok, reason, caps = check_delivery_allowed(event, output_mode)
+    def _platform_status_lines(event: AstrMessageEvent) -> list[str]:
+        ok, reason, caps = check_delivery_allowed(event)
         scene_labels = {
             "qq_group": "群聊",
             "qq_c2c": "私聊",
@@ -114,7 +96,7 @@ class Commands:
         mode_text = (
             f"智能判断开启（{tendency} · {tier_label}）"
             if smart_on
-            else (f"按概率触发（{prob}%）" if prob > 0 else "按概率触发（0% · 应邀）")
+            else f"按概率触发（{prob}%）"
         )
         pid = self.plans.voice.get("tts_provider_id", "") or "未选择语音服务"
         if self.plans.uses_direct_model():
@@ -129,7 +111,7 @@ class Commands:
         output_mode = self.plans.get_output_mode()
         out_text = out_map.get(output_mode, "文字在前 + 语音")
         cooldown = "冷却中" if self.rhythm.is_group_in_cooldown(event) else "未冷却"
-        platform_lines = "\n".join(self._platform_status_lines(event, output_mode))
+        platform_lines = "\n".join(self._platform_status_lines(event))
         return event.plain_result(
             f"【{PLUGIN_DISPLAY_NAME} v{PLUGIN_VERSION}】\n"
             f"{platform_lines}\n"
@@ -154,61 +136,6 @@ class Commands:
 
     async def btts_off(self, event: AstrMessageEvent):
         yield self._toggle(event, False)
-
-    async def btts_say(self, event: AstrMessageEvent, text: str = ""):
-        """绕过对话模型直接合成一条测试语音：/btts say <台词>"""
-        async with self.plans.voice_scope(event):
-            result, path = await self._btts_say_scoped(event, text)
-        if path:
-            caps = inspect_event_platform(event)
-            if needs_silk(caps.platform) or caps.platform == "line":
-                try:
-                    receipt = await asyncio.wait_for(
-                        send_record(event, result.chain[0], self.files), caps.send_timeout_sec
-                    )
-                    if rejected(receipt):
-                        raise RuntimeError("平台拒收")
-                except Exception as exc:
-                    if isinstance(exc, asyncio.TimeoutError) or reply_state(event).send_unknown:
-                        yield event.plain_result("发送结果未知，请勿重复发送。")
-                        return
-                    yield event.plain_result("语音发送失败，请检查平台转码与上传日志。")
-                self.files.schedule_cache_cleanup(path, delay=AFTER_SENT_DELETE_DELAY_SEC)
-                return
-        yield result
-        if path:
-            self.files.schedule_cache_cleanup(path, delay=AFTER_SENT_DELETE_DELAY_SEC)
-
-    async def _btts_say_scoped(self, event, text):
-        self.sessions.record_session_from_event(event)
-        if not self.plans.voice_enabled() or not self.plans.still_allowed(event):
-            return event.plain_result("插件、当前方案或会话已关闭语音。"), None
-        platform_ok, platform_reason, _ = check_delivery_allowed(event, "voice_only")
-        if not platform_ok:
-            return event.plain_result(f"当前会话暂不支持发送语音：{platform_reason}。"), None
-        speech_text = str(text or "").strip()
-        if not speech_text:
-            return event.plain_result("请提供测试台词，例如：/btts say 你好呀，这是一条测试语音"), None
-        try:
-            async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC, event) as remaining:
-                if self.plans.uses_direct_model():
-                    model = self.plans.get_active_custom_tts_model()
-                else:
-                    provider = self.catalog.connected_provider(self.plans.voice.get("tts_provider_id"))
-                    model = self.synthesis.provider_model(provider) if provider else None
-                if not model:
-                    return event.plain_result("未找到可用的语音服务，请在后台或声音设置中配置。"), None
-                audio_path = await asyncio.wait_for(
-                    self.synthesis.synthesize_with_custom_tts(model, speech_text), timeout=remaining
-                )
-            if not audio_path:
-                return event.plain_result("TTS 合成返回空音频路径。"), None
-            self.files.schedule_cache_cleanup(audio_path, delay=CACHE_DELETE_DELAY_SEC)
-            if not self.plans.still_allowed(event, exact=True):
-                return event.plain_result("语音权限已变更，本次不发送。"), None
-            return event.chain_result([build_voice_record(audio_path, speech_text)]), audio_path
-        except Exception as e:
-            return event.plain_result(f"测试语音合成失败。{preview_error(e).replace('试听', '合成')}"), None
 
     async def _edit_plan(self, event, edit, value):
         self.sessions.record_session_from_event(event)

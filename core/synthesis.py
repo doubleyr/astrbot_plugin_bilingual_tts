@@ -30,7 +30,12 @@ from ..providers import (
     endpoint,
     sanitize_extra,
 )
-from ..providers.common import Encoded, pcm16_to_wav_bytes
+from ..providers.common import (
+    Encoded,
+    compressed_audio_format,
+    pcm16_to_wav_bytes,
+    wav_has_frames,
+)
 from .catalog import ProviderCatalog
 from .diagnostics import current_speech, step
 from .errors import SpeechQueueFull
@@ -93,15 +98,26 @@ class Synthesizer:
         if self._closed or self.plans.closing:
             raise RuntimeError("插件已卸载")
 
+    def _check_request(self, check_service):
+        self._check_open()
+        event = current_speech.get()
+        if event is not None and not self.plans.still_allowed(event):
+            raise RuntimeError("语音权限已变更")
+        if check_service is not None:
+            check_service()
+
     @staticmethod
-    def _check_audio_result(data: bytes):
+    def _check_audio_result(data: bytes) -> str:
         if len(data) > MAX_PREVIEW_AUDIO_BYTES:
             raise RuntimeError("语音服务返回音频超过上限")
-        if data.startswith(b"RIFF") and data[8:12] == b"WAVE" and len(data) <= 44:
-            raise RuntimeError("语音服务返回了空音频")
-        head = data[:128].removeprefix(b"\xef\xbb\xbf").lstrip().lower()
-        if not data or head.startswith((b"{", b"[{", b"<!doctype", b"<html", b"<?xml", b"<error")):
+        if data.startswith(b"RIFF") and data[8:12] == b"WAVE":
+            if not wav_has_frames(data):
+                raise RuntimeError("语音服务返回了空音频")
+            return "wav"
+        fmt = compressed_audio_format(data)
+        if not fmt:
             raise RuntimeError("语音服务未返回有效音频")
+        return fmt
 
     def _admit(self, line):
         # Running tickets stay at the front until their owners exit. A changed
@@ -244,9 +260,7 @@ class Synthesizer:
     @staticmethod
     def _wrap_pcm_if_needed(audio_bytes: bytes, wire_format: str) -> bytes:
         inner = wire_format.split("|")[-1]
-        if inner.startswith("pcm:") and not (
-            len(audio_bytes) > 12 and audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE"
-        ):
+        if inner.startswith("pcm:"):
             sr = int(inner.split(":", 1)[1])
             return pcm16_to_wav_bytes(audio_bytes, sr)
         return audio_bytes
@@ -280,6 +294,7 @@ class Synthesizer:
         *,
         style: str = "",
         intensity: float | None = None,
+        check_service=None,
     ) -> tuple[bytes, str]:
         self._check_open()
         event = current_speech.get()
@@ -291,29 +306,34 @@ class Synthesizer:
                  notes=delivery.get("notes", []))
 
         args = model_cfg, text, emotion, speed_override
-        if model_cfg.get("sample_id"):
+        sample_id = model_cfg.get("sample_id")
+        if sample_id:
+            revision = self.library.deletion_revision
             prepared = await self._file_job(
                 self._prepare_custom_tts_request, *args, paths=lambda result: result.encoded.cleanup_paths,
             )
         else:
             prepared = self._prepare_custom_tts_request(*args)
         try:
-            self._check_open()
+            if sample_id:
+                await self.library.ensure_available(sample_id, revision)
             provider = codec(prepared.protocol)
             if getattr(provider, "LOCAL_ASYNC", False):
+                self._check_request(check_service)
                 step(event, "request", "synthesize", attempt=1)
                 data, extension = await asyncio.wait_for(provider.synthesize_local(prepared.request), total_timeout)
             else:
-                data = await self._request_audio(prepared, provider, max_retries, total_timeout)
+                data = await self._request_audio(prepared, provider, max_retries, total_timeout, check_service)
                 extension = prepared.encoded.extension
-            self._check_audio_result(data)
+            actual = self._check_audio_result(data)
             self._check_open()
-            return data, extension
+            # Some relays ignore the requested format. Keep the .opus alias for Ogg Opus.
+            return data, "opus" if actual == "ogg" and extension == "opus" else actual
         finally:
             if prepared.encoded.cleanup_paths:
                 await asyncio.to_thread(self._cleanup_paths, prepared.encoded.cleanup_paths)
 
-    async def _request_audio(self, prepared: PreparedSpeech, provider, max_retries, total_timeout):
+    async def _request_audio(self, prepared: PreparedSpeech, provider, max_retries, total_timeout, check_service):
         """Spend a single retry budget. Once billed, only retry the download."""
         deadline = time.monotonic() + total_timeout
         event = current_speech.get()
@@ -323,7 +343,7 @@ class Synthesizer:
         retries = 0
         download = False
         while True:
-            self._check_open()
+            self._check_request(check_service)
             start = time.monotonic()
             timeout = min(TTS_PER_ATTEMPT_TIMEOUT_SEC, deadline - start)
             if timeout <= 0:

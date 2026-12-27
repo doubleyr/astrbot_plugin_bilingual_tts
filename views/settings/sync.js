@@ -1,4 +1,4 @@
-import { controlsFor, needsTone, serializePlan } from './models.js';
+import { controlsFor, needsTone, serializePlan, uid } from './models.js';
 import { state, syncState, textDrafts, viewState } from './store.js';
 import { $, dialog, message } from './components.js';
 import { bounded, bridge } from './bridge.js';
@@ -24,7 +24,7 @@ function snapshot() {
 }
 function dirty() {
   return !!syncState.baseline && Boolean(
-    textDrafts.size || syncState.deleting || syncState.saving || viewState.desk?.changed ||
+    textDrafts.size || syncState.deleting || syncState.saving || syncState.failed || viewState.desk?.changed ||
     snapshot() !== syncState.baseline
   );
 }
@@ -65,8 +65,8 @@ function updateNotices() {
   );
   const blocked = all < 0 ? 0 : enabled.length - all - 1;
   const hints = [];
-  if (!state.enabled) hints.push('语音总开关已关闭，当前只发文字。');
-  else if (state.plans.length && !enabled.length) hints.push('所有方案已停用。');
+  const confirmed = !syncState.failed && !syncState.saving;
+  if (confirmed && state.enabled && state.plans.length && !enabled.length) hints.push('所有方案已停用。');
   if (blocked)
     hints.push(
       '「' +
@@ -78,7 +78,10 @@ function updateNotices() {
   const content = hints.join(' ');
   if (box.textContent !== content) box.textContent = content;
   box.hidden = !content;
-  if ($('#masterOff')) $('#masterOff').hidden = state.enabled;
+  $('#masterOff').hidden = state.enabled;
+  $('#masterOff span').textContent = confirmed
+    ? '全局语音已关闭'
+    : '本页已选择关闭语音，尚未确认生效';
 }
 function adoptAccess(sent, access) {
   if (sent.enable === access.enable) return true;
@@ -98,33 +101,64 @@ export function retryChanges() {
   return flushChanges();
 }
 
+// Only a matching receipt can distinguish our lost reply from another edit.
+// Keep it in this tab until confirmed, never replay a superseded choice.
+let pending;
+async function checkSave() {
+  $('#sync').textContent = '正在核对';
+  const data = await bounded(bridge.apiGet('config'));
+  if (!data?.revision?.body || !data.revision.access || typeof data.config?.enable !== 'boolean')
+    throw Error('未能读取当前设置');
+  if (data.last_save_id === pending.id)
+    return { revision: data.revision, access: data.config, native_tts_enabled: data.native_tts_enabled };
+  if (data.revision.body !== syncState.revision.body || data.revision.access !== syncState.revision.access)
+    return { conflict: true };
+  pending = null;
+}
+async function saveOrCheck(snap) {
+  if (pending) return checkSave();
+  pending = { id: uid(), sent: JSON.parse(snap), voiceSaved: syncState.pendingVoiceSave };
+  try {
+    const result = await bounded(bridge.apiPost('config/save', {
+      ...pending.sent, revision: syncState.revision, save_id: pending.id,
+    }));
+    if (result?.conflict || (result?.saved && result.revision?.body && result.revision.access &&
+        typeof result.access?.enable === 'boolean')) return result;
+    throw Error(result?.message || '未收到保存确认，请重试。');
+  } catch (error) {
+    const result = await checkSave();
+    if (!result) throw error;
+    return result;
+  }
+}
+
 // Called only by committed edits. An edit during a save is picked up once
 // the server acknowledges the previous revision, using the latest values.
 async function flushChanges() {
   if (!syncState.baseline) return;
   updateNotices();
   if (syncState.saving || syncState.failed || syncState.deleting || syncState.conflict) return;
-  const snap = snapshot(), voiceSaved = syncState.pendingVoiceSave;
+  const snap = pending ? null : snapshot();
   if (snap === syncState.baseline) {
     syncState.pendingVoiceSave = null;
     return;
   }
   syncState.saving = true;
-  updateFirstPlan();
+  updateNotices();
   $('#sync').textContent = '保存中';
   $('#sync').dataset.state = 'saving';
   try {
-    const sent = JSON.parse(snap);
-    const result = await bounded(
-      bridge.apiPost('config/save', { ...sent, revision: syncState.revision })
-    );
-    if (result?.conflict) {
-      showConflict();
+    const result = await saveOrCheck(snap);
+    if (!result) {
+      // No change on the server. The next flush will use the latest edits.
+      $('#sync').textContent = '已核对';
+      $('#sync').dataset.state = 'saved';
+      if (snapshot() === syncState.baseline) syncState.pendingVoiceSave = null;
       return;
     }
-    if (!result?.saved || !result.revision || !result.access)
-      throw Error(result?.message || '未收到保存确认，请重试。');
-    if (!adoptAccess(sent, result.access)) {
+    const { sent, voiceSaved } = pending;
+    pending = null;
+    if (result.conflict || !adoptAccess(sent, result.access)) {
       showConflict();
       return;
     }
@@ -155,17 +189,19 @@ async function flushChanges() {
     }
   } catch (e) {
     syncState.failed = true;
-    $('#sync').textContent = '保存失败';
+    $('#sync').textContent = pending ? '保存未确认' : '保存失败';
     $('#sync').dataset.state = 'error';
     $('#toast').hidden = true;
     $('#failure').hidden = false;
-    $('#failure span').textContent = (e.message || '保存失败') + ' 修改仍保留在本页。';
+    $('#failure span').textContent = pending
+      ? '无法确认保存结果，实际设置可能与本页不同。请重试以核对并保存最新修改。'
+      : (e.message || '保存失败') + ' 修改仍保留在本页。';
     $('#failure button').textContent = '重试';
     if (!dialog.open) $('#failure').scrollIntoView({ block: 'nearest' });
   } finally {
     syncState.saving = false;
     updateNotices();
-    if (!syncState.failed && snapshot() !== syncState.baseline) flushChanges();
+    if (!syncState.failed && snapshot() !== syncState.baseline) await flushChanges();
   }
 }
 export { snapshot, updateNotices, flushChanges, showConflict, dirty };

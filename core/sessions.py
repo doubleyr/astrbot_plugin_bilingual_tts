@@ -39,8 +39,7 @@ def event_text(event, getter):
         return ""
 
 
-def scoped_sender(event, sender_id):
-    umo = str(getattr(event, "unified_msg_origin", "") or "")
+def scoped_sender(umo, sender_id):
     instance = umo.partition(":")[0] if ":" in umo else ""
     if not instance or not is_valid_user_id(sender_id):
         return ""
@@ -188,7 +187,7 @@ class SessionDirectory:
         message = getattr(event, "message_obj", None)
         sender = getattr(message, "sender", None)
         sender_name = event_text(event, "get_sender_name") or str(getattr(sender, "nickname", "") or "").strip()
-        target = scoped_sender(event, sender_id)
+        target = scoped_sender(umo, sender_id)
         if target:
             previous = self._known_users.pop(target, {})
             self._known_users[target] = {

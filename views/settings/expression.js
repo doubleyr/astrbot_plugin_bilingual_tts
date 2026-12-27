@@ -53,12 +53,12 @@ export function expressionPanel(p, voice) {
     const sHiPct = Math.max(0, Math.min(100, ((sHiRaw - 0.8) / 0.4) * 100));
     const sText = `${(sLoRaw * factor).toFixed(2)}–${(sHiRaw * factor).toFixed(2)}×`;
     spectrumHtml = `<div class="ex-spectrum" aria-label="演绎波动范围">
-      <div class="ex-meter${canEmo ? '' : ' is-muted'}">
+      <div class="ex-meter${canEmo ? '' : ' is-dimmed'}">
         <span class="ex-meter-label">情绪幅度</span>
         <div class="ex-meter-track"><div class="ex-meter-fill" style="left:${canEmo ? iLo : 0}%;width:${canEmo ? Math.max(4, iHi - iLo) : 0}%"></div></div>
         <span class="ex-meter-val">${canEmo ? `${iLo}–${iHi}%` : voice?.emotion ? '已锁定' : '不支持'}</span>
       </div>
-      <div class="ex-meter${canSpd ? '' : ' is-muted'}">
+      <div class="ex-meter${canSpd ? '' : ' is-dimmed'}">
         <span class="ex-meter-label">语速弹性</span>
         <div class="ex-meter-track"><span class="ex-meter-tick" aria-hidden="true"></span><div class="ex-meter-fill" style="left:${canSpd ? sLoPct.toFixed(1) : 50}%;width:${canSpd ? Math.max(4, sHiPct - sLoPct).toFixed(1) : 0}%"></div></div>
         <span class="ex-meter-val">${canSpd ? sText : '不支持'}</span>

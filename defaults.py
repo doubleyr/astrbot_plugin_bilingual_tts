@@ -8,27 +8,9 @@ PLUGIN_VERSION = "1.7.1"
 COSYVOICE_MODEL = "FunAudioLLM/CosyVoice2-0.5B"
 
 MEANINGFUL_SPEECH_PATTERN = re.compile(r"[^\W_]")
-# A negative request must not count as an invitation to speak.
-NEGATED_VOICE_REQUEST = re.compile(
-    r"(?:别|不要|不用|不需要|不想|不许|请勿|禁止|暂停|关闭|关掉|停掉|停用|取消|拒绝|不方便听)"
-    r"\s*(?:再|老|继续)?\s*(?:给我)?\s*(?:自动)?\s*(?:发|用|回|放|听|来|使用|发送|播放)?(?:一?[条段个])?\s*语音"
-    r"|(?:别|不要|不用|请勿)\s*(?:再)?\s*(?:念|读|说)出来"
-    r"|(?:打字|文字(?:回复)?)(?:就行|就好|即可)|只(?:打字|(?:用|要|发|回)文字)"
-    r"|(?:现在|这会儿|我)?不方便听(?:语音)?(?:[，。！？,.!?、\s]|$)"
-    r"|(?:请|麻烦|还是)(?:你)?(?:用文字(?:回复|回答|说)|打字)(?:吧|就好|就行|[，。！？,.!?、\s]|$)"
-)
-INTENT_SPEAK_PATTERN = re.compile(
-    r"(?:(?:用|发|回|想听|切换成?)\s*(?:一?[条段个])?|来一?[条段个])\s*语音(?!识别|输入|转文字|合成|助手|模型|服务|接口|功能|设置)"
-    r"|(?:念|读)出来(?:听听)?|说出来听听|开口说话"
-)
-VOICE_HELP_PATTERN = re.compile(
-    r"(?:如何|怎么|怎样|为什么|为啥|哪里|在哪)[^，,。？！?!\n]*(?:语音|读出来|念出来)"
-    r"|语音\s*(?:设置|开关|功能|怎么|如何)"
-)
-
 # Keep protocol examples literal, even when a real speech tag follows the example.
 CODE_PATTERN = re.compile(
-    r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*\r?$|\Z)"
+    r"^(?: {4}|\t)[^\n]*|^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*\r?$|\Z)"
     r"|(?<!`)(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)",
     re.MULTILINE,
 )
@@ -97,7 +79,6 @@ DANGEROUS_REGEX_PATTERNS = (
 )
 CRITICAL_DANGER_REGEX_NAMES = frozenset({"嵌套量词", "深层嵌套量词", "空匹配循环", "交替量词组合"})
 REGEX_QUANTIFIER_PATTERN = re.compile(r"[+*?]|\{\d+,?\d*\}")
-PREVIEW_TRANSLATE_TIMEOUT_SEC = 15.0
 MAX_PREVIEW_AUDIO_BYTES = 15 * 1024 * 1024
 MAX_KNOWN_SESSIONS = 500
 MAX_UMO_LIST_ITEMS = 500
@@ -118,11 +99,11 @@ PREVIEW_SAMPLES = {
 VALID_TENDENCY_LEVELS = (0, 25, 50, 75, 100)
 
 SPEAK_TENDENCY_TIERS = (
-    (0, "应邀", "仅在明确要求语音时开口"),
+    (0, "极少", "强烈情绪或撒娇"),
     (25, "偶尔", "明显的情绪互动、安慰、撒娇或吐槽"),
     (50, "日常", "问候、闲聊和情绪互动"),
     (75, "主动", "包括简短问答和确认在内的大多数对话"),
-    (100, "总是", "适合发声时尽量开口，长回答也配一句短台词"),
+    (100, "频繁", "包括信息说明和长回答在内的各类场景"),
 )
 
 VOICE_RUBRIC = (
@@ -131,24 +112,9 @@ VOICE_RUBRIC = (
     "5=强烈情绪或撒娇。纯代码、纯链接等不适合朗读时只发文字。"
 )
 
-
-NON_CHAT_KEYWORDS = (
-    "tts",
-    "stt",
-    "speech",
-    "whisper",
-    "fishaudio",
-    "edge_tts",
-    "azure_tts",
-    "gpt_sovits",
-    "embedding",
-    "rerank",
-    "decision",
-)
-
 DEFAULT_PROMPT_TEMPLATE = """
 [语音轨道输出规则 - 系统自动附加]
-1. 保持你原有的人设、语言和聊天风格正常输出正文；然后在回复最末尾换行附加 `<voice>...</voice>` 标签，里面用自然、贴合人设口癖的{lang}口语写出对应的语音台词（仅供语音合成朗读，聊天界面会自动隐藏此标签）。
+1. 保持你原有的人设、语言和聊天风格正常输出正文。适合发声时，在回复最末尾换行附加 `<voice>...</voice>` 标签，里面用自然、贴合人设口癖的{lang}口语写出对应的语音台词（仅供语音合成朗读，聊天界面会自动隐藏此标签）。
 2. `<voice>` 内只写纯口语台词，禁止星号/括号动作描写，不要生硬机翻。
 3. 若正文是较长的查资料或列表总结，`<voice>` 内只需用 1~2 句简短的{lang}概括或收尾即可。
 4. 绝不在 `<voice>` 标签外重复输出{lang}，也不要解释或提及此规则。
@@ -167,7 +133,7 @@ SMART_SELF_SPLIT_TEMPLATE = (
 
 SAME_LANG_SPLIT_PROMPT = """
 [语音轨道输出规则 - 系统自动附加]
-1. 保持你原有的人设、语言和聊天风格正常输出正文；然后在回复最末尾换行附加 `<voice>...</voice>` 标签，里面用与你正文相同的语言写出适合直接朗读的纯口语台词（自行筛选或浓缩重点，聊天界面会自动隐藏此标签）。
+1. 保持你原有的人设、语言和聊天风格正常输出正文。适合发声时，在回复最末尾换行附加 `<voice>...</voice>` 标签，里面用与你正文相同的语言写出适合直接朗读的纯口语台词（自行筛选或浓缩重点，聊天界面会自动隐藏此标签）。
 2. `<voice>` 内只写纯口语台词，禁止星号/括号动作描写、链接、代码或颜文字。
 3. 绝不要解释或提及此规则。
 """.strip()

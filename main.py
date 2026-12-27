@@ -89,7 +89,6 @@ class BetterTTSPlugin(Star):
             settings=self.settings,
         )
         self.preview = Preview(
-            context=self.context,
             catalog=self.catalog,
             cleaning=self.cleaning,
             http=self.http,
@@ -99,13 +98,10 @@ class BetterTTSPlugin(Star):
         )
         self.commands = Commands(
             config=self.config,
-            catalog=self.catalog,
-            files=self.files,
             plans=self.plans,
             rhythm=self.rhythm,
             sessions=self.sessions,
             settings=self.settings,
-            synthesis=self.synthesis,
         )
         self.delivery = ReplyDelivery(
             catalog=self.catalog,
@@ -194,7 +190,7 @@ class BetterTTSPlugin(Star):
             if not self.config.get("enable", True) or self.plans.closing:
                 return
             voice = await self.plans._resolve_voice(event)
-            if voice.get("_enabled") or voice.get("_muted"):
+            if voice.get("_enabled"):
                 event.set_extra("enable_streaming", False)
 
     @filter.on_llm_request()
@@ -248,7 +244,7 @@ class BetterTTSPlugin(Star):
     async def send_voice_message_tool(
         self,
         event: AstrMessageEvent,
-        text: str,
+        text: str = "",
         language: str = "",
         emotion: str = "",
         speed: float = 1.0,
@@ -256,7 +252,6 @@ class BetterTTSPlugin(Star):
         style: str = "",
         intensity: float | None = None,
         score: float | None = None,
-        voice_intent: str = "normal",
     ) -> str | None:
         """遵守本轮发声指令，向当前会话发送一条口语语音，同时填写完整正文。
 
@@ -266,7 +261,6 @@ class BetterTTSPlugin(Star):
             emotion(string): 当前台词对应的情绪/语调标签（已指定固定情绪时留空，否则按语境填写；如 happy、excited、gentle、shy、proud、sad、angry、surprised、whispering、sarcastic、calm）。
             speed(number): 相对所选声音的语速倍率（默认 1.0，按本轮允许范围调整）。
             style(string): 可选演绎风格。
-            voice_intent(string): 用户本轮明确要求语音填 request，拒绝语音填 refuse，其余填 normal。
             score(number): 智能判断时提交本轮发声评分，整数 1 至 5。
             intensity(number): 可选情绪强度，0 到 1。
             reply_text(string): 完整文字回复，不含语音标签；还需其他工具时填空字符串。
@@ -282,7 +276,7 @@ class BetterTTSPlugin(Star):
         try:
             async with self.plans.voice_scope(event):
                 return await self.tools.send_voice_message_tool_scoped(
-                    event, text, language, emotion, speed, reply_text, style, intensity, score, voice_intent
+                    event, text, language, emotion, speed, reply_text, style, intensity, score
                 )
         finally:
             state.tool_running = False
@@ -311,13 +305,6 @@ class BetterTTSPlugin(Star):
     async def btts_off(self, event: AstrMessageEvent):
         """关闭语音回复"""
         async for result in self.commands.btts_off(event):
-            yield result
-
-    @filter.permission_type(filter.PermissionType.ADMIN)
-    @btts.command("say")
-    async def btts_say(self, event: AstrMessageEvent, text: str = ""):
-        """绕过对话模型直接合成一条测试语音：/btts say <台词>"""
-        async for result in self.commands.btts_say(event, text):
             yield result
 
     @filter.permission_type(filter.PermissionType.ADMIN)

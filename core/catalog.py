@@ -2,17 +2,40 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
 from astrbot.api import logger
 from astrbot.api.star import Context
 
-from ..defaults import (
-    NON_CHAT_KEYWORDS,
-    PLUGIN_DISPLAY_NAME,
-)
+from ..defaults import PLUGIN_DISPLAY_NAME
 from ..providers import audio_options
+from .validation import normalize_proxy_url
+
+_DEFAULT_MODELS = {
+    "fish_audio": "s3-pro",
+    "minimax": "speech-2.8-hd",
+    "openai": "gpt-4o-mini-tts",
+    "mimo": "mimo-v2.5-tts",
+    "elevenlabs": "eleven_multilingual_v2",
+    "volcengine": "seed-tts-2.0",
+    "dashscope": "cosyvoice-v3-flash",
+    "edge_tts": "edge-tts",
+    "azure": "azure-neural",
+    "gemini": "gemini-3.8-flash-tts",
+    "stepfun": "stepaudio-3-tts",
+    "deepseek": "deepseek-tts",
+}
+
+
+def connection_identity(service):
+    """Compare effective settings without retaining credentials or display names on a turn."""
+    if not service:
+        return ""
+    fields = ("id", "protocol", "base_url", "api_key", "proxy", "model", "voice_id")
+    raw = json.dumps([service.get(key) for key in fields])
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 class ProviderCatalog:
@@ -36,142 +59,44 @@ class ProviderCatalog:
             )
 
     @staticmethod
-    def _extract_provider_id_and_type(provider: Any) -> tuple[str, str, str]:
-        if isinstance(provider, dict):
-            pid = str(provider.get("id", "") or "").strip()
-            model = str(provider.get("model", "") or provider.get("type", "") or "").strip()
-            ptype = str(provider.get("provider_type", "") or provider.get("type", "") or "").lower()
-            return pid, model, ptype
-
-        pid = ""
-        model = ""
-        ptype = ""
-        try:
-            if hasattr(provider, "meta") and callable(provider.meta):
-                meta = provider.meta()
-                pid = str(getattr(meta, "id", "") or "").strip()
-                model = str(getattr(meta, "model", "") or getattr(meta, "type", "") or "").strip()
-                ptype = str(getattr(meta, "provider_type", "") or getattr(meta, "type", "") or "").lower()
-        except Exception:
-            pass
+    def _provider_id(provider):
         cfg = getattr(provider, "provider_config", None)
-        if isinstance(cfg, dict):
-            if not pid:
-                pid = str(cfg.get("id", "") or "").strip()
-            if not model:
-                model = str(cfg.get("model", "") or cfg.get("type", "") or "").strip()
-            if not ptype:
-                ptype = str(cfg.get("provider_type", "") or cfg.get("type", "") or "").lower()
-        if not pid:
-            pid = str(getattr(provider, "id", "") or "").strip()
-        return pid, model, ptype
+        if isinstance(cfg, dict) and cfg.get("id"):
+            return str(cfg["id"]).strip()
+        try:
+            return str(provider.meta().id or "").strip()
+        except Exception:
+            return str(getattr(provider, "id", "") or "").strip()
 
-    def _extract_provider_entry(self, provider: Any) -> dict[str, str] | None:
-        pid, _, _ = self._extract_provider_id_and_type(provider)
-        protocol = self.provider_protocol(provider)
-        if not pid:
-            return None
-        default_voice = self._provider_default_voice(provider, protocol) if protocol else ""
-        return {"id": pid, "label": pid, "protocol": protocol, "default_voice": default_voice}
+    def _tts_providers(self):
+        seen: set[str] = set()
+        try:
+            for provider in self.context.get_all_tts_providers() or []:
+                protocol = self.provider_protocol(provider)
+                pid = self._provider_id(provider)
+                if protocol and pid and pid not in seen:
+                    seen.add(pid)
+                    yield pid, protocol, provider
+        except Exception:
+            logger.warning("读取 AstrBot 语音连接失败")
 
     def list_tts_providers(self) -> list[dict[str, str]]:
-        seen: set[str] = set()
-        items: list[dict[str, str]] = []
-        if hasattr(self.context, "get_all_tts_providers"):
-            try:
-                for p in self.context.get_all_tts_providers() or []:
-                    entry = self._extract_provider_entry(p)
-                    if entry and entry["protocol"] and entry["id"] not in seen:
-                        seen.add(entry["id"])
-                        items.append(entry)
-            except Exception:
-                pass
-        return items
-
-    def _collect_non_chat_provider_ids(self) -> set[str]:
-        non_chat_ids: set[str] = set()
-        for getter_name in (
-            "get_all_tts_providers",
-            "get_all_stt_providers",
-            "get_all_embedding_providers",
-            "get_all_rerank_providers",
-            "get_all_decision_providers",
-        ):
-            getter = getattr(self.context, getter_name, None)
-            if callable(getter):
-                try:
-                    for p in getter() or []:
-                        pid, _, _ = self._extract_provider_id_and_type(p)
-                        if pid:
-                            non_chat_ids.add(pid)
-                except Exception:
-                    pass
-        return non_chat_ids
-
-    def _is_chat_provider(self, provider: Any, non_chat_ids: set[str]) -> bool:
-        pid, model, ptype = self._extract_provider_id_and_type(provider)
-        if not pid or pid in non_chat_ids:
-            return False
-        combined = f"{pid} {model} {ptype}".lower()
-        if any(kw in ptype for kw in NON_CHAT_KEYWORDS):
-            return False
-        if any(kw in model.lower() for kw in ("stt", "tts", "whisper", "embedding", "rerank")):
-            return False
-        if (
-            ptype
-            and ("chat" not in ptype)
-            and any(
-                kw in combined
-                for kw in ("fishaudio", "edge_tts", "azure_tts", "gpt_sovits", "_stt", "_tts")
-            )
-        ):
-            return False
-        return True
-
-    def list_chat_providers(self) -> list[dict[str, str]]:
-        non_chat_ids = self._collect_non_chat_provider_ids()
-        seen: set[str] = set()
-        items: list[dict[str, str]] = []
-        candidates: list[Any] = []
-
-        if hasattr(self.context, "get_all_providers"):
-            try:
-                candidates.extend(self.context.get_all_providers() or [])
-            except Exception:
-                pass
-
-        pm = getattr(self.context, "provider_manager", None)
-        if pm is not None:
-            for attr in ("provider_insts", "providers"):
-                val = getattr(pm, attr, None)
-                if isinstance(val, list):
-                    candidates.extend(val)
-                elif isinstance(val, dict):
-                    candidates.extend(val.values())
-
-        try:
-            global_cfg = self.context.get_config()
-            if isinstance(global_cfg, dict):
-                for p in global_cfg.get("provider", []) or []:
-                    if isinstance(p, dict) and p.get("enable", True):
-                        candidates.append(p)
-        except Exception:
-            pass
-
-        for p in candidates:
-            if not self._is_chat_provider(p, non_chat_ids):
-                continue
-            entry = self._extract_provider_entry(p)
-            if entry and entry["id"] not in seen:
-                seen.add(entry["id"])
-                items.append(entry)
-        return items
+        return [
+            {
+                "id": pid,
+                "label": pid,
+                "protocol": protocol,
+                "default_voice": self._provider_default_voice(provider, protocol),
+                "model": self.provider_model_name(provider),
+            }
+            for pid, protocol, provider in self._tts_providers()
+        ]
 
     @staticmethod
     def provider_protocol(provider) -> str:
         # 只识别已核对的 AstrBot TTS 适配器，不根据用户填写的名称猜测。
         cfg = getattr(provider, "provider_config", None)
-        if not isinstance(cfg, dict):
+        if not isinstance(cfg, dict) or cfg.get("enable") is False:
             return ""
         kind = cfg.get("type")
         if kind == "azure_tts":
@@ -275,19 +200,20 @@ class ProviderCatalog:
 
     def connected_provider(self, provider_id):
         """只接受已启用、协议受支持的 TTS 连接，禁止回退到第一个语音服务。"""
-        if not provider_id:
-            return None
-        try:
-            for provider in self.context.get_all_tts_providers() or []:
-                # A live permission check needs neither voice metadata nor its JSON settings.
-                pid, _, _ = self._extract_provider_id_and_type(provider)
-                if pid == provider_id and self.provider_protocol(provider):
-                    return provider
-        except Exception:
-            logger.warning("读取 AstrBot 语音连接失败")
-        return None
+        return next((p for pid, _, p in self._tts_providers() if pid == provider_id), None)
 
-    def connection_request(self, provider, opts):
+    def provider_model_name(self, provider):
+        protocol = self.provider_protocol(provider)
+        if not protocol:
+            return ""
+        cfg = provider.provider_config
+        key = "gemini_tts_model" if protocol == "gemini" else "model"
+        return str(cfg.get(key) or "").strip()[:120] or _DEFAULT_MODELS[protocol]
+
+    def provider_identity(self, provider):
+        return connection_identity(self._connection(provider)) if self.provider_protocol(provider) else ""
+
+    def _connection(self, provider):
         # 仅后端读取连接凭据。页面不能覆盖请求地址、协议、密钥或请求头。
         proto = self.provider_protocol(provider)
         if not proto:
@@ -323,35 +249,27 @@ class ProviderCatalog:
         elif proto == "deepseek" and not base:
             base = "https://api.deepseek.com/v1"
 
-        if proto != "edge_tts" and not base.startswith(("http://", "https://")):
-            raise ValueError("请在 AstrBot 检查语音服务的 API 地址")
-        defaults = {
-            "fish_audio": "s1",
-            "minimax": "speech-2.8-hd",
-            "openai": "gpt-4o-mini-tts",
-            "mimo": "mimo-v2.5-tts",
-            "elevenlabs": "eleven_multilingual_v2",
-            "volcengine": "seed-tts-2.0",
-            "dashscope": str(cfg.get("model") or "cosyvoice-v3-flash").strip(),
-            "edge_tts": "edge-tts",
-            "azure": "azure-neural",
-            "gemini": str(cfg.get("gemini_tts_model") or "gemini-2.5-flash-preview-tts").strip(),
-            "stepfun": str(cfg.get("model") or "stepaudio-2.5-tts").strip(),
-            "deepseek": "deepseek-tts",
-        }
-        model = str(opts.get("model_id") or "").strip()[:120] or defaults[proto]
-        pid, _, _ = self._extract_provider_id_and_type(provider)
-        voice_id = str(opts.get("voice_id") or "").strip()[:200]
-        if not voice_id:
-            voice_id = self._provider_default_voice(provider, proto)
         return dict(
-            id="host:" + pid,
+            id="host:" + self._provider_id(provider),
             protocol=proto,
-            base_url=base,
+            base_url=base.rstrip("/"),
             api_key=api_key,
-            model=model,
-            **audio_options(proto, opts, model),
-            voice_id=voice_id,
+            proxy=str(cfg.get("proxy") or "").strip(),
+            model=self.provider_model_name(provider),
+            voice_id=self._provider_default_voice(provider, proto),
+        )
+
+    def connection_request(self, provider, opts):
+        service = self._connection(provider)
+        if not service["base_url"].startswith(("http://", "https://")):
+            raise ValueError("请在 AstrBot 检查语音服务的 API 地址")
+        if service["proxy"] and normalize_proxy_url(service["proxy"]) != service["proxy"]:
+            raise ValueError("请在 AstrBot 检查语音服务的代理地址，需要 HTTP 或 HTTPS 代理")
+        service["model"] = str(opts.get("model_id") or "").strip()[:120] or service["model"]
+        service["voice_id"] = str(opts.get("voice_id") or "").strip()[:200] or service["voice_id"]
+        return dict(
+            **service,
+            **audio_options(service["protocol"], opts, service["model"]),
             sample_id=opts.get("sample_id"),
             sample_text=opts.get("sample_text"),
             speed=opts.get("speed") if opts.get("speed") is not None else 1.0,

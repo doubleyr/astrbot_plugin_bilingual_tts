@@ -22,6 +22,7 @@ from ..defaults import (
     WHITESPACE_PATTERN,
 )
 from .plans import VoicePlans
+from .tags import may_have_code
 
 
 class SpeechCleaner:
@@ -111,19 +112,16 @@ class SpeechCleaner:
 
     @staticmethod
     def _remove_code_and_links(text: str) -> str:
-        if "`" in text or "~~~" in text:
+        if may_have_code(text):
             text = CODE_PATTERN.sub(" ", text)
         if "](" in text:
             text = MD_LINK_PATTERN.sub(r"\1", text)
         return URL_PATTERN.sub(" ", text)
 
-    def clean_speech_text(self, text: str, *, filtered=False) -> str:
+    def clean_speech_text(self, text: str) -> str:
         """Shared cleanup for chat and preview, including the master switch."""
         if text and self.plans.get_enable_text_clean():
-            rules = self.plans.get_custom_clean_rules()
-            text = self._apply(text, rules)
-            if not filtered or rules:
-                text = self._remove_code_and_links(text)
+            text = self._apply(text, self.plans.get_custom_clean_rules())
             text = MD_BOLD_PATTERN.sub(r"\1", text)
             text = STAR_ACTION_PATTERN.sub(" ", text)
             text = MD_HEADING_QUOTE_PATTERN.sub("", text)
@@ -132,9 +130,8 @@ class SpeechCleaner:
 
     def prepare_speech(self, text: str) -> str:
         """只处理本轮选出的台词，保留未命中的部分。"""
-        filtered = self.plans.get_skip_code_and_url()
-        if filtered:
+        if self.plans.get_skip_code_and_url():
             text = self._remove_code_and_links(text)
         text = self._apply(text, self.plans.get_skip_regex_rules(), skip=True)
-        text = self.clean_speech_text(text, filtered=filtered)
+        text = self.clean_speech_text(text)
         return re.sub(r"[，、,；; ]+(?=[，。！？、,!?；;]|$)", "", text).lstrip("，、,；; ")

@@ -116,9 +116,7 @@ class PromptBuilder:
             for field in dynamic if fields is not None else ("style", "intensity"):
                 props.pop(field, None)
             props.update(fields or {})
-            params["required"] = [k for k in params.get("required", []) if k not in dynamic and k not in ("score", "voice_intent")]
-            props["voice_intent"] = dict(type="string", enum=["normal", "request", "refuse"],
-                description="仅本轮用户明确要求语音填 request，拒绝填 refuse，其他填 normal。")
+            params["required"] = [k for k in params.get("required", []) if k not in dynamic and k != "score"]
             props.pop("score", None)
             if smart:
                 props["score"] = dict(type="number", minimum=1, maximum=5,
@@ -155,7 +153,6 @@ class PromptBuilder:
     ) -> None:
         """正常、临时禁发和重入使用同一份静态工具定义与系统提示。"""
         reply_hint = (
-            "本轮用户要求用声音回答时填 voice_intent=request，可跳过概率和评分。用户不方便听或只要文字时直接回复文字，不调工具。"
             "每轮最多调用一次，无过场白。只需语音工具时同时填非空 reply_text（完整正文，正常聊天语言，"
             "无标签）和 text（贴合人设的一句口语）。保留原意、称呼和否定，长回复只说重点，不逐句翻译。"
             "还需其他工具时 reply_text 填空字符串，等结果再答。"
@@ -255,7 +252,7 @@ class PromptBuilder:
         step(event, "decision", category, start=state.deciding,
              outcome=None if category == "eligible" else category,
              threshold=state.threshold, probability=state.probability,
-             draw=state.draw, intent=state.intent)
+             draw=state.draw)
 
     def block_voice_request(self, event, req, reason):
         state = reply_state(event)
@@ -263,31 +260,6 @@ class PromptBuilder:
         state.blocked = "当前会话未启用语音"
         self._decision(event, reason)
         self._disable_voice_tool_in_request(req)
-
-    def _choose_rule(self, event, smart):
-        state = reply_state(event)
-        if smart:
-            state.threshold = self.rhythm.threshold(self.plans.get_speak_tendency())
-            if state.threshold is None:
-                state.invitation_only = "invite"
-            rule = f"按场景评分，达到 {state.threshold}/5 时发语音。"
-        else:
-            state.probability = self.plans.get_speak_probability()
-            if state.probability <= 0:
-                state.invitation_only = "invite"
-            elif state.probability < 100 and state.intent != "request":
-                if state.draw is None:
-                    state.draw = random.random()
-                if state.draw >= state.probability / 100:
-                    state.invitation_only = "probability"
-            rule = "本轮已触发，请发一条语音。"
-        if state.intent == "request":
-            state.invitation_only = ""
-            rule = "用户本轮要求语音，请发一条语音。"
-        elif state.invitation_only:
-            rule = "仅在用户本轮要求语音时发声，其他情况只发文字。"
-        self._decision(event, state.invitation_only or "eligible")
-        return rule
 
     def _simple_prompt(self, smart, split, lang):
         if split:
@@ -305,7 +277,6 @@ class PromptBuilder:
         plans = self.plans
         if not plans.voice_enabled() or not plans.still_allowed(event):
             reason = ("disabled" if not plans.config.get("enable", True) else
-                      "muted_plan" if plans.voice.get("_muted") else
                       "unmatched" if plans.voice.get("_source") == "未匹配方案" else
                       "incomplete" if not plans.voice_enabled() else "changed")
             self.block_voice_request(event, req, reason)
@@ -321,6 +292,7 @@ class PromptBuilder:
             self._inject_static_tool_prompt(req, enable_smart=smart, split_mode=split, lang=lang)
         else:
             self._disable_voice_tool_in_request(req)
+            self._inject_prompt_to_request(req, self._simple_prompt(smart, split, lang), dynamic=False)
 
         if state.tool_sent or state.attempted:
             hint = ("本轮语音已处理，不要重复已发送的正文，不要再次调用 `send_voice_message`。"
@@ -335,32 +307,33 @@ class PromptBuilder:
             )
 
         if not state.decision:
-            user_msg = getattr(event, "message_str", "") or getattr(req, "prompt", "") or ""
-            state.intent = self.rhythm.detect_voice_intent(user_msg.strip())
-            allowed, reason, _ = check_delivery_allowed(event, plans.get_output_mode())
+            allowed, reason, _ = check_delivery_allowed(event)
             if not allowed:
                 state.blocked = reason
                 self._decision(event, "unsupported_platform")
-            elif state.intent == "refuse":
-                state.blocked = "用户要求只发文字"
-                self._decision(event, "refuse")
             elif self.rhythm.is_group_in_cooldown(event):
                 state.blocked = "群聊语音冷却中"
                 self._decision(event, "cooldown")
+            elif smart:
+                state.threshold = self.rhythm.threshold(plans.get_speak_tendency())
+                self._decision(event, "eligible")
+            else:
+                state.probability = plans.get_speak_probability()
+                if 0 < state.probability < 100:
+                    state.draw = random.random()
+                if state.probability == 0 or (state.draw is not None and state.draw >= state.probability / 100):
+                    state.blocked = "本轮未抽中"
+                self._decision(event, "probability" if state.blocked else "eligible")
 
         if state.blocked:
-            if tool:
-                self._inject_prompt_to_request(
-                    req, f"[语音状态] 本轮禁止发语音（{state.blocked}），请直接输出纯文本回复，不要调用 `send_voice_message`。",
-                    dynamic=True,
-                )
+            self._inject_prompt_to_request(
+                req, f"[语音状态] 本轮只回文字（{state.blocked}），不要调用语音工具或附加语音标签。",
+                dynamic=True,
+            )
             return
 
         state.mode = "tool" if tool else "simple"
-        rule = self._choose_rule(event, smart)
-        if tool:
-            rule += "用户点名要语音时跳过评分门槛，填 voice_intent=request。发声时只调用一次 send_voice_message，reply_text、text 均非空。"
-        else:
-            self._inject_prompt_to_request(req, self._simple_prompt(smart, split, lang), dynamic=False)
-            rule += '用户要求听语音时用 <voice intent="request">台词</voice>，跳过评分。其他情况按以上指令决定是否加标签。'
-        self._inject_prompt_to_request(req, "[语音指令] " + rule + "若用户拒绝语音或不方便听，只回文字。", dynamic=True)
+        rule = (f"按场景评分，达到 {state.threshold}/5 才可附带语音。" if smart
+                else "本轮可以附带语音。")
+        rule += "不适合发声时直接回复文字。"
+        self._inject_prompt_to_request(req, "[语音指令] " + rule, dynamic=True)

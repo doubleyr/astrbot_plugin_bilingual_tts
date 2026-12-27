@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
+from weakref import WeakSet
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent
@@ -21,7 +22,7 @@ from ..defaults import (
     VALID_OUTPUT_MODES,
 )
 from ..providers import AUDIO_PROFILES, effective_profile
-from .catalog import ProviderCatalog
+from .catalog import ProviderCatalog, connection_identity
 from .expression import emotion_tuning, playback_role
 from .expression import for_plan as plan_expression
 from .platforms import extract_platform_name
@@ -36,23 +37,23 @@ from .validation import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(eq=False, repr=False)
 class VoiceSnapshot:
     """The event holds the chosen voice, not a connection or its credentials."""
 
     settings: dict
     recipient: tuple
-    generation: object
-    revision: object
+    revoked: bool = False
 
 
 class _Routes:
     """Only built after settings change. Keep target priority, never index a chat decision."""
 
     def __init__(self, config):
-        self.revision = object()
         models = normalize_custom_tts_models(config.get("custom_tts_models"), preserve_unknown=True)
         self.models = {m["id"]: m for m in models}
+        # A direct preset always overrides the connection's legacy voice ID.
+        self.identities = {m["id"]: connection_identity(dict(m, voice_id=None)) for m in models}
         self.presets = {}
         for preset in config.get("voice_presets") or ():
             if isinstance(preset, dict) and isinstance(preset.get("id"), str):
@@ -88,7 +89,7 @@ class VoicePlans:
     ):
         self.config = config
         self.closing = False
-        self.generation = object()
+        self._live: WeakSet[VoiceSnapshot] = WeakSet()
         self._routes = None
         self.context = context
         self.catalog = catalog
@@ -145,8 +146,11 @@ class VoicePlans:
         return self._routes
 
     def match_plan(self, pid, event: AstrMessageEvent):
-        """Each selected category must match. Stop at the first hit, including mute/incomplete rows."""
-        umo, _, sender, group = self.sessions.extract_event_identity(event)
+        """Each selected category must match. Stop at the first hit, even if incomplete."""
+        return self._match(pid, self._recipient(event))
+
+    def _match(self, pid, recipient):
+        _, (umo, _, sender, group), platform = recipient
         target = None
         for row, personas, sessions, users in self.routes.targets:
             if personas and pid not in personas:
@@ -155,24 +159,27 @@ class VoicePlans:
                 continue
             if users:
                 if target is None:
-                    target = scoped_sender(event, sender)
+                    target = scoped_sender(umo, sender)
                     legacy = sender and not (sender.startswith("@") and "/" in sender)
-                    old_qq = sender.isdigit() and extract_platform_name(event) == "aiocqhttp"
+                    old_qq = sender.isdigit() and platform == "aiocqhttp"
                 scoped_match = target and target in users
-                legacy_match = legacy and sender in users and (sessions or old_qq or row.get("muted"))
+                # An unscoped legacy ID can stop at an incomplete plan, but cannot
+                # authorize speech on an unrelated platform.
+                legacy_match = legacy and sender in users and (sessions or old_qq or not row.get("preset_id"))
                 if not (scoped_match or legacy_match):
                     continue
             return row
         return None
 
     def _plan_voice(self, pid, event):
-        row = self.match_plan(pid, event)
+        return self._select(pid, self._recipient(event))
+
+    def _select(self, pid, recipient):
         off = {"_persona_id": pid, "_source": "未匹配方案", "_enabled": False}
+        row = self._match(pid, recipient)
         if not row:
             return off
         name = str(row.get("name", ""))
-        if row.get("muted"):
-            return {**off, "_source": name + " · 仅发文字", "_muted": True}
         if not row.get("preset_id") or not row.get("rule_id"):
             return {**off, "_source": name + " · 待配置"}
         if not isinstance(row["preset_id"], str) or not isinstance(row["rule_id"], str):
@@ -209,18 +216,21 @@ class VoicePlans:
                 if key in preset
             }
         )
-        if host:
+        if direct:
+            result["_connection"] = self.routes.identities[direct]
+        else:
             provider = self.catalog.connected_provider(host)
             if provider is None:
                 return {**off, "_source": name + " · 语音服务待选择"}
             result["_protocol"] = self.catalog.provider_protocol(provider)
+            result["_connection"] = self.catalog.provider_identity(provider)
             result["model_id"] = next(
                 (
                     r["model"]
                     for r in self.config.get("provider_models") or []
                     if isinstance(r, dict) and r.get("id") == host and r.get("model")
                 ),
-                preset.get("model_id", ""),
+                preset.get("model_id") or self.catalog.provider_model_name(provider),
             )
         try:
             delivery = plan_expression(row, self.config.get("expression_presets"))
@@ -243,45 +253,21 @@ class VoicePlans:
     def _recipient(self, event):
         return event_text(event, "get_self_id"), self.sessions.extract_event_identity(event), extract_platform_name(event)
 
-    def still_allowed(self, event, *, exact=False):
+    def still_allowed(self, event):
+        """Local changes revoke affected grants on save. AstrBot can change independently."""
         if self.closing or not self.config.get("enable", True):
             return False
         snapshot = reply_state(event).voice
-        if snapshot is None:
+        if not snapshot or snapshot.revoked or not snapshot.settings.get("_enabled"):
             return False
-        original = snapshot.settings
-        if (not original.get("_plan") or snapshot.generation is not self.generation
-                or snapshot.recipient != self._recipient(event)):
+        if snapshot.recipient != self._recipient(event):
             return False
-        # Settings and commands invalidate the index synchronously. Host services can
-        # also disappear independently, so check those live even within one turn.
-        if snapshot.revision is self.routes.revision:
-            host = original.get("tts_provider_id")
-            if not host:
-                return True
+        if host := snapshot.settings.get("tts_provider_id"):
             provider = self.catalog.connected_provider(host)
-            return provider is not None and self.catalog.provider_protocol(provider) == original["_protocol"]
-        current = self._plan_voice(original["_persona_id"], event)
-        if exact:
-            return current.get("_enabled", False) and current == original
-        return bool(
-            current.get("_enabled")
-            and all(
-                current.get(k) == original.get(k)
-                for k in (
-                    "_preset_id",
-                    "_expression",
-                    "format",
-                    "sample_rate",
-                    "sample_id",
-                    "voice_id",
-                    "active_custom_tts_id",
-                    "tts_provider_id",
-                    "voice_language",
-                    "output_mode",
-                )
-            )
-        )
+            if not provider or self.catalog.provider_identity(provider) != snapshot.settings["_connection"]:
+                snapshot.revoked = True
+                return False
+        return True
 
     async def _resolve_voice(self, event):
         pid = await self.selected_persona(event)
@@ -293,12 +279,14 @@ class VoicePlans:
         state = reply_state(event)
         if state.voice is None:
             recipient = self._recipient(event)
-            resolved = await self._resolve_voice(event)
+            resolved = self._select(await self.selected_persona(event), recipient)
             # Another hook may have resolved this event while persona selection was waiting.
             if state.voice is None:
-                state.voice = VoiceSnapshot(resolved, recipient, self.generation, self.routes.revision)
+                state.voice = VoiceSnapshot(resolved, recipient)
+                if resolved.get("_enabled"):
+                    self._live.add(state.voice)
         settings = state.voice.settings
-        if state.voice.generation is not self.generation:
+        if state.voice.revoked:
             # Do not revive queued work after a reload or a service / permission change.
             settings = {"_enabled": False, "_persona_id": settings["_persona_id"], "_source": "语音设置已变更"}
         token = self.turn_voice.set(settings)
@@ -316,11 +304,17 @@ class VoicePlans:
         adv = self.voice.get("advanced")
         return adv if isinstance(adv, dict) else {}
 
-    def invalidate_runtime_caches(self, previous=None):
+    def settings_changed(self):
+        """Recheck only live turns, once per successful write. A revoked turn stays revoked."""
         self._routes = None
-        sensitive = ("enable", "custom_tts_models", "provider_models")
-        if previous is None or any(previous.get(k) != self.config.get(k) for k in sensitive):
-            self.generation = object()
+        for snapshot in self._live:
+            if snapshot.revoked:
+                continue
+            before = snapshot.settings
+            current = self._select(before["_persona_id"], snapshot.recipient)
+            current["_source"] = before["_source"]  # A label is never an access decision.
+            if not self.config.get("enable", True) or current != before:
+                snapshot.revoked = True
 
     def get_target_language(self) -> str:
         lang = str(self.voice.get("voice_language", "") or "").strip()

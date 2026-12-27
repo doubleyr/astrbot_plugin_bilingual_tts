@@ -27,7 +27,7 @@ function describeClip(buffer, protocol) {
   const tips = [];
   if (peak < 0.04) tips.push('整体音量很低，请靠近麦克风重录');
   if (clipped > length * numberOfChannels * 0.001) tips.push('可能有爆音，请降低录音音量');
-  if (longest / sampleRate >= 1.5 || quiet > length * 0.45) tips.push('静音较多，建议剪掉长停顿');
+  if (longest / sampleRate >= 1.5 || quiet > length * 0.45) tips.push('无声片段较多，建议剪掉长停顿');
   if (protocol === 'minimax' && (duration < 10 || duration > 300))
     tips.push('MiniMax 需要 10 秒至 5 分钟录音');
   if (protocol === 'openai' && duration > 60) tips.push('OpenAI 录音需在 60 秒内');

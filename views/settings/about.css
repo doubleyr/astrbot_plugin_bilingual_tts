@@ -317,10 +317,6 @@
   font-size: 12.5px;
   color: var(--dim);
 }
-.plan-step.is-muted .plan-step-arrow {
-  color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 10%, var(--paper));
-}
 .plan-flow-next {
   font-size: 11.5px;
   color: var(--dim);

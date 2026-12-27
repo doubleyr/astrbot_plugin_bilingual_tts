@@ -57,14 +57,14 @@
   <!-- Row 1: P1 -> R1 -->
   <rect x="34" y="100" width="268" height="60" rx="12" fill="#1b2236" stroke="#6366f1" stroke-width="1.5" />
   <text x="168" y="125" text-anchor="middle" class="title">方案 1：工作群</text>
-  <text x="168" y="146" text-anchor="middle" class="sub">设为仅发文字</text>
+  <text x="168" y="146" text-anchor="middle" class="sub">选择沉稳音色</text>
 
   <path d="M 302 130 L 382 130" fill="none" stroke="#34d399" stroke-width="1.75" marker-end="url(#arrowEmerald)" />
   <rect x="319" y="119" width="42" height="22" rx="11" fill="#102d28" stroke="#10b981" stroke-width="1" />
   <text x="340" y="134" text-anchor="middle" class="badge-hit">命中</text>
 
   <rect x="386" y="104" width="204" height="52" rx="12" fill="#1a2133" stroke="#64748b" stroke-width="1.5" />
-  <text x="488" y="135" text-anchor="middle" class="title" fill="#e2e8f0">工作群只发文字</text>
+  <text x="488" y="135" text-anchor="middle" class="title" fill="#e2e8f0">工作群用沉稳音色</text>
 
   <!-- Edge P1 -> P2 (未命中) -->
   <path d="M 168 160 L 168 196" fill="none" stroke="#7c8db5" stroke-width="1.75" marker-end="url(#arrowSlate)" />

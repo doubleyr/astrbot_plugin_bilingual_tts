@@ -29,7 +29,7 @@ from .cleaning import SpeechCleaner
 from .diagnostics import content, model_done, step
 from .errors import SpeechQueueFull, preview_error
 from .files import AudioFiles
-from .outbound import BodyReceipt, rejected
+from .outbound import BodyReceipt, guard_webchat_close, rejected
 from .plans import VoicePlans
 from .platforms import (
     build_voice_record,
@@ -77,11 +77,12 @@ class ReplyDelivery:
     def diagnostics(self):
         rows = list(self.rhythm.logs.export())
         completed = sorted(row["ms"] for row in rows if row["status"] == "sent")
+        waiting = len(self.queue.waiting_for_slot)
         return {
             "median": round(median(completed)) if completed else None,
             "p95": completed[(95 * len(completed) - 1) // 100] if completed else None,
             "counts": dict(self.rhythm.delivery_counts),
-            "active": len(self.queue.active), "waiting": self.queue.depth,
+            "active": len(self.queue.active) - waiting, "waiting": self.queue.depth + waiting,
             "debug": self.rhythm.logs.debug,
             "recent": rows,
             "uptime": max(0, int(time.time() - self.rhythm.started)),
@@ -156,7 +157,7 @@ class ReplyDelivery:
         state = reply_state(event)
         if state.receipt:
             state.receipt.restore(event)
-        state.receipt = BodyReceipt(event, result, wait_voice=True)
+        state.receipt = BodyReceipt(event, result, cancel_voice=self._abort_deferred)
         step(event, "body", "waiting_body", outcome="waiting_body")
 
     async def handle_bilingual_tts(self, event):
@@ -196,7 +197,7 @@ class ReplyDelivery:
         elif state.mode or state.answer or (kind is not None and self.plans.config.get("enable", True)):
             await self._present_answer(event, result, state)
 
-        if not state.log or not result.chain or state.native or (not state.mode and not state.completed):
+        if not state.log or not result.chain or state.native:
             return
         text = " ".join(c.text for c in result.chain if isinstance(c, Plain) and c.text)
         if text:
@@ -212,6 +213,7 @@ class ReplyDelivery:
         answer = state.answer or shown
         if query and (not state.answer or not shown.body.strip().endswith(answer.visible.strip())):
             return
+        content(event, "body", answer.body)
         if not state.mode or self.plans.closing:
             return
         if state.tool_sent:
@@ -231,19 +233,13 @@ class ReplyDelivery:
         if state.mode == "tool" and state.native and state.native.pending_call():
             return
         state.answer = None
-        if state.mode == "tool" and not answer.script:
-            self.rhythm.skip(event, state.invitation_only or "no_tool")
+        model_done(event)
+        if not answer.script:
+            self.rhythm.skip(event, "no_tool" if state.mode == "tool" else "no_tag")
             return
 
         async with self.plans.voice_scope(event):
-            model_done(event)
-            script = answer.script
-            if not script and not self.plans.is_split_language_mode() and (answer.marker or state.intent == "request"):
-                script = answer.body
-            if not script:
-                self.rhythm.skip(event, state.invitation_only or "no_tag")
-                return
-            line = self.prepare_line(event, script, answer.intent, answer.score,
+            line = self.prepare_line(event, answer.script, answer.score,
                                      source="fallback" if state.mode == "tool" else "simple")
             if not line:
                 return
@@ -260,32 +256,26 @@ class ReplyDelivery:
             elif sent and (mode == "voice_only" or not has_body):
                 result.chain = [item for item in result.chain if not isinstance(item, Plain)]
 
-    def prepare_line(self, event, text, intent, score, *, source, **details):
+    def prepare_line(self, event, text, score, *, source, **details):
         """A tool and a tagged answer use the same one-shot admission rules."""
         state = reply_state(event)
         if state.attempted or state.send_unknown:
             return ""
         state.attempted = True
         smart = self.plans.get_enable_smart_judge()
-        step(event, "mode", source, intent=intent, score=score if smart else None, **details)
+        step(event, "mode", source, score=score if smart else None, **details)
         if state.blocked:
             return ""
         if (not state.mode or not self.plans.voice_enabled() or not self.plans.still_allowed(event)
                 or (source == "tool" and (state.mode != "tool" or not self.plans.get_enable_advanced_tts()))):
             self.rhythm.skip(event, "blocked")
             return ""
-        if not check_delivery_allowed(event, self.plans.get_output_mode())[0]:
+        if not check_delivery_allowed(event)[0]:
             self.rhythm.skip(event, "unsupported_platform")
             return ""
-        if not self.rhythm.allow_intent(event, intent):
+        if smart and (score is None or state.threshold is None or score < state.threshold):
+            self.rhythm.skip(event, "score")
             return ""
-        if smart and state.intent != "request":
-            if source != "tool" and score is None:
-                score = 3
-                step(event, "mode", "legacy_score", score=score)
-            if score is None or score < (state.threshold or 3):
-                self.rhythm.skip(event, "score")
-                return ""
         return self.clean_line(event, text)
 
     def clean_line(self, event, text):
@@ -311,6 +301,7 @@ class ReplyDelivery:
 
     def _abort_deferred(self, speech):
         if speech.audio_path:
+            self.rhythm.finish_group(speech.gkey, speech)
             if self.plans.closing:
                 self.files.safe_remove_file_sync(speech.audio_path)
             else:
@@ -320,23 +311,24 @@ class ReplyDelivery:
         turn = reply_state(event).native
         return (
             not self.plans.closing
-            and self.plans.still_allowed(event, exact=True)
+            and self.plans.still_allowed(event)
             and not event.is_stopped()
             and not (turn and turn.turn.cancellation_requested)
         )
 
-    async def _flush_deferred(self, event, speech, caps=None):
+    async def _flush_deferred(self, event, speech):
         if speech.audio_path:
             return await self.speak(event, speech)
-        caps = caps or inspect_event_platform(event)
-        # WebChat closes its reply queue at the end of the host pipeline.
-        # Start now too, but keep that pipeline alive during the final hook.
-        if not caps.allow_background_async:
-            reply_state(event).join = asyncio.Event()
+        if not inspect_event_platform(event).allow_background_async:
+            state = reply_state(event)
+            state.join = asyncio.Event()
+            guard_webchat_close(event, state.join)
+        direct = self.plans.voice.get("active_custom_tts_id")
         self.queue.submit(
             self.rhythm.delivery_key(event),
             lambda submitted: self.speak(event, speech, submitted=submitted),
             event,
+            service=("direct", direct) if direct else ("host", self.plans.voice.get("tts_provider_id")),
         )
 
     async def _synthesize(self, event, speech, queued):
@@ -344,6 +336,7 @@ class ReplyDelivery:
         timeout = TTS_VOICE_ONLY_TIMEOUT_SEC if only else TTS_TIMEOUT_SEC
         retries = TTS_VOICE_ONLY_RETRY_COUNT if only else 0
         async with self.synthesis.speech_slot(timeout, event, queued=queued) as remaining:
+            self.queue.waiting_for_slot.discard(id(event))
             if not self._can_deliver(event):
                 raise RuntimeError("语音权限已变更")
             start = time.monotonic()
@@ -377,18 +370,20 @@ class ReplyDelivery:
         started = time.monotonic() if submitted is None else submitted
         status, detail = "blocked", ""
         path = speech.audio_path
-        gkey, reservation = speech.gkey, None
+        gkey = speech.gkey
         caps = inspect_event_platform(event)
         sending = None
         try:
             if not self._can_deliver(event):
                 return False
             if not path:
-                reserved, gkey, reservation = self.rhythm.try_reserve_group_cooldown(event)
-                if not reserved:
+                gkey = self.rhythm.reserve_group(event, speech)
+                if gkey is None:
                     status = "cooldown"
                     return False
                 status = "synthesis"
+                if submitted is not None:
+                    self.queue.waiting_for_slot.add(id(event))
                 work = self._synthesize(event, speech, time.monotonic() - started)
                 if deadline is None:
                     path = await work
@@ -401,10 +396,12 @@ class ReplyDelivery:
                 status = "blocked"
                 return False
             if wait_body:
-                # Keep the original grant. A later cooldown cannot discard paid
-                # audio. Do not hold a group slot if the body callback never runs.
+                # Transfer the grant to the ready clip until the text is confirmed.
                 self.files.schedule_cache_cleanup(path, delay=DEFERRED_CACHE_DELETE_DELAY_SEC)
-                reply_state(event).pending = DeferredSpeech(speech.text, audio_path=path, gkey=gkey)
+                pending = DeferredSpeech(speech.text, audio_path=path, gkey=gkey)
+                reply_state(event).pending = pending
+                if gkey:
+                    self.rhythm.in_flight[gkey] = pending
                 status = "waiting_body"
                 step(event, "delivery", status, outcome=status)
                 return False
@@ -420,8 +417,6 @@ class ReplyDelivery:
                 raise RuntimeError("平台拒收")
             status = "sent"
             if not self.plans.closing:
-                if gkey:
-                    self.rhythm.group_last_voice_ts[gkey] = time.monotonic()
                 mid = self.rhythm.record_voice_transcript(event, speech.text, receipt)
                 step(event, "send", "receipt" if mid else "accepted" if receipt is True else "returned",
                      start=sending, message_id=mid or "")
@@ -449,9 +444,9 @@ class ReplyDelivery:
                 logger.warning(f"[{PLUGIN_DISPLAY_NAME}] {detail} ({type(exc).__name__})")
             return False
         finally:
-            if status != "sent":
-                self.rhythm.rollback_group_cooldown(gkey, reservation)
+            self.queue.waiting_for_slot.discard(id(event))
             if status != "waiting_body":
+                self.rhythm.finish_group(gkey, speech, status == "sent")
                 if not self.plans.closing:
                     self.rhythm.delivery_counts[status] += 1
                     step(event, "delivery", status, start=started, outcome=status, detail=detail)
@@ -485,11 +480,11 @@ class ReplyDelivery:
             receipt.restore(event)
             confirmed = receipt.complete()
             step(event, "body", "confirmed" if confirmed else "unconfirmed", start=receipt.start)
-            if receipt.wait_voice and state.pending:
+            if receipt.cancel_voice and state.pending:
                 if confirmed and not self.plans.closing:
                     await self.flush_pending_voice(event)
                 else:
-                    self._abort_deferred(state.take_pending())
+                    receipt.cancel(event)
                     step(event, "delivery", "unconfirmed", outcome="unconfirmed")
         if join := state.join:
             await join.wait()

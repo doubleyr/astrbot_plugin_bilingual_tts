@@ -30,7 +30,7 @@
 <main hidden>
   <header><div id="top" class="container"></div><nav class="container" aria-label="功能页面"></nav></header>
   <div class="container">
-    <div id="masterOff" role="status" hidden><span>全局语音已关闭，当前所有方案仅发文字</span><button type="button" class="btn" data-a="master">立即开启</button></div>
+    <div id="masterOff" role="status" hidden><span>全局语音已关闭</span><button type="button" class="btn" data-a="master">立即开启</button></div>
     <p class="danger" id="alert" role="alert" hidden>请先关闭 AstrBot 原版语音回复，避免同一条消息发出两条语音。</p>
     <div id="libraryWarning" class="notice" role="alert" hidden>音色库暂时无法读取，请检查数据目录后刷新（原录音不会丢失）。</div>
     <div id="failure" role="alert" hidden><span></span><button class="btn" data-a="retry">重试</button></div>
@@ -68,7 +68,7 @@
 <li><strong>选择语言和输出方式</strong>：按需选<strong>「语音语言」</strong>（默认中文，选「跟随正文」则同语种，也可自定义方言）和<strong>「输出方式」</strong>（默认「文字在前」），<strong>修改自动保存</strong>。</li>
 </ol>
 <p><strong>其他设置</strong>：发声策略、情绪演绎、默认规则、字数上限等保持默认即可，有需要再调整；精细调音、情绪微调和 A/B 对比试听可去<a href="#/studio">声音库</a>。</p>
-<p>配好后，在已绑定的会话里对机器人说「用语音说晚安」，或发 <code>/btts say 你好</code> 即可测试。</p>
+<p>配好后，在已绑定的会话里对机器人说「晚安」，插件会按方案判断是否配音。在声音库里可以直接试听。</p>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">双语回复</h2><a href="#/plans">打开语音方案 →</a></div>
 <p>在「语音方案 → 语音语言」选目标语种或自定义方言，即可文字与语音分语种输出；选「跟随正文」则同语种。聊天模型单轮同时生成正文和台词，无需额外翻译模型。</p>
@@ -86,16 +86,16 @@
 </ul>
 <div class="plan-flow" role="region" aria-label="语音方案匹配流程图">
   <div class="plan-flow-cap">收到消息 → 越上面优先级越高，首个命中的启用方案生效（可拖动排序）</div>
-  <div class="plan-step is-muted">
-    <span class="plan-step-cond">方案 1 · 工作群（设为仅发文字）</span>
+  <div class="plan-step">
+    <span class="plan-step-cond">方案 1 · 工作群（不限人格和发言人）</span>
     <span class="plan-step-arrow">命中 →</span>
-    <span class="plan-step-res">工作群只发文字，不再往下看</span>
+    <span class="plan-step-res">工作群统一用沉稳音色</span>
   </div>
   <div class="plan-flow-next">↓ 未命中，继续往下</div>
   <div class="plan-step">
     <span class="plan-step-cond">方案 2 · 猫娘人格（群与人留空不限）</span>
     <span class="plan-step-arrow">命中 →</span>
-    <span class="plan-step-res">猫娘所有聊天用猫娘音色</span>
+    <span class="plan-step-res">其他会话里的猫娘用猫娘音色</span>
   </div>
   <div class="plan-flow-next">↓ 未命中，继续往下</div>
   <div class="plan-step">
@@ -110,24 +110,24 @@
     <span class="plan-step-res">朋友群回复其他人用默认音色</span>
   </div>
   <div class="plan-flow-next">↓ 未命中</div>
-  <div class="plan-flow-end">都未命中 → 仅发文字</div>
+  <div class="plan-flow-end">都未命中 → 保留文字回复</div>
 </div>
 <div class="guide-table-wrap">
   <table class="guide-table">
     <thead><tr><th>需求</th><th>方案怎么填</th><th>实际效果</th></tr></thead>
     <tbody>
-      <tr><td><strong>角色配音</strong></td><td>只选「人格」猫娘，其余留空（最常用）</td><td>所有用「猫娘」人格的小号，群聊私聊都用 <strong>猫娘音色</strong></td></tr>
+      <tr><td><strong>群内统一音色</strong></td><td>只选「会话」工作群，选择沉稳音色，拖到最上面</td><td>工作群里的所有小号都用 <strong>沉稳音色</strong></td></tr>
+      <tr><td><strong>角色配音</strong></td><td>只选「人格」猫娘，其余留空</td><td>其他会话中，用「猫娘」人格的小号都用 <strong>猫娘音色</strong></td></tr>
       <tr><td><strong>特定的人</strong></td><td>「人格」助手 + 「会话」朋友群 + 「发言人」群主</td><td>只有助手在朋友群回复群主时，用 <strong>专属音色</strong></td></tr>
       <tr><td><strong>其余兜底</strong></td><td>放在上一条下方：「人格」助手 + 「会话」朋友群（发言人留空）</td><td>朋友群里除群主外的其他人自动用 <strong>默认音色</strong></td></tr>
-      <tr><td><strong>单群静音</strong></td><td>只选「会话」工作群，输出选「仅发文字」，拖到最上面</td><td>工作群优先命中，所有小号在此群只发文字</td></tr>
     </tbody>
   </table>
 </div>
 <p>每个方案独立配置：</p>
 <ul>
-<li><strong>发声策略</strong>：「智能判断」分应邀 / 偶尔 / 日常 / 主动 / 总是五档（「应邀」仅在明确要求时开口）；「按概率」填 0–100%（0% 仍响应明确请求）。群冷却期间只发文字。</li>
+<li><strong>发声策略</strong>可选智能判断或按概率。智能判断由模型评 1–5 分，极少、偶尔、日常、主动、频繁五档分别要求至少 5、4、3、2、1 分。按概率时每轮只抽一次，未抽中就不配音。0% 从不抽中，100% 每轮都抽中。没有台词时只保留文字，不补读正文。</li>
 <li><strong>情绪演绎</strong>：工具模式默认「自然」，可选固定、克制、自然、生动、丰富；模型随语境决定情绪、风格、强度与语速，点「高级演绎设置」可限定范围或写额外要求。简单模式锁定「固定」档，仅设基础情绪和演绎要求。</li>
-<li><strong>输出方式</strong>：默认「文字在前」（合成后先发文字再发语音）；另可选「语音在前」、「正文不等语音」（文字和语音独立发送）、「仅发语音」与「仅发文字」。</li>
+<li><strong>输出方式</strong>默认「文字在前」（合成后先发文字再发语音）。另可选「语音在前」、「正文不等语音」（文字和语音独立发送）或「仅发语音」。</li>
 <li><strong>语音规则</strong>：点规则旁的笔图标只改当前方案；点规则选择框可管理共用规则（自定义判断、文本清洗、跳过正则与提示词）。只略过台词中匹配的片段。</li>
 </ul>
 </section>
@@ -162,13 +162,12 @@
 </div>
 </section>
 <section class="chapter"><div><h2 tabindex="-1">管理员指令</h2></div>
-<p>仅管理员可用；调整方案的指令会对共用该方案的会话同步生效。</p>
+<p>以下指令仅管理员可用。调整方案会对共用该方案的会话同步生效。</p>
 <div class="guide-table-wrap">
   <table class="guide-table">
     <thead><tr><th>指令</th><th>说明</th></tr></thead>
     <tbody>
       <tr><td><code>/btts status</code></td><td>查看当前人格、命中的语音方案与运行状态</td></tr>
-      <tr><td><code>/btts say 你好</code></td><td>跳过聊天模型，直接用当前方案合成测试语音</td></tr>
       <tr><td><code>/btts on</code> / <code>/btts off</code></td><td>开启或关闭全局语音回复</td></tr>
       <tr><td><code>/btts lang 日语</code></td><td>切换当前方案语音语言（填「跟随正文」恢复同语种）</td></tr>
       <tr><td><code>/btts adv on</code> / <code>off</code></td><td>切换工具模式 / 简单模式</td></tr>
@@ -181,7 +180,7 @@
 <section class="chapter"><div><h2 tabindex="-1">常见问题与支持平台</h2><a href="#/general">打开运行诊断 →</a></div>
 <ul>
 <li><strong>试听正常，但聊天时不发语音？</strong> 发 <code>/btts status</code> 检查开关、平台场景与命中方案；方案缺少目标、声音、服务、音色或规则时只发文字，不再往下匹配。</li>
-<li><strong>QQ 官方机器人收不到语音？</strong> QQ 官方机器人（<code>qq_official</code> / <code>qq_official_webhook</code>）仅支持<strong>QQ 群聊与 C2C 私聊</strong>发语音（官方频道与频道私信不支持语音，插件会自动仅发文字）；且 AstrBot 运行环境须安装 <code>silk-python</code>（<code>pysilk</code>）与 <code>ffmpeg</code>（可在「运行诊断」查看就绪状态）。</li>
+<li><strong>QQ 官方机器人收不到语音？</strong> QQ 官方机器人（<code>qq_official</code> / <code>qq_official_webhook</code>）仅支持<strong>QQ 群聊与 C2C 私聊</strong>发语音。官方频道与频道私信不支持语音。AstrBot 运行环境须安装 <code>silk-python</code>（<code>pysilk</code>）与 <code>ffmpeg</code>（可在「运行诊断」查看就绪状态）。</li>
 <li><strong>正文发出来了，语音一直没来？</strong> 打开「运行诊断」查看本轮耗时、跳过原因和平台回执，可复制或导出。只有聊天端能确认实际收到。若运行器强制流式输出，正文或标签可能提前显示，后置语音也可能无法发送。单条语音发送超时上限：OneBot / WebChat / Satori 为 15 秒，需远端转码上传的平台为 25 秒，超时不重发。</li>
 <li><strong>新建方案时找不到想选的群或发言人？</strong> 先在该会话里和机器人说一句话，再回「选择目标」点「刷新列表」；发言人支持 QQ 号、QQ 官方 OpenID、飞书 <code>ou_...</code> 等各平台用户 ID。</li>
 <li><strong>Edge TTS 提示缺依赖？</strong> 通过市场或 WebUI 安装会自动装好 <code>edge-tts</code>；手动覆盖安装请在运行环境执行 <code>pip install edge-tts</code> 并重启。</li>
