@@ -1,6 +1,6 @@
 import { groups, responseStats, turnReport } from './turn-report.js';
 import { outputs } from './models.js';
-import { esc } from './components.js';
+import { copyFieldSelection, esc } from './components.js';
 import { state, targetIndex } from './store.js';
 import { flushChanges } from './sync.js';
 import { bridge, bounded } from './bridge.js';
@@ -9,16 +9,16 @@ const decisions = {
   eligible: '等待模型回复', disabled: '总开关关闭', unmatched: '未匹配方案',
   incomplete: '方案缺少配置', changed: '方案已更改',
   unsupported_platform: '当前平台或场景不支持',
-  cooldown: '群聊发声间隔内', probability: '未抽中',
+  cooldown: '群聊合成间隔内', probability: '未抽中',
 };
 const skips = {
   invalid_rule: '清洗规则无效', conflicting_voice: '语音参数冲突，已保留正文',
   streaming_order: '流式输出无法保留指定顺序',
   no_tool: '无语音工具调用', no_tag: '无语音标签', score: '缺少评分或分数不足',
-  cooldown: '群聊发声间隔内', short: '没有可朗读内容', long: '超过字数上限',
+  cooldown: '群聊合成间隔内', short: '没有可朗读内容', long: '超过字数上限',
 };
 const results = {
-  sent: '接口已返回', unknown: '发送结果未知', synthesis: '合成失败', send: '发送异常', cooldown: '群聊发声间隔内',
+  sent: '接口已返回', unknown: '发送结果未知', synthesis: '合成失败', send: '发送异常', cooldown: '群聊合成间隔内',
   busy: '繁忙', expired: '已过期', blocked: '状态变化', cancelled: '取消',
 };
 const number = (v) => Number.isSafeInteger(v) && v > 0 ? v : 0;
@@ -189,6 +189,67 @@ function panels(data) {
     </details>`;
 }
 
+function saveFile(name, text, type) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([text], { type }));
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}
+
+async function copyTurn(button, text, current, supersede) {
+  // Keep the click activation for the legacy path in sandboxed AstrBot views.
+  const item = button.closest('details');
+  const policy = document.permissionsPolicy || document.featurePolicy;
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText && policy?.allowsFeature?.('clipboard-write') !== false) {
+      // A manual copy or cut takes priority while browser permission is pending.
+      document.addEventListener('copy', supersede, true);
+      document.addEventListener('cut', supersede, true);
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    }
+  } catch {
+    // A browser can expose the API and still deny access to the iframe.
+  } finally {
+    // The legacy command below fires its own copy event.
+    document.removeEventListener('copy', supersede, true);
+    document.removeEventListener('cut', supersede, true);
+  }
+  // A late rejection must not copy a different, older turn over a newer one.
+  if (!current()) return;
+  const previous = item.querySelector('.turn-copy');
+  if (!copied) {
+    const field = previous?.querySelector('textarea') || document.createElement('textarea');
+    if (!previous) {
+      field.readOnly = true;
+      field.value = text;
+      field.setAttribute('aria-label', '本轮日志');
+      field.className = 'copy-buffer';
+      item.append(field);
+    }
+    copied = copyFieldSelection(field);
+    if (copied) {
+      button.focus({ preventScroll: true });
+      field.remove();
+    } else if (!previous) {
+      const panel = document.createElement('div');
+      panel.className = 'turn-copy';
+      panel.innerHTML = `<small role="status">浏览器未允许复制。轻点文本框全选，长按复制，或保存本轮日志。</small>
+        <button type="button" class="btn soft" data-save-turn>保存本轮</button>`;
+      field.className = '';
+      field.onclick = () => field.select();
+      field.rows = 4;
+      panel.lastElementChild.before(field);
+      item.append(panel);
+      panel.scrollIntoView({ block: 'nearest' });
+    }
+  }
+  if (copied) previous?.remove();
+  return copied;
+}
+
 export function mountDiagnostics(parent) {
   const section = document.createElement('section');
   section.className = 'runtime';
@@ -278,15 +339,28 @@ export function mountDiagnostics(parent) {
         filter();
       };
     });
+    let copySequence = 0, lastCopied;
     list.onclick = async e => {
-      if (!e.target.closest('button')) return;
-      const pre = detailFor(e.target.closest('details'));
-      try {
-        await navigator.clipboard.writeText(pre.textContent);
-        status.textContent = '已复制本轮日志';
-      } catch {
-        window.getSelection().selectAllChildren(pre);
-        status.textContent = '浏览器限制剪贴板，已选中本轮日志，请手动复制。';
+      const button = e.target.closest('button');
+      if (!button) return;
+      const item = button.closest('details');
+      const text = detailFor(item).textContent;
+      if (button.hasAttribute('data-save-turn')) {
+        saveFile('tts-turn-' + shown[item.dataset.index].id + '.txt', text, 'text/plain;charset=utf-8');
+        return;
+      }
+      const id = ++copySequence;
+      const current = () => id === copySequence && item.isConnected && item.open && !item.closest('[inert], [hidden]');
+      const supersede = () => { if (id === copySequence) copySequence++; };
+      if (lastCopied) lastCopied.textContent = '复制本轮';
+      status.textContent = '';
+      const copied = await copyTurn(button, text, current, supersede);
+      if (!current()) return;
+      status.textContent = copied ? '已复制本轮日志' : '未复制，请使用本轮下方的文本框或保存按钮。';
+      if (copied) {
+        lastCopied = button;
+        button.textContent = '已复制';
+        setTimeout(() => { if (id === copySequence) button.textContent = '复制本轮'; }, 2000);
       }
     };
     exportButton.onclick = () => update(null, exportButton);
@@ -319,12 +393,7 @@ export function mountDiagnostics(parent) {
           status.textContent = '没有匹配的最新记录，未导出。';
           return;
         }
-        const file = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(file);
-        link.download = 'tts-' + Date.now() + '.json';
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+        saveFile('tts-' + Date.now() + '.json', JSON.stringify(snapshot, null, 2), 'application/json');
       }
       status.textContent = payload?.debug != null && payload.debug !== data.debug
         ? '修改未生效，已显示当前记录状态，请重试。'

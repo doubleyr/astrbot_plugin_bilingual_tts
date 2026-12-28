@@ -856,6 +856,128 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         continued = b"OggS\0\x05" + OPUS[page + 6 : page + 26] + b"\x01\x01\0"
         self.assertEqual(speech.compressed_audio_format(unfinished + continued), "ogg")
 
+    async def test_hosted_voice_search_authenticates_catalog_but_not_sample(self):
+        host = self._host()
+        manager = self._cloning("fish_audio")
+        origin = "https://relay.example"
+        vid = "a" * 32
+        fish = origin + "/fish/__tts_sample?url=https%3A%2F%2Fcdn.fish.audio%2Fdemo.mp3%3Fsig%3Da%252Bb"
+        eleven = origin + "/elevenlabs/__tts_sample?url=https%3A%2F%2Fcdn.elevenlabs.io%2Fdemo.mp3"
+        session = MagicMock()
+        self.http.get_http_session = lambda: session
+        session.request.return_value.__aenter__.return_value = NS(status=200)
+        session.get.return_value.__aenter__.return_value = NS(status=200)
+        for kind, base, query, path, sample in (
+            ("fishaudio_tts_api", "/fish/v1", {"query": "test"}, "/fish/model", fish),
+            ("fishaudio_tts_api", "/fish/v1", {"query": vid}, "/fish/model/" + vid, fish),
+            ("fishaudio_tts_api", "/v1", {"query": vid}, "/model/" + vid, "https://cdn.fish.audio/demo.mp3"),
+            ("elevenlabs_tts_api", "/elevenlabs/v1", {"scope": "shared"}, "/elevenlabs/v1/shared-voices", eleven),
+            ("elevenlabs_tts_api", "/elevenlabs", {"scope": "account"}, "/elevenlabs/v2/voices", eleven),
+        ):
+            with self.subTest(path=path):
+                session.reset_mock()
+                host.update(type=kind, api_base=origin + base)
+                cfg = manager._library_connection("p:A")
+                if kind == "fishaudio_tts_api":
+                    auth, key = "Authorization", "Bearer secret"
+                    row = {"_id": vid, "samples": [{"audio": sample}]}
+                    body = row if query["query"] == vid else {"items": [row]}
+                else:
+                    auth, key = "xi-api-key", "secret"
+                    body = {"voices": [{"voice_id": vid, "preview_url": sample}]}
+                self.http.read_aiohttp_bytes_limited = AsyncMock(side_effect=[json.dumps(body).encode(), MP3])
+                result = await manager.discovery.discover(cfg, query)
+                session.request.assert_called_once()
+                call = session.request.call_args
+                self.assertEqual(call.args, ("GET", origin + path))
+                self.assertEqual(call.kwargs["headers"][auth], key)
+                self.assertEqual(call.kwargs["proxy"], host["proxy"])
+                self.assertFalse(call.kwargs["allow_redirects"])
+                self.assertNotIn("secret", str(result))
+                audio = await manager.discovery.fetch_preview_audio(cfg, result["items"][0]["preview_url"])
+                self.assertEqual(base64.b64decode(audio["audio"]), MP3)
+                session.get.assert_called_once()
+                call = session.get.call_args
+                self.assertEqual(call.args, (sample,))
+                self.assertEqual(call.kwargs["proxy"], host["proxy"])
+                self.assertFalse(call.kwargs["allow_redirects"])
+                self.assertNotIn("secret", str(call))
+
+    async def test_hosted_voice_directories_without_samples_keep_the_relay_prefix(self):
+        host = self._host()
+        manager = self._cloning("minimax")
+        relay = "https://relay.example"
+        for kind, field, base, method, path, category in (
+            ("minimax_tts_api", "api_base", "/mm/v1/t2a_v2", "POST", "/mm/v1/get_voice", "system_voice"),
+            ("gemini_tts", "gemini_tts_api_base", "/gem/v1beta", "GET", "/gem/v1beta/voices", "voices"),
+        ):
+            with self.subTest(kind=kind):
+                host.update(type=kind, **{field: relay + base})
+                directory = {category: [{"voice_id": "Demo"}]}
+                manager.discovery._request_json = AsyncMock(return_value=directory)
+                result = await manager.discovery.discover(manager._library_connection("p:A"), {})
+                self.assertEqual(manager.discovery._request_json.await_args.args, (method, relay + path))
+                self.assertEqual(result["items"][0]["preview_url"], "")
+
+    async def test_sample_rejects_foreign_host_even_after_relay_redirect(self):
+        service = cloning.VoiceDiscovery(http=self.http)
+        cfg = dict(MODEL, protocol="fish_audio", base_url="https://relay.example/fish", proxy="http://proxy.invalid")
+        session = MagicMock()
+        self.http.get_http_session = lambda: session
+        foreign = "https://relay.example.invalid/sample"
+        session.get.return_value.__aenter__.return_value = NS(status=302, headers={"Location": foreign})
+        relay = "https://relay.example/fish/__tts_sample"
+        for url in (foreign, "http://relay.example/sample", relay):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                await service.fetch_preview_audio(cfg, url)
+        session.get.assert_called_once()
+        self.assertEqual(session.get.call_args.args, (relay,))
+        self.assertNotIn("secret", str(session.get.call_args))
+
+    async def test_signed_relay_url_can_expand_but_only_on_configured_sample_route(self):
+        service = cloning.VoiceDiscovery(http=self.http)
+        cfg = dict(MODEL, protocol="fish_audio", base_url="https://relay.example/v1", proxy="http://proxy.invalid")
+        session = MagicMock()
+        self.http.get_http_session = lambda: session
+        session.get.side_effect = asyncio.TimeoutError
+        long_url = "https://relay.example/__tts_sample?url=" + "%252B" * 440
+        with self.assertRaisesRegex(ValueError, "中转.*超时") as error:
+            await service.fetch_preview_audio(cfg, long_url)
+        self.assertNotIn("%252B", str(error.exception))
+        for url in (long_url.replace("relay.example", "cdn.fish.audio"),
+                    long_url.replace("__tts_sample", "other"), long_url + "x" * 8192):
+            with self.assertRaisesRegex(ValueError, "链接无效"):
+                await service.fetch_preview_audio(cfg, url)
+        session.get.assert_called_once()
+
+    async def test_preview_timeout_reports_current_destination_without_private_urls(self):
+        service = cloning.VoiceDiscovery(http=self.http)
+        cfg = dict(MODEL, protocol="fish_audio", base_url="https://private.example/v1", proxy="http://proxy.invalid")
+        relay = "https://private.example/__tts_sample?url=secret"
+        session = MagicMock()
+        self.http.get_http_session = lambda: session
+        for host, label in (
+            ("platform.r2.fish.audio", "fish.audio"),
+            ("private.r2.cloudflarestorage.com", "cloudflarestorage.com"),
+            ("private.example", "API 同域"),
+        ):
+            with self.subTest(host=host):
+                dest = "https://" + host + "/secret?signature=private"
+                redir = MagicMock()
+                redir.__aenter__.return_value = NS(status=302, headers={"Location": dest})
+                session.get.side_effect = [redir, asyncio.TimeoutError]
+                with self.assertRaisesRegex(ValueError, "超时") as error:
+                    await service.fetch_preview_audio(cfg, relay)
+                message = str(error.exception)
+                self.assertIn(label, message)
+                self.assertNotIn("private", message)
+                self.assertNotIn("secret", message)
+        cfg.update(base_url="https://[private.invalid]/v1", protocol="elevenlabs")
+        session.get.side_effect = asyncio.TimeoutError
+        with self.assertRaisesRegex(ValueError, "elevenlabs.io") as error:
+            await service.fetch_preview_audio(cfg, "https://cdn.elevenlabs.io/secret")
+        self.assertNotIn("private", str(error.exception))
+
     async def test_online_preview_validates_audio_even_with_media_content_type(self):
         service = cloning.VoiceDiscovery(http=self.http)
         cfg = {"protocol": "elevenlabs", "proxy": "http://127.0.0.1:8080"}

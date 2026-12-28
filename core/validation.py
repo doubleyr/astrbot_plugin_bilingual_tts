@@ -125,7 +125,7 @@ def plan_options(data):
         ("threshold", "智能发声门槛", 1, 5),
         ("speak_probability", "触发概率", 0, 100),
         ("max_voice_length", "最大语音字数", 10, 2000),
-        ("group_cooldown", "群聊发声间隔", 0, 3600),
+        ("group_cooldown", "群聊合成间隔", 0, 3600),
     ):
         if type(data[key]) is not int or not low <= data[key] <= high:
             raise ValueError(f"{label}必须是 {low} 到 {high} 之间的整数")

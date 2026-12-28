@@ -32,7 +32,7 @@
 | 能力 | 说明 |
 | --- | --- |
 | **单轮双语直出** | 同一聊天模型单轮输出正文与目标语种台词，无需额外翻译模型 |
-| **智能发声** | 按对话语境自动评估发声时机，支持五档智能判断、按概率触发与群聊发声间隔 |
+| **智能发声** | 按对话语境自动评估发声时机，支持五档智能判断、按概率触发与群聊合成间隔 |
 | **KV 缓存保护** | 固定系统提示词与工具定义，动态状态走临时上下文并剥离历史标签，让服务端有机会复用相同前缀 |
 | **13 种协议** | 内置 Edge TTS（免费免 Key）、Fish Audio、硅基流动、MiniMax、小米 MiMo、ElevenLabs、火山豆包、阿里云百炼、阶跃星辰、OpenAI、Gemini、Azure、DeepSeek、GPT-SoVITS |
 | **多平台方案** | 支持 QQ OneBot、QQ 官方机器人（WS/Webhook）及 Telegram / Discord / 飞书 / 钉钉 / KOOK / Slack / WebChat 等多平台，按人格、会话或发言人 ID 独立分配声音、语言与策略 |
@@ -111,62 +111,11 @@
 
 *注：Edge TTS 无需填地址，连不上时在「代理地址」填 HTTP 代理即可。若服务器仍无法访问默认的 `workers.dev`，在 Cloudflare 后台绑定自定义域名，后缀不变。*
 
-**Worker 代码（整段复制）：**
+**[打开 Worker 完整代码](docs/tts-worker.mjs)**，复制整个文件到 Cloudflare 编辑器。旧版中转如能搜到声音却无法播放样音，请更新 Worker 后重新搜索，旧的搜索结果仍指向原地址。
 
-```js
-const routes = [
-  ['fish', 'api.fish.audio', /^(GET \/model(\/[\w-]+)?|POST \/v1\/tts)$/, 'authorization', 'model'],
-  ['openai', 'api.openai.com', /^(GET \/v1\/models|POST \/v1\/audio\/(speech|voices|voice_consents))$/, 'authorization'],
-  ['elevenlabs', 'api.elevenlabs.io', /^(GET \/v1\/(models|shared-voices)|GET \/v2\/voices|POST \/v1\/(voices\/add(\/[\w-]+\/[\w-]+)?|text-to-speech\/[\w.-]+))$/, 'xi-api-key'],
-  ['gemini', 'generativelanguage.googleapis.com', /^(GET \/v1beta\/(models|voices)|POST \/v1beta\/models\/[\w.-]+:generateContent)$/, 'x-goog-api-key'],
-  ['minimax', 'api.minimax.io', /^POST \/v1\/(t2a_v2|get_voice|files\/upload|voice_clone)$/, 'authorization'],
-  ['azure', 'tts.speech.microsoft.com', /^POST \/cognitiveservices\/v1$/, 'ocp-apim-subscription-key', 'x-microsoft-outputformat']
-];
+Fish Audio 和 ElevenLabs 会在搜索结果里返回独立的样音下载链接。这个模板会把支持的样音链接改为经过当前 Worker 下载，下载时不传 API 密钥。它只转发允许的音频来源。自建反代若只支持 API，样音仍取决于服务器能否访问服务商返回的链接。播放官方样音不调用语音合成。建议在 Worker 可观测性设置中隐藏查询参数，避免把临时签名写入日志。
 
-export default {
-  async fetch(request) {
-    const url = new URL(request.url);
-    const method = request.method;
-    if (method === 'GET' && url.pathname === '/') {
-      return new Response('TTS Worker OK');
-    }
-    const missing = () => new Response('Not found', { status: 404 });
-    const parts = url.pathname.slice(1).split('/');
-    const service = parts.shift();
-    const route = routes.find(r => r[0] === service);
-    if (!route) return missing();
-    let [, host, allowed, key, extra] = route;
-    if (service === 'azure') {
-      const region = parts.shift() || '';
-      if (!/^[a-z][a-z0-9]{1,39}$/.test(region)) return missing();
-      host = region + '.' + host;
-    }
-    let path = '/' + parts.join('/');
-    if (service === 'openai' && /^\/v1\/(voices|voice_consents)$/.test(path)) {
-      path = path.replace('/v1/', '/v1/audio/');
-    }
-    if (!allowed.test(method + ' ' + path)) return missing();
-    const headers = new Headers();
-    for (const name of ['content-type', 'accept', key, extra]) {
-      if (name && request.headers.has(name)) headers.set(name, request.headers.get(name));
-    }
-    if (!headers.get(key)) return new Response('Missing API key', { status: 401 });
-    const target = new URL('https://' + host + path);
-    if (method === 'GET' && /\/(model|shared-voices|voices)$/.test(path)) {
-      target.search = url.search;
-    } else if (service === 'elevenlabs' && url.searchParams.has('output_format')) {
-      target.searchParams.set('output_format', url.searchParams.get('output_format'));
-    }
-    const response = await fetch(target, {
-      method, headers, body: request.body, redirect: 'manual'
-    });
-    if (response.status >= 300 && response.status < 400) {
-      return new Response('Unexpected redirect', { status: 502 });
-    }
-    return response;
-  }
-};
-```
+Fish Audio 的三个固定样音域名 `platform.r2.fish.audio`、`public-platform.r2.fish.audio` 和 `cdn.fish.audio` 无需额外配置。如果返回的是共享存储 `*.r2.cloudflarestorage.com` 的签名链接，默认由 AstrBot 直连，网络受限时可能超时。确认该存储账户属于 Fish Audio 后，可在 Worker 设置的「变量和机密」中添加文本变量 `FISH_R2_HOST`，只填核实过的完整主机名，不填协议、路径、签名或密钥。重新部署并搜索后，只有匹配该主机和样音目录的链接才会中转。
 
 </details>
 
@@ -254,9 +203,9 @@ export default {
 
 #### 高级设置
 
-这里可以切换工具模式与简单模式、选择语音规则、设置字数上限和群聊发声间隔。新方案会选用默认规则。缺少默认规则时请自行选择或新建，已有方案缺少规则也会提示。
+这里可以切换工具模式与简单模式、选择语音规则、设置字数上限和群聊合成间隔。新方案会选用默认规则。缺少默认规则时请自行选择或新建，已有方案缺少规则也会提示。
 
-- **群聊发声间隔**从语音发送成功时开始计时。同一机器人在该群有语音正在合成、等待正文确认或发送时，设有间隔的回复会保留文字。填 0 不限，其他方案仍会看到这次发声，并按各自的间隔等待。各群和各机器人分开计算，私聊不受影响。
+- **群聊合成间隔**从同一机器人在该群上次开始合成时算起。排队不计时。开始合成后即使合成失败、正文没发出或语音未送达，也按原时间计时。间隔内只保留文字。填 0 不限，其他方案仍按各自的间隔检查这次合成。私聊不受影响。实际收到两条语音的时间差可能短于该值。
 - **语音规则**集中保存，方案只引用所选规则。自定义判断影响智能评分，双语提示词用于指定目标语种的台词。
 - **跳过代码和链接**先过滤台词中的代码和网址。**自定义文本处理**接着按行执行，独立于两个自动清理开关。**文本清洗**最后处理格式符号和动作描写。处理后只剩标点、没有台词或超出字数上限时保留正文。
 
@@ -357,14 +306,14 @@ QQ 官方语音依赖 AstrBot 4.30.5 内部发送接口，缺少接口或 pysilk
 
 成功匹配引用语音时，列表会显示语音来自第几轮。原记录已清空或超出最近 200 轮时，只显示匹配结果。引用记录不会额外保存原台词。
 
-最近 200 轮可按 Bot、会话、方案和结果筛选。「运行统计」分别计算当前列表中文字和语音的返回轮数、中位数和 P95。本次加载以来的累计次数不受筛选影响。可复制单轮，导出时自动刷新，只下载匹配当前筛选条件的记录。文件中的 `latency.text` 和 `latency.voice` 与列表使用同一组样本，时间单位为毫秒。刷新失败或筛选已无匹配时不会导出旧数据。
+最近 200 轮可按 Bot、会话、方案和结果筛选。「运行统计」分别计算当前列表中文字和语音的返回轮数、中位数和 P95。本次加载以来的累计次数不受筛选影响。点「复制本轮」可复制展开的日志。浏览器禁止复制时，轻点下方文本框全选后长按复制，或点「保存本轮」下载这一轮的 TXT。列表上方的导出按钮会自动刷新，只下载匹配当前筛选条件的 JSON 记录。文件中的 `latency.text` 和 `latency.voice` 与列表使用同一组样本，时间单位为毫秒。刷新失败或筛选已无匹配时不会导出旧数据。
 
 正文与台词默认不记录。在「高级运行设置」中开启后，从下一轮开始记录，纯文字回复也会记录正文。每轮单独显示当时的记录状态。开启后不补录历史，关闭后已有内容仍保留至清空或重载。分享前请检查隐私。
 
 - 「文字优先」要等每段正文的发送接口正常返回，并收到 AstrBot 对这条回复的发送通知（正文回调）。只有附件成功、正文被转成图片或无法确认文字是否发出时，语音不会发出。
 - 文字分段发送期间，如果 AstrBot 已收到本轮的 `/stop` 请求，插件会取消尚未提交的语音。已经提交给平台的语音无法撤回。
-- 等待正文回调时停用方案，保存成功后立即取消待发语音并释放群聊占位。一直没收到回调时，最多等待 10 分钟。迟到的回调不会补发。「独立发送」不依赖正文回调。
-- 「仅发语音」遇到上传失败、平台拒收或发送结果未知时会保留正文，语音不重发，也不开始计算群聊发声间隔。超时时平台可能已经受理，这时你可能同时收到文字和语音。
+- 等待正文回调时停用方案，保存成功后立即取消待发语音。一直没收到回调时，待发音频最多保留 10 分钟，不延长群聊合成间隔。迟到的回调不会补发。「独立发送」不依赖正文回调。
+- 「仅发语音」遇到上传失败、平台拒收或发送结果未知时会保留正文，语音不重发。超时时平台可能已经受理，这时你可能同时收到文字和语音。
 - 「接口已返回」仅说明发送调用已结束。OneBot 返回有效语音消息编号后，可据此核对平台日志或在原会话引用语音。若未取得编号，展开详情可查看原因。插件不会为获取编号重发语音。WebChat 回传队列关闭时按拒收处理。客户端收到或播放仍需在聊天端确认。
 - 可调整每个语音连接的并发上限，默认 4，范围 1–32。每个连接独立排队，最长 30 秒，合成时间另算。同一会话的后台语音按顺序处理。
 

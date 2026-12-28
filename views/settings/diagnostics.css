@@ -77,6 +77,10 @@
 .runtime pre { white-space: pre-wrap; font: 12px/1.8 monospace; user-select: text; color: var(--ink);
   margin: 0 0 8px; padding: 12px; background: var(--field); border-radius: var(--r-md); }
 .runtime li .btn { margin-bottom: 12px; }
+.runtime .copy-buffer { position: fixed; top: 0; left: 0; width: 1px; height: 1px; padding: 0;
+  opacity: 0; pointer-events: none; font-size: 16px; }
+.runtime .turn-copy { display: grid; gap: 8px; justify-items: start; }
+.runtime .turn-copy textarea { font-size: 16px; user-select: text; -webkit-user-select: text; }
 .runtime [data-panel] > :last-child { margin-bottom: 16px; }
 .runtime .logDebug { font-size: 13px; cursor: pointer; flex-wrap: nowrap; }
 .runtime .logDebug input { width: 16px; height: 16px; flex: none; }

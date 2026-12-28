@@ -70,6 +70,10 @@ async function openDiagnostics(t, mobile = false) {
     };
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async s => { window.copied = s; } } });
     HTMLAnchorElement.prototype.click = async function () {
+      if (this.download.endsWith('.txt')) {
+        window.savedTurn = { name: this.download, text: await (await fetch(this.href)).text() };
+        return;
+      }
       window.downloads = (window.downloads || 0) + 1;
       window.downloaded = await (await fetch(this.href)).json();
     };
@@ -171,6 +175,136 @@ test('timing, callback gaps and quote provenance stay accurate on mobile and thr
   assert.deepEqual(await page.evaluate(() => downloaded.latency), {
     text: { count: 2, median: 2500, p95: 3800 }, voice: { count: 1, median: 2300, p95: 2300 },
   });
+});
+
+test('mobile copy uses a user gesture and falls back to the selected turn after clipboard denial', async t => {
+  const page = await openDiagnostics(t, true);
+  const rows = page.locator('.runtime li details');
+  const first = rows.first(), other = rows.nth(3);
+  await page.evaluate(() => {
+    window.attempts = [];
+    navigator.clipboard.writeText = async text => {
+      attempts.push(['writeText', navigator.userActivation.isActive, text]);
+      if (window.deny) throw new DOMException('blocked', 'NotAllowedError');
+    };
+    document.execCommand = command => {
+      const input = document.activeElement;
+      input.dispatchEvent(new ClipboardEvent(command, { bubbles: true }));
+      attempts.push([command, navigator.userActivation.isActive, input.readOnly,
+        input.value.slice(input.selectionStart, input.selectionEnd)]);
+      return true;
+    };
+  });
+  await first.locator('summary').click();
+  await first.getByRole('button', { name: '复制本轮' }).click();
+  await first.getByText('已复制', { exact: true }).waitFor();
+  const text = await first.locator('pre').textContent();
+  assert.match(text, /^#9 [\s\S]*消息编号 123/);
+  assert.doesNotMatch(text, /隐私正文/);
+  assert.deepEqual(await page.evaluate(() => attempts), [['writeText', true, text]]);
+  await page.evaluate(() => { window.deny = true; });
+  await other.locator('summary').click();
+  await other.getByRole('button', { name: '复制本轮' }).click();
+  await other.getByText('已复制', { exact: true }).waitFor();
+  const privateText = await other.locator('pre').textContent();
+  assert.match(privateText, /^#6 [\s\S]*隐私正文$/);
+  assert.deepEqual(await page.evaluate(() => attempts.slice(1)),
+    [['writeText', true, privateText], ['copy', true, true, privateText]]);
+  assert.equal(await page.locator('.runtime textarea:visible').count(), 0);
+});
+
+test('a delayed clipboard denial cannot overwrite a newer copy or claim success on retry', async t => {
+  const page = await openDiagnostics(t, true);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = text => text.startsWith('#6 ')
+      ? new Promise((_, reject) => { window.denyOldCopy = reject; })
+      : Promise.resolve();
+    document.execCommand = () => { window.usedLegacy = true; return false; };
+  });
+  const rows = page.locator('.runtime li details');
+  const first = rows.first(), old = rows.nth(3);
+  await old.locator('summary').click();
+  await old.locator('button').click();
+  await first.locator('summary').click();
+  await first.locator('button').click();
+  await first.getByText('已复制', { exact: true }).waitFor();
+  await page.evaluate(() => denyOldCopy(new Error('late denial')));
+  assert.equal(await page.evaluate(() => window.usedLegacy), undefined);
+  assert.equal(await old.locator('textarea').count(), 0);
+  await page.evaluate(() => { navigator.clipboard.writeText = undefined; });
+  await first.locator('button').click();
+  await first.locator('textarea').waitFor();
+  assert.doesNotMatch(await page.innerText('.runtime'), /已复制/);
+});
+
+test('manual copy and cut supersede a pending private turn copy', async t => {
+  const page = await openDiagnostics(t);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = () => new Promise((_, reject) => {
+      window.deny = () => reject(new Error('late denial'));
+    });
+    window.actions = [];
+    for (const type of ['copy', 'cut']) document.addEventListener(type, event => {
+      event.preventDefault(); // Keep the test off the system clipboard.
+      actions.push(type);
+    });
+  });
+  const rows = page.locator('.runtime li details');
+  const first = rows.first(), old = rows.nth(3);
+  await first.locator('summary').click();
+  await old.locator('summary').click();
+  await old.locator('button').click();
+  await first.locator('pre').evaluate(pre => getSelection().selectAllChildren(pre));
+  await page.keyboard.press('Control+c');
+  assert.deepEqual(await page.evaluate(() => actions), ['copy']);
+  await page.evaluate(() => deny());
+  assert.deepEqual(await page.evaluate(() => actions), ['copy']);
+  assert.equal(await old.locator('textarea').count(), 0);
+  assert.doesNotMatch(await page.innerText('.runtime'), /已复制/);
+
+  await old.locator('button').click();
+  await page.evaluate(() => {
+    const field = document.createElement('input');
+    field.value = '手动剪切';
+    document.body.append(field);
+    field.select();
+  });
+  await page.keyboard.press('Control+x');
+  assert.deepEqual(await page.evaluate(() => actions), ['copy', 'cut']);
+  await page.evaluate(() => deny());
+  assert.deepEqual(await page.evaluate(() => actions), ['copy', 'cut']);
+  assert.equal(await old.locator('textarea').count(), 0);
+  assert.doesNotMatch(await page.innerText('.runtime'), /已复制/);
+});
+
+test('mobile copy failure exposes the full selected turn for manual copy and text download', async t => {
+  const page = await openDiagnostics(t, true);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = undefined;
+    document.execCommand = command => { window.command = command; return false; };
+    snapshot.recent[3].content = { body: '隐私正文\n' + '长'.repeat(9000), script: '原台词', spoken: '最后一行' };
+  });
+  await page.click('[aria-label=刷新运行诊断]');
+  await page.selectOption('[data-filter=status]', 'unknown');
+  const row = page.locator('.runtime li details');
+  await row.locator('summary').click();
+  const text = await row.locator('pre').textContent();
+  assert.match(text, /^#6 [\s\S]*隐私正文\n长{9000}[\s\S]*最后一行$/);
+  assert.doesNotMatch(text, /消息编号 123/);
+  await row.getByRole('button', { name: '复制本轮' }).click();
+  const input = row.locator('textarea[readonly]');
+  await input.waitFor();
+  assert.equal(await page.evaluate(() => window.command), 'copy');
+  assert.doesNotMatch(await page.innerText('.runtime'), /已复制/);
+  assert.equal(await input.inputValue(), text);
+  await input.evaluate(el => el.setSelectionRange(0, 0));
+  await input.click();
+  assert.deepEqual(await input.evaluate(el => [el.selectionStart, el.selectionEnd]), [0, text.length]);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await row.getByRole('button', { name: '保存本轮' }).click();
+  await page.waitForFunction(() => window.savedTurn);
+  assert.equal(await page.evaluate(() => savedTurn.text), text);
+  assert.equal(await page.evaluate(() => window.downloads), undefined);
 });
 
 test('small screens, privacy recovery and advanced controls remain separate from browsing', async t => {

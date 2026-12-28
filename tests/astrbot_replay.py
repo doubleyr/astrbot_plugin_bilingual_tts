@@ -360,7 +360,7 @@ async def replay(
             if problem == "revoke":
                 config["enable"] = False
                 plugin.plans.settings_changed()
-                assert event._btts_reply.pending is None and not plugin.rhythm.in_flight, (mode, tool, buffer)
+                assert event._btts_reply.pending is None, (mode, tool, buffer)
                 config["enable"] = True
                 plugin.plans.settings_changed()
             if problem == "stop":

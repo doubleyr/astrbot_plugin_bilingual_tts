@@ -138,7 +138,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.delivery = ReplyDelivery(plans=plans, sessions=MagicMock(), **services)
         self.tool = SpeechTool(self.delivery)
         self.delivery.cleaning.prepare_speech.side_effect = lambda line: line
-        self.delivery.rhythm.reserve_group.return_value = ""
+        self.delivery.rhythm.try_start_synthesis.return_value = True
         self.delivery.rhythm.is_group_in_cooldown.return_value = False
         self.delivery.synthesis.speech_slot.return_value = nullcontext(5)
         self.delivery.synthesis.provider_audio = AsyncMock(return_value="voice.wav")
@@ -656,8 +656,8 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.turn.cancellation_requested = True
         await self.done()
         self.delivery._flush_deferred.assert_not_awaited()
-        # A cancelled native answer never spends a request or a group slot.
-        self.tool.rhythm.reserve_group.assert_not_called()
+        # Cancelling before synthesis starts does not start the group interval.
+        self.tool.rhythm.try_start_synthesis.assert_not_called()
         self.delivery.synthesis.provider_audio.assert_not_awaited()
 
     async def test_no_tool_cleans_history_and_body(self):
@@ -722,7 +722,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
             await self.delivery.handle_bilingual_tts(self.event)
             send.assert_awaited_once()
         self.assertEqual(self.event.result.chain, [Plain("正文")])
-        self.tool.rhythm.finish_group.assert_called_once()
+        self.tool.rhythm.try_start_synthesis.assert_called_once_with(self.event)
 
     async def test_ordered_modes_end_the_tool_loop_then_wait_for_synthesis(self):
         for mode in ("text_then_voice", "voice_then_text"):
@@ -780,7 +780,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
         self.turn.emit.assert_not_called()
         self.delivery._flush_deferred.assert_not_awaited()
         self.assertIsNone(reply_state(self.event).pending)
-        self.tool.rhythm.finish_group.assert_called_once()
+        self.tool.rhythm.try_start_synthesis.assert_called_once_with(self.event)
 
     async def test_voice_only_still_observes_the_host_tool_deadline(self):
         self.plans.get_output_mode.return_value = "voice_only"
@@ -848,7 +848,7 @@ class SentBodyTests(unittest.IsolatedAsyncioTestCase):
     async def test_flush_pending_voice_blocked_cleans_up(self):
         del self.delivery._flush_deferred
         self.plans.still_allowed.return_value = False
-        reply_state(self.event).pending = tool_module.DeferredSpeech("你好", audio_path="a.wav", gkey="g")
+        reply_state(self.event).pending = tool_module.DeferredSpeech("你好", audio_path="a.wav")
         await self.delivery.flush_pending_voice(self.event, spoke=False)
         self.assertEqual(self.delivery.rhythm.delivery_counts["blocked"], 1)
         self.delivery.files.schedule_cache_cleanup.assert_called_once()
@@ -1252,7 +1252,7 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
                     if failure == "synth":
                         order.remove("voice")
                     self.assertEqual(timeline, order)
-                    self.assertEqual(bool(rhythm.group_last_voice_ts), not failure)
+                    self.assertTrue(rhythm.is_group_in_cooldown(event))
 
     async def test_sent_any_requires_every_final_plain_segment(self):
         for mode in ("text_then_voice", "text_async_voice"):
@@ -1288,7 +1288,7 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(delivery._flush_deferred.await_count, int(mode == "text_async_voice" or failure in ("none", "image")))
                     # Only the independent queue is mocked out before synthesis.
                     self.assertEqual(delivery.synthesis.provider_audio.await_count, int(mode == "text_then_voice"))
-                    self.assertFalse(rhythm.group_last_voice_ts)
+                    self.assertEqual(bool(rhythm.group_last_synthesis), mode == "text_then_voice")
 
     async def test_delivery_timeline(self):
         for mode, expected in {
@@ -1335,7 +1335,7 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
                 narration="原文", body_failed=True, output_mode=mode, cooldown=60, narration_before_tool=True
             )
             independent = mode == "text_async_voice"
-            self.assertEqual(bool(res["rhythm"].group_last_voice_ts), independent)
+            self.assertTrue(res["rhythm"].is_group_in_cooldown(res["event"]))
             self.assertEqual(res["timeline"], ["synth_done", "voice"] if independent else ["synth_done"])
 
     async def test_voice_timeout_never_retries_or_loses_body(self):
@@ -1346,7 +1346,7 @@ class AstrBot4305RuntimeRegressionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res["timeline"].count("voice"), 1)
             self.assertEqual(res["sent_texts"], ["正文"])
             self.assertTrue(reply_state(res["event"]).send_unknown)
-            self.assertFalse(res["rhythm"].group_last_voice_ts)
+            self.assertTrue(res["rhythm"].is_group_in_cooldown(res["event"]))
             self.assertIsNone(res["tool_ret"])
 
 
@@ -1807,8 +1807,7 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         rhythm.sessions.extract_event_identity.return_value = ("first", "group", "u1", "shared")
         event.message_obj = NS(message=[NS(type="reply", id="m")])
         rhythm.record_voice_transcript(event, "只在本会话可见", {"message_id": "m"})
-        clip = delivery_module.DeferredSpeech("第一")
-        self.assertTrue(rhythm.reserve_group(event, clip))
+        self.assertTrue(rhythm.try_start_synthesis(event))
         self.assertEqual(rhythm.match_quote(event).text, "只在本会话可见")
         event.get_self_id = lambda: "B"
         self.assertFalse(rhythm.is_group_in_cooldown(event))
@@ -1984,7 +1983,7 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("simple", [s["status"] for s in row["steps"]])
             self.assertEqual([s["message_id"] for s in row["steps"] if "message_id" in s], ["19"])
 
-    async def test_slow_group_turn_owns_slot_until_send_then_cooldown_begins(self):
+    async def test_slow_synthesis_and_send_do_not_extend_the_group_interval(self):
         plans, rhythm, _, _, delivery, event = self.stack(output="voice_only")
         plans.get_group_cooldown.return_value = 1
         rhythm.sessions.extract_event_identity.return_value = ("group:user", "group", "u1", "shared")
@@ -1998,19 +1997,16 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         delivery.synthesis.provider_audio = synth
         speech = delivery_module.DeferredSpeech("晚安")
         with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)), patch.dict(
-            rhythm.reserve_group.__globals__, time=NS(monotonic=lambda: clock)
+            rhythm.try_start_synthesis.__globals__, time=NS(monotonic=lambda: clock)
         ):
             clock = 100
             task = asyncio.create_task(delivery.speak(event, speech))
             await asyncio.wait_for(working.wait(), 1)
-            clock += 2
             self.assertTrue(rhythm.is_group_in_cooldown(event))
-            self.assertIsNone(rhythm.reserve_group(event, delivery_module.DeferredSpeech("新回复")))
+            clock += 1
+            self.assertFalse(rhythm.is_group_in_cooldown(event))
             finish.set()
             self.assertTrue(await task)
-            clock += 0.9
-            self.assertTrue(rhythm.is_group_in_cooldown(event))
-            clock += 0.2
             self.assertFalse(rhythm.is_group_in_cooldown(event))
 
     async def test_debug_logs_record_body_before_hiding_it(self):
@@ -2029,7 +2025,7 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
             else:
                 self.assertFalse(event.result.chain)
 
-    async def test_failed_text_frees_group_even_without_an_after_send_hook(self):
+    async def test_failed_text_cancels_audio_without_resetting_the_interval(self):
         for error in (None, RuntimeError("failed")):
             with self.subTest(error=error):
                 plans, rhythm, _, _, delivery, event = self.stack(output="text_then_voice")
@@ -2044,18 +2040,18 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                         await event.send(event.result)
                 else:
                     self.assertFalse(await event.send(event.result))
-                self.assertFalse(rhythm.is_group_in_cooldown(event))
+                self.assertTrue(rhythm.is_group_in_cooldown(event))
                 self.assertIsNone(reply_state(event).pending)
                 await delivery.on_after_message_sent(event)
-                self.assertFalse(rhythm.is_group_in_cooldown(event))
+                self.assertTrue(rhythm.is_group_in_cooldown(event))
 
-    async def test_paid_voice_keeps_its_grant_until_body_confirmation(self):
+    async def test_active_interval_does_not_suppress_the_voice_that_started_it(self):
         plans, rhythm, _, _, delivery, event = self.stack(output="text_then_voice")
         plans.get_group_cooldown.return_value = 60
         reply_state(event).mode = "simple"
         event.result = NS(chain=[Plain("正文<voice>嗯</voice>")], result_content_type="llm")
         await delivery.handle_bilingual_tts(event)
-        self.assertIsNone(rhythm.reserve_group(event, delivery_module.DeferredSpeech("第二")))
+        self.assertFalse(rhythm.try_start_synthesis(event))
         with patch.object(delivery_module, "send_record", AsyncMock(return_value=None)) as send, (
             patch.object(asyncio, "to_thread", AsyncMock(return_value=True))
         ):

@@ -41,7 +41,7 @@ class Commands:
         self.settings = settings
 
     async def btts_status(self, event: AstrMessageEvent):
-        """查看语音状态、发声策略和群聊发声间隔"""
+        """查看语音状态、发声策略和群聊合成间隔"""
         async with self.plans.voice_scope(event):
             result = await self._btts_status_scoped(event)
         yield result
@@ -114,7 +114,7 @@ class Commands:
             f"{header}\n{platform_lines}\n"
             f"方案输出：{out_text}\n"
             f"发声策略：{mode_text}\n"
-            f"群聊发声间隔：{interval}\n"
+            f"群聊合成间隔：{interval}\n"
             f"{self.rhythm.delivery_summary()}\n"
             f"语音模式：{'工具模式' if adv_on else '简单模式'}\n"
             f"语音语言：{lang}\n"
