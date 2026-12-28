@@ -13,9 +13,9 @@
 [![Version](https://img.shields.io/github/v/release/doubleyr/astrbot_plugin_bilingual_tts?label=version&color=6366f1&style=flat-square)](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases)
 [![AstrBot](https://img.shields.io/badge/AstrBot-Plugin-8b5cf6?style=flat-square)](https://github.com/Soulter/AstrBot)
 [![Protocols](https://img.shields.io/badge/TTS%20%E5%8D%8F%E8%AE%AE-13%20%E7%A7%8D-0ea5e9?style=flat-square)](#没有-api语音服务选型)
-[![License](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](LICENSE)
 
-[核心特性](#核心特性) · [快速开始](#快速开始) · [没有 API？](#没有-api语音服务选型) · [功能详解](#功能详解) · [音频克隆](#音频克隆) · [聊天指令](#聊天指令) · [支持平台](#支持平台) · [常见问题](#常见问题)
+[核心特性](#核心特性) · [快速开始](#快速开始) · [没有 API？](#没有-api语音服务选型) · [功能详解](#功能详解) · [音频克隆](#音频克隆) · [管理员指令](#管理员指令) · [支持平台](#支持平台) · [常见问题](#常见问题)
 
 </div>
 
@@ -34,7 +34,7 @@
 | **单轮双语直出** | 同一聊天模型单轮输出正文与目标语种台词，无需额外翻译模型 |
 | **智能发声** | 按对话语境自动评估发声时机，支持五档智能判断、按概率触发与群聊合成间隔 |
 | **KV 缓存保护** | 固定系统提示词与工具定义，动态状态走临时上下文并剥离历史标签，让服务端有机会复用相同前缀 |
-| **13 种协议** | 内置 Edge TTS（免费免 Key）、Fish Audio、硅基流动、MiniMax、小米 MiMo、ElevenLabs、火山豆包、阿里云百炼、阶跃星辰、OpenAI、Gemini、Azure、DeepSeek、GPT-SoVITS |
+| **13 种协议** | 内置 Edge TTS（免费免 Key）、Fish Audio、MiniMax、小米 MiMo、ElevenLabs、火山豆包、阿里云百炼、阶跃星辰、OpenAI（含硅基流动预设）、Gemini、Azure、DeepSeek、GPT-SoVITS |
 | **多平台方案** | 支持 QQ OneBot、QQ 官方机器人（WS/Webhook）及 Telegram / Discord / 飞书 / 钉钉 / KOOK / Slack / WebChat 等多平台，按人格、会话或发言人 ID 独立分配声音、语言与策略 |
 | **音频克隆** | 界面直接上传参考音频完成即时克隆或云端复刻，内置录音质检 |
 | **管理面板** | 内嵌于 AstrBot 插件页面，可视化管理方案、声音库、A/B 对比试听与运行诊断 |
@@ -65,38 +65,38 @@
 
 | 服务 | 特点 · 音色与克隆 | 入口 |
 | --- | --- | --- |
-| **Edge TTS** | **免费免 Key**，内置 21 个官方音色，不支持克隆；直连异常时填 HTTP 代理即可 | [项目页](https://github.com/rany2/edge-tts) |
+| **Edge TTS** | **免费免 Key**，内置 39 个常用音色，不支持克隆；直连异常时填 HTTP 代理即可 | [项目页](https://github.com/rany2/edge-tts) |
 | **Fish Audio** | **免费额度高 · 支持免费转发**；社区海量角色音色，支持 10–30 秒即时克隆 | [官网](https://fish.audio) |
 | **硅基流动** | **国内直连**，CosyVoice2（OpenAI 兼容预设）；内置 8 个官方音色，支持 3–10 秒即时克隆 | [官网](https://cloud.siliconflow.cn) |
-| **MiniMax** | **国内直连**（国际站支持转发）；内置 12 个系统音色，支持调参与云端复刻 | [官网](https://platform.minimaxi.com) |
-| **小米 MiMo** | **国内直连**，小米账号登录；内置 5 个官方音色，支持免原文即时克隆 | [官网](https://platform.xiaomimimo.com) |
+| **MiniMax** | **国内直连**（国际站支持转发）；内置 189 个系统音色，直连默认少女音色，支持调参与云端复刻 | [官网](https://platform.minimaxi.com) |
+| **小米 MiMo** | **国内直连**，小米账号登录；内置 8 个音色，另有自动选项，支持免原文即时克隆 | [官网](https://platform.xiaomimimo.com) |
 | **阿里云百炼** | **国内直连**；`CosyVoice` / `Qwen-Audio-TTS` 支持调参与云端复刻，`Qwen3-TTS` 固定 WAV 且不支持克隆 | [控制台](https://bailian.console.aliyun.com) |
-| **阶跃星辰** | **国内直连**（StepFun）；内置 8 个官方音色，支持云端复刻（Step Plan 填专属地址） | [官网](https://platform.stepfun.com) |
+| **阶跃星辰** | **国内直连**（StepFun）；默认模型内置 73 个音色，支持云端复刻（Step Plan 填专属地址） | [官网](https://platform.stepfun.com) |
 | **DeepSeek** | **国内直连**；内置 `stella`（女声）/ `tide`（男声），不支持变速与克隆 | [官网](https://platform.deepseek.com) |
 
 ### 海外官方与进阶 / 自建服务
 
 | 服务 | 特点 · 注意事项与克隆 | 入口 |
 | --- | --- | --- |
-| **OpenAI** | **海外官方 · 支持免费转发**；内置全部官方音色，`gpt-4o-mini-tts` 支持语气指令，支持云端复刻 | [官网](https://platform.openai.com) |
+| **OpenAI** | **海外官方 · 支持免费转发**；`gpt-4o-mini-tts` 内置 13 个音色，直连默认 Alloy，支持云端复刻 | [官网](https://platform.openai.com) |
 | **ElevenLabs** | **海外官方 · 有免费额度 · 支持免费转发**；拟真度高，填 `xi-api-key`，Starter+ 支持云端复刻 | [官网](https://elevenlabs.io) |
-| **Gemini** | **海外官方 · 支持免费转发**；内置 12 个预置音色，24 kHz WAV，高级参数支持双人对话，不支持克隆 | [AI Studio](https://aistudio.google.com) |
+| **Gemini** | **海外官方 · 支持免费转发**；内置 30 个音色，24 kHz WAV，高级参数支持双人对话，不支持克隆 | [AI Studio](https://aistudio.google.com) |
 | **微软 Azure** | **有 F0 免费月额度**；内置 14 个音色，不支持克隆；需建语音资源并把地址中 `eastus` 改为实际区域 | [门户](https://portal.azure.com) |
 | **火山豆包** | **需控制台配置**；支持单密钥或 `AppID:AccessKey`；复刻需先拿 `S_` 开头 Speaker ID 并选 `seed-icl-2.0` | [控制台](https://console.volcengine.com/speech/app) |
-| **GPT-SoVITS** | **需自建服务**（`api_v2`）；无默认音色，默认本机 `127.0.0.1:9880`，支持即时克隆（远程填服务端路径） | [项目页](https://github.com/RVC-Boss/GPT-SoVITS) |
+| **GPT-SoVITS** | **需自建服务**（`api_v2`）；无默认音色。本机（默认 `127.0.0.1:9880`）可选参考录音，远程需在「音色 ID」填服务端录音路径 | [项目页](https://github.com/RVC-Boss/GPT-SoVITS) |
 
 <details>
 <summary><strong>海外语音免费转发 · 用 Cloudflare Workers 免费中转 6 家服务</strong></summary>
 
 国内服务器连不上 Fish Audio、OpenAI、ElevenLabs、Gemini、MiniMax 国际站或 Azure 时，可用 Cloudflare Workers **免费**搭一个中转地址。
 
-> 不会操作也没关系：直接把下方代码发给 AI，让它帮你免费部署到 Cloudflare Workers 并给出各家服务在插件里要填的地址。
+> 也可以把 [Worker 代码](docs/tts-worker.mjs) 交给 AI，帮你部署并列出各服务的转发地址。
 
 **手动三步部署：**
 
 1. 注册登录 [Cloudflare](https://dash.cloudflare.com/)，进入 **「Workers 和 Pages」→「创建应用程序」→「从 Hello World 开始」**，起个名字点「部署」。
-2. 点 **「编辑代码」**，把下方代码整段粘贴替换后点「部署」。打开分配的 `workers.dev` 地址，看到 `TTS Worker OK` 即成功。
-3. 回到插件添加对应语音服务，把 **Worker 地址 + 下表后缀** 填到 **「API 地址 / 转发反代地址」**（官方预设请展开「高级设置」）。先核对地址，再填 API Key，「代理地址」留空。可点「测试连接」查目录，再按需试听。
+2. 点 **「编辑代码」**，用 [Worker 完整代码](docs/tts-worker.mjs) 替换原内容后点「部署」。打开分配的 `workers.dev` 地址，看到 `TTS Worker OK` 即成功。
+3. 回到插件添加对应语音服务，把 **Worker 地址 + 下表后缀** 填到 **「API 地址 / 转发反代地址」**（没看到地址时展开「高级设置」）。先核对地址，再填 API Key，「代理地址」留空。除 Azure 外，可点「测试连接」查目录，再按需试听。
 
 例如 Worker 地址是 `https://tts.demo.workers.dev`，Fish Audio 就填 `https://tts.demo.workers.dev/fish`。
 
@@ -107,11 +107,11 @@
 | ElevenLabs | `/elevenlabs` |
 | Google Gemini | `/gemini` |
 | MiniMax 国际站 | `/minimax` |
-| 微软 Azure | `/azure/eastus`（将 `eastus` 替换为资源区域） |
+| 微软 Azure | `/azure/eastus`（将 `eastus` 换成实际区域）。仅支持合成转发，试听可能计费。 |
 
 *注：Edge TTS 无需填地址，连不上时在「代理地址」填 HTTP 代理即可。若服务器仍无法访问默认的 `workers.dev`，在 Cloudflare 后台绑定自定义域名，后缀不变。*
 
-**[打开 Worker 完整代码](docs/tts-worker.mjs)**，复制整个文件到 Cloudflare 编辑器。旧版中转如能搜到声音却无法播放样音，请更新 Worker 后重新搜索，旧的搜索结果仍指向原地址。
+旧版中转能搜到声音却无法播放样音时，请更新 Worker 后重新搜索。
 
 Fish Audio 和 ElevenLabs 会在搜索结果里返回独立的样音下载链接。这个模板会把支持的样音链接改为经过当前 Worker 下载，下载时不传 API 密钥。它只转发允许的音频来源。自建反代若只支持 API，样音仍取决于服务器能否访问服务商返回的链接。播放官方样音不调用语音合成。建议在 Worker 可观测性设置中隐藏查询参数，避免把临时签名写入日志。
 
@@ -124,7 +124,7 @@ Fish Audio 的三个固定样音域名 `platform.r2.fish.audio`、`public-platfo
 
 - **MiniMax 国际站**：API 地址改填 `https://api.minimax.io/v1`（直连失败可配合上方免费转发 `/minimax`）。
 - **阶跃星辰 Step Plan 订阅用户**：API 地址改填 `https://api.stepfun.com/step_plan/v1`。
-- **火山引擎旧版 v1 接口**：API 地址改填 `.../api/v1/tts`，密钥格式填 `AppID:AccessKey:Cluster`。
+- **火山引擎旧版 v1 接口**：API 地址改填 `https://openspeech.bytedance.com/api/v1/tts`，密钥格式填 `AppID:AccessKey:Cluster`。
 
 </details>
 
@@ -142,11 +142,11 @@ Fish Audio 的三个固定样音域名 `platform.r2.fish.audio`、`public-platfo
 
 在 AstrBot 4.30.5 原生 Agent 中，模型单独调用语音工具并给出完整正文时，插件直接使用这份正文。语音被跳过、合成失败或发送失败时，插件清理标签并保留正文，无需模型再写一遍。同一轮重复提交相同参数只处理一次。工具模式只接受语音工具提交的台词，正文中误附的语音标签会被清理，不触发合成。简单模式只识别 `<voice>…</voice>`，智能判断时开头要带评分，如 `<voice score="3">`。若同时调用查询等其他工具，插件会跳过当次语音，等运行器继续完成任务。
 
-需要一次请求同时取得正文和台词时，请使用宿主的 `full` 工具模式。`skills_like` 会先选择工具，再请求工具参数。插件以语音工具的完整正文字段为准。缺少正文时，插件不从过场白猜测答案，宿主可能继续请求模型。
+需要一次请求同时取得正文和台词时，请使用宿主的 `full` 工具模式。`skills_like` 会先选择工具，再请求工具参数。插件优先使用语音工具提交的正文。工具漏填时，能确认同轮已有完整答案就直接复用。只有过场白或仍有查询未完成时，AstrBot 会继续处理。
 
 四种输出方式共用 15 秒合成预算，排队和平台发送另计。插件每轮最多尝试一次合成，失败不自动重试。不同轮次即使台词相同也可能再次计费。聊天历史保留一份可读正文，工具参数由宿主管理。引用已有语音时，仅用同一账号、同一会话的出站消息编号找回台词。
 
-方案弹窗和「我的声音」在当前页面共用单句台词、语言和试听结果。多段台词单独保留。在声音库调整停顿或段落顺序时，已有的片段会在本地拼接。刷新页面会清空试听缓存。
+方案弹窗和「我的声音」在当前页面共用单句台词、示例语言和试听结果。多段台词单独保留。在声音库调整停顿或段落顺序时，已有的片段会在本地拼接。刷新页面会清空试听缓存。
 
 ### 语音方案
 
@@ -252,7 +252,7 @@ TTS => 语音合成
 - **音量**按服务显示可调范围。百炼 CosyVoice、Edge TTS 和阶跃星辰可调至 +6 dB，火山引擎可调范围为 −6 至 +6 dB。旧设置超出范围时按最近的边界播放。其他参数不变时，若两档音量在服务端对应相同的值，普通试听会复用当前页面已有的音频。
 - **音色**可以从列表选择，也可手动输入音色 ID。删除本地预设不会删除云端音色。使用录音前请查看下方的克隆说明。
 - **单句试听**可直接用未保存的参数。面板会为留空的台词选取示例，有输入时按原文试听，不经过聊天方案的判断、翻译或清洗。台词和声音参数相同且有可用记录时，点「回放」不会发起合成。托管服务先核对当前配置。需要新结果时展开「重新合成」并确认，可能计费。
-- **分段试听**：最多编排 4 段（每段 300 字内），每段独立选语言，按输入台词原文朗读（不翻译），段间停顿可调 0–2 秒（默认 0.3 秒）。浏览器内拼接为 44.1 kHz 单声道 WAV（单段 ≤ 2 分钟、总长 ≤ 3 分钟），优先复用仍有缓存的片段。
+- **分段试听**：最多编排 4 段（每段 300 字内），每段可选示例语言。填入台词后按原文朗读，不翻译。段间停顿可调 0–2 秒（默认 0.3 秒）。浏览器内拼接为 44.1 kHz 单声道 WAV（单段 ≤ 2 分钟、总长 ≤ 3 分钟），优先复用仍有缓存的片段。
 - **A/B 对比与下载**：有试听结果后可展开「A/B 对比」，两条录音以统一时间与振幅刻度展示，可固定 A 或 B 作基准，分别定位回放与下载（合成可能计费，切换声音前请先下载保留）。
 - **手机端操作**：底栏可切换声音与一键试听，点左侧箭头或上滑展开「A/B 对比」与下载，顶部按钮保存；方案弹窗中编辑声音时参数改为数字框。
 
@@ -276,7 +276,7 @@ TTS => 语音合成
 | | **阿里云百炼** | 推荐 10–20 秒（5–60 秒内，≥ 16 kHz）；仅 `CosyVoice` / `Qwen-Audio-TTS` 支持，音色与模型绑定（`Qwen3-TTS` 不支持） |
 | | **阶跃星辰 StepFun** | 5–10 秒（2.5 最短 3 秒），原文选填 |
 | **其他说明** | **火山豆包** | 需先在控制台获取 `S_` 开头 Speaker ID 并选 `seed-icl-2.0` |
-| | **不支持克隆** | Edge TTS、微软 Azure、Google Gemini、DeepSeek 仅支持官方音色 |
+| | **不支持克隆** | Edge TTS、微软 Azure、Google Gemini、DeepSeek |
 
 只使用获准的录音。关闭聊天总开关会阻止尚未提交的聊天合成和语音发送。插件直连的 HTTP 合成请求在等待连接期间仍可取消。已发出的请求或已交给外部 SDK 的操作无法撤回。手动试听和云端创建仍可独立使用。百炼提示“处理中”时，请保留音色 ID，等服务确认可用再选用，避免重复创建。
 
@@ -311,10 +311,12 @@ TTS => 语音合成
 请向服务商确认最终接口地址，直接填入「API 地址」。插件会阻止携带密钥的请求自动跳转，避免把密钥交给其他地址。
 
 **Q：试听正常，但聊天时不发语音？**
-发 `/btts status` 检查开关、平台场景和命中方案。确认方案已启用且目标正确。命中的方案如果缺少声音、服务、音色或规则，会保留文字，不再往下匹配。
+管理员发 `/btts status` 检查总开关和当前会话命中的方案。确认方案已启用且目标正确。命中的方案如果缺少声音、服务、音色或规则，会保留文字，不再往下匹配。
 
 **Q：QQ 官方机器人收不到语音？**
-QQ 官方语音依赖 AstrBot 4.30.5 内部发送接口，缺少接口或 pysilk 时仅发文字。只有取得出站消息 ID 且引用 ID 一致时才能尝试还原台词。QQ 官方机器人（`qq_official` / `qq_official_webhook`）仅支持 **QQ 群聊与 C2C 私聊** 发送语音（官方频道与频道私信不支持语音，插件会自动回退纯文字）；同时 AstrBot 运行环境需要安装 `silk-python`（`pysilk`）与 `ffmpeg`（可在插件「运行诊断」或 `/btts status` 中查看就绪状态）。
+QQ 官方机器人仅支持 **群聊与 C2C 私聊** 发送语音，频道和频道私信只发文字。到「运行诊断 → 环境检查」查看 SILK 编码和 FFmpeg。请安装 `silk-python`（`pysilk`）。使用 MP3 等格式还需 `ffmpeg`，使用 WAV 可免装。
+
+插件依赖 AstrBot 4.30.5 的发送接口，缺少接口时只发文字。引用语音时，引用编号须与已发送的语音消息编号一致。
 
 **Q：正文发出来了，语音一直没来？**
 打开 **「运行诊断」** 点刷新，先看最近一轮的结果和原因。「仅文字」表示模型未按指定方式提交台词，无法推断评分或抽取结果。「正常跳过」包括收到台词后评分不足、概率为 0% 或未抽中。「需要关注」会提示缺少有效评分、正文不完整或待核对的发送结果。详情按时间显示回复前检查、模型提交、概率判断或评分、清洗、合成和发送回执。
@@ -351,7 +353,7 @@ QQ 官方语音依赖 AstrBot 4.30.5 内部发送接口，缺少接口或 pysilk
 | 平台 | 适配器 ID | 状态与注意事项 |
 | --- | --- | --- |
 | **QQ (OneBot v11)** | `aiocqhttp` | **已实机验证**；NapCat / Lagrange 等群聊与私聊全功能 |
-| **QQ 官方机器人** | `qq_official`、`qq_official_webhook` | **已适配待实测**；支持 QQ 群聊与 C2C 私聊；频道/频道私信不支持语音自动回退文字；需 `silk-python` + `ffmpeg` |
+| **QQ 官方机器人** | `qq_official`、`qq_official_webhook` | **已适配待实测**。支持群聊与 C2C 私聊，频道和频道私信只发文字。需 `silk-python`，使用 WAV 可免装 `ffmpeg` |
 | **Telegram** | `telegram` | **已适配待实测**；原生语音消息，对方关闭语音权限时自动转文档并附台词字幕 |
 | **Discord** | `discord` | **已适配待实测**；以 WAV 附件发送，拒收时保留完整正文。需要 `ffmpeg` |
 | **飞书 / Lark** | `lark` | **已适配待实测**；自动转 Opus 语音消息发送，需 `ffmpeg` |
@@ -373,7 +375,7 @@ QQ 官方语音依赖 AstrBot 4.30.5 内部发送接口，缺少接口或 pysilk
 
 - [本分支更新日志](CHANGELOG.md) · [维护与自测](docs/maintenance.md)
 - **问题反馈**：前往 [GitHub Issues](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/issues) 提交，请附插件版本、AstrBot 版本、平台适配器与复现步骤
-- **开源协议**：[MIT License](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/LICENSE)
+- **开源协议**：[MIT License](LICENSE)
 
 <div align="center">
 

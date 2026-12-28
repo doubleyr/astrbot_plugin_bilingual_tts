@@ -49,66 +49,60 @@
   <!-- Card frame -->
   <rect x="4" y="4" width="592" height="600" rx="18" fill="url(#cardBg)" stroke="#2b3550" stroke-width="1.5" />
 
-  <!-- Node A: 收到消息 -->
-  <rect x="218" y="28" width="164" height="44" rx="22" fill="url(#accentIndigo)" stroke="#6366f1" stroke-width="1.5" />
-  <text x="300" y="55" text-anchor="middle" class="title">收到消息</text>
+  <!-- 通过检查后，才要求模型同时提交正文和台词。 -->
+  <rect x="28" y="26" width="284" height="56" rx="12" fill="url(#accentIndigo)" stroke="#6366f1" stroke-width="1.5" />
+  <text x="170" y="49" text-anchor="middle" class="title">收到消息，匹配语音方案</text>
+  <text x="170" y="70" text-anchor="middle" class="sub">检查权限、平台和群聊合成间隔</text>
+  <path d="M 170 82 V 112" fill="none" stroke="#818cf8" stroke-width="1.75" marker-end="url(#arrowIndigo)" />
 
-  <!-- Edge A -> B -->
-  <path d="M 300 72 L 300 102" fill="none" stroke="#818cf8" stroke-width="1.75" marker-end="url(#arrowIndigo)" />
+  <rect x="28" y="116" width="284" height="56" rx="12" fill="url(#accentIndigo)" stroke="#6366f1" stroke-width="1.5" />
+  <text x="170" y="139" text-anchor="middle" class="title">模型同轮提交正文和台词</text>
+  <text x="170" y="160" text-anchor="middle" class="sub">智能判断还需提交场景评分</text>
+  <path d="M 170 172 V 202" fill="none" stroke="#818cf8" stroke-width="1.75" marker-end="url(#arrowIndigo)" />
 
-  <!-- Node B: 匹配语音方案 -->
-  <rect x="196" y="106" width="208" height="46" rx="12" fill="#1d243b" stroke="#8b5cf6" stroke-width="1.5" />
-  <text x="300" y="134" text-anchor="middle" class="title">匹配语音方案</text>
+  <rect x="28" y="206" width="284" height="56" rx="12" fill="url(#accentViolet)" stroke="#8b5cf6" stroke-width="1.5" />
+  <text x="170" y="229" text-anchor="middle" class="title">插件按发声策略判断</text>
+  <text x="170" y="250" text-anchor="middle" class="sub">智能判断看评分是否达标，按概率看是否抽中</text>
+  <path d="M 170 262 V 296" fill="none" stroke="#38bdf8" stroke-width="1.75" marker-end="url(#arrowSky)" />
 
-  <!-- Edge B -> C (命中) -->
-  <path d="M 244 152 L 244 174 Q 244 182 236 182 L 194 182 Q 186 182 186 190 L 186 206" fill="none" stroke="#34d399" stroke-width="1.75" marker-end="url(#arrowEmerald)" />
-  <rect x="193" y="170" width="44" height="22" rx="11" fill="#102d28" stroke="#10b981" stroke-width="1" />
-  <text x="215" y="185" text-anchor="middle" class="badge-hit">命中</text>
+  <rect x="28" y="300" width="284" height="46" rx="12" fill="url(#accentSky)" stroke="#0ea5e9" stroke-width="1.5" />
+  <text x="170" y="328" text-anchor="middle" class="title">清洗台词并检查字数</text>
 
-  <!-- Edge B -> N (未命中 / 配置不全) -->
-  <path d="M 356 152 L 356 174 Q 356 182 364 182 L 444 182 Q 452 182 452 190 L 452 206" fill="none" stroke="#7c8db5" stroke-width="1.75" marker-end="url(#arrowSlate)" />
-  <rect x="368" y="170" width="114" height="22" rx="11" fill="#1e263b" stroke="#475569" stroke-width="1" />
-  <text x="425" y="185" text-anchor="middle" class="badge-miss">未命中 / 配置不全</text>
+  <!-- 跳过合成 -->
+  <rect x="438" y="136" width="134" height="106" rx="16" fill="#1a2133" stroke="#475569" stroke-width="1.5" />
+  <text x="505" y="184" text-anchor="middle" class="title">只发文字</text>
+  <text x="505" y="206" text-anchor="middle" class="sub-muted">不请求语音服务</text>
+  <path d="M 312 54 H 497 Q 505 54 505 62 V 132" fill="none" stroke="#7c8db5" stroke-width="1.75" marker-end="url(#arrowSlate)" />
+  <rect x="355" y="43" width="102" height="22" rx="11" fill="#1e263b" stroke="#475569" />
+  <text x="406" y="58" text-anchor="middle" class="badge-miss">未匹配或未通过</text>
+  <path d="M 312 144 H 397 Q 405 144 405 152 V 161 Q 405 169 413 169 H 434" fill="none" stroke="#7c8db5" stroke-width="1.75" marker-end="url(#arrowSlate)" />
+  <rect x="328" y="133" width="62" height="22" rx="11" fill="#1e263b" stroke="#475569" />
+  <text x="359" y="148" text-anchor="middle" class="badge-miss">缺台词</text>
+  <path d="M 312 234 H 397 Q 405 234 405 226 V 217 Q 405 209 413 209 H 434" fill="none" stroke="#7c8db5" stroke-width="1.75" marker-end="url(#arrowSlate)" />
+  <rect x="328" y="223" width="62" height="22" rx="11" fill="#1e263b" stroke="#475569" />
+  <text x="359" y="238" text-anchor="middle" class="badge-miss">未通过</text>
+  <path d="M 312 323 H 497 Q 505 323 505 315 V 246" fill="none" stroke="#7c8db5" stroke-width="1.75" marker-end="url(#arrowSlate)" />
+  <rect x="355" y="312" width="102" height="22" rx="11" fill="#1e263b" stroke="#475569" />
+  <text x="406" y="327" text-anchor="middle" class="badge-miss">台词无效或过长</text>
 
-  <!-- Node C: 模型单轮直出（正文 + 台词） -->
-  <rect x="44" y="210" width="284" height="54" rx="12" fill="url(#accentIndigo)" stroke="#6366f1" stroke-width="1.5" />
-  <text x="186" y="233" text-anchor="middle" class="title">模型单轮直出</text>
-  <text x="186" y="253" text-anchor="middle" class="sub">正文 + 语音台词</text>
+  <!-- 输出方式决定文字是否等待合成。 -->
+  <path d="M 170 346 V 356 Q 170 364 178 364 H 292 Q 300 364 300 372 V 382" fill="none" stroke="#34d399" stroke-width="1.75" marker-end="url(#arrowEmerald)" />
+  <rect x="200" y="353" width="70" height="22" rx="11" fill="#102d28" stroke="#10b981" />
+  <text x="235" y="368" text-anchor="middle" class="badge-hit">台词可用</text>
+  <rect x="28" y="386" width="544" height="194" rx="14" fill="#101522" stroke="#334155" stroke-width="1.25" stroke-dasharray="6 4" />
+  <text x="44" y="411" class="group-label">按方案合成与发送</text>
+  <text x="556" y="411" text-anchor="end" class="sub-muted">合成失败时保留正文</text>
 
-  <!-- Node N: 普通文字回复（不发语音） -->
-  <rect x="352" y="210" width="200" height="54" rx="27" fill="#1a2133" stroke="#475569" stroke-width="1.5" />
-  <text x="452" y="233" text-anchor="middle" class="title" fill="#cbd5e1">普通文字回复</text>
-  <text x="452" y="253" text-anchor="middle" class="sub-muted">不发语音</text>
-
-  <!-- Subgraph: 程序处理 -->
-  <rect x="32" y="298" width="536" height="198" rx="14" fill="#101522" stroke="#334155" stroke-width="1.25" stroke-dasharray="6 4" />
-  <rect x="46" y="308" width="76" height="22" rx="6" fill="#1b2338" />
-  <text x="84" y="323" text-anchor="middle" class="group-label">程序处理</text>
-
-  <!-- Edges C -> E & C -> D -->
-  <path d="M 186 264 L 186 276 Q 186 282 180 282 L 176 282 Q 170 282 170 288 L 170 336" fill="none" stroke="#38bdf8" stroke-width="1.75" marker-end="url(#arrowSky)" />
-  <path d="M 186 264 L 186 276 Q 186 282 192 282 L 424 282 Q 430 282 430 288 L 430 374" fill="none" stroke="#818cf8" stroke-width="1.75" marker-end="url(#arrowIndigo)" />
-
-  <!-- Node E: 语音线：提取台词并清洗 -->
-  <rect x="50" y="340" width="240" height="48" rx="10" fill="url(#accentSky)" stroke="#0ea5e9" stroke-width="1.5" />
-  <text x="170" y="369" text-anchor="middle" class="title">语音线：提取台词并清洗</text>
-
-  <!-- Edge E -> F -->
-  <path d="M 170 388 L 170 422" fill="none" stroke="#38bdf8" stroke-width="1.75" marker-end="url(#arrowSky)" />
-
-  <!-- Node F: TTS 语音合成 -->
-  <rect x="50" y="426" width="240" height="48" rx="10" fill="url(#accentSky)" stroke="#0ea5e9" stroke-width="1.5" />
-  <text x="170" y="455" text-anchor="middle" class="title">TTS 语音合成</text>
-
-  <!-- Node D: 文字线：正文剥离隐藏标签 -->
-  <rect x="310" y="378" width="240" height="54" rx="10" fill="url(#accentViolet)" stroke="#8b5cf6" stroke-width="1.5" />
-  <text x="430" y="410" text-anchor="middle" class="title">文字线：正文剥离隐藏标签</text>
-
-  <!-- Merge edges F -> G & D -> G -->
-  <path d="M 170 474 L 170 506 Q 170 512 176 512 L 294 512 Q 300 512 300 518 L 300 532" fill="none" stroke="#34d399" stroke-width="1.75" marker-end="url(#arrowEmerald)" />
-  <path d="M 430 432 L 430 506 Q 430 512 424 512 L 306 512 Q 300 512 300 518 L 300 532" fill="none" stroke="#34d399" stroke-width="1.75" />
-
-  <!-- Node G: 按方案顺序发送文字与语音 -->
-  <rect x="148" y="536" width="304" height="46" rx="23" fill="url(#accentEmerald)" stroke="#10b981" stroke-width="1.75" />
-  <text x="300" y="564" text-anchor="middle" class="title" fill="#ecfdf5">按方案顺序发送文字与语音</text>
+  <rect x="44" y="425" width="248" height="60" rx="10" fill="url(#accentEmerald)" stroke="#10b981" />
+  <text x="168" y="450" text-anchor="middle" class="title">文字优先</text>
+  <text x="168" y="471" text-anchor="middle" class="sub">合成后先发文字，再发语音</text>
+  <rect x="308" y="425" width="248" height="60" rx="10" fill="url(#accentEmerald)" stroke="#10b981" />
+  <text x="432" y="450" text-anchor="middle" class="title">语音优先</text>
+  <text x="432" y="471" text-anchor="middle" class="sub">合成后先发语音，再发文字</text>
+  <rect x="44" y="501" width="248" height="60" rx="10" fill="url(#accentEmerald)" stroke="#10b981" />
+  <text x="168" y="526" text-anchor="middle" class="title">独立发送</text>
+  <text x="168" y="547" text-anchor="middle" class="sub">文字不等合成，谁先准备好就先发谁</text>
+  <rect x="308" y="501" width="248" height="60" rx="10" fill="url(#accentEmerald)" stroke="#10b981" />
+  <text x="432" y="526" text-anchor="middle" class="title">仅发语音</text>
+  <text x="432" y="547" text-anchor="middle" class="sub">确认语音发送成功后才省去正文</text>
 </svg>

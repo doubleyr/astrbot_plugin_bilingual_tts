@@ -119,12 +119,12 @@ const knownModels = {
 const protocolHints = {
   fish_audio: '免费额度高，支持社区音色 ID 与 10–30 秒即时克隆；直连失败可填代理，或改填 Cloudflare 免费转发地址（后缀 /fish）。',
   openai: '支持 OpenAI 官方及兼容接口（如硅基流动）。',
-  minimax: '填国内站 Key（国际站地址改填 api.minimax.io/v1），支持调参与云端复刻。',
+  minimax: '默认使用国内站。国际站地址填 https://api.minimax.io/v1，使用国际站 Key。',
   mimo: '填小米开放平台 Key，支持免原文即时克隆。不支持调语速、音量、音调。',
   elevenlabs: 'Key 填 xi-api-key，v4 系列不支持调语速。',
-  volcengine: 'Key 填单密钥或「AppID:AccessKey」；旧版 v1 地址改填 .../api/v1/tts。',
+  volcengine: 'Key 填单密钥或「AppID:AccessKey」。',
   dashscope: '填阿里云百炼 Key；CosyVoice / Qwen-Audio 支持调参与复刻，Qwen3-TTS 固定 WAV。',
-  gpt_sovits: '对接 GPT-SoVITS api_v2.py（默认本机 9880），本地部署一般无需 Key。',
+  gpt_sovits: 'GPT-SoVITS 无默认音色，需指定参考录音。',
   edge_tts: '免费免 Key，无需填地址。直连异常时可在高级设置里填代理，留空跟随系统代理。',
   azure: '把地址中的 eastus 改为你的资源区域，Key 填订阅密钥。',
   gemini: '填 Google AI Studio Key，固定输出 24 kHz WAV，高级参数支持双人对话。',
@@ -169,7 +169,7 @@ function protocolNotice(proto, url = '', proxy = '') {
     return {
       warn: true,
       title: '需先在控制台开通',
-      body: '先在火山控制台开通豆包语音合成；旧版 v1 地址用 .../api/v1/tts、密钥填 AppID:AccessKey:Cluster；克隆需先拿 S_ 开头 Speaker ID。',
+      body: '先在火山控制台开通豆包语音合成。旧版 v1 地址填 https://openspeech.bytedance.com/api/v1/tts，密钥填 AppID:AccessKey:Cluster。克隆需先拿 S_ 开头的 Speaker ID。',
     };
   }
   if (proto === 'edge_tts') {
