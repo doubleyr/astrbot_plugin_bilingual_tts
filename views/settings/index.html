@@ -54,35 +54,35 @@
         <section class="guide-intro">
           <div><h2>快速开始</h2><a href="#/plans">打开语音方案 →</a></div>
           <p>同一轮回复可以用两种语言。比如正文写「晚安，明天见」，语音说「おやすみ、また明日」。</p>
-          <p class="guide-important">使用前请关闭 AstrBot「配置 → AI → 语音回复」中的原版语音回复，避免重复发声。</p>
+          <p class="guide-important">使用前先关闭 AstrBot「配置 → AI → 语音回复」，否则会发两条语音。</p>
           <ol>
-            <li><strong>选择目标。</strong>点「新建方案」，选择人格、会话或发言人。只想用于一个群时，选择对应会话即可。</li>
-            <li><strong>添加声音。</strong>选择语音服务和音色。初次使用可选免密钥的 Edge TTS。先试听，满意后点「添加并选用」。</li>
-            <li><strong>启用方案。</strong>检查语言、发声策略和输出方式，选择规则。点「启用」后等页面显示「已保存」。</li>
+            <li><strong>选择目标。</strong>点「新建方案」，选人格、会话或发言人。只想对某个群生效，只选该会话即可。</li>
+            <li><strong>添加声音。</strong>选语音服务和音色（新手可直接用免费免 Key 的 Edge TTS），试听后点「添加并选用」。</li>
+            <li><strong>启用方案。</strong>确认语言、发声策略和输出方式，点「启用」即可。</li>
           </ol>
         </section>
         <section>
           <div><h2>方案怎么选</h2><a href="#/studio">打开声音库 →</a></div>
           <ul>
-            <li><strong>发声策略</strong>决定是否合成语音。模型在同一轮生成正文和台词。「智能判断」要求场景评分达到所选档位。「按概率」不评分，插件收到台词后每轮最多抽一次。设为 0% 仍会生成台词，只发文字。</li>
-            <li><strong>输出方式</strong>决定发送顺序。默认先发文字，再发语音。重要信息建议保留正文。</li>
-            <li><strong>语音模式</strong>决定如何取得台词。默认通过工具提交。模型不支持工具时，在高级设置选「简单模式」。</li>
-            <li>修改声音或规则会影响所有使用它的方案。</li>
+            <li><strong>发声策略</strong>：模型每轮都会同时生成正文和台词。「智能判断」由模型打 1–5 分，达到档位才合成；「按概率」不打分，抽中才合成。未通过或设为 0% 时只发文字，不消耗语音额度。</li>
+            <li><strong>输出方式</strong>：默认「文字优先」（合成后先文字再语音）；「独立发送」各发各的；「仅发语音」确认发出后省去正文，失败或不确定时保留文字。</li>
+            <li><strong>语音模式</strong>：默认用工具提交台词；模型不支持工具时，在高级设置切到「简单模式」。</li>
+            <li>声音和规则按引用共用，保存后所有用到它的方案会同步更新。</li>
           </ul>
         </section>
         <section>
           <div><h2>常见问题</h2><a href="#/general">查看运行诊断 →</a></div>
           <details>
             <summary>为什么只收到文字？</summary>
-            <p>管理员发送 <code>/btts status</code> 查看总开关和当前方案。检查启用状态和排序，再到运行诊断查看本轮原因。模型没有提交台词时只回文字。</p>
+            <p>管理员发 <code>/btts status</code> 看总开关和命中方案，再到「运行诊断」查具体原因（常见：方案未启用、排序被上面的方案截胡、评分或概率未通过，或模型没交台词）。</p>
           </details>
           <details>
             <summary>测试连接成功，为什么还要试听？</summary>
-            <p>测试连接会检查服务是否可达、能否获取目录。试听才会按选定的模型、音色和台词合成音频，可能产生费用。试听不会发到聊天里。</p>
+            <p>测试连接只测服务器通不通和拉取目录，不合成语音。验证实际发声效果请手动试听（可能计费，不会发到聊天里）。</p>
           </details>
           <details>
             <summary>怎样暂停所有会话的语音？</summary>
-            <p>关闭页面顶部总开关，或由管理员发送 <code>/btts global off</code>。恢复时使用 <code>/btts global on</code>。</p>
+            <p>关掉页面顶部总开关，或由管理员发送 <code>/btts global off</code>（恢复用 <code>/btts global on</code>）。</p>
           </details>
           <p class="guide-links">
             <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/refactor/README.md">完整使用说明 ↗</a>

@@ -239,7 +239,7 @@ document.addEventListener('click', (e) => {
     // Do not destroy a voice editor's unsaved controls while explaining a conflict.
     viewState.dialogBack = null;
     dialog.innerHTML =
-      '<div class="dialog-title"><h3 id="dialog-title">保护其他管理员的修改</h3></div><div class="dialog-body"><p>请先记下本页要保留的改动。重新加载会丢弃本页未保存的内容，已上传的音频不受影响。</p></div><div class="action">' +
+      '<div class="dialog-title"><h3 id="dialog-title">配置已在别处修改</h3></div><div class="dialog-body"><p>重新加载会覆盖本页未保存的改动（已上传的音频不受影响），请先记下需要保留的内容。</p></div><div class="action">' +
       ok('放弃本页修改并重载') +
       '</div>';
     dialog.showModal();

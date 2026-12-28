@@ -57,8 +57,8 @@ function updateNotices() {
   updateFirstPlan();
   $('#empty [data-a=startVoice]').hidden = !!state.voices.length;
   $('#empty p').textContent = state.voices.length
-    ? '新方案自动保存为草稿。选好目标和声音后，点「启用」参与匹配。'
-    : '先在声音库添加声音，再选目标、创建草稿并启用方案。';
+    ? '新方案默认存为草稿，选好目标和声音后点「启用」生效。'
+    : '先去声音库加一个声音，再回来建方案并启用。';
   const box = $('#planCheck'),
     enabled = state.plans.filter(p => p.status === 'enabled');
   const all = enabled.findIndex(
@@ -70,7 +70,7 @@ function updateNotices() {
   // still in flight. Both the page and the request must agree with the receipt.
   const changed = enabled.length !== confirmedPlans.size || enabled.some(p => !confirmedPlans.has(p.planId))
     || pending?.sent.voice_plans.some(row => (row.status === 'enabled') !== confirmedPlans.has(row.plan_id));
-  if (changed) hints.push('方案开关显示本页选择，尚未确认保存。');
+  if (changed) hints.push('方案开关尚未确认保存。');
   const confirmed = !changed && !syncState.failed && !syncState.saving;
   if (confirmed && state.enabled && state.plans.length && !enabled.length)
     hints.push(state.plans.some(p => p.status === 'draft') ? '暂无启用的方案。草稿不参与匹配。' : '所有方案已停用。');
@@ -88,7 +88,7 @@ function updateNotices() {
   $('#masterOff').hidden = state.enabled;
   $('#masterOff span').textContent = syncState.confirmedEnable === false
     ? '全局语音已关闭'
-    : '本页已选择关闭语音，尚未确认生效';
+    : '已选择关闭语音，尚未确认保存';
 }
 function adoptAccess(sent, access) {
   if (sent.enable === access.enable) return true;
@@ -254,7 +254,7 @@ async function flushChanges() {
     $('#toast').hidden = true;
     $('#failure').hidden = false;
     $('#failure span').textContent = pending
-      ? '无法确认保存结果，实际设置可能与本页不同。请重试以核对并保存最新修改。'
+      ? '保存结果未确认，请点「重试」核对并保存。'
       : (e.message || '保存失败') + ' 修改仍保留在本页。';
     $('#failure button').textContent = '重试';
     if (!dialog.open) $('#failure').scrollIntoView({ block: 'nearest' });

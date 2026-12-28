@@ -89,7 +89,7 @@ function chooseRule(p) {
   popup(
     '选择语音规则',
     (state.rules.length
-      ? '<small class="builtin-note">点名称选用规则。点列表中的笔会修改所有使用该规则的方案。</small>' + ruleRows(p)
+      ? '<small class="builtin-note">点名称选用；点铅笔编辑会同步更新所有用到该规则的方案。</small>' + ruleRows(p)
       : '<small class="empty-library">还没有规则，新建后即可选用。</small>'),
     `<button class="btn primary" id="createRule">${icon('plus')}新建规则</button>`
   );
@@ -125,7 +125,7 @@ function editRule(existing, p, back, copy) {
   ${section('rule', '双语提示词', '两种模式共用，指定语音语言后生效。{lang} 代表目标语种，格式标签由插件自动处理。', optional('自定义台词要求', 'custom_prompt_template', prompt))}
   ${section('spark', '文本清洗', '去掉格式符号和动作描写。', '', 'enable_text_clean')}
   ${section('shield', '跳过代码和链接', '从台词中去掉代码和网址。', '', 'skip_code_and_url')}
-  ${section('pen', '自定义文本处理', '独立生效，每行一条，按顺序执行。写「原词 => 替换词」替换，只写原词或留空右侧可删除。正则写成 /表达式/，# 开头为注释。', clean)}
+  ${section('pen', '自定义文本处理', '每行一条，按顺序执行。写「原词 => 替换词」替换，只写原词或留空右侧即删除；正则用 /表达式/，# 开头为注释。', clean)}
   </div>${errorBox}</div>`,
     ok(existing ? '保存共用规则' : '创建并选用'),
     back

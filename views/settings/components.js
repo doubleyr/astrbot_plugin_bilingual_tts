@@ -79,10 +79,10 @@ let timer;
 const info = {
   language: ['语音语言', [['', '可与正文不同语种，由同一模型单轮直出，无需翻译模型。']]],
   tone: ['选择音色', [
-    ['音色 ID', '可选官方内置音色，或从服务商官网复制音色 ID 填入。'],
-    ['参考音频', '上传的录音会保存在 AstrBot 主机。支持克隆的服务可在合成时使用录音，或另行创建云端音色。'],
+    ['音色 ID', '可选内置音色，或从服务商官网复制音色 ID 填入。'],
+    ['参考音频', '上传的录音保存在 AstrBot 主机。支持克隆的服务可直接用它合成，或用来创建云端音色。'],
   ]],
-  mode: ['语音模式', [['', '工具模式只接受语音工具提交的台词。模型不支持工具时，选「简单模式」使用隐藏标签。']]],
+  mode: ['语音模式', [['', '工具模式通过语音工具提交台词；模型不支持工具时，选「简单模式」改用隐藏标签。']]],
   output: ['输出方式', Object.values(outputs).map(({ label, hint }) => [label, hint])],
 };
 const openSet = new Set();
@@ -170,7 +170,7 @@ function confirmRemoval(type, name, users, remove, back, after = back) {
     : '';
   popup(
     '删除' + type + '？',
-    `<p>确定删除「${esc(name)}」吗？</p>${impact}${connection ? '<p>本地音色库和云端资源保留。</p>' : ''}`,
+    `<p>确定删除「${esc(name)}」吗？</p>${impact}${connection ? '<p>已上传的录音和云端音色不会删除。</p>' : ''}`,
     ok('确认删除'),
     back
   );
