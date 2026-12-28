@@ -374,6 +374,7 @@ QQ 官方机器人仅支持 **群聊与 C2C 私聊** 发送语音，频道和频
 ## 其他信息
 
 - [本分支更新日志](CHANGELOG.md) · [维护与自测](docs/maintenance.md)
+- 未同步更新本页相关说明的 PR 无法合入 `refactor`。
 - **问题反馈**：前往 [GitHub Issues](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/issues) 提交，请附插件版本、AstrBot 版本、平台适配器与复现步骤
 - **开源协议**：[MIT License](LICENSE)
 
