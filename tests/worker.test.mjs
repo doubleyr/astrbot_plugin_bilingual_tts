@@ -10,6 +10,7 @@ const eleven = 'https://storage.googleapis.com/eleven-public-prod/v/clip.mp3';
 
 for (const [route, source] of [
   ['/fish/model?title=voice', cdn], ['/fish/model/voice', signed],
+  ['/fish/model?title=dated', signed.replace('/task/', '/tasks/2026-11-01/')],
   ['/elevenlabs/v1/shared-voices?page=0', eleven], ['/elevenlabs/v2/voices?search=voice', eleven],
 ]) {
   test('Worker routes catalog samples through the same service ' + route, async t => {
@@ -49,6 +50,7 @@ test('Sample routes reject untrusted hosts, cross-service links and redirects', 
     eleven, 'http://platform.r2.fish.audio/clip.mp3', 'https://platform.r2.fish.audio.other.invalid/',
     'https://user@platform.r2.fish.audio/', 'https://127.0.0.1/', 'https://api.fish.audio/model',
     signed.replace('fish-platform-data', 'other'), 'https://platform.r2.fish.audio:8080/',
+    signed.replace('/task/', '/tasks-other/'), signed.replace('/task/', '/tasks/../../other/'),
   ]) assert.equal((await sample(invalid)).status, 400);
   assert.equal(fetch.mock.callCount(), 0);
   assert.equal((await sample(cdn)).status, 502);

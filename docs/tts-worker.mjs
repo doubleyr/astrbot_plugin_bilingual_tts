@@ -17,7 +17,7 @@ function sampleAllowed(service, raw) {
   if (service === 'fish') {
     return hostname === 'platform.r2.fish.audio' || hostname === 'cdn.fish.audio' ||
       (/^[a-f0-9]{32}(?:\.eu)?\.r2\.cloudflarestorage\.com$/.test(hostname) &&
-       pathname.startsWith('/fish-platform-data/task/'));
+       /^\/fish-platform-data\/tasks?\//.test(pathname));
   }
   return service === 'elevenlabs' && (hostname === 'cdn.elevenlabs.io' ||
     (hostname === 'storage.googleapis.com' && pathname.startsWith('/eleven-public-prod/')));

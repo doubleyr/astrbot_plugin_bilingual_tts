@@ -941,7 +941,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.http.get_http_session = lambda: session
         session.get.side_effect = asyncio.TimeoutError
         long_url = "https://relay.example/__tts_sample?url=" + "%252B" * 440
-        with self.assertRaisesRegex(ValueError, "中转") as error:
+        with self.assertRaisesRegex(ValueError, "中转.*超时") as error:
             await service.fetch_preview_audio(cfg, long_url)
         self.assertNotIn("%252B", str(error.exception))
         for url in (long_url.replace("relay.example", "cdn.fish.audio"),
@@ -949,6 +949,34 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "链接无效"):
                 await service.fetch_preview_audio(cfg, url)
         session.get.assert_called_once()
+
+    async def test_preview_timeout_reports_current_destination_without_private_urls(self):
+        service = cloning.VoiceDiscovery(http=self.http)
+        cfg = dict(MODEL, protocol="fish_audio", base_url="https://private.example/v1", proxy="http://proxy.invalid")
+        relay = "https://private.example/__tts_sample?url=secret"
+        session = MagicMock()
+        self.http.get_http_session = lambda: session
+        for host, label in (
+            ("platform.r2.fish.audio", "fish.audio"),
+            ("private.r2.cloudflarestorage.com", "cloudflarestorage.com"),
+            ("private.example", "API 同域"),
+        ):
+            with self.subTest(host=host):
+                dest = "https://" + host + "/secret?signature=private"
+                redir = MagicMock()
+                redir.__aenter__.return_value = NS(status=302, headers={"Location": dest})
+                session.get.side_effect = [redir, asyncio.TimeoutError]
+                with self.assertRaisesRegex(ValueError, "超时") as error:
+                    await service.fetch_preview_audio(cfg, relay)
+                message = str(error.exception)
+                self.assertIn(label, message)
+                self.assertNotIn("private", message)
+                self.assertNotIn("secret", message)
+        cfg.update(base_url="https://[private.invalid]/v1", protocol="elevenlabs")
+        session.get.side_effect = asyncio.TimeoutError
+        with self.assertRaisesRegex(ValueError, "elevenlabs.io") as error:
+            await service.fetch_preview_audio(cfg, "https://cdn.elevenlabs.io/secret")
+        self.assertNotIn("private", str(error.exception))
 
     async def test_online_preview_validates_audio_even_with_media_content_type(self):
         service = cloning.VoiceDiscovery(http=self.http)
