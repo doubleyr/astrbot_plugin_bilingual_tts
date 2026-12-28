@@ -61,31 +61,55 @@
           </ol>
         </section>
         <section>
-          <div><h2>要点</h2><a href="#/studio">打开声音库 →</a></div>
+          <div><h2>没有 API？语音服务简选</h2><a href="#/studio">打开声音库 →</a></div>
           <ul>
-            <li>同一轮可文字、语音分语种，无需翻译模型。</li>
-            <li>智能判断按 1–5 分门槛合成；按概率抽中才合成；未通过只发文字，不耗语音额度。</li>
-            <li>声音和规则按引用共用，保存会同步更新所有关联方案。</li>
-            <li>模型不支持工具时，在方案「高级设置」切「简单模式」。</li>
+            <li><strong>免费免 Key</strong>：<strong>Edge TTS</strong>，内置 39 音色，开箱即用（不支持克隆）。</li>
+            <li><strong>有免费额度 / 可免费转发</strong>：<strong>Fish Audio</strong>（免费额度高、10–30 秒即时克隆）；<strong>ElevenLabs</strong>、<strong>Azure</strong> 有免费额度；6 家海外服务支持免费转发。</li>
+            <li><strong>国内直连免代理</strong>：<strong>硅基流动</strong>、<strong>MiniMax</strong>、<strong>小米 MiMo</strong>、<strong>阿里云百炼</strong>、<strong>阶跃星辰</strong>、<strong>DeepSeek</strong>。</li>
+            <li><strong>本地自建</strong>：<strong>GPT-SoVITS</strong>（<code>api_v2</code>，无默认音色）。</li>
+          </ul>
+          <p class="guide-links">
+            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/refactor/README.md#没有-api语音服务选型">完整 13 协议选型与免费转发教程 ↗</a>
+          </p>
+        </section>
+        <section>
+          <div><h2>使用要点</h2><a href="#/plans">管理方案 →</a></div>
+          <ul>
+            <li><strong>单轮双语</strong>：同一轮可分别输出不同语种的正文和语音，无需翻译模型。</li>
+            <li><strong>未触发不耗语音额度</strong>：未通过评分、概率、冷却或平台检查时只发文字，不调语音服务（彻底停用请关总开关）。</li>
+            <li><strong>按引用共用</strong>：声音和规则改完保存会同步更新所有关联方案（单改一个方案请新建或复制）。</li>
+            <li><strong>不兼容工具模式</strong>：模型不支持工具调用时，在方案「高级设置」切「简单模式」。</li>
           </ul>
         </section>
         <section>
           <div><h2>常见问题</h2><a href="#/general">查看运行诊断 →</a></div>
           <details>
-            <summary>只收到文字？</summary>
-            <p>发 <code>/btts status</code> 看总开关和命中方案，再到「运行诊断」查原因。</p>
+            <summary>只收到文字、没声音？</summary>
+            <p>发 <code>/btts status</code> 看总开关和命中方案，再到「运行诊断」查原因。命中方案缺声音或规则会直接只发文字，不往下匹配。</p>
           </details>
           <details>
-            <summary>测试连接成功为何还要试听？</summary>
-            <p>测试连接只查连通和目录，不合成语音；试听才真正合成（可能计费，不发聊天）。</p>
+            <summary>找不到想选的群或发言人？</summary>
+            <p>先在该会话和机器人说一句话，回「选择目标」点刷新。手填发言人格式 <code>@实例ID/用户ID</code>（未指定会话时，裸数字仅匹配 OneBot）。</p>
+          </details>
+          <details>
+            <summary>测试连接成功，为什么试听失败？</summary>
+            <p>测试连接只查连通和目录，不合成语音；试听才真正合成（可能计费，不发聊天），请核对密钥、模型和音色权限。</p>
+          </details>
+          <details>
+            <summary>海外服务连不上怎么办？</summary>
+            <p>在服务设置填代理地址（<code>http://</code> 或 <code>https://</code>），或按 GitHub 的 Cloudflare Workers 模板免费转发（支持 Fish、OpenAI、ElevenLabs、Gemini、MiniMax 国际站、Azure）。</p>
+          </details>
+          <details>
+            <summary>保存提示暂停，或改完配置要重填密钥？</summary>
+            <p>「保存暂停」说明别处改过配置，记下改动再重载。改服务地址、协议，或给 HTTP 服务换代理时需重填或清除原密钥。</p>
           </details>
           <details>
             <summary>怎么全局静音？</summary>
             <p>关顶部总开关，或管理员发 <code>/btts global off</code>（恢复用 <code>/btts global on</code>）。</p>
           </details>
           <p class="guide-links">
-            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/refactor/README.md">完整说明 ↗</a>
-            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/refactor/README.md#没有-api语音服务选型">服务选型与转发 ↗</a>
+            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/refactor/README.md">GitHub 完整说明（克隆、平台兼容、高级配置）↗</a>
+            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/refactor/README.md#没有-api语音服务选型">服务选型与 Cloudflare 转发 ↗</a>
           </p>
         </section>
       </section>

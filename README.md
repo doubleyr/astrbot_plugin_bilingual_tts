@@ -6,7 +6,7 @@
 
 **独立重构分支 · 待审核**（沿用 v1.7.1 版本号，尚未发布）
 
-**单轮双语直出 · 智能发声 · KV 缓存保护 · 音频克隆**
+**单轮双语直出 · 智能发声 · 多方案管理 · 音频克隆 · KV 缓存保护**
 
 同一轮聊天里，机器人可以用中文回「晚安，明天见」，再用日语说「おやすみ、また明日」。只需一个聊天模型和一个语音服务。
 
@@ -86,7 +86,7 @@
 <summary><strong>海外语音免费转发 · Cloudflare Workers 模板（6 家服务）</strong></summary>
 
 1. [Cloudflare](https://dash.cloudflare.com/) → **Workers 和 Pages → 创建应用程序 → Hello World → 部署**。
-2. 点 **「编辑代码」**，粘贴 [Worker 代码](docs/tts-worker.mjs) 并部署；访问 `workers.dev` 看到 `TTS Worker OK` 即成（也可直接把代码交给 AI 部署）。
+2. 点 **「编辑代码」**，粘贴 [Worker 代码](docs/tts-worker.mjs) 并部署；访问 `workers.dev` 看到 `TTS Worker OK` 即成。
 3. 在插件填 **Worker 地址 + 下表后缀** 作为 API 地址，「代理地址」留空，填 API Key 后点「测试连接」。
 
 | 服务 | 后缀 |
@@ -97,6 +97,16 @@
 | Google Gemini | `/gemini` |
 | MiniMax 国际站 | `/minimax` |
 | 微软 Azure | `/azure/eastus`（`eastus` 换实际区域；仅转发合成，不提供目录） |
+
+**不想手动操作？** 把 [Worker 代码](docs/tts-worker.mjs) 和下面指令发给任意 AI：
+
+```text
+请帮我把这份 Cloudflare Worker 代码（tts-worker.mjs）部署到我的 Cloudflare 账号：
+1. 有终端或 Cloudflare 工具权限就直接用 Wrangler 部署；否则按当前 Cloudflare 网页后台一步步带我操作。
+2. 原样保留代码与路由，不要把任何 API Key 写进代码或环境变量（密钥由插件请求头传入）。
+3. 部署后验证根路径返回「TTS Worker OK」；若 workers.dev 无法直连，提醒我绑定自定义域名。
+4. 最后问我用的是哪家服务（后缀：/fish、/openai、/elevenlabs、/gemini、/minimax、/azure/<区域>），把可直接填进「更好的TTS」插件的「API 地址」完整拼好给我（提醒我「代理地址」留空）。
+```
 
 - `workers.dev` 不可达时在 Cloudflare 绑定自定义域名，后缀不变。
 - 模板自动中转 Fish Audio / ElevenLabs 官方样音（不带密钥、不耗额度；旧版 Worker 播不了样音请更新代码重搜）。建议在 Worker 可观测性设置中隐藏查询参数。
