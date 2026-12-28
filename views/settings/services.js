@@ -1,5 +1,5 @@
 import { $, confirmRemoval, dialog, esc, icon } from './components.js';
-import { editHost, editModel, probeService, serviceEntries, serviceInfo } from './connections.js';
+import { bindProbe, editHost, editModel, serviceEntries, serviceInfo } from './connections.js';
 import { impactedPlans } from './models.js';
 import { serviceImpact } from './bindings.js';
 import { detachConnection } from './voices.js';
@@ -32,25 +32,9 @@ function serviceCard(entry) {
   if (model) node.querySelector('[data-remove]').onclick = () => {
     confirmRemoval('语音服务', name, voices, () => detachConnection(model), close, done);
   };
-  const probe = node.querySelector('[data-probe]');
-  const status = node.querySelector('[role=status]');
-  probe.onclick = async () => {
-    probe.disabled = true;
-    status.hidden = false;
-    status.classList.remove('danger');
-    status.textContent = '正在查询服务目录…';
-    try {
-      const result = await probeService(host
-        ? { tts_provider_id: host.id, model_id: current }
-        : { custom_tts_model: model });
-      status.textContent = result.detail;
-    } catch (err) {
-      status.classList.add('danger');
-      status.textContent = err.message || '查询失败';
-    } finally {
-      probe.disabled = false;
-    }
-  };
+  bindProbe(node.querySelector('[data-probe]'), node.querySelector('[role=status]'), () => host
+    ? { tts_provider_id: host.id, model_id: current }
+    : { custom_tts_model: model });
   return node;
 }
 
@@ -58,7 +42,7 @@ export function mountServices() {
   const root = $('#serviceDesk');
   if (!root) return;
   $('#newService').onclick = () => editModel(null, () => { dialog.close(); mountServices(); }, () => dialog.close());
-  root.innerHTML = '<small>修改服务会同步影响关联声音。测试连接只查询目录，确认实际效果请到「我的声音」试听。</small>';
+  root.innerHTML = '<small>修改服务会同步影响关联声音。测试连接不合成语音，试听请到「我的声音」。</small>';
   const entries = serviceEntries();
   for (const hosted of [false, true]) {
     const items = entries.filter(entry => !!entry.host === hosted);

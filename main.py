@@ -160,7 +160,7 @@ class BetterTTSPlugin(Star):
             ("config", self.settings.api_get_config, ["GET"], "Get configuration"),
             ("config/save", self.settings.api_save_config, ["POST"], "Save configuration"),
             ("tts/preview", self.preview.api_preview_tts, ["POST"], "Preview audio"),
-            ("tts/catalog", self.preview.api_catalog, ["POST"], "Query service catalog"),
+            ("tts/catalog", self.preview.api_catalog, ["POST"], "Test connection and query service catalog"),
             ("library", self.cloning.api_library, ["POST"], "Manage voices"),
             ("sessions", self.sessions.api_get_sessions, ["GET"], "List sessions"),
         )

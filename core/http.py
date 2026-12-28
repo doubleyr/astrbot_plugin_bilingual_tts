@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 from collections.abc import Awaitable, Callable
 
 import aiohttp
@@ -26,6 +27,10 @@ class HTTPStatusError(RuntimeError):
         self.status = status
         message = "请填写最终的 TTS 接口地址" if 300 <= status < 400 else "语音服务请求失败"
         super().__init__(f"{message} HTTP {status}")
+
+
+class ServiceConnectionError(ConnectionError):
+    """A connection failure safe to show without the target URL or credentials."""
 
 
 def _public_download(data, headers):
@@ -80,22 +85,26 @@ class Transport:
         proxy: str = "",
         max_bytes: int = MAX_PREVIEW_AUDIO_BYTES,
         expect_pcm: bool = False,
+        head_only: bool = False,
         before_send: SendCheck | None = None,
     ) -> tuple[int, bytes]:
         if not url.lower().startswith(("http://", "https://")):
             raise ValueError("语音服务地址应以 http:// 或 https:// 开头")
         session = self.get_http_session()
         try:
+            method = "GET" if data is None else "POST"
             async with session.request(
-                "GET" if data is None else "POST",
+                "HEAD" if head_only else method,
                 url,
                 headers=headers,
                 data=data,
-                allow_redirects=_public_download(data, headers),
+                allow_redirects=not head_only and _public_download(data, headers),
                 proxy=proxy or None,
                 trace_request_ctx=before_send,
                 timeout=aiohttp.ClientTimeout(total=timeout, ceil_threshold=float("inf")),
             ) as resp:
+                if head_only:
+                    return resp.status, b""
                 if not 200 <= resp.status < 300:
                     raise HTTPStatusError(resp.status)
                 if expect_pcm:
@@ -103,6 +112,16 @@ class Transport:
                 return resp.status, await self.read_aiohttp_bytes_limited(resp, max_bytes)
         except asyncio.TimeoutError:
             raise TimeoutError("语音服务响应超时") from None
+        except (aiohttp.ClientProxyConnectionError, aiohttp.ClientHttpProxyError):
+            raise ServiceConnectionError("无法通过代理连接，请检查代理设置。") from None
+        except aiohttp.ClientSSLError:
+            raise ServiceConnectionError("安全连接失败，请检查服务地址和证书。") from None
+        except aiohttp.ClientConnectorError as exc:
+            if isinstance(exc.os_error, socket.gaierror):
+                raise ServiceConnectionError("无法解析域名，请检查服务地址和网络。") from None
+            if isinstance(exc.os_error, ConnectionRefusedError):
+                raise ServiceConnectionError("服务器拒绝连接，请检查服务是否启动、端口是否正确。") from None
+            raise ServiceConnectionError("无法连接服务器，请检查网络和服务地址。") from None
         except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError):
             raise ConnectionError("语音服务网络请求失败") from None
         except aiohttp.ClientError:
