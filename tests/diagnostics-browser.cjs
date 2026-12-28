@@ -189,6 +189,7 @@ test('mobile copy uses a user gesture and falls back to the selected turn after 
     };
     document.execCommand = command => {
       const input = document.activeElement;
+      input.dispatchEvent(new ClipboardEvent(command, { bubbles: true }));
       attempts.push([command, navigator.userActivation.isActive, input.readOnly,
         input.value.slice(input.selectionStart, input.selectionEnd)]);
       return true;
@@ -233,6 +234,46 @@ test('a delayed clipboard denial cannot overwrite a newer copy or claim success 
   await page.evaluate(() => { navigator.clipboard.writeText = undefined; });
   await first.locator('button').click();
   await first.locator('textarea').waitFor();
+  assert.doesNotMatch(await page.innerText('.runtime'), /已复制/);
+});
+
+test('manual copy and cut supersede a pending private turn copy', async t => {
+  const page = await openDiagnostics(t);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = () => new Promise((_, reject) => {
+      window.deny = () => reject(new Error('late denial'));
+    });
+    window.actions = [];
+    for (const type of ['copy', 'cut']) document.addEventListener(type, event => {
+      event.preventDefault(); // Keep the test off the system clipboard.
+      actions.push(type);
+    });
+  });
+  const rows = page.locator('.runtime li details');
+  const first = rows.first(), old = rows.nth(3);
+  await first.locator('summary').click();
+  await old.locator('summary').click();
+  await old.locator('button').click();
+  await first.locator('pre').evaluate(pre => getSelection().selectAllChildren(pre));
+  await page.keyboard.press('Control+c');
+  assert.deepEqual(await page.evaluate(() => actions), ['copy']);
+  await page.evaluate(() => deny());
+  assert.deepEqual(await page.evaluate(() => actions), ['copy']);
+  assert.equal(await old.locator('textarea').count(), 0);
+  assert.doesNotMatch(await page.innerText('.runtime'), /已复制/);
+
+  await old.locator('button').click();
+  await page.evaluate(() => {
+    const field = document.createElement('input');
+    field.value = '手动剪切';
+    document.body.append(field);
+    field.select();
+  });
+  await page.keyboard.press('Control+x');
+  assert.deepEqual(await page.evaluate(() => actions), ['copy', 'cut']);
+  await page.evaluate(() => deny());
+  assert.deepEqual(await page.evaluate(() => actions), ['copy', 'cut']);
+  assert.equal(await old.locator('textarea').count(), 0);
   assert.doesNotMatch(await page.innerText('.runtime'), /已复制/);
 });
 

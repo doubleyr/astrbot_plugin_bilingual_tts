@@ -197,18 +197,25 @@ function saveFile(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 }
 
-async function copyTurn(button, text, current) {
+async function copyTurn(button, text, current, supersede) {
   // Keep the click activation for the legacy path in sandboxed AstrBot views.
   const item = button.closest('details');
   const policy = document.permissionsPolicy || document.featurePolicy;
   let copied = false;
   try {
     if (navigator.clipboard?.writeText && policy?.allowsFeature?.('clipboard-write') !== false) {
+      // A manual copy or cut takes priority while browser permission is pending.
+      document.addEventListener('copy', supersede, true);
+      document.addEventListener('cut', supersede, true);
       await navigator.clipboard.writeText(text);
       copied = true;
     }
   } catch {
     // A browser can expose the API and still deny access to the iframe.
+  } finally {
+    // The legacy command below fires its own copy event.
+    document.removeEventListener('copy', supersede, true);
+    document.removeEventListener('cut', supersede, true);
   }
   // A late rejection must not copy a different, older turn over a newer one.
   if (!current()) return;
@@ -344,9 +351,10 @@ export function mountDiagnostics(parent) {
       }
       const id = ++copySequence;
       const current = () => id === copySequence && item.isConnected && item.open && !item.closest('[inert], [hidden]');
+      const supersede = () => { if (id === copySequence) copySequence++; };
       if (lastCopied) lastCopied.textContent = '复制本轮';
       status.textContent = '';
-      const copied = await copyTurn(button, text, current);
+      const copied = await copyTurn(button, text, current, supersede);
       if (!current()) return;
       status.textContent = copied ? '已复制本轮日志' : '未复制，请使用本轮下方的文本框或保存按钮。';
       if (copied) {
