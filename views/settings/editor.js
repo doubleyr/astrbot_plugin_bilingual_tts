@@ -1,4 +1,4 @@
-import { editScope } from './bindings.js';
+import { impact } from './bindings.js';
 import { toneName } from './voice-search.js';
 import {
   $,
@@ -35,7 +35,7 @@ import {
   volumeRange,
 } from './models.js';
 import { state, syncState, viewState } from './store.js';
-import { copyOrigin, flushChanges, updateFirstPlan } from './sync.js';
+import { flushChanges, updateFirstPlan } from './sync.js';
 import { refresh } from './plans.js';
 import { bindStudio, displayVoice, guardVoice, renderShelf, studioPanel } from './studio.js';
 import { endSample } from './player.js';
@@ -59,9 +59,7 @@ function editVoice(p, i, draft, back) {
     state.voices[i] || { id: uid(), name: '', active_custom_tts_id: '', tts_provider_id: '', voice_id: '' };
   const m = modelFor(v), controls = controlsFor(v);
   const original = state.voices[i];
-  const scope = editScope(p, original, original ? voiceUsers(i) : [], {
-    kind: '声音', rows: state.voices,
-  });
+  const users = original ? voiceUsers(i) : [];
 
   const profile = effectiveProfile(v);
   const min = profile?.speed_min ?? 0.25;
@@ -200,7 +198,7 @@ function editVoice(p, i, draft, back) {
   </details>
  </div>`
     : '';
-  const fields = `<section class="voice-fields">${scope.note}
+  const fields = `<section class="voice-fields">${impact('受影响的方案', users)}
  <div class="tuner-group">
  ${inline ? `<div class="field voice-switch"><label for="switchVoice">切换声音</label>
    <div class="sound">
@@ -264,7 +262,7 @@ function editVoice(p, i, draft, back) {
     popup(
       i == null ? '添加声音' : '试听与调音',
       `<div class="studio-page">${fields}${studioPanel(false)}</div>` + errorBox,
-      ok(p ? (original ? '保存到当前方案' : '添加并选用') : '保存声音'),
+      ok(!original && p ? '添加并选用' : '保存声音'),
       back
     );
   }
@@ -662,21 +660,9 @@ function editVoice(p, i, draft, back) {
     if (!changed()) return;
     const voice = buildVoice(true);
     if (!voice) return false;
-    if (original) Object.assign(voice, scope.identity(voice.name));
-    if (original && sourceKey(voice) === sourceKey(original)) {
-      // A model may temporarily hide previously accepted tuning. Only
-      // reference the source when its saved preferences are needed.
-      const fmt = audioValues(profile, original);
-      const adapted = (original.format && original.format !== fmt.format) ||
-        (original.sample_rate != null && original.sample_rate !== fmt.sample_rate) ||
-        (original.volume != null && original.volume !== playbackVolume(profile, original.volume)) ||
-        ['speed', 'volume'].some(k => !profile[k] && original[k] != null);
-      const source = scope.fork ? copyOrigin(original) : original.copy_from_id;
-      if (source && (voice.tts_provider_id || adapted)) voice.copy_from_id = source;
-    }
-    const index = scope.fork || !original ? state.voices.length : i;
+    const index = i ?? state.voices.length;
     state.voices[index] = voice;
-    if (p) p.voice = index;
+    if (!original && p) p.voice = index;
     voiceUsers(index).forEach(refresh);
     viewState.desk = null;
     viewState.studioAdding = false;

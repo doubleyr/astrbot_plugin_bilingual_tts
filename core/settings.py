@@ -212,21 +212,6 @@ class Settings:
             if ref in presets or (mid and provider) or (vid and not (mid or provider)):
                 raise ValueError(f"请检查声音「{name}」的语音服务和音色 ID")
             previous = self.plans.routes.presets.get(ref, {})
-            # Only inherit hidden tuning from an existing voice on the same
-            # service. The client still supplies its own tone, clip and IDs.
-            source = check_text(v["copy_from_id"], 64, True) if "copy_from_id" in v else None
-            tuning = self.plans.routes.presets.get(source, {}) if source else previous
-            if provider:
-                same_service = tuning.get("tts_provider_id") == provider
-            else:
-                protocol = by_id.get(mid, {}).get("protocol")
-                same_service = (
-                    protocol in AUDIO_PROFILES
-                    and tuning.get("active_custom_tts_id") == mid
-                    and self.plans.routes.models.get(mid, {}).get("protocol") == protocol
-                )
-            if source and (previous or not same_service):
-                raise ValueError("只能从同一语音服务的已有声音另存")
             if mid and mid not in by_id:
                 # The service was removed. Keep the sound without rebinding it.
                 mid = vid = ""
@@ -250,16 +235,21 @@ class Settings:
                     raise ValueError(f"「{name}」的语音服务协议不可用，请重新选择服务")
                 presets[ref] = dict(previous, name=name)
                 continue
+            # Hidden tuning belongs to this voice on the same service only.
             if provider:
+                same_service = previous.get("tts_provider_id") == provider
                 host = self.catalog.connected_provider(provider)
                 protocol = self.catalog.provider_protocol(host) if host else None
                 model_name = shared.get(provider, "")
-                if source and protocol not in AUDIO_PROFILES:
-                    raise ValueError("请先恢复原声音的托管服务")
-                if not host and previous.get("tts_provider_id") == provider and previous.get("extra"):
+                if not host and same_service and previous.get("extra"):
                     preset["extra"] = previous["extra"]
                 if host and not model_name:
                     model_name = self.catalog.provider_model_name(host)
+            else:
+                same_service = (
+                    mid and previous.get("active_custom_tts_id") == mid
+                    and self.plans.routes.models.get(mid, {}).get("protocol") == protocol
+                )
             profile = effective_profile(protocol, model_name) if protocol else None
             if v.get("sample_id"):
                 sample = check_text(v["sample_id"], 32, True)
@@ -279,7 +269,7 @@ class Settings:
                     raise ValueError(error)
                 preset["sample_id"] = sample
 
-            self._apply_tuning(preset, v, protocol, model_name, profile, tuning if same_service else {})
+            self._apply_tuning(preset, v, protocol, model_name, profile, previous if same_service else {})
             presets[ref] = preset
         return presets
 

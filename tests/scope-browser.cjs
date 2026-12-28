@@ -1,4 +1,4 @@
-// Offline regression for plan-local and shared edits. No provider or bot is contacted.
+// Offline regression for editing shared items and explicitly creating new ones.
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { openPanel, defaultRule, ruleTemplate, audioOverrides } = require('./settings-fixture.cjs');
@@ -119,21 +119,23 @@ async function noChange(page) {
   await page.click(await page.isDisabled(accept) ? cancel : accept);
   assert.equal(await page.evaluate(() => saves.length), 0);
 }
-async function checkImpact(page, selector) {
-  const text = await page.innerText(selector);
-  for (const plan of ['方案甲', '方案乙']) assert.ok(text.includes(plan), 'missing impact for ' + plan);
+async function checkImpact(page, selector, plans = ['方案甲', '方案乙']) {
+  const section = page.locator(selector + ' .rule-users').filter({ hasText: '受影响的方案' });
+  await section.waitFor({ state: 'visible' });
+  assert.deepEqual(await section.locator('.tags span').allTextContents(), plans);
 }
-async function rules(page, local) {
+async function rules(page, action = 'card') {
   const advanced = page.locator('article.open details.plan-advanced');
   if (!await advanced.evaluate(el => el.open)) await advanced.locator('summary').click();
-  if (local) return advanced.locator('[data-a=editPlanRule]').click();
+  if (action === 'card') return advanced.locator('[data-a=editPlanRule]').click();
   await advanced.locator('[data-a=rules]').click();
-  await page.click('#dialog [data-a=inspect]');
+  await page.click('#dialog ' + action);
 }
 
-test('audition, cancel and unchanged save never fork a voice; an actual plan edit forks once', async t => {
+test('audition and cancel leave the voice alone; saving updates the same voice on both cards', async t => {
   const page = await openSettings(t);
   await page.click('[data-a=audition]');
+  await checkImpact(page, '#dialog');
   await page.fill('#dialog #speed', '0.85');
   await page.click('#play');
   await page.waitForSelector('#download');
@@ -144,32 +146,35 @@ test('audition, cancel and unchanged save never fork a voice; an actual plan edi
   await page.fill('#speed', '1.10');
   await noChange(page);
   await page.click('[data-a=audition]');
+  await page.fill('#voice-name', '共用原声');
   await page.fill('#speed', '0.85');
   await page.click(accept);
   const first = await saved(page);
-  assert.equal(first.voice_presets.length, 2);
-  const [mine, other] = first.voice_plans;
-  const copy = first.voice_presets.find(v => v.id === mine.preset_id);
-  assert.ok(copy);
-  assert.notEqual(copy.id, 'original');
-  assert.notEqual(copy.name, voice.name);
-  assert.deepEqual(copy, { ...voice, id: copy.id, name: copy.name, speed: 0.85 });
-  assert.equal(other.preset_id, 'original');
-  assert.deepEqual(first.voice_presets.find(v => v.id === other.preset_id), voice);
+  assert.deepEqual(first.voice_presets, [{ ...voice, name: '共用原声', speed: 0.85 }]);
+  assert.deepEqual(first.voice_plans.map(p => p.preset_id), [voice.id, voice.id]);
+  assert.equal(await page.locator('article .caption').filter({ hasText: '共用原声' }).count(), 2);
   assert.equal(first.custom_tts_models.length, 1);
   assert.equal(first.custom_tts_models[0].has_api_key, true);
   assert.equal(first.custom_tts_models[0].api_key, undefined);
-  await page.click('[data-a=audition]');
+  await page.click('article:not(.open) .name');
+  await page.click('article.open [data-a=audition]');
   assert.equal(await page.inputValue('#speed'), '0.85');
+  await page.click('#toneSelect');
+  await page.click('#tones');
+  await page.fill('#libraryValue', 'shared-tone');
+  await page.click('#toneApply');
   await page.fill('#speed', '0.9');
   await page.click(accept);
   const second = await saved(page);
   assert.deepEqual(second.voice_plans, first.voice_plans);
-  assert.equal(second.voice_presets.length, 2);
-  assert.equal(second.voice_presets.find(v => v.id === copy.id).speed, 0.9);
+  const { sample_id, sample_text, ...tuning } = first.voice_presets[0];
+  assert.deepEqual(second.voice_presets, [{ ...tuning, voice_id: 'shared-tone', speed: 0.9 }]);
+  await page.click('article:not(.open) .name');
+  await page.click('article.open [data-a=audition]');
+  assert.match(await page.innerText('#toneSelect'), /shared-tone/);
 });
 
-test('a copied draft on mobile edits its voice through the picker and retries the same binding', async t => {
+test('a copied draft on mobile edits the shared voice through the picker and retries in place', async t => {
   const page = await openSettings(t, { mobile: true, count: 1 });
   await page.click('[data-a=copy]');
   await page.press('article input[aria-label="方案名称"]', 'Enter');
@@ -178,46 +183,79 @@ test('a copied draft on mobile edits its voice through the picker and retries th
   assert.equal(before.voice_plans[1].status, 'draft');
   await page.click('article.open [data-a=voices]');
   await page.click('#dialog .option-row [data-a=modify]');
+  await checkImpact(page, '#dialog', before.voice_plans.map(p => p.name));
   await page.fill('#speed', '1.4');
   await page.evaluate(() => { window.rejectNext = true; });
   await page.click(accept);
   if (await page.isVisible('#dialog [data-voice]')) await page.keyboard.press('Escape');
   await page.click('#failure [data-a=retry]');
   const after = await saved(page);
-  assert.deepEqual(after.voice_plans[0], before.voice_plans[0]);
-  const copy = after.voice_presets.find(v => v.id !== 'original');
-  assert.ok(copy);
-  assert.equal(copy.speed, 1.4);
-  assert.deepEqual(after.voice_plans[1], { ...before.voice_plans[1], preset_id: copy.id });
-  const attempts = await page.evaluate(() => saves.filter(s => s.voice_presets.length > 1));
+  assert.deepEqual(after.voice_plans, before.voice_plans);
+  assert.deepEqual(after.voice_presets, [{ ...voice, speed: 1.4 }]);
+  const attempts = await page.evaluate(() => saves.filter(s => s.voice_presets[0].speed === 1.4));
   assert.equal(attempts.length, 2);
   assert.deepEqual(attempts[0].voice_presets, attempts[1].voice_presets);
   assert.deepEqual(attempts[0].voice_plans, attempts[1].voice_plans);
-  assert.equal(after.voice_presets.length, 2);
+  await rules(page);
+  await checkImpact(page, '#dialog', before.voice_plans.map(p => p.name));
+  await page.fill('#rule-name', '共用规则');
+  await page.click(accept);
+  const changed = await saved(page);
+  assert.deepEqual(changed.voice_rules, [{ ...rule, name: '共用规则' }]);
+  assert.deepEqual(changed.voice_plans, before.voice_plans);
 });
 
-test('editing an unselected library voice leaves the source intact and rebinds only after an edit', async t => {
+test('editing an unselected voice in the picker leaves selection to the name button', async t => {
   const alternate = { ...voice, id: 'alternate', name: '备用', speed: 1.2 };
-  const page = await openSettings(t, { voices: [voice, alternate] });
+  const page = await openSettings(t, { voices: [voice, alternate], prepare(config) {
+    config.routing.voice_plans[1].preset_id = alternate.id;
+  } });
   const edit = '#dialog .option-row:has([data-voice="1"]) [data-a=modify]';
   await page.click('[data-a=voices]');
   await page.click(edit);
+  await checkImpact(page, '#dialog', ['方案乙']);
   await noChange(page);
   if (!await page.isVisible('#dialog [data-voice]')) await page.click('[data-a=voices]');
   await page.click(edit);
   await page.fill('#speed', '1.3');
   await page.click(accept);
-  const { voice_presets: voices, voice_plans: [mine, other] } = await saved(page);
-  assert.equal(voices.length, 3);
-  assert.deepEqual(voices.find(v => v.id === alternate.id), alternate);
-  assert.deepEqual(voices.find(v => v.id === other.preset_id), voice);
-  assert.equal(voices.find(v => v.id === mine.preset_id).speed, 1.3);
+  const edited = await saved(page);
+  assert.deepEqual(edited.voice_presets, [voice, { ...alternate, speed: 1.3 }]);
+  assert.deepEqual(edited.voice_plans.map(p => p.preset_id), [voice.id, alternate.id]);
+  if (!await page.isVisible('#dialog [data-voice]')) await page.click('[data-a=voices]');
+  await page.click('#dialog [data-voice="1"]');
+  const selected = await saved(page);
+  assert.deepEqual(selected.voice_presets, edited.voice_presets);
+  assert.deepEqual(selected.voice_plans.map(p => p.preset_id), [alternate.id, alternate.id]);
+});
+
+test('adding a voice explicitly selects a separate item only for the current plan', async t => {
+  const page = await openSettings(t);
+  await page.click('[data-a=voices]');
+  await page.click('#create');
+  await page.click('#dialog [data-api="0"]');
+  await page.fill('#voice-name', '独立声音');
+  await page.click('#toneSelect');
+  await page.fill('#libraryValue', 'new-tone');
+  await page.click('#toneApply');
+  await page.click(accept);
+  const { voice_presets, voice_plans: [mine, other] } = await saved(page);
+  assert.equal(voice_presets.length, 2);
+  const [original, added] = voice_presets;
+  assert.deepEqual(original, voice);
+  assert.equal(other.preset_id, voice.id);
+  assert.ok(added.id && added.id !== voice.id);
+  assert.equal(mine.preset_id, added.id);
+  assert.equal(added.name, '独立声音');
+  assert.equal(added.voice_id, 'new-tone');
+  assert.equal(added.active_custom_tts_id, voice.active_custom_tts_id);
+  assert.ok(!('copy_from_id' in added));
 });
 
 test('custom replacements and deletions work independently from both built-in cleaning switches', async t => {
   const page = await openSettings(t, { count: 1 });
   const lines = 'TTS => 语音合成\n/说明.*/ =>\n# 注释\n删除词';
-  await rules(page, true);
+  await rules(page);
   for (const key of ['enable_text_clean', 'skip_code_and_url'])
     await page.click('[data-switch=' + key + '] [data-a=ruleSwitch]');
   const replacements = page.locator('[data-field=custom_clean_rules]');
@@ -227,46 +265,72 @@ test('custom replacements and deletions work independently from both built-in cl
   await replacements.fill(lines);
   await page.click(accept);
   const { voice_plans: [plan], voice_rules } = await saved(page);
-  const copy = voice_rules.find(r => r.id === plan.rule_id);
-  assert.deepEqual(copy, {
-    ...rule, id: plan.rule_id, name: copy.name, enable_text_clean: false, skip_code_and_url: false, custom_clean_rules: lines,
-  });
+  assert.equal(plan.rule_id, rule.id);
+  assert.deepEqual(voice_rules, [{
+    ...rule, enable_text_clean: false, skip_code_and_url: false, custom_clean_rules: lines,
+  }]);
   const { fresh } = await import('../views/settings/models.js');
   assert.deepEqual(plan.settings, fresh());
-  await rules(page, true);
+  await rules(page);
   assert.equal(await page.inputValue('[data-field=custom_clean_rules]'), lines);
   assert.equal(await page.evaluate(() => saves.length), 1);
 });
 
-test('plan rules fork on change for both the default and named shared rules', async t => {
+test('the card pencil edits the default and named shared rules in place', async t => {
   for (const ruleId of ['default', 'shared']) {
-    const page = await openSettings(t, { ruleId, count: ruleId === 'default' ? 1 : 2 });
-    await rules(page, true);
+    const page = await openSettings(t, { ruleId });
+    await rules(page);
+    await checkImpact(page, '#dialog');
     assert.equal(await page.inputValue('#rule-name'), rule.name);
     await noChange(page);
-    await rules(page, true);
+    await rules(page);
+    await page.fill('#rule-name', '取消的修改');
+    await page.click(cancel);
+    assert.equal(await page.evaluate(() => saves.length), 0);
+    await rules(page);
+    assert.equal(await page.inputValue('#rule-name'), rule.name);
+    await page.fill('#rule-name', '更新规则');
     await page.click('[data-switch=enable_text_clean] [data-a=ruleSwitch]');
     await page.click(accept);
     const first = await saved(page);
-    const [mine, other] = first.voice_plans;
-    assert.notEqual(mine.rule_id, ruleId);
-    if (other) assert.equal(other.rule_id, ruleId);
-    assert.deepEqual(first.voice_rules.find(r => r.id === ruleId), { ...rule, id: ruleId });
-    const copy = first.voice_rules.find(r => r.id === mine.rule_id);
-    assert.notEqual(copy.name, rule.name);
-    assert.deepEqual(copy, { ...rule, id: mine.rule_id, name: copy.name, enable_text_clean: false });
-    await rules(page, true);
+    assert.deepEqual(first.voice_plans.map(p => p.rule_id), [ruleId, ruleId]);
+    assert.deepEqual(first.voice_rules, [{ ...rule, id: ruleId, name: '更新规则', enable_text_clean: false }]);
+    assert.equal(await page.innerText('article.open [data-a=rules]'), '更新规则');
+    await page.click('article:not(.open) .name');
+    await rules(page);
+    assert.equal(await page.inputValue('#rule-name'), '更新规则');
     await page.click('[data-switch=skip_code_and_url] [data-a=ruleSwitch]');
     await page.click(accept);
     const second = await saved(page);
-    assert.equal(second.voice_rules.length, 2);
-    assert.equal(second.voice_rules.find(r => r.id === mine.rule_id).skip_code_and_url, false);
+    assert.deepEqual(second.voice_plans, first.voice_plans);
+    assert.deepEqual(second.voice_rules, [{ ...first.voice_rules[0], skip_code_and_url: false }]);
   }
 });
 
+for (const [action, copy] of [['#createRule', false], ['[data-a=cloneRule]', true]]) {
+  test(`${copy ? 'copying' : 'creating'} a rule binds a separate rule only to the current plan`, async t => {
+    const source = { ...rule, custom_clean_rules: 'TTS => 语音' };
+    const page = await openSettings(t, { prepare(config) {
+      config.routing.voice_rules = [source];
+    } });
+    await rules(page, action);
+    const expected = copy ? source : rule;
+    assert.equal(await page.inputValue('[data-field=custom_clean_rules]'), expected.custom_clean_rules);
+    await page.fill('#rule-name', '独立规则');
+    await page.click('[data-switch=enable_text_clean] [data-a=ruleSwitch]');
+    await page.click(accept);
+    const { voice_plans: [mine, other], voice_rules } = await saved(page);
+    assert.ok(mine.rule_id && mine.rule_id !== source.id);
+    assert.equal(other.rule_id, source.id);
+    assert.deepEqual(voice_rules, [source, {
+      ...expected, id: mine.rule_id, name: '独立规则', enable_text_clean: false,
+    }]);
+  });
+}
+
 test('shared rule and studio editors list affected plans and update one shared object', async t => {
   const page = await openSettings(t);
-  await rules(page, false);
+  await rules(page, '[data-a=inspect]');
   await checkImpact(page, '#dialog');
   await page.click('[data-switch=enable_text_clean] [data-a=ruleSwitch]');
   await page.click(accept);
@@ -363,44 +427,41 @@ test('a model change on the host cannot create a copy or erase unsupported saved
   await page.fill('#voice-name', '甲的新声音');
   await page.click(accept);
   const first = await saved(page);
-  const id = first.voice_plans[0].preset_id;
-  assert.notEqual(id, original.id);
-  const copy = { ...original, id, name: '甲的新声音' };
-  assert.deepEqual(first.voice_presets, [original, { ...copy, copy_from_id: original.id }]);
+  assert.deepEqual(first.voice_plans.map(p => p.preset_id), [original.id, original.id]);
+  assert.deepEqual(first.voice_presets, [{ ...original, name: '甲的新声音' }]);
   await page.click('[data-a=audition]');
   await page.fill('#voice-name', '甲的声音');
   await page.click(accept);
-  assert.deepEqual((await saved(page)).voice_presets, [original, { ...copy, name: '甲的声音' }]);
+  assert.deepEqual((await saved(page)).voice_presets, [{ ...original, name: '甲的声音' }]);
 });
 
-test('a disabled plan retains its shared rule and voice when the live plan changes', async t => {
+test('disabled plans appear in both impact lists and keep the updated voice and rule', async t => {
   const page = await openSettings(t, { disabled: true, ruleId: 'shared' });
   await page.click('[data-a=audition]');
+  await checkImpact(page, '#dialog');
   await page.fill('#speed', '0.9');
   await page.click(accept);
   const first = await saved(page);
-  await rules(page, true);
-  await page.fill('#rule-name', '仅甲');
+  await rules(page);
+  await checkImpact(page, '#dialog');
+  await page.fill('#rule-name', '甲乙共用');
   await page.click(accept);
   const second = await saved(page);
-  const [mine, other] = second.voice_plans;
-  assert.equal(other.status, 'disabled');
-  assert.equal(other.preset_id, voice.id);
-  assert.equal(other.rule_id, 'shared');
-  assert.deepEqual(other, first.voice_plans[1]);
-  assert.notEqual(mine.preset_id, voice.id);
-  assert.notEqual(mine.rule_id, other.rule_id);
-  assert.equal(second.voice_rules.find(r => r.id === mine.rule_id).name, '仅甲');
+  assert.deepEqual(second.voice_plans, first.voice_plans);
+  assert.deepEqual(second.voice_plans.map(p => p.status), ['enabled', 'disabled']);
+  assert.ok(second.voice_plans.every(p => p.preset_id === voice.id && p.rule_id === 'shared'));
+  assert.deepEqual(second.voice_presets, [{ ...voice, speed: 0.9 }]);
+  assert.deepEqual(second.voice_rules, [{ ...rule, id: 'shared', name: '甲乙共用' }]);
 });
 
-test('a queued edit of a hosted copy keeps its id and does not resend its creation source', async t => {
+test('queued hosted edits both keep the original ID, preferences and plan bindings', async t => {
   const original = {
     id: 'original', name: '原声', active_custom_tts_id: '', tts_provider_id: 'host', voice_id: 'a',
     format: 'opus', sample_rate: 24000, speed: 1.6, volume: 7,
   };
   const page = await openSettings(t, { voices: [original], qwen: true });
   await page.evaluate(() => { window.holdNext = true; });
-  for (const name of ['首次另存', '更新此声音']) {
+  for (const name of ['首次更新', '更新此声音']) {
     await page.click('[data-a=audition]');
     await page.fill('#voice-name', name);
     await page.click(accept);
@@ -408,10 +469,9 @@ test('a queued edit of a hosted copy keeps its id and does not resend its creati
   assert.equal(await page.evaluate(() => saves.length), 1);
   await page.evaluate(() => window.confirmWrite());
   await page.waitForFunction(() => saves.length === 2);
-  const [create, update] = await page.evaluate(() => saves);
-  assert.equal(create.voice_presets[1].copy_from_id, original.id);
-  assert.deepEqual(update.voice_plans, create.voice_plans);
-  assert.deepEqual(update.voice_presets, [
-    original, { ...original, id: create.voice_presets[1].id, name: '更新此声音' },
-  ]);
+  const [first, second] = await page.evaluate(() => saves);
+  assert.deepEqual(first.voice_presets, [{ ...original, name: '首次更新' }]);
+  assert.deepEqual(second.voice_presets, [{ ...original, name: '更新此声音' }]);
+  assert.deepEqual(first.voice_plans.map(p => p.preset_id), [original.id, original.id]);
+  assert.deepEqual(second.voice_plans, first.voice_plans);
 });

@@ -154,42 +154,62 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             turn.get_extra = {"_trace_persona_id": persona}.get
         return first, second
 
-    def copy_voice_for_first_plan(self, **changes):
+    def add_unrelated_plan(self):
+        self.config["voice_presets"].append(dict(self.config["voice_presets"][0], id="other", voice_id="c"))
+        self.config["voice_rules"].append(dict(self.config["voice_rules"][0], id="other"))
+        self.config["voice_plans"].append(dict(
+            deepcopy(self.row), plan_id="c", name="丙方案", personas=["丙"], preset_id="other", rule_id="other"
+        ))
+        third = event(group="57")
+        third.get_extra = {"_trace_persona_id": "丙"}.get
+        return third
+
+    def reload_plans(self):
+        config = json.loads(json.dumps(self.config))
+        validate_config(config)
+        return module.VoicePlans(
+            config=config, context=self.context, catalog=self.plans.catalog, sessions=self.sessions
+        )
+
+    def new_voice_for_first_plan(self, **changes):
         payload = self.payload()
-        source = payload["voice_presets"][0]
-        if source["tts_provider_id"]:
-            changes.setdefault("copy_from_id", source["id"])
-        payload["voice_presets"].append(dict(source, id="copy", name="甲的声音", **changes))
-        payload["voice_plans"][0]["preset_id"] = "copy"
+        voice = dict(id="new", name="甲的声音", active_custom_tts_id="direct", tts_provider_id="", voice_id="b")
+        voice.update(changes)
+        payload["voice_presets"].append(voice)
+        payload["voice_plans"][0]["preset_id"] = "new"
         return payload
 
-    async def test_local_voice_edit_preserves_unrelated_turn_and_exact_probability(self):
+    async def test_create_and_select_new_voice_only_changes_first_plan(self):
         first, second = self.share_voice_and_rule()
-        payload = self.copy_voice_for_first_plan(speed=0.85)
+        payload = self.new_voice_for_first_plan(speed=0.85)
         async with self.plans.voice_scope(first), self.plans.voice_scope(second):
             self.assertEqual(self.plans.get_speak_probability(), 37)
             self.assertTrue((await self.save(payload))["saved"])
             self.assertFalse(self.plans.still_allowed(first))
             self.assertTrue(self.plans.still_allowed(second))
-        async with self.plans.voice_scope(second):
-            self.assertEqual(self.plans.get_speak_probability(), 37)
-            self.assertEqual(self.plans.get_active_custom_tts_model().get("speed", 1), 1)
-        self.assertEqual(self.plans._plan_voice("甲", event())["speed"], 0.85)
-        self.assertEqual([p["preset_id"] for p in self.config["voice_plans"]], ["copy", "one"])
+        reloaded = self.reload_plans()
+        for persona, ref, tone, speed in (("甲", "new", "b", 0.85), ("乙", "one", "a", 1)):
+            voice = reloaded._plan_voice(persona, event())
+            self.assertEqual((voice["_preset_id"], voice["voice_id"], voice["speed"]), (ref, tone, speed))
+            self.assertEqual(voice["speak_probability"], 37)
+        self.assertEqual(len(self.config["voice_presets"]), 2)
 
-    async def test_local_rule_edit_keeps_shared_voice_and_other_live_turn_intact(self):
+    async def test_create_and_select_new_rule_only_changes_first_plan(self):
         self.row["settings"].update(voice_language="跟随正文")
         first, second = self.share_voice_and_rule()
         payload = self.payload()
-        payload["voice_rules"].append(dict(payload["voice_rules"][0], id="local", custom_clean_rules="TTS => 语音"))
-        payload["voice_plans"][0]["rule_id"] = "local"
+        payload["voice_rules"].append(dict(
+            defaults.RULE_DEFAULTS, id="new", name="新规则", custom_clean_rules="TTS => 语音"
+        ))
+        payload["voice_plans"][0]["rule_id"] = "new"
         async with self.plans.voice_scope(first), self.plans.voice_scope(second):
             self.assertEqual(self.plans.get_target_language(), defaults.SAME_LANG_LABEL)
             self.assertTrue((await self.save(payload))["saved"])
             self.assertFalse(self.plans.still_allowed(first))
             self.assertTrue(self.plans.still_allowed(second))
+        reloaded = self.reload_plans()
         for persona, expected in (("甲", "TTS => 语音"), ("乙", "")):
-            voice = self.plans._plan_voice(persona, event())
+            voice = reloaded._plan_voice(persona, event())
             self.assertEqual(voice["voice_language"], defaults.SAME_LANG_LABEL)
             self.assertEqual(voice["custom_clean_rules"], expected)
             self.assertEqual(voice["_preset_id"], "one")
@@ -198,7 +218,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         first, second = self.share_voice_and_rule()
         async with self.plans.voice_scope(first), self.plans.voice_scope(second):
             before = deepcopy(self.plans.voice)
-            payload = self.copy_voice_for_first_plan(speed=0.95)
+            payload = self.new_voice_for_first_plan(speed=0.95)
             payload["voice_rules"][0]["custom_clean_rules"] = "  "
             self.assertTrue((await self.save(payload))["saved"])
             self.assertEqual(self.plans._plan_voice("乙", second), before)
@@ -227,21 +247,26 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await self.save(payload))["code"], 400)
         self.assertEqual(self.config.writes, 0)
 
-    async def test_shared_edit_revokes_every_affected_turn(self):
+    async def test_shared_voice_edit_updates_both_consumers_and_revokes_only_their_turns(self):
         first, second = self.share_voice_and_rule()
+        third = self.add_unrelated_plan()
         self.config["voice_presets"][0]["speed"] = 1.3
         payload = self.payload()
-        payload["voice_presets"][0]["speed"] = 1
-        async with self.plans.voice_scope(first), self.plans.voice_scope(second):
+        payload["voice_presets"][0].update(voice_id="changed", speed=0.85)
+        async with self.plans.voice_scope(third), self.plans.voice_scope(first), self.plans.voice_scope(second):
             self.assertEqual(self.plans.get_active_custom_tts_model()["speed"], 1.3)
             self.assertTrue((await self.save(payload))["saved"])
             for turn in (first, second):
                 self.assertFalse(self.plans.still_allowed(turn))
-        for persona in ("甲", "乙"):
-            self.assertEqual(self.plans._plan_voice(persona, event())["speed"], 1)
-        self.assertEqual(len(self.config["voice_presets"]), 1)
+            self.assertTrue(self.plans.still_allowed(third))
+        reloaded = self.reload_plans()
+        self.assertEqual([v["id"] for v in self.config["voice_presets"]], ["one", "other"])
+        self.assertEqual(self.config["voice_plans"], payload["voice_plans"])
+        for persona, tone, speed in (("甲", "changed", 0.85), ("乙", "changed", 0.85), ("丙", "c", 1)):
+            voice = reloaded._plan_voice(persona, event())
+            self.assertEqual((voice["voice_id"], voice["speed"]), (tone, speed))
 
-    async def test_local_recording_copy_is_atomic_and_reuses_clip_service_and_credentials(self):
+    async def test_shared_recording_edit_is_atomic_and_preserves_clip_service_and_credentials(self):
         first, second = self.share_voice_and_rule()
         sample = "b" * 32
         self.config["custom_tts_models"][0].update(protocol="fish_audio", model="s1")
@@ -252,9 +277,9 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.save(self.payload()))["saved"])
         before = deepcopy(self.config)
         stale = self.payload()
-        payload = self.copy_voice_for_first_plan(speed=0.85)
-        payload["voice_presets"][1].update(api_key="forged", emotion_tuning={"ignored": {}})
-        payload["save_id"] = "copy-a"
+        payload = self.payload()
+        payload["voice_presets"][0].update(speed=0.85, api_key="forged", emotion_tuning={"ignored": {}})
+        payload["save_id"] = "shared-edit"
         self.assertNotIn("saved value", json.dumps(payload))
         async with self.plans.voice_scope(first), self.plans.voice_scope(second):
             self.config.writable = False
@@ -267,28 +292,22 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(receipt["saved"])
             self.assertEqual(await self.save(payload), receipt)
             self.assertFalse(self.plans.still_allowed(first))
-            self.assertTrue(self.plans.still_allowed(second))
+            self.assertFalse(self.plans.still_allowed(second))
         stale["voice_presets"][0].update(speed=1.5)
         self.assertTrue((await self.save(stale))["conflict"])
         self.assertEqual(self.config.writes, 2)
-        original, copy = self.config["voice_presets"]
-        self.assertEqual(original, before["voice_presets"][0])
+        self.assertEqual(self.config["voice_presets"], [dict(before["voice_presets"][0], speed=0.85)])
         self.assertEqual(self.config["custom_tts_models"], before["custom_tts_models"])
-        self.assertEqual(self.config["voice_plans"][1], before["voice_plans"][1])
-        self.assertEqual(self.config["voice_plans"][0], dict(before["voice_plans"][0], preset_id="copy"))
-        self.assertEqual((copy["sample_id"], copy["sample_text"], copy["active_custom_tts_id"]),
-                         (sample, "你好", "direct"))
-        self.assertEqual(copy["speed"], 0.85)
-        for key in ("api_key", "emotion_tuning", "copy_from_id"):
-            self.assertNotIn(key, copy)
+        self.assertEqual(self.config["voice_plans"], before["voice_plans"])
 
-    async def test_local_copy_rechecks_missing_recording_before_rebinding(self):
+    async def test_new_voice_rechecks_missing_recording_before_binding(self):
         self.share_voice_and_rule()
         self.config["custom_tts_models"][0]["protocol"] = "fish_audio"
         self.config["voice_presets"][0].update(voice_id="", sample_id="a" * 32, sample_text="原文")
         self.settings.library.sample_ids = set
         before = deepcopy(self.config)
-        self.assertEqual((await self.save(self.copy_voice_for_first_plan(speed=0.85)))["code"], 400)
+        payload = self.new_voice_for_first_plan(voice_id="", sample_id="a" * 32, sample_text="原文")
+        self.assertEqual((await self.save(payload))["code"], 400)
         self.assertEqual(self.config, before)
 
     async def test_volume_limits_for_edits_and_saved_preferences(self):
@@ -297,14 +316,14 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         first, second = self.share_voice_and_rule()
         for value in (-20, -6.1, 6.1, True):
             with self.subTest(value=value):
-                payload = self.copy_voice_for_first_plan(volume=value)
+                payload = self.new_voice_for_first_plan(volume=value)
                 self.assertEqual((await self.save(payload))["code"], 400)
-        payload = self.copy_voice_for_first_plan(copy_from_id="one", speed=1.2)
+        payload = self.payload()
+        payload["voice_presets"][0]["speed"] = 1.2
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertEqual(self.config["voice_presets"][0]["volume"], -20)
         async with self.plans.voice_scope(first), self.plans.voice_scope(second):
             self.assertEqual(self.plans.get_active_custom_tts_model()["volume"], -6)
-            self.assertTrue((await self.save(payload))["saved"])
-            self.assertEqual([v["volume"] for v in self.config["voice_presets"]], [-20, -20])
-            self.assertTrue(self.plans.still_allowed(second))
             for value in (-6.1, 6.1):
                 payload = self.payload()
                 payload["voice_presets"][0]["volume"] = value
@@ -314,7 +333,8 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
                 payload["voice_presets"][0]["volume"] = value
                 self.assertTrue((await self.save(payload))["saved"])
                 self.assertEqual(self.config["voice_presets"][0]["volume"], value)
-                self.assertEqual(self.plans.still_allowed(second), value == -6)
+                for turn in (first, second):
+                    self.assertEqual(self.plans.still_allowed(turn), value == -6)
 
     async def test_direct_model_switch_adapts_playback_and_preserves_saved_tuning(self):
         self.config["custom_tts_models"][0].update(protocol="dashscope", model="cosyvoice-v3-flash")
@@ -331,24 +351,26 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         async with self.plans.voice_scope(first):
             active = self.plans.get_active_custom_tts_model()
             self.assertEqual((active["format"], active["sample_rate"], active["volume"]), ("wav", 0, 0))
-        for changes in (dict(sample_rate=16000), dict(copy_from_id="missing")):
-            payload = self.copy_voice_for_first_plan(**{"copy_from_id": "one", **changes})
-            self.assertEqual((await self.save(payload))["code"], 400)
-        request = self.copy_voice_for_first_plan(copy_from_id="one", voice_id="new")
+        payload = self.payload()
+        payload["voice_presets"][0]["sample_rate"] = 16000
+        self.assertEqual((await self.save(payload))["code"], 400)
+        payload = self.new_voice_for_first_plan(format="opus", sample_rate=24000)
+        self.assertEqual((await self.save(payload))["code"], 400)
+        request = self.payload()
+        request["voice_presets"][0]["voice_id"] = "new"
         self.assertTrue((await self.save(request))["saved"])
-        self.assertEqual(self.config["voice_presets"], [
-            original, dict(original, id="copy", name="甲的声音", voice_id="new"),
-        ])
+        self.assertEqual(self.config["voice_presets"], [dict(original, voice_id="new")])
         restore = self.payload()
         restore["custom_tts_models"][0]["model"] = "cosyvoice-v3-flash"
         self.assertTrue((await self.save(restore))["saved"])
-        for persona, vid in (("甲", "new"), ("乙", "a")):
-            voice = self.plans._plan_voice(persona, event())
-            self.assertEqual((voice["format"], voice["sample_rate"], voice["voice_id"]), ("opus", 24000, vid))
+        reloaded = self.reload_plans()
+        for persona in ("甲", "乙"):
+            voice = reloaded._plan_voice(persona, event())
+            self.assertEqual((voice["format"], voice["sample_rate"], voice["voice_id"]), ("opus", 24000, "new"))
             self.assertEqual((voice["speed"], voice["volume"], voice["pitch"]), (1.6, 6, 3))
-        self.assertEqual([v["volume"] for v in self.config["voice_presets"]], [7, 7])
+        self.assertEqual(self.config["voice_presets"][0]["volume"], 7)
 
-    async def test_local_copy_keeps_host_preferences_only_when_inherited_unchanged(self):
+    async def test_shared_voice_edit_keeps_host_preferences_only_on_same_service(self):
         self.share_voice_and_rule()
         cfg = dict(type="dashscope_tts", id="host", model="cosyvoice-v3-flash")
         hosts = [NS(provider_config=cfg), NS(provider_config=dict(cfg, id="other"))]
@@ -360,32 +382,25 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.save(self.payload()))["saved"])
         original = deepcopy(self.config["voice_presets"][0])
         cfg["model"] = "qwen3-tts-flash"
-        for changes in (
-            {"sample_rate": 16000},
-            {"tts_provider_id": "other"},
-            {"copy_from_id": "missing", "format": "wav", "sample_rate": 0},
-        ):
-            result = await self.save(self.copy_voice_for_first_plan(**changes))
+        for changes in ({"sample_rate": 16000}, {"tts_provider_id": "other"}, {"id": "new"}):
+            request = self.payload()
+            request["voice_presets"][0].update(changes)
+            result = await self.save(request)
             self.assertEqual(result.get("code"), 400, changes)
-        self.context.get_all_tts_providers = list
-        self.assertEqual((await self.save(self.copy_voice_for_first_plan(voice_id="new")))["code"], 400)
-        self.context.get_all_tts_providers = lambda: hosts
-        request = self.copy_voice_for_first_plan(voice_id="new")
+        request = self.payload()
+        request["voice_presets"][0]["voice_id"] = "new"
         receipt = await self.save(request)
         self.assertTrue(receipt["saved"])
         self.assertEqual(await self.save(request), receipt)
-        # The creation hint cannot be reused to overwrite an existing preset.
-        self.assertEqual((await self.save(dict(request, revision=receipt["revision"])))["code"], 400)
         self.assertEqual(self.config.writes, 2)
-        self.assertEqual(self.config["voice_presets"], [
-            original, dict(original, id="copy", name="甲的声音", voice_id="new"),
-        ])
+        self.assertEqual(self.config["voice_presets"], [dict(original, voice_id="new")])
         self.assertEqual(self.plans._plan_voice("甲", event())["format"], "wav")
         cfg["model"] = "cosyvoice-v3-flash"
-        for persona, vid in (("甲", "new"), ("乙", "a")):
-            voice = self.plans._plan_voice(persona, event())
+        reloaded = self.reload_plans()
+        for persona in ("甲", "乙"):
+            voice = reloaded._plan_voice(persona, event())
             self.assertEqual((voice["format"], voice["sample_rate"], voice["speed"], voice["voice_id"]),
-                             ("opus", 24000, 1.6, vid))
+                             ("opus", 24000, 1.6, "new"))
 
     def test_first_hit_intersection_and_group_scope(self):
         scoped = dict(
@@ -529,21 +544,23 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_shared_rule_is_resolved_on_reload_and_invalidates_both_consumers(self):
         first, second = self.share_voice_and_rule()
-        async with self.plans.voice_scope(first), self.plans.voice_scope(second):
+        third = self.add_unrelated_plan()
+        async with self.plans.voice_scope(first), self.plans.voice_scope(second), self.plans.voice_scope(third):
             payload = self.payload()
             payload["voice_rules"][0]["name"] = "新名称"
             self.assertTrue((await self.save(payload))["saved"])
-            self.assertTrue(all(self.plans.still_allowed(turn) for turn in (first, second)))
+            self.assertTrue(all(self.plans.still_allowed(turn) for turn in (first, second, third)))
             payload = self.payload()
             payload["voice_rules"][0]["custom_clean_rules"] = "TTS => 语音"
             self.assertTrue((await self.save(payload))["saved"])
             self.assertFalse(any(self.plans.still_allowed(turn) for turn in (first, second)))
-        reloaded = module.VoicePlans(
-            config=json.loads(json.dumps(self.config)), context=self.context,
-            catalog=self.plans.catalog, sessions=self.sessions
-        )
+            self.assertTrue(self.plans.still_allowed(third))
+        reloaded = self.reload_plans()
+        self.assertEqual([r["id"] for r in self.config["voice_rules"]], ["standard", "other"])
+        self.assertEqual(self.config["voice_plans"], payload["voice_plans"])
         for persona in ("甲", "乙"):
             self.assertEqual(reloaded._plan_voice(persona, event())["custom_clean_rules"], "TTS => 语音")
+        self.assertEqual(reloaded._plan_voice("丙", event())["custom_clean_rules"], "")
 
     async def test_unreferenced_rule_still_requires_validation(self):
         payload = self.payload()
@@ -642,7 +659,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.save(payload))["saved"])
         self.assertEqual(self.config["custom_tts_models"][0], model)
         self.assertEqual(self.config["voice_presets"][0], voice)
-        self.assertEqual((await self.save(self.copy_voice_for_first_plan(speed=0.85)))["code"], 400)
+        self.assertEqual((await self.save(self.new_voice_for_first_plan(speed=0.85)))["code"], 400)
         self.assertEqual(self.config.writes, 1)
 
     async def test_unavailable_host_keeps_tuning(self):
@@ -878,14 +895,14 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.config["voice_presets"][1], original)
         await self.edit_plan(status="enabled")
         self.settings.library.sample_ids.assert_not_called()
-        for change in ("bind", "copy", "replace", "edit"):
+        for change in ("bind", "new", "replace", "edit"):
             with self.subTest(change=change):
                 payload = self.payload()
                 voice = payload["voice_presets"][1]
                 if change == "bind":
                     payload["voice_plans"][0]["preset_id"] = "clip"
-                elif change == "copy":
-                    payload["voice_presets"].append(dict(voice, id="copy", copy_from_id="clip"))
+                elif change == "new":
+                    payload["voice_presets"].append(dict(voice, id="new", name="新声音"))
                 elif change == "replace":
                     voice["sample_id"] = "a" * 32
                 else:

@@ -1,4 +1,4 @@
-import { controlsFor, needsTone, sameKeyTarget, serializePlan, sourceKey, uid } from './models.js';
+import { controlsFor, needsTone, sameKeyTarget, serializePlan, uid } from './models.js';
 import { state, syncState, textDrafts, viewState } from './store.js';
 import { $, dialog, message } from './components.js';
 import { bounded, bridge } from './bridge.js';
@@ -18,14 +18,8 @@ function snapshot() {
   return JSON.stringify(payload());
 }
 let confirmedPlans = new Set();
-let confirmedSources = new Map();
-export function copyOrigin(voice) {
-  const source = voice.copy_from_id || voice.id;
-  return confirmedSources.get(source) === sourceKey(voice) ? source : null;
-}
 export function setBaseline(saved = payload()) {
   syncState.baseline = JSON.stringify(saved);
-  confirmedSources = new Map(saved.voice_presets.map(v => [v.id, sourceKey(v)]));
   confirmedPlans = new Set(saved.voice_plans.filter(p => p.status === 'enabled').map(p => p.plan_id));
 }
 function dirty() {
@@ -174,13 +168,6 @@ function adoptHostedAudio(sent, values) {
   const accepted = new Map((values || []).filter(v => v.tts_provider_id).map(v => [v.id, v]));
   const models = new Map(sent.provider_models.map(m => [m.id, m.model]));
   for (const v of sent.voice_presets) {
-    // The source is only valid while creating a preset. A confirmed
-    // copy has its own saved preferences, including on subsequent queued saves.
-    if (v.copy_from_id) {
-      const live = state.voices.find(x => x.id === v.id);
-      if (live?.copy_from_id === v.copy_from_id) delete live.copy_from_id;
-      delete v.copy_from_id;
-    }
     const saved = accepted.get(v.id);
     if (!saved || saved.tts_provider_id !== v.tts_provider_id || !saved.format || !Number.isInteger(saved.sample_rate))
       continue;
