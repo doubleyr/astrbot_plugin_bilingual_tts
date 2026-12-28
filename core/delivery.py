@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import random
 import re
 import time
 from functools import partial
@@ -217,6 +218,10 @@ class ReplyDelivery:
         if state.mode == "tool" or not answer.script:
             self.rhythm.skip(event, "no_tool" if state.mode == "tool" else "no_tag")
             return False
+        if not answer.body.strip():
+            # A lone script is readable fallback text, not a complete submission.
+            self.rhythm.skip(event, "unfinished")
+            return False
 
         async with self.plans.voice_scope(event):
             line = self.prepare_line(event, answer.script, answer.score, source="simple")
@@ -224,16 +229,14 @@ class ReplyDelivery:
                 return False
             mode = self.plans.get_output_mode()
             speech = DeferredSpeech(line)
-            # A translation alone is readable fallback text, never the body.
-            has_body = bool(answer.body.strip())
-            if mode == "text_async_voice" and has_body:
+            if mode == "text_async_voice":
                 await self._flush_deferred(event, speech)
                 return False
-            speech.after_body = mode == "text_then_voice" and has_body
+            speech.after_body = mode == "text_then_voice"
             sent = await self.speak(event, speech)
             if state.pending is speech:
                 self._bind_body(event, result)
-            if sent and (mode == "voice_only" or not has_body):
+            if sent and mode == "voice_only":
                 return FinalBody(answer.visible, "").apply(result)
         return False
 
@@ -262,6 +265,15 @@ class ReplyDelivery:
         if smart and (score is None or state.threshold is None or score < state.threshold):
             self.rhythm.skip(event, "score")
             return ""
+        if not smart:
+            # The turn's voice scope holds the same settings throughout the reply.
+            chance = self.plans.get_speak_probability()
+            draw = random.random() if 0 < chance < 100 else None
+            selected = chance == 100 or (draw is not None and draw < chance / 100)
+            step(event, "probability", "selected" if selected else "missed", draw=draw)
+            if not selected:
+                self.rhythm.skip(event, "probability")
+                return ""
         return self.clean_line(event, text)
 
     def clean_line(self, event, text):

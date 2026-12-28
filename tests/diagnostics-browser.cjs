@@ -126,6 +126,40 @@ test('turn list shows evidence and result first, with expandable detail and scop
   });
 });
 
+test('probability follows submission in the details and misses count as pre-synthesis skips', async t => {
+  const page = await openDiagnostics(t);
+  await page.evaluate(() => {
+    snapshot.decisions = { eligible: 3 };
+    snapshot.skips = { probability: 2 };
+    snapshot.recent = [0, 37, 100].map((probability, i) => ({
+      ...snapshot.recent[i], tier: '', status: i === 2 ? 'sent' : 'probability',
+      steps: [
+        { stage: 'decision', status: 'eligible', probability, at: 0 },
+        { stage: 'model', status: 'returned', at: 11 },
+        { stage: 'mode', status: 'simple', at: 12 },
+        { stage: 'probability', status: i === 2 ? 'selected' : 'missed', draw: i === 1 ? 0.7 : null, at: 12 },
+        i === 2 ? { stage: 'send', status: 'receipt', at: 30 } : { stage: 'skip', status: 'probability', at: 12 },
+      ],
+    }));
+  });
+  await page.click('[aria-label=刷新运行诊断]');
+  const rows = page.locator('.runtime li');
+  await rows.first().getByText(/已收到台词.*0%/).waitFor();
+  const details = [];
+  for (const row of await rows.all()) {
+    await row.locator('summary').click();
+    details.push(await row.locator('pre').textContent());
+  }
+  assert.match(details[0], /发声概率 0%[\s\S]*简单模式[\s\S]*概率判断\s+未通过/);
+  assert.match(details[1], /发声概率 37%[\s\S]*概率判断\s+未通过\s+抽样值 0\.7000[\s\S]*跳过\s+发声概率未命中/);
+  assert.match(details[2], /发声概率 100%[\s\S]*简单模式[\s\S]*概率判断\s+通过/);
+  assert.doesNotMatch(details[0] + details[2], /抽样值/);
+  await page.click('[data-panel=stats] summary');
+  const stats = page.locator('.distributions .dist');
+  assert.doesNotMatch(await stats.first().innerText(), /未命中/);
+  assert.match(await stats.last().innerText(), /发声概率未命中\s*2/);
+});
+
 test('timing, callback gaps and quote provenance stay accurate on mobile and through filtering', async t => {
   const page = await openDiagnostics(t, true);
   await page.evaluate(() => {

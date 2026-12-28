@@ -258,10 +258,12 @@ async def check_onebot(event, path, platform, chat, deliver):
             request = ProviderRequest(prompt="刚才说了什么？")
             for _ in range(2):
                 await plugin.inject_voice_prompt(follow, request)
-            part, = request.extra_user_content_parts
-            assert part.model_dump_for_context().get("_no_save") is True
-            assert part.text.count("[引用语音上下文]") == int(session == "7")
-            assert part.text.count("[语音指令]") == 1
+            assert request.system_prompt.count("[语音指令]") == 1
+            assert len(request.extra_user_content_parts) == int(session == "7")
+            if session == "7":
+                part, = request.extra_user_content_parts
+                assert part.model_dump_for_context().get("_no_save") is True
+                assert part.text.count("[引用语音上下文]") == 1
             assert "おやすみ" not in request.system_prompt
             hits = [s for s in next(plugin.rhythm.logs.export())["steps"] if s["stage"] == "quote"]
             assert [s["source_turn"] for s in hits] == ([row["id"]] if session == "7" else [])

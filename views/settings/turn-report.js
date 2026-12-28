@@ -97,7 +97,7 @@ export function turnReport(row) {
       const chance = step('decision')?.probability;
       const reason = chance === 0 ? '发声概率为 0%，只发文字'
         : Number.isFinite(chance) ? `发声概率为 ${chance}%，本轮未抽中` : '本轮未抽中';
-      result = ['skipped', reason];
+      result = ['skipped', step('probability')?.status === 'missed' ? '已收到台词，' + reason : reason];
       break;
     }
     case 'score': {

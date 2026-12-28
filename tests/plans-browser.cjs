@@ -179,11 +179,11 @@ test('smart tiers show scenarios, switching to an exact probability keeps both s
   }
   await page.click('[data-a=smart][data-n="0"]');
   assert.equal(await page.isHidden('[data-a=threshold]'), true);
-  for (const [prob, hint] of [[0, /只发文字/], [100, /每轮都尝试/], [37, /37%/]]) {
+  for (const [prob, hint] of [[0, /只发文字，不合成/], [100, /每轮都尝试/], [37, /收到台词后.*37%/]]) {
     await page.fill('[data-exact]', String(prob));
     await page.press('[data-exact]', 'Enter');
     assert.match(await guidance.textContent(), hint);
-    if (prob) assert.match(await guidance.textContent(), /不按场景评分/);
+    assert.match(await guidance.textContent(), /同轮生成正文和台词，不按场景评分/);
     assert.equal(await page.inputValue('[data-prob]'), String(prob));
     assert.equal((await lastPlans(page))[0].settings.speak_probability, prob);
   }

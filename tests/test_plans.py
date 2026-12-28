@@ -783,15 +783,15 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_status_explains_probability_and_active_group_interval(self):
         for probability, meaning in (
-            (0, "只发文字"),
-            (37, "抽中后仍需可用台词"),
-            (100, "每轮尝试，仍需可用台词"),
+            (0, "只发文字，不合成"),
+            (37, "抽中才尝试合成"),
+            (100, "有可用台词就尝试合成"),
         ):
             with self.subTest(probability=probability):
                 status = await self.status_after_group_voice(
                     enable_smart_judge=False, speak_probability=probability, interval=60
                 )
-                self.assertIn(f"发声策略：按概率 · {probability}%（{meaning}）", status)
+                self.assertIn(f"发声策略：按概率 · {probability}%（先生成正文和台词，不评分。{meaning}）", status)
                 self.assertIn("群聊合成间隔：60 秒（本群暂缓发声）", status)
 
     async def test_only_global_switch_can_be_changed_from_chat(self):
