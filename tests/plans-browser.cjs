@@ -48,7 +48,7 @@ const advanced = 'article.open details.plan-advanced > summary';
 
 test('an incompatible settings version blocks editing before any save', async t => {
   const page = await openPlans(t, false, data => { data.config.config_version = 3; });
-  assert.match(await page.innerText('#loading'), /配置格式已更新.*自行备份.*卸载旧版.*勾选.*同时删除插件配置文件.*同时删除插件持久化数据.*安装新版.*重新配置/);
+  assert.match(await page.innerText('#loading'), /配置格式已更新.*备份.*重新配置/);
   assert.ok(await page.isHidden('main'));
   assert.equal(await page.evaluate(() => calls.length), 0);
 });

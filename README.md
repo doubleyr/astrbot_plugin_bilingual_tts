@@ -17,9 +17,7 @@
 
 </div>
 
-> **v2.0.0 不兼容旧配置，请勿直接更新。** 如有需要，请在卸载前自行备份。
->
-> 卸载旧版（含早期重构测试版）时，请勾选 **「同时删除插件配置文件」** 和 **「同时删除插件持久化数据」**，再安装新版并重新配置。
+> **旧版用户请先阅读[升级说明](CHANGELOG.md)。**
 
 **[下载 v2.0.0 安装包（ZIP）](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases/download/v2.0.0/astrbot_plugin_bilingual_tts-v2.0.0.zip)** · [发布说明](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases/latest) · [旧版 v1.7.1](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases/tag/v1.7.1)
 
