@@ -115,6 +115,8 @@
 
 Fish Audio 和 ElevenLabs 会在搜索结果里返回独立的样音下载链接。这个模板会把支持的样音链接改为经过当前 Worker 下载，下载时不传 API 密钥。它只转发允许的音频来源。自建反代若只支持 API，样音仍取决于服务器能否访问服务商返回的链接。播放官方样音不调用语音合成。建议在 Worker 可观测性设置中隐藏查询参数，避免把临时签名写入日志。
 
+Fish Audio 的三个固定样音域名 `platform.r2.fish.audio`、`public-platform.r2.fish.audio` 和 `cdn.fish.audio` 无需额外配置。如果返回的是共享存储 `*.r2.cloudflarestorage.com` 的签名链接，默认由 AstrBot 直连，网络受限时可能超时。确认该存储账户属于 Fish Audio 后，可在 Worker 设置的「变量和机密」中添加文本变量 `FISH_R2_HOST`，只填核实过的完整主机名，不填协议、路径、签名或密钥。重新部署并搜索后，只有匹配该主机和样音目录的链接才会中转。
+
 </details>
 
 <details>

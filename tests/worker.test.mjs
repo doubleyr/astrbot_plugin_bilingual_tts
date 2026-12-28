@@ -6,6 +6,7 @@ const base = 'https://relay.invalid';
 const cdn = 'https://platform.r2.fish.audio/task/clip.mp3';
 const signed = 'https://' + 'a'.repeat(32) +
   '.r2.cloudflarestorage.com/fish-platform-data/task/a%2Fb.mp3?sig=%2B+%2F%3D&v=2&v=1';
+const trusted = { FISH_R2_HOST: new URL(signed).hostname };
 const eleven = 'https://storage.googleapis.com/eleven-public-prod/v/clip.mp3';
 
 for (const [route, source] of [
@@ -27,7 +28,8 @@ for (const [route, source] of [
       if (requests.length === 1) return Response.json(catalog);
       return new Response('audio', { headers: { 'Content-Type': 'audio/mpeg', 'Set-Cookie': 'ignored' } });
     });
-    const call = url => relay.fetch(new Request(url, { headers: { [key]: 'test', cookie: 'private' } }));
+    const call = url => relay.fetch(new Request(url, { headers: { [key]: 'test', cookie: 'private' } }),
+      source.includes('.cloudflarestorage.com') ? trusted : {});
     const data = await (await call(base + route)).json();
     const preview = fish ? (data.items?.[0] ?? data).samples[0].audio : data.voices[0].preview_url;
     assert.equal(new URL(preview).origin, base);
@@ -45,9 +47,21 @@ for (const [route, source] of [
   });
 }
 
+test('Shared R2 samples require an explicit matching host at search and download', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ samples: [{ audio: signed }] }));
+  const headers = { authorization: 'Bearer test' };
+  for (const env of [{}, { FISH_R2_HOST: trusted.FISH_R2_HOST.replace(/^a/, 'b') }]) {
+    const result = await relay.fetch(new Request(base + '/fish/model/id', { headers }), env);
+    assert.equal((await result.json()).samples[0].audio, signed);
+    const download = new Request(base + '/fish/__tts_sample?url=' + encodeURIComponent(signed));
+    assert.equal((await relay.fetch(download, env)).status, 400);
+  }
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
 test('Sample routes reject untrusted hosts, cross-service links and redirects', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.redirect('https://other.invalid/'));
-  const sample = raw => relay.fetch(new Request(base + '/fish/__tts_sample?url=' + encodeURIComponent(raw)));
+  const sample = raw => relay.fetch(new Request(base + '/fish/__tts_sample?url=' + encodeURIComponent(raw)), trusted);
   for (const invalid of [
     eleven, 'http://platform.r2.fish.audio/clip.mp3', 'https://platform.r2.fish.audio.other.invalid/',
     'https://public-platform.r2.fish.audio.other.invalid/', 'https://other.r2.fish.audio/',

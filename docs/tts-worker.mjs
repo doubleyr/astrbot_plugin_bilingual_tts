@@ -9,7 +9,7 @@ const routes = [
 
 // Restrict sample sources to known vendor hosts and storage paths.
 // Never accept an arbitrary destination, including via an upstream redirect.
-function sampleAllowed(service, raw) {
+function sampleAllowed(service, raw, fishR2Host) {
   if (typeof raw !== 'string' || raw.length > 2048 || !URL.canParse(raw)) return false;
   const url = new URL(raw);
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) return false;
@@ -17,15 +17,16 @@ function sampleAllowed(service, raw) {
   if (service === 'fish') {
     return hostname === 'platform.r2.fish.audio' || hostname === 'public-platform.r2.fish.audio' ||
       hostname === 'cdn.fish.audio' ||
-      (/^[a-f0-9]{32}(?:\.eu)?\.r2\.cloudflarestorage\.com$/.test(hostname) &&
+      // Bucket names alone don't identify the owner of a shared R2 host.
+      (hostname === fishR2Host && /^[a-f0-9]{32}(?:\.eu)?\.r2\.cloudflarestorage\.com$/.test(hostname) &&
        /^\/fish-platform-data\/tasks?\//.test(pathname));
   }
   return service === 'elevenlabs' && (hostname === 'cdn.elevenlabs.io' ||
     (hostname === 'storage.googleapis.com' && pathname.startsWith('/eleven-public-prod/')));
 }
 
-async function sampleResponse(service, raw) {
-  if (!sampleAllowed(service, raw)) return new Response('Invalid sample', { status: 400 });
+async function sampleResponse(service, raw, fishR2Host) {
+  if (!sampleAllowed(service, raw, fishR2Host)) return new Response('Invalid sample', { status: 400 });
   const response = await fetch(raw, { redirect: 'manual' });
   const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() || 'application/octet-stream';
   if (!response.ok || !(type.startsWith('audio/') || ['application/octet-stream', 'binary/octet-stream'].includes(type))) {
@@ -37,7 +38,7 @@ async function sampleResponse(service, raw) {
 }
 
 // The API and its audio storage do not share a hostname. Preserve signed URLs verbatim.
-async function relayCatalog(response, service, prefix) {
+async function relayCatalog(response, service, prefix, fishR2Host) {
   if (response.status !== 200 || !response.body) return response;
   const limit = 4 * 1024 * 1024;
   let size = 0;
@@ -48,7 +49,7 @@ async function relayCatalog(response, service, prefix) {
     chunks.push(chunk);
   }
   const data = await new Response(new Blob(chunks)).json();
-  const sample = raw => sampleAllowed(service, raw)
+  const sample = raw => sampleAllowed(service, raw, fishR2Host)
     ? prefix + '/__tts_sample?url=' + encodeURIComponent(raw) : raw;
   if (service === 'fish') {
     for (const item of Array.isArray(data?.items) ? data.items : [data]) {
@@ -65,7 +66,7 @@ async function relayCatalog(response, service, prefix) {
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url);
     const method = request.method;
     if (method === 'GET' && url.pathname === '/') {
@@ -83,8 +84,9 @@ export default {
       host = region + '.' + host;
     }
     let path = '/' + parts.join('/');
+    const fishR2Host = String(env?.FISH_R2_HOST || '').trim().toLowerCase();
     if (method === 'GET' && path === '/__tts_sample' && ['fish', 'elevenlabs'].includes(service)) {
-      return sampleResponse(service, url.searchParams.get('url'));
+      return sampleResponse(service, url.searchParams.get('url'), fishR2Host);
     }
     if (service === 'openai' && /^\/v1\/(voices|voice_consents)$/.test(path)) {
       path = path.replace('/v1/', '/v1/audio/');
@@ -109,7 +111,7 @@ export default {
     }
     if (method === 'GET' && (service === 'fish' ||
         (service === 'elevenlabs' && ['/v1/shared-voices', '/v2/voices'].includes(path)))) {
-      return relayCatalog(response, service, url.origin + '/' + service);
+      return relayCatalog(response, service, url.origin + '/' + service, fishR2Host);
     }
     return response;
   }
