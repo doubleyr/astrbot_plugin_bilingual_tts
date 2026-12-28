@@ -53,40 +53,39 @@
       <section id="about" aria-label="关于" hidden>
         <section class="guide-intro">
           <div><h2>快速开始</h2><a href="#/plans">打开语音方案 →</a></div>
-          <p>同一轮回复可以用两种语言。比如正文写「晚安，明天见」，语音说「おやすみ、また明日」。</p>
-          <p class="guide-important">使用前先关闭 AstrBot「配置 → AI → 语音回复」，否则会发两条语音。</p>
+          <p class="guide-important">先关闭 AstrBot「配置 → AI → 语音回复」，否则会发两条语音。</p>
           <ol>
-            <li><strong>选择目标。</strong>点「新建方案」，选人格、会话或发言人。只想对某个群生效，只选该会话即可。</li>
-            <li><strong>添加声音。</strong>选语音服务和音色（新手可直接用免费免 Key 的 Edge TTS），试听后点「添加并选用」。</li>
-            <li><strong>启用方案。</strong>确认语言、发声策略和输出方式，点「启用」即可。</li>
+            <li>点「新建方案」，选人格、会话或发言人。</li>
+            <li>选声音（无 API 可用免费 Edge TTS）。</li>
+            <li>确认语言、策略和输出方式，点「启用」。</li>
           </ol>
         </section>
         <section>
-          <div><h2>方案怎么选</h2><a href="#/studio">打开声音库 →</a></div>
+          <div><h2>要点</h2><a href="#/studio">打开声音库 →</a></div>
           <ul>
-            <li><strong>发声策略</strong>：模型每轮都会同时生成正文和台词。「智能判断」由模型打 1–5 分，达到档位才合成；「按概率」不打分，抽中才合成。未通过或设为 0% 时只发文字，不消耗语音额度。</li>
-            <li><strong>输出方式</strong>：默认「文字优先」（合成后先文字再语音）；「独立发送」各发各的；「仅发语音」确认发出后省去正文，失败或不确定时保留文字。</li>
-            <li><strong>语音模式</strong>：默认用工具提交台词；模型不支持工具时，在高级设置切到「简单模式」。</li>
-            <li>声音和规则按引用共用，保存后所有用到它的方案会同步更新。</li>
+            <li>同一轮可文字、语音分语种，无需翻译模型。</li>
+            <li>智能判断按 1–5 分门槛合成；按概率抽中才合成；未通过只发文字，不耗语音额度。</li>
+            <li>声音和规则按引用共用，保存会同步更新所有关联方案。</li>
+            <li>模型不支持工具时，在方案「高级设置」切「简单模式」。</li>
           </ul>
         </section>
         <section>
           <div><h2>常见问题</h2><a href="#/general">查看运行诊断 →</a></div>
           <details>
-            <summary>为什么只收到文字？</summary>
-            <p>管理员发 <code>/btts status</code> 看总开关和命中方案，再到「运行诊断」查具体原因（常见：方案未启用、排序被上面的方案截胡、评分或概率未通过，或模型没交台词）。</p>
+            <summary>只收到文字？</summary>
+            <p>发 <code>/btts status</code> 看总开关和命中方案，再到「运行诊断」查原因。</p>
           </details>
           <details>
-            <summary>测试连接成功，为什么还要试听？</summary>
-            <p>测试连接只测服务器通不通和拉取目录，不合成语音。验证实际发声效果请手动试听（可能计费，不会发到聊天里）。</p>
+            <summary>测试连接成功为何还要试听？</summary>
+            <p>测试连接只查连通和目录，不合成语音；试听才真正合成（可能计费，不发聊天）。</p>
           </details>
           <details>
-            <summary>怎样暂停所有会话的语音？</summary>
-            <p>关掉页面顶部总开关，或由管理员发送 <code>/btts global off</code>（恢复用 <code>/btts global on</code>）。</p>
+            <summary>怎么全局静音？</summary>
+            <p>关顶部总开关，或管理员发 <code>/btts global off</code>（恢复用 <code>/btts global on</code>）。</p>
           </details>
           <p class="guide-links">
-            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/refactor/README.md">完整使用说明 ↗</a>
-            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/refactor/README.md#没有-api语音服务选型">语音服务选型与转发教程 ↗</a>
+            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/refactor/README.md">完整说明 ↗</a>
+            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/refactor/README.md#没有-api语音服务选型">服务选型与转发 ↗</a>
           </p>
         </section>
       </section>

@@ -213,7 +213,7 @@ function setupStudio() {
     <div class="gather">
     <button class="btn primary" id="another" data-a="another">${icon('plus')}新建声音</button></div>
    </div>
-   <div id="firstPlan" class="notice" hidden><div>声音已配好，去新建一个语音方案即可使用。</div><button class="btn" data-a="useVoice">用此声音新建方案</button></div>
+   <div id="firstPlan" class="notice" hidden><div>声音已配好，去新建方案绑定。</div><button class="btn" data-a="useVoice">用此声音新建方案</button></div>
    <section id="voiceShelf" class="voice-roster" aria-label="已保存的声音" hidden></section>
    <div class="studio-split">
     <section id="auditionStage" class="audition-hero"></section>
@@ -353,8 +353,8 @@ function inlineStudio() {
     stage.className = 'audition-hero is-empty';
     stage.innerHTML = `<div class="monitor"><div class="ribbon" aria-hidden="true">${soundArt()}</div></div>
    <div class="stage-empty">
-    <h3>还没有配置声音</h3>
-    <p>点「新建声音」，选好语音服务和音色，再点「保存声音」。</p>
+    <h3>还没有声音</h3>
+    <p>点「新建声音」配置并保存。</p>
     <div class="stage-empty-actions">
      <button type="button" class="btn primary" data-a="another">${icon('plus')}新建声音</button>
      
@@ -423,14 +423,14 @@ function previewAction(voice, rows) {
   const replay = rows.every(row => canReplay(voice, row));
   const host = voice.tts_provider_id;
   const action = replay ? '回放' : host ? '核对并试听' : many ? '试听' : '生成试听';
-  const hints = ['留空读示例，输入的台词按原文朗读，不翻译。'];
-  if (replay) hints.push('回放无需合成。');
-  if (host) hints.push('先核对托管服务，参数相同时优先回放。');
+  const hints = ['按原文朗读，不翻译。'];
+  if (replay) hints.push('直接回放，不合成。');
+  if (host) hints.push('先核对托管服务，未变则回放。');
   if (voice.sample_id)
-    hints.push('合成会将参考音频' + (usesText(cloneProtocol(voice)) ? '和原文' : '') + '发给当前服务。');
-  if (service.protocol === 'minimax') hints.push('首次使用克隆音色可能收取克隆费。');
+    hints.push('合成会上传参考音频' + (usesText(cloneProtocol(voice)) ? '和原文' : '') + '。');
+  if (service.protocol === 'minimax') hints.push('首次克隆可能另收费。');
   if (!replay && service.protocol !== 'edge_tts')
-    hints.push(many ? '只合成有变化的段落，可能逐段计费。' : '合成可能计费。');
+    hints.push(many ? '仅合成改动段，可能计费。' : '可能计费。');
   return { replay, label: many ? action + '全段' : action, hint: hints.join(''), disabled: false };
 }
 function bindStudio(read, draft) {

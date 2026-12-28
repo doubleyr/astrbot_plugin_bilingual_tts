@@ -35,7 +35,7 @@ function showConflict() {
   $('#sync').textContent = '保存暂停';
   $('#sync').dataset.state = 'error';
   $('#failure').hidden = false;
-  $('#failure span').textContent = '设置已在别处更新，自动保存已暂停（本页改动仍保留）。';
+  $('#failure span').textContent = '设置已在别处更新，自动保存已暂停。';
   $('#failure button').textContent = '查看处理方式';
   if (!dialog.open) $('#failure').scrollIntoView({ block: 'nearest' });
 }
@@ -57,8 +57,8 @@ function updateNotices() {
   updateFirstPlan();
   $('#empty [data-a=startVoice]').hidden = !!state.voices.length;
   $('#empty p').textContent = state.voices.length
-    ? '新方案默认存为草稿，选好目标和声音后点「启用」生效。'
-    : '先去声音库加一个声音，再回来建方案并启用。';
+    ? '新方案存为草稿，配好目标和声音后点「启用」。'
+    : '先去声音库加声音，再建方案并启用。';
   const box = $('#planCheck'),
     enabled = state.plans.filter(p => p.status === 'enabled');
   const all = enabled.findIndex(
@@ -254,7 +254,7 @@ async function flushChanges() {
     $('#toast').hidden = true;
     $('#failure').hidden = false;
     $('#failure span').textContent = pending
-      ? '保存结果未确认，请点「重试」核对并保存。'
+      ? '保存未确认，请点「重试」。'
       : (e.message || '保存失败') + ' 修改仍保留在本页。';
     $('#failure button').textContent = '重试';
     if (!dialog.open) $('#failure').scrollIntoView({ block: 'nearest' });

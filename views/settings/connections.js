@@ -117,19 +117,19 @@ const knownModels = {
   deepseek: ['deepseek-tts'],
 };
 const protocolHints = {
-  fish_audio: '免费额度高，支持社区音色 ID 与 10–30 秒即时克隆；直连失败可填代理，或改填 Cloudflare 免费转发地址（后缀 /fish）。',
-  openai: '支持 OpenAI 官方及兼容接口（如硅基流动）。',
-  minimax: '默认使用国内站。国际站地址填 https://api.minimax.io/v1，使用国际站 Key。',
-  mimo: '填小米开放平台 Key，支持免原文即时克隆。不支持调语速、音量、音调。',
-  elevenlabs: 'Key 填 xi-api-key，v4 系列不支持调语速。',
-  volcengine: 'Key 填单密钥或「AppID:AccessKey」。',
-  dashscope: '填阿里云百炼 Key；CosyVoice / Qwen-Audio 支持调参与复刻，Qwen3-TTS 固定 WAV。',
-  gpt_sovits: 'GPT-SoVITS 无默认音色，需指定参考录音。',
-  edge_tts: '免费免 Key，无需填地址。直连异常时可在高级设置里填代理，留空跟随系统代理。',
-  azure: '把地址中的 eastus 改为你的资源区域，Key 填订阅密钥。',
-  gemini: '填 Google AI Studio Key，固定输出 24 kHz WAV，高级参数支持双人对话。',
-  stepfun: '填阶跃星辰 Key；Step Plan 订阅地址改填 https://api.stepfun.com/step_plan/v1。',
-  deepseek: '填 DeepSeek Key，内置 stella（女声）/ tide（男声），不支持变速。',
+  fish_audio: '支持社区音色与 10–30 秒即时克隆。',
+  openai: '支持官方及兼容接口（如硅基流动）。',
+  minimax: '默认国内站；国际站填 https://api.minimax.io/v1。',
+  mimo: '填小米开放平台 Key，支持免原文克隆，不可调语速/音量/音调。',
+  elevenlabs: '填 xi-api-key；v4 不支持调语速。',
+  volcengine: '填单密钥或 AppID:AccessKey。',
+  dashscope: 'CosyVoice / Qwen-Audio 支持调参与复刻；Qwen3-TTS 固定 WAV。',
+  gpt_sovits: '无默认音色，需指定参考录音。',
+  edge_tts: '免费免 Key；直连异常可在高级设置填代理。',
+  azure: '把地址中 eastus 改为实际区域，Key 填订阅密钥。',
+  gemini: '填 AI Studio Key，固定 24 kHz WAV，高级参数支持双人对话。',
+  stepfun: 'Step Plan 地址填 https://api.stepfun.com/step_plan/v1。',
+  deepseek: '内置 stella / tide，不支持变速。',
 };
 const presetOptionLabels = {
   edge_tts: 'Edge TTS（免费免 Key · 推荐）',
@@ -155,56 +155,56 @@ function protocolNotice(proto, url = '', proxy = '') {
     return {
       warn: true,
       title: '需自建服务',
-      body: '无云端官方接口，须先启动 GPT-SoVITS 的 api_v2.py（默认 9880）。仅本机部署可直接上传参考音频，远程或跨容器需在「音色 ID」填服务端音频路径。',
+      body: '先启动 api_v2.py（默认 9880）；仅本机可直接上传录音，远程在「音色 ID」填服务端路径。',
     };
   }
   if (proto === 'azure') {
     return {
       warn: true,
-      title: '需先配置区域',
-      body: '先在 Azure 门户建语音资源拿订阅密钥，并把上方地址里的 eastus 改为实际区域，否则鉴权失败。',
+      title: '需改区域',
+      body: '在 Azure 建语音资源拿订阅密钥，把上方地址里的 eastus 改为实际区域。',
     };
   }
   if (proto === 'volcengine') {
     return {
       warn: true,
-      title: '需先在控制台开通',
-      body: '先在火山控制台开通豆包语音合成。旧版 v1 地址填 https://openspeech.bytedance.com/api/v1/tts，密钥填 AppID:AccessKey:Cluster。克隆需先拿 S_ 开头的 Speaker ID。',
+      title: '控制台配置',
+      body: '旧版 v1 填 https://openspeech.bytedance.com/api/v1/tts（密钥 AppID:AccessKey:Cluster）；克隆需先拿 S_ 开头 ID。',
     };
   }
   if (proto === 'edge_tts') {
     return {
       warn: false,
-      title: '免 Key 说明',
-      body: '市场或 WebUI 安装会自动装好 edge-tts；手动解压安装请执行 pip install edge-tts 并重启。',
+      title: '依赖说明',
+      body: '手动安装缺依赖时执行 pip install edge-tts 并重启。',
     };
   }
   if (proto === 'fish_audio' && !hasProxy && (!lowUrl || lowUrl.includes('api.fish.audio'))) {
     return {
       warn: false,
-      title: '海外接口 · 支持免费转发',
-      body: '直连失败点「没有 API？」看免费转发教程，Worker 地址末尾加 /fish。',
+      title: '支持免费转发',
+      body: '直连失败点「没有 API？」部署免费转发，地址末尾加 /fish。',
     };
   }
   if (proto === 'openai' && !hasProxy && (!lowUrl || lowUrl.includes('api.openai.com'))) {
     return {
       warn: false,
-      title: '海外接口 · 支持免费转发',
-      body: '直连失败点「没有 API？」看免费转发教程，Worker 地址末尾加 /openai。',
+      title: '支持免费转发',
+      body: '直连失败点「没有 API？」部署免费转发，地址末尾加 /openai。',
     };
   }
   if (proto === 'elevenlabs' && !hasProxy && (!lowUrl || lowUrl.includes('api.elevenlabs.io'))) {
     return {
       warn: false,
-      title: '海外接口 · 支持免费转发',
-      body: '直连失败点「没有 API？」看免费转发教程，末尾加 /elevenlabs；云端复刻需 Starter 及以上订阅。',
+      title: '支持免费转发',
+      body: '直连失败点「没有 API？」部署免费转发（末尾加 /elevenlabs）；复刻需 Starter+。',
     };
   }
   if (proto === 'gemini' && !hasProxy && (!lowUrl || lowUrl.includes('generativelanguage.googleapis.com'))) {
     return {
       warn: false,
-      title: '海外接口 · 支持免费转发',
-      body: '直连失败点「没有 API？」看免费转发教程，末尾加 /gemini。',
+      title: '支持免费转发',
+      body: '直连失败点「没有 API？」部署免费转发，地址末尾加 /gemini。',
     };
   }
   return null;
@@ -386,7 +386,7 @@ function editModel(existing, done, back, draft) {
     <input autocomplete="off" type="url" maxlength="500" id="url" value="${esc(m.base_url)}">
    </div>
   </div>
-  ${field('代理地址（选填，留空自动跟随系统代理）', 'proxy', m.proxy || '', 300, 'url')}
+  ${field('代理地址（选填，留空跟随系统）', 'proxy', m.proxy || '', 300, 'url')}
  </details>
  <div id="connWarnSlot"></div>
  ${existing ? serviceImpact(modelUsers(m), !!draft) : draft ? serviceImpact([]) : ''}
@@ -394,7 +394,7 @@ function editModel(existing, done, back, draft) {
     '<button class="btn soft" id="ping">测试连接</button>' + ok(existing ? '保存共享服务' : '添加服务'),
     back
   );
-  $('#proxy').placeholder = '如 http://127.0.0.1:7890（支持 HTTP/HTTPS 代理）';
+  $('#proxy').placeholder = '如 http://127.0.0.1:7890';
   const target = () => ({
     protocol: $('#protocol').value,
     base_url: $('#protocol').value === 'edge_tts' ? CTTS_PRESETS.edge_tts.base_url : $('#url').value.trim(),
@@ -432,7 +432,7 @@ function editModel(existing, done, back, draft) {
     urlInput.placeholder = isEdge
       ? '免填地址'
       : proto === 'fish_audio'
-        ? '默认 https://api.fish.audio，或填 Worker 地址并加 /fish'
+        ? '默认 https://api.fish.audio，或 Worker 地址 + /fish'
         : '官方地址或兼容中转/反代地址';
     // Show the destination before a key is entered, even when its URL field is folded.
     $('#officialAddress').textContent = '服务地址 · ' + urlInput.value.trim();
@@ -505,9 +505,9 @@ function editModel(existing, done, back, draft) {
   const validationError = (o) => {
     if (!supportedService(o)) return '请选择支持的协议。';
     if (o.protocol === 'edge_tts' && hasKey && !$('#clearKey')?.checked)
-      return 'Edge TTS 无需密钥。请确认清除原服务的密钥后再切换。';
+      return 'Edge TTS 无需密钥，请先勾选清除原密钥。';
     if (hasKey && !$('#clearKey')?.checked && !o.api_key && !sameKeyTarget(m, o))
-      return '地址、协议或 HTTP 服务的代理已改，请重填密钥或勾选「清除原密钥」。';
+      return '地址、协议或 HTTP 服务代理已改，请重填或清除原密钥。';
     if (!o.name) return '请填写服务名称';
     if (o.protocol !== 'edge_tts' && !/^https?:\/\/[^/\s]+/i.test(o.base_url))
       return '请填写有效的 API 地址';

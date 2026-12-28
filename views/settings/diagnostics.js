@@ -164,7 +164,7 @@ function panels(data) {
   const warnings = data.environment?.warnings || [];
   return `<details data-panel="stats"><summary>运行统计</summary>
     <table class="turn-latency"></table>
-    <small>从本轮开始计时，只统计正常返回。分段文字取最后一段，P95 表示 95% 的记录在该时间内返回。</small>
+    <small>从本轮开始计到正常返回；分段文字取末段，P95 为 95% 耗时上限。</small>
     <h4>本次加载以来</h4>
     <div class="runtimeValues">
       <div><small>后台处理 / 等候</small><strong>${number(data.active)} / ${number(data.waiting)}</strong></div>
@@ -174,7 +174,7 @@ function panels(data) {
     <div class="distributions">${distribution('模型回复前检查', decisions, data.decisions)}
       ${distribution('语音处理', results, data.counts)}
       ${distribution('合成前跳过', { ...decisions, ...skips, blocked: results.blocked }, data.skips)}</div>
-    <p>每轮只统计一次回复前检查。收到台词后未抽中的轮次计入「合成前跳过」。上方筛选仅影响最近对话与接口返回用时。</p>
+    <p>上方筛选仅影响对话列表与返回用时。</p>
     </details>
     <details data-panel="environment"><summary>环境检查${warnings.length ? `<b>${warnings.length} 项提醒</b>` : ''}</summary>
       ${environmentHtml(data.environment)}
@@ -183,9 +183,9 @@ function panels(data) {
     <details data-panel="settings"><summary>高级运行设置${data.debug ? '<b>正在记录正文和台词</b>' : ''}</summary>
       <label class="logLimit">每个连接并发上限<input type="number" min="1" max="32" step="1"
         value="${number(state.cfg.tts_concurrency) || 4}" aria-label="每个连接并发上限"></label>
-      <small>对所有连接生效，每个连接独立排队，最长 30 秒。</small>
-      <label class="logDebug"><input type="checkbox" ${data.debug ? 'checked' : ''}> 从下一轮起记录正文和台词（仅本次运行有效）</label>
-      <small>开启后从下一轮生效（不补录历史），关闭后已有内容保留到清空或重载。清空不影响累计统计。</small>
+      <small>每连接独立排队，最长 30 秒。</small>
+      <label class="logDebug"><input type="checkbox" ${data.debug ? 'checked' : ''}> 记录正文和台词（仅本次运行有效）</label>
+      <small>从下一轮生效，不补录历史；关闭后已有记录保留到清空或重载。</small>
       <button class="btn" data-clear>清空全部记录</button>
     </details>`;
 }
@@ -288,7 +288,7 @@ export function mountDiagnostics(parent) {
     });
     root.innerHTML = `<div class="logActions"><h4>最近对话 <small data-count></small></h4>
       <button class="btn soft" data-export>导出全部日志</button></div>
-      <small>用时从本轮开始算到接口返回，是否送达以聊天端为准。保留最近 200 轮，重载清空；导出前自动刷新，分享注意脱敏。${data.debug ? '正在记录正文和台词。' : ''}</small>
+      <small>用时算到接口返回，送达以聊天端为准。留最近 200 轮，重载清空，导出前自动刷新。${data.debug ? '正在记录正文和台词。' : ''}</small>
       <div class="logFilters">${selects.join('')}</div>
       <small data-sensitive hidden>当前记录含正文或台词。</small>
       <ol></ol>${panels(data)}`;

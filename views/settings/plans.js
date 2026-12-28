@@ -45,11 +45,11 @@ import { mountDiagnostics } from './diagnostics.js';
 import { bounded, bridge } from './bridge.js';
 // Same five levels as SPEAK_TENDENCY_TIERS, described through typical conversations.
 const tendencies = [
-  ['极少', '只在表达强烈情绪或撒娇时考虑发声。'],
-  ['偶尔', '表达明显情绪、关心、安慰或吐槽时考虑发声。'],
-  ['日常', '问候、闲聊或情绪交流时考虑发声。'],
-  ['主动', '大多数对话都考虑发声，包括简短问答和确认。'],
-  ['频繁', '各类对话都考虑发声，包括信息说明和长回答。'],
+  ['极少', '仅强烈情绪或撒娇。'],
+  ['偶尔', '明显情绪、关心、安慰或吐槽。'],
+  ['日常', '问候、闲聊或情绪交流。'],
+  ['主动', '含简短问答和确认的大多数对话。'],
+  ['频繁', '含信息说明和长回答的各类对话。'],
 ];
 const probSnaps = [0, 25, 50, 75, 100];
 function snapProb(val) {
@@ -59,14 +59,14 @@ function snapProb(val) {
 }
 function strategyHint({ smart, threshold, prob }) {
   if (smart) return tendencies[5 - threshold][1];
-  const hint = '模型同轮生成正文和台词，不按场景评分。';
-  if (!prob) return hint + '当前 0%，只发文字，不合成语音。';
+  const hint = '同轮生成正文和台词，不按场景评分。';
+  if (!prob) return hint + '0% 只发文字，不合成。';
   if (prob === 100) return hint + '台词有效时每轮都尝试合成。';
   return hint + `收到台词后按 ${prob}% 概率合成。`;
 }
 const modeHint = p => p.advanced
-  ? '模型调用工具提交正文与台词。'
-  : '模型用隐藏标签提交台词，无需调用工具。';
+  ? '通过语音工具提交正文和台词。'
+  : '通过隐藏标签提交台词，无需工具。';
 const segment = (a, k, selected, title) =>
   `<button type="button" data-a="${a}" data-n="${k}" aria-pressed="${selected}" class="${selected ? 'on' : ''}">${title}</button>`;
 function frequency(p) {
@@ -174,8 +174,8 @@ function targetGroupsHtml(p) {
       ? `<button class="chip qq" data-a="targets" data-tab="2">共 ${users.length} 人</button>`
       : '');
   const hint = hasAny
-    ? '留空表示不限。选了多个分组时，需同时满足。'
-    : '请至少在一个分组中选择目标（三组全空时本方案不生效）。';
+    ? '留空不限，多组同时满足。'
+    : '至少选一个目标，全空不生效。';
   return `<small class="effect target-hint">${hint}</small>
   <div class="target-groups">
     ${row('人格', 0, chips('personas', 'user'), '全部人格')}
@@ -263,7 +263,7 @@ function advancedSettings(p, rule) {
  <div class="limits-card">
  <label class="control"><span class="lab">台词字数上限</span><input type="number" min="10" max="2000" data-key="limit" value="${esc(p.limit)}"></label>
  <label class="control"><span class="lab">群聊合成间隔（秒）</span><input type="number" min="0" max="3600" data-key="cooldown" value="${esc(p.cooldown)}"></label>
- <small class="effect">从开始合成计时，失败也计入。填 0 不限。</small></div>
+ <small class="effect">从开始合成计时，失败也计入，0 不限。</small></div>
  </div>
  </div>
  </details>`;
@@ -272,9 +272,9 @@ function planBody(p, missing = missingFields(p)) {
   const v = state.voices[p.voice];
   const rule = ruleFor(p);
   const hint = p.status === 'draft'
-    ? '草稿不参与匹配。配置完成后，点「启用」。'
+    ? '草稿不参与匹配，配好后点「启用」。'
     : p.status === 'enabled' && hasTargets(p) && missing.length
-      ? '方案配置不完整。命中时只发文字，不再匹配后面的方案。'
+      ? '配置不完整，命中时只发文字，不往下匹配。'
       : '';
   const ruleHint = rule ? '' : `缺少语音规则。<button data-a="rules" aria-haspopup="dialog">${state.rules.length ? '选择或新建规则' : '新建规则'}</button>`;
   return `<div class="body">
@@ -427,9 +427,9 @@ function chooseTargets(p, create, initialTab) {
   const users = new Set(p.users);
   popup(
     create ? '新建草稿 · 选择目标' : '选择目标',
-    `<small class="effect target-dialog-hint">只想在某个群里使用，就选「会话」。留空的分组不限，选了多个分组时需同时满足。</small><div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button><button id="tab2">发言人</button></div>
+    `<small class="effect target-dialog-hint">留空不限，多组同时满足。</small><div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button><button id="tab2">发言人</button></div>
  <div id="qqEntry" hidden>
- <small>从列表选择会绑定平台实例。只填 QQ 号时默认匹配 OneBot，其他平台请指定实例或限定具体会话。</small>
+ <small>列表项绑定平台实例；裸填 QQ 号仅匹配 OneBot。</small>
  <textarea rows="2" id="entries" aria-label="添加发言人用户 ID" placeholder="QQ 号或 @实例ID/用户ID，多个用空格分隔"></textarea></div>${errorBox}
  <input type="search" id="search" aria-label="搜索目标" placeholder="搜索人格"><div id="choices"></div><div class="row" id="manual" hidden><input placeholder="完整会话 UMO" maxlength="1024"><button class="btn">添加</button></div>`,
     '<button id="reloadTargets" class="link">刷新列表</button>' + ok('确定')
