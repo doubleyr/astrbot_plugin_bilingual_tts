@@ -607,7 +607,9 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
                 cfg = fixture()
                 cfg[key][0].update(fields)
                 before = deepcopy(cfg)
-                with self.assertRaisesRegex(ValueError, "重新"):
+                with self.assertRaisesRegex(
+                    ValueError, "自行备份.*卸载旧版.*勾选.*同时删除插件配置文件.*同时删除插件持久化数据.*安装新版.*重新配置"
+                ):
                     validate_config(cfg)
                 self.assertEqual(cfg, before)
                 self.assertEqual(cfg.writes, 0)

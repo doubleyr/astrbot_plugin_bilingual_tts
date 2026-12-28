@@ -17,9 +17,9 @@
 
 </div>
 
-> **升级前请先备份。** v2.0.0 使用配置格式 4，不会自动迁移旧配置。请先停用插件，备份并移走旧配置，安装后重新创建方案。早期重构测试包也要重新配置。
+> **v2.0.0 不兼容旧配置，请勿直接更新。** 如有需要，请在卸载前自行备份。
 >
-> 默认配置文件为 `data/config/astrbot_plugin_bilingual_tts_config.json`。如需保留录音或回退，请一并备份 `data/plugin_data/astrbot_plugin_bilingual_tts/`。
+> 卸载旧版（含早期重构测试版）时，请勾选 **「同时删除插件配置文件」** 和 **「同时删除插件持久化数据」**，再安装新版并重新配置。
 
 **[下载 v2.0.0 安装包（ZIP）](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases/download/v2.0.0/astrbot_plugin_bilingual_tts-v2.0.0.zip)** · [发布说明](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases/latest) · [旧版 v1.7.1](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases/tag/v1.7.1)
 

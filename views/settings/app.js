@@ -94,7 +94,7 @@ function loadData(data) {
   $('#libraryWarning').hidden = !data.library_unavailable;
   const cfg = data.config,
     r = data.routing;
-  if (cfg?.config_version !== 4) throw Error('配置格式已更新，请刷新设置页。旧版配置请先备份，再重新配置。');
+  if (cfg?.config_version !== 4) throw Error('配置格式已更新，请刷新设置页。从旧版升级时，如有需要请先自行备份。卸载旧版时勾选「同时删除插件配置文件」和「同时删除插件持久化数据」，再安装新版并重新配置。');
   if (!r?.rule_template || !data.audio_profiles || !data.preview_samples?.['日语']) throw Error('请重载插件并刷新页面');
   mergeTargets(data, r.voice_plans);
   loadState({

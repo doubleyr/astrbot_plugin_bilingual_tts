@@ -36,7 +36,10 @@ def validate_config(config):
     """AstrBot inserts missing schema defaults before loading a plugin, including its version.
     Check list rows too, before any voices can be routed or any data sent to the page.
     """
-    error = "语音配置格式不兼容，请备份并移走旧配置，再重新加载插件并配置语音。"
+    error = (
+        "语音配置格式不兼容。从旧版升级时，如有需要请先自行备份。"
+        "卸载旧版时勾选「同时删除插件配置文件」和「同时删除插件持久化数据」，再安装新版并重新配置。"
+    )
     if config.keys() != {"config_version", "enable", "tts_concurrency", *_CONFIG_TABLES}:
         raise ValueError(error)
     for table, (required, optional) in _CONFIG_TABLES.items():
