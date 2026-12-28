@@ -4,7 +4,7 @@ import re
 
 PLUGIN_NAME = "astrbot_plugin_bilingual_tts"
 PLUGIN_DISPLAY_NAME = "更好的TTS"
-PLUGIN_VERSION = "1.7.1"
+PLUGIN_VERSION = "2.0.0"
 COSYVOICE_MODEL = "FunAudioLLM/CosyVoice2-0.5B"
 
 MEANINGFUL_SPEECH_PATTERN = re.compile(r"[^\W_]")

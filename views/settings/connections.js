@@ -382,7 +382,7 @@ function editModel(existing, done, back, draft) {
      ${Object.entries(protocols).map(([id, label]) => opt(id, label, id === m.protocol)).join('')}
    </select>${icon('down')}</div></label>
    <div class="field" id="urlField">
-    <div class="conn-url-head"><label for="url">API 地址 / 转发反代地址</label><a class="link conn-guide-link" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/refactor/README.md#没有-api语音服务选型" target="_blank" rel="noopener noreferrer">没有 API？↗</a></div>
+    <div class="conn-url-head"><label for="url">API 地址 / 转发反代地址</label><a class="link conn-guide-link" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/README.md#没有-api语音服务选型" target="_blank" rel="noopener noreferrer">没有 API？↗</a></div>
     <input autocomplete="off" type="url" maxlength="500" id="url" value="${esc(m.base_url)}">
    </div>
   </div>

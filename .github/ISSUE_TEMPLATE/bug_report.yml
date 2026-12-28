@@ -12,7 +12,7 @@ body:
     attributes:
       label: 插件版本
       description: 可在 AstrBot 插件管理页或「更好的TTS」设置页顶部查看
-      placeholder: 例如 v1.7.1
+      placeholder: 例如 v2.0.0
     validations:
       required: true
   - type: input
