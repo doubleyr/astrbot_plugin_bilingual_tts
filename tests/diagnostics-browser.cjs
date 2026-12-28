@@ -212,6 +212,30 @@ test('mobile copy uses a user gesture and falls back to the selected turn after 
   assert.equal(await page.locator('.runtime textarea:visible').count(), 0);
 });
 
+test('a delayed clipboard denial cannot overwrite a newer copy or claim success on retry', async t => {
+  const page = await openDiagnostics(t, true);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = text => text.startsWith('#6 ')
+      ? new Promise((_, reject) => { window.denyOldCopy = reject; })
+      : Promise.resolve();
+    document.execCommand = () => { window.usedLegacy = true; return false; };
+  });
+  const rows = page.locator('.runtime li details');
+  const first = rows.first(), old = rows.nth(3);
+  await old.locator('summary').click();
+  await old.locator('button').click();
+  await first.locator('summary').click();
+  await first.locator('button').click();
+  await first.getByText('已复制', { exact: true }).waitFor();
+  await page.evaluate(() => denyOldCopy(new Error('late denial')));
+  assert.equal(await page.evaluate(() => window.usedLegacy), undefined);
+  assert.equal(await old.locator('textarea').count(), 0);
+  await page.evaluate(() => { navigator.clipboard.writeText = undefined; });
+  await first.locator('button').click();
+  await first.locator('textarea').waitFor();
+  assert.doesNotMatch(await page.innerText('.runtime'), /已复制/);
+});
+
 test('mobile copy failure exposes the full selected turn for manual copy and text download', async t => {
   const page = await openDiagnostics(t, true);
   await page.evaluate(() => {

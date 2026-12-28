@@ -197,11 +197,10 @@ function saveFile(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 }
 
-async function copyTurn(button, text) {
+async function copyTurn(button, text, current) {
   // Keep the click activation for the legacy path in sandboxed AstrBot views.
   const item = button.closest('details');
   const policy = document.permissionsPolicy || document.featurePolicy;
-  const live = () => item.isConnected && item.open && !item.closest('[inert], [hidden]');
   let copied = false;
   try {
     if (navigator.clipboard?.writeText && policy?.allowsFeature?.('clipboard-write') !== false) {
@@ -211,7 +210,8 @@ async function copyTurn(button, text) {
   } catch {
     // A browser can expose the API and still deny access to the iframe.
   }
-  if (!live()) return;
+  // A late rejection must not copy a different, older turn over a newer one.
+  if (!current()) return;
   const previous = item.querySelector('.turn-copy');
   if (!copied) {
     const field = previous?.querySelector('textarea') || document.createElement('textarea');
@@ -239,11 +239,7 @@ async function copyTurn(button, text) {
       panel.scrollIntoView({ block: 'nearest' });
     }
   }
-  if (copied) {
-    previous?.remove();
-    button.textContent = '已复制';
-    setTimeout(() => { button.textContent = '复制本轮'; }, 2000);
-  }
+  if (copied) previous?.remove();
   return copied;
 }
 
@@ -336,6 +332,7 @@ export function mountDiagnostics(parent) {
         filter();
       };
     });
+    let copySequence = 0, lastCopied;
     list.onclick = async e => {
       const button = e.target.closest('button');
       if (!button) return;
@@ -345,9 +342,17 @@ export function mountDiagnostics(parent) {
         saveFile('tts-turn-' + shown[item.dataset.index].id + '.txt', text, 'text/plain;charset=utf-8');
         return;
       }
-      const copied = await copyTurn(button, text);
-      if (copied != null && button.isConnected) {
-        status.textContent = copied ? '已复制本轮日志' : '未复制，请使用本轮下方的文本框或保存按钮。';
+      const id = ++copySequence;
+      const current = () => id === copySequence && item.isConnected && item.open && !item.closest('[inert], [hidden]');
+      if (lastCopied) lastCopied.textContent = '复制本轮';
+      status.textContent = '';
+      const copied = await copyTurn(button, text, current);
+      if (!current()) return;
+      status.textContent = copied ? '已复制本轮日志' : '未复制，请使用本轮下方的文本框或保存按钮。';
+      if (copied) {
+        lastCopied = button;
+        button.textContent = '已复制';
+        setTimeout(() => { if (id === copySequence) button.textContent = '复制本轮'; }, 2000);
       }
     };
     exportButton.onclick = () => update(null, exportButton);
