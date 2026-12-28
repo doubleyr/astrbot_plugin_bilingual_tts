@@ -1,6 +1,18 @@
 import { state, viewState } from './store.js';
 import { impactedPlans, outputs } from './models.js';
 const $ = (s) => document.querySelector(s);
+// Embedded plugin views may only support the synchronous clipboard command.
+export function copyFieldSelection(field) {
+  try {
+    field.focus({ preventScroll: true });
+    field.select();
+    field.setSelectionRange(0, field.value.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  }
+}
+
 const paths = {
   book: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
   rule: 'M6 4h2m8 0h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2M8 2h8v5H8zM8 12h8m-8 5h5',

@@ -3,6 +3,7 @@ import {
   action,
   backTopBtn,
   configureDialogs,
+  copyFieldSelection,
   dialog,
   dismiss,
   esc,
@@ -175,15 +176,7 @@ function showExternalLink(url) {
   const status = note.querySelector('[role=status]');
   const copyBtn = note.querySelector('[data-a=copyLink]');
   function copyField() {
-    field.focus({ preventScroll: true });
-    field.select();
-    field.setSelectionRange(0, field.value.length);
-    let copied = false;
-    try {
-      copied = document.execCommand('copy');
-    } catch {
-      copied = false;
-    }
+    const copied = copyFieldSelection(field);
     if (!copied && navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(url).then(
         () => {

@@ -29,13 +29,10 @@ async def check_enterprise(event, path, platform, chat, deliver):
                 await plugin.on_after_message_sent(target)
             status = platform.reply_state(target).log["status"]
             assert status == expected, (target.get_platform_name(), fault, status, calls)
-            assert bool(plugin.rhythm.group_last_voice_ts) == (fault == "ok" and bool(target.get_group_id()))
+            plugin.synthesis.synthesize_with_custom_tts.assert_awaited_once()
+            assert bool(plugin.rhythm.group_last_synthesis) == bool(target.get_group_id())
             if fault == "text":
-                # A synchronous rejection may precede admission to the service.
-                assert plugin.synthesis.synthesize_with_custom_tts.await_count <= 1
                 assert not platform.reply_state(target).pending
-            else:
-                plugin.synthesis.synthesize_with_custom_tts.assert_awaited_once()
             assert calls == (["body"] if fault == "text" else ["upload"] if fault in ("upload", "disable")
                              else ["upload", "voice"]), (fault, calls)
 

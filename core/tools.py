@@ -159,7 +159,7 @@ class SpeechTool:
             reply.native = None
         if stopped():
             if (speech := reply.take_pending()) is not None:
-                delivery._abort_deferred(speech)
+                delivery._discard_audio(speech)
                 step(event, "delivery", "cancelled", outcome="cancelled")
             if state.queued_narration() and not state.already_sent():
                 reply.final = FinalBody(state.narration, "")

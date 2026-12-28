@@ -261,8 +261,8 @@ function advancedSettings(p, rule) {
  <div>
  <div class="limits-card">
  <label class="control"><span class="lab">台词字数上限</span><input type="number" min="10" max="2000" data-key="limit" value="${esc(p.limit)}"></label>
- <label class="control"><span class="lab">群聊发声间隔（秒）</span><input type="number" min="0" max="3600" data-key="cooldown" value="${esc(p.cooldown)}"></label>
- <small class="effect">同一个群内两次发声的最短间隔，填 0 不限。</small></div>
+ <label class="control"><span class="lab">群聊合成间隔（秒）</span><input type="number" min="0" max="3600" data-key="cooldown" value="${esc(p.cooldown)}"></label>
+ <small class="effect">从开始合成计时，失败也计入。填 0 不限。</small></div>
  </div>
  </div>
  </details>`;

@@ -61,7 +61,7 @@ async def check_receipts(event, path, chat, deliver):
                     [] if expected == "sent" else ["明天见"]
                 )
                 assert all(route == ({"group_id": 55} if group else {"user_id": 7}) for route, _ in calls)
-                assert bool(plugin.rhythm.group_last_voice_ts) == bool(group and expected == "sent")
+                assert bool(plugin.rhythm.group_last_synthesis) == bool(group)
                 if fault == "no_id":
                     row, = plugin.rhythm.logs.export()
                     assert not plugin.rhythm.voice_transcripts and "private" not in str(row)
@@ -129,7 +129,7 @@ async def check_receipts(event, path, chat, deliver):
                 assert [row[1:] for row in calls if row[0] == "body"] == (
                     [] if mode == "voice_only" and not fault else [(*route, "明天见")]
                 )
-                assert bool(plugin.rhythm.group_last_voice_ts) == (expected == "sent")
+                assert plugin.rhythm.group_last_synthesis
 
     class MisskeyHTTP:
         closed = False
@@ -194,7 +194,7 @@ async def check_receipts(event, path, chat, deliver):
                         assert data.get("fileId") == ("clip" if action == "voice" else None)
                         assert data["toRoomId"] == "55" if kind == "room" else data["toUserId"] == "U7"
                 if kind == "room":
-                    assert bool(plugin.rhythm.group_last_voice_ts) == (expected == "sent")
+                    assert plugin.rhythm.group_last_synthesis
 
 
 async def check_onebot(event, path, platform, chat, deliver):

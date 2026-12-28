@@ -114,19 +114,24 @@ def _host_matches_suffix(host: str, suffixes: tuple[str, ...]) -> bool:
 
 def _validate_preview_url(url: str, protocol: str, base_url: str) -> str:
     raw = str(url or "").strip()
-    if not raw or len(raw) > 2048:
+    # A relay can percent-encode a complete, signed sample URL in its query.
+    if not raw or len(raw) > 8192:
         raise ValueError("试听链接无效")
     parsed = urllib.parse.urlsplit(raw)
     if parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError("仅支持安全的 HTTPS 试听链接")
     host = parsed.hostname.lower().rstrip(".")
     allowed = list(_PREVIEW_ALLOWED_SUFFIXES.get(protocol, ()))
+    relay = ""
     try:
         base_host = urllib.parse.urlsplit(_clean_base_url(base_url, "")).hostname
         if base_host:
-            allowed.append(base_host.lower().rstrip("."))
+            relay = base_host.lower().rstrip(".")
+            allowed.append(relay)
     except ValueError:
         pass
+    if len(raw) > 2048 and not (host == relay and parsed.path.endswith("/__tts_sample")):
+        raise ValueError("试听链接无效")
     if not _host_matches_suffix(host, tuple(allowed)):
         raise ValueError("试听音频域名不在该服务商允许范围内")
     return raw
@@ -861,7 +866,7 @@ class VoiceDiscovery:
             except ValueError:
                 raise
             except asyncio.TimeoutError:
-                raise ValueError("获取试听音频超时，请检查网络或代理") from None
+                raise ValueError("下载样音超时。请重新搜索，使用中转时请确认它也支持样音下载。") from None
             except Exception as exc:
                 raise ValueError(f"获取试听音频失败（{type(exc).__name__}）") from None
         raise ValueError("试听音频重定向次数过多")

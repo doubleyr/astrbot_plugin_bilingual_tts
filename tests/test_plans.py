@@ -755,11 +755,9 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         settings["group_cooldown"] = interval
         self.assertTrue((await self.save(payload))["saved"])
         rhythm = ConversationRhythm(plans=self.plans, sessions=self.sessions)
-        speech = MagicMock()
         sender = event(sender="18")
         async with self.plans.voice_scope(sender):
-            key = rhythm.reserve_group(sender, speech)
-            rhythm.finish_group(key, speech, sent=True)
+            self.assertTrue(rhythm.try_start_synthesis(sender))
         commands = Commands(config=self.config, plans=self.plans, settings=self.settings,
                             sessions=MagicMock(), rhythm=rhythm)
         e = event()
@@ -781,7 +779,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertIn(f"方案输出：{label}", status)
                     self.assertIn(f"发声策略：智能判断 · {tier}（{scene}）", status)
-                    self.assertIn("群聊发声间隔：不限", status)
+                    self.assertIn("群聊合成间隔：不限", status)
 
     async def test_status_explains_probability_and_active_group_interval(self):
         for probability, meaning in (
@@ -794,7 +792,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
                     enable_smart_judge=False, speak_probability=probability, interval=60
                 )
                 self.assertIn(f"发声策略：按概率 · {probability}%（{meaning}）", status)
-                self.assertIn("群聊发声间隔：60 秒（本群暂缓发声）", status)
+                self.assertIn("群聊合成间隔：60 秒（本群暂缓发声）", status)
 
     async def test_only_global_switch_can_be_changed_from_chat(self):
         commands = Commands(config=self.config, plans=self.plans, settings=self.settings,

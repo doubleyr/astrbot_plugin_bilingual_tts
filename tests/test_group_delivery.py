@@ -1,7 +1,8 @@
-"""Group activity is shared by plans and expires with the pending audio."""
+"""Group intervals track synthesis starts independently of delivery and audio cleanup."""
 import asyncio
 import gc
 import tempfile
+import time
 import unittest
 import weakref
 from contextlib import nullcontext
@@ -61,36 +62,62 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
             async with config.plans.voice_scope(e1):
                 self.assertFalse(rhythm.is_group_in_cooldown(e1))
 
-    def test_identical_parallel_clips_finish_independently(self):
-        plans, rhythm, _, _, _, event = chat.ProductTests().stack()
-        first, second = Speech("同一句"), Speech("同一句")
-        key = rhythm.reserve_group(event, first)
-        self.assertEqual(key, rhythm.reserve_group(event, second))
-        plans.get_group_cooldown.return_value = 5
-        with patch.dict(rhythm.finish_group.__globals__, time=NS(monotonic=lambda: now)):
-            now = 100
-            rhythm.finish_group(key, first, sent=True)
-            now += 10
-            rhythm.finish_group(key, first, sent=True)
-            self.assertTrue(rhythm.is_group_in_cooldown(event))
-            rhythm.finish_group(key, second)
-            self.assertFalse(rhythm.is_group_in_cooldown(event))
-            self.assertEqual(rhythm.group_last_voice_ts[key], 100)
-        self.assertFalse(rhythm.in_flight)
-
-    def test_abandoned_turn_does_not_keep_a_group_or_other_speakers(self):
-        plans, rhythm, _, _, _, event = chat.ProductTests().stack()
-        first, second = Speech("同一句"), Speech("同一句")
-        rhythm.reserve_group(event, first)
-        rhythm.reserve_group(event, second)
+    def service_stack(self, limit):
+        plans, rhythm, _, _, delivery, event = chat.ProductTests().stack()
         plans.get_group_cooldown.return_value = 60
-        del first
-        gc.collect()
-        self.assertTrue(rhythm.is_group_in_cooldown(event))
-        del second
-        gc.collect()
+        plans.voice["tts_provider_id"] = "shared"
+        plans.config["tts_concurrency"] = limit
+        delivery.synthesis = chat.Synthesizer(plans=plans, files=None, catalog=None, library=None, http=None)
+        delivery.synthesis.provider_audio = AsyncMock(return_value=__file__)
+        return rhythm, delivery, event
+
+    async def test_concurrent_waiters_check_the_interval_when_service_slots_open(self):
+        rhythm, delivery, first = self.service_stack(2)
+        second = NS(get_self_id=first.get_self_id, is_stopped=lambda: False)
+        syn = delivery.synthesis
+        with patch.object(chat.delivery_module, "send_record", AsyncMock(return_value=True)) as send:
+            async with syn.speech_slot(service=("host", "shared")), syn.speech_slot(service=("host", "shared")):
+                replies = [asyncio.create_task(delivery.speak(e, Speech("晚安"))) for e in (first, second)]
+                await asyncio.sleep(0)
+                self.assertFalse(rhythm.is_group_in_cooldown(first))
+                self.assertTrue(all(not task.done() for task in replies))
+            self.assertCountEqual(await asyncio.gather(*replies), [True, False])
+            send.assert_awaited_once()
+        syn.provider_audio.assert_awaited_once()
+        self.assertEqual(rhythm.delivery_counts, {"sent": 1, "cooldown": 1})
+        self.assertFalse(syn._slots)
+
+    async def test_queue_timeout_and_revocation_do_not_start_an_interval(self):
+        rhythm, delivery, event = self.service_stack(1)
+        self.assertFalse(await delivery.speak(event, Speech("超时"), submitted=time.monotonic() - 31))
+        self.assertEqual(rhythm.delivery_counts, {"busy": 1})
+        syn = delivery.synthesis
+        async with syn.speech_slot(service=("host", "shared")):
+            waiting = asyncio.create_task(delivery.speak(event, Speech("撤权")))
+            await asyncio.sleep(0)
+            self.assertFalse(waiting.done())
+            delivery.plans.still_allowed.return_value = False
+        self.assertFalse(await waiting)
+        syn.provider_audio.assert_not_awaited()
         self.assertFalse(rhythm.is_group_in_cooldown(event))
-        self.assertFalse(rhythm.in_flight)
+        self.assertEqual(rhythm.delivery_counts, {"busy": 1, "blocked": 1})
+
+    def test_zero_interval_restarts_clock_and_private_chats_never_do(self):
+        plans, rhythm, _, _, _, event = chat.ProductTests().stack()
+        with patch.dict(rhythm.try_start_synthesis.__globals__, time=NS(monotonic=lambda: now)):
+            now = 100
+            self.assertTrue(rhythm.try_start_synthesis(event))
+            now += 2
+            self.assertTrue(rhythm.try_start_synthesis(event))
+            plans.get_group_cooldown.return_value = 5
+            now += 4
+            self.assertFalse(rhythm.try_start_synthesis(event))
+            now += 1
+            self.assertTrue(rhythm.try_start_synthesis(event))
+        rhythm.sessions.extract_event_identity.return_value = ("private", "", "u1", "")
+        self.assertTrue(rhythm.try_start_synthesis(event))
+        self.assertTrue(rhythm.try_start_synthesis(event))
+        self.assertEqual(len(rhythm.group_last_synthesis), 1)
 
     def pending_stack(self, output="text_then_voice"):
         plans, rhythm, _, tool, delivery, event = chat.ProductTests().stack(output=output)
@@ -155,11 +182,7 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(path, delivery.files._timers)
             self.assertFalse(speech.audio_path)
             self.assertTrue(config.plans.still_allowed(other))
-            self.assertFalse(rhythm.is_group_in_cooldown(other))
-            self.assertFalse(rhythm.group_last_voice_ts)
-            new = Speech("新回复")
-            key = rhythm.reserve_group(other, new)
-            self.assertIsNotNone(key)
+            self.assertTrue(rhythm.is_group_in_cooldown(other))
             await config.edit_plan(status="enabled")
             with patch.object(chat.delivery_module, "send_record", AsyncMock()) as send:
                 await delivery.on_after_message_sent(first)
@@ -167,8 +190,6 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(rhythm.is_group_in_cooldown(other))
             self.assertEqual(state.log["status"], "blocked")
             self.assertEqual(rhythm.delivery_counts["blocked"], 1)
-            rhythm.finish_group(key, new)
-            self.assertFalse(rhythm.is_group_in_cooldown(other))
 
     async def test_disabling_after_a_clip_is_claimed_waits_for_the_platform_result(self):
         config, first, other, rhythm, delivery, path = await self.waiting_for_receipt()
@@ -186,11 +207,10 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(path, delivery.files._timers)
             async with config.plans.voice_scope(other):
                 self.assertTrue(rhythm.is_group_in_cooldown(other))
-                self.assertFalse(rhythm.group_last_voice_ts)
+                started_at = rhythm.group_last_synthesis.copy()
                 release.set()
                 await asyncio.wait_for(work, 1)
-                self.assertFalse(rhythm.in_flight)
-                self.assertTrue(rhythm.group_last_voice_ts)
+                self.assertEqual(rhythm.group_last_synthesis, started_at)
                 self.assertEqual(rhythm.delivery_counts["sent"], 1)
 
     async def test_no_body_callback_releases_simple_and_native_turns(self):
@@ -215,26 +235,23 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
                         await event.send(event.result)
                     self.assertEqual(state.pending.audio_path, path)
                 self.assertTrue(rhythm.is_group_in_cooldown(event))
+                started_at, = rhythm.group_last_synthesis.values()
+                with patch.dict(rhythm.try_start_synthesis.__globals__, time=NS(monotonic=lambda: started_at + 5)):
+                    self.assertIsNotNone(state.pending)
+                    self.assertTrue(rhythm.try_start_synthesis(event))
                 async with asyncio.timeout(2):
                     while Path(path).exists():
                         await asyncio.sleep(.005)
                 self.assertIsNone(state.pending)
-                self.assertFalse(rhythm.group_last_voice_ts)
-                self.assertFalse(rhythm.is_group_in_cooldown(event))
                 self.assertEqual(rhythm.delivery_counts["expired"], 1)
                 self.assertEqual(state.log["status"], "body_expired")
-                new = Speech("晚安")
-                key = rhythm.reserve_group(event, new)
                 with patch.object(chat.delivery_module, "send_record", AsyncMock()) as send:
                     if native:
                         await delivery.handle_bilingual_tts(event)
                         await event.send(event.result)
                     await delivery.on_after_message_sent(event)
                     send.assert_not_called()
-                self.assertTrue(rhythm.is_group_in_cooldown(event))
-                self.assertFalse(rhythm.group_last_voice_ts)
-                rhythm.finish_group(key, new)
-                self.assertFalse(rhythm.is_group_in_cooldown(event))
+                self.assertEqual(list(rhythm.group_last_synthesis.values()), [started_at + 5])
 
     async def test_both_sync_modes_hold_the_presenter_until_synthesis_finishes(self):
         for mode in ("text_then_voice", "voice_then_text"):
@@ -253,7 +270,7 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
                     presenter = asyncio.create_task(delivery.handle_bilingual_tts(event))
                     await asyncio.wait_for(started.wait(), 1)
                     self.assertFalse(presenter.done())
-                    self.assertTrue(rhythm.in_flight)
+                    self.assertTrue(rhythm.is_group_in_cooldown(event))
                     self.assertIsNone(state.pending)
                     send.assert_not_called()
                     release.set()
@@ -269,8 +286,7 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
                     await delivery.on_after_message_sent(event)
                     send.assert_awaited_once()
                 delivery.synthesis.provider_audio.assert_awaited_once()
-                self.assertFalse(rhythm.in_flight)
-                self.assertTrue(rhythm.group_last_voice_ts)
+                self.assertTrue(rhythm.is_group_in_cooldown(event))
 
     async def test_only_host_cancellation_cancels_the_presenter(self):
         for mode in ("text_then_voice", "voice_then_text"):
@@ -315,12 +331,11 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(cancelled.is_set())
                     delivery.synthesis.provider_audio.assert_awaited_once()
                     self.assertIsNone(state.pending)
-                    self.assertFalse(rhythm.in_flight)
-                    self.assertFalse(rhythm.group_last_voice_ts)
+                    self.assertTrue(rhythm.is_group_in_cooldown(event))
                     if source == "provider":
                         self.assertEqual(rhythm.delivery_counts, {"cancelled": 1})
 
-    async def test_synthesis_timeout_releases_group_and_keeps_the_body(self):
+    async def test_synthesis_timeout_keeps_the_interval_and_the_body(self):
         for mode in ("text_then_voice", "voice_then_text"):
             with self.subTest(mode=mode):
                 rhythm, _, delivery, event, _ = self.pending_stack(mode)
@@ -340,8 +355,7 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 delivery.synthesis.provider_audio.assert_awaited_once()
                 self.assertEqual(rhythm.delivery_counts, {"synthesis": 1})
                 self.assertIsNone(state.pending)
-                self.assertFalse(rhythm.in_flight)
-                self.assertFalse(rhythm.group_last_voice_ts)
+                self.assertTrue(rhythm.is_group_in_cooldown(event))
 
     async def test_only_one_matching_callback_can_claim_inflight_audio(self):
         rhythm, _, delivery, event, path = self.pending_stack()
@@ -366,7 +380,7 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
             first = asyncio.create_task(delivery.on_after_message_sent(event))
             await asyncio.wait_for(started.wait(), 1)
             self.assertIsNone(state.pending)
-            self.assertTrue(rhythm.in_flight)
+            self.assertTrue(rhythm.is_group_in_cooldown(event))
             await asyncio.wait_for(delivery.on_after_message_sent(event), 1)
             send.assert_awaited_once()
             release.set()
@@ -376,7 +390,6 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
         delivery.synthesis.provider_audio.assert_awaited_once()
         self.assertEqual(state.log["status"], "sent")
         self.assertEqual(rhythm.delivery_counts, {"sent": 1})
-        self.assertFalse(rhythm.in_flight)
 
     async def test_rejected_or_timed_out_last_body_segment_discards_ready_audio(self):
         for failure in (False, TimeoutError()):
@@ -398,13 +411,12 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
                             await event.send(NS(chain=[last]))
                     # Some adapters never invoke the final hook after a failure.
                     self.assertIsNone(state.pending)
-                    self.assertFalse(rhythm.in_flight)
                     self.assertTrue(expiry.cancelled())
                     self.assertIn(path, delivery.files._timers)
                     await delivery.on_after_message_sent(event)
                     send.assert_not_called()
                 self.assertEqual(state.log["status"], "unconfirmed")
-                self.assertFalse(rhythm.group_last_voice_ts)
+                self.assertTrue(rhythm.is_group_in_cooldown(event))
                 delivery.synthesis.provider_audio.assert_awaited_once()
 
     async def test_voice_timeout_after_body_never_retries(self):
@@ -419,8 +431,7 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(state.send_unknown)
         self.assertIsNone(state.pending)
         self.assertIn(path, delivery.files._timers)
-        self.assertFalse(rhythm.in_flight)
-        self.assertFalse(rhythm.group_last_voice_ts)
+        self.assertTrue(rhythm.is_group_in_cooldown(event))
         delivery.synthesis.provider_audio.assert_awaited_once()
 
     async def test_late_callback_before_timer_tick_cannot_start_a_send(self):
@@ -431,8 +442,7 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await delivery.flush_pending_voice(event))
             send.assert_not_called()
         self.assertTrue(Path(path).exists())
-        self.assertFalse(rhythm.in_flight)
-        self.assertFalse(rhythm.group_last_voice_ts)
+        self.assertTrue(rhythm.is_group_in_cooldown(event))
 
     async def test_confirmed_clip_is_owned_by_send_until_it_finishes(self):
         rhythm, _, delivery, event, path = self.pending_stack()
@@ -443,13 +453,11 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.08)
             self.assertTrue(Path(path).is_file())
             self.assertTrue(rhythm.is_group_in_cooldown(event))
-            self.assertFalse(rhythm.group_last_voice_ts)
             return True
 
         with patch.object(chat.delivery_module, "send_record", slow_send):
             self.assertTrue(await delivery.flush_pending_voice(event))
-        self.assertTrue(rhythm.group_last_voice_ts)
-        self.assertFalse(rhythm.in_flight)
+        self.assertTrue(rhythm.is_group_in_cooldown(event))
         self.assertFalse(rhythm.delivery_counts["expired"])
 
     async def test_timer_never_retains_the_reply(self):
@@ -461,5 +469,5 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
         del event
         gc.collect()
         self.assertIsNone(pending())
-        self.assertFalse(rhythm.is_group_in_cooldown(NS(get_self_id=lambda: "A")))
+        self.assertTrue(rhythm.is_group_in_cooldown(NS(get_self_id=lambda: "A")))
         self.assertTrue(Path(path).is_file())

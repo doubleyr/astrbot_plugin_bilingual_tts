@@ -122,7 +122,7 @@ class ReplyDelivery:
         state = reply_state(event)
         if state.receipt:
             state.receipt.restore(event)
-        state.receipt = BodyReceipt(event, result, cancel_voice=self._abort_deferred)
+        state.receipt = BodyReceipt(event, result, cancel_voice=self._discard_audio)
         step(event, "body", "waiting_body")
 
     async def handle_bilingual_tts(self, event):
@@ -291,19 +291,13 @@ class ReplyDelivery:
         if state:
             state.take_pending()
         if revoked:
-            self._abort_deferred(speech)
+            self._discard_audio(speech)
             if not self.plans.closing:
                 self.rhythm.delivery_counts["blocked"] += 1
                 step_state(state, "delivery", "blocked", outcome="blocked")
             return
-        self._release(speech)
         self.rhythm.delivery_counts["expired"] += 1
         step_state(state, "delivery", "body_expired", outcome="body_expired")
-
-    def _release(self, speech, sent=False):
-        key, speech.gkey = speech.gkey, None
-        if key is not None:
-            self.rhythm.finish_group(key, speech, sent)
 
     def _discard_audio(self, speech, *, unknown=False):
         path, speech.audio_path = speech.audio_path, ""
@@ -314,10 +308,6 @@ class ReplyDelivery:
         else:
             delay = CACHE_DELETE_DELAY_SEC if unknown else AFTER_SENT_DELETE_DELAY_SEC
             self.files.schedule_cache_cleanup(path, delay=delay)
-
-    def _abort_deferred(self, speech):
-        self._release(speech)
-        self._discard_audio(speech)
 
     def _can_deliver(self, event):
         return voice_allowed(event, self.plans)
@@ -337,25 +327,23 @@ class ReplyDelivery:
             service=("direct", direct) if direct else ("host", self.plans.voice.get("tts_provider_id")),
         )
 
-    async def _synthesize(self, event, speech, queued):
+    async def _synthesize(self, event, speech, queued) -> str | None:
         async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC, event, queued=queued) as remaining:
             self.queue.waiting_for_slot.discard(id(event))
             if not self._can_deliver(event):
                 raise RuntimeError("语音权限已变更")
+            direct = self.plans.uses_direct_model()
+            service = (self.plans.get_active_custom_tts_model() if direct
+                       else self.catalog.connected_provider(self.plans.voice.get("tts_provider_id")))
+            if not service:
+                raise RuntimeError("语音服务不可用")
+            if not self.rhythm.try_start_synthesis(event):
+                return None
             start = time.monotonic()
             step(event, "synthesis", "started", budget=TTS_TIMEOUT_SEC)
             try:
-                if self.plans.uses_direct_model():
-                    model = self.plans.get_active_custom_tts_model()
-                    if not model:
-                        raise RuntimeError("语音服务不可用")
-                    work = self.synthesis.synthesize_with_custom_tts(model, speech.text, total_timeout=remaining)
-                else:
-                    provider = self.catalog.connected_provider(self.plans.voice.get("tts_provider_id"))
-                    if not provider:
-                        raise RuntimeError("语音服务不可用")
-                    work = self.synthesis.provider_audio(provider, speech.text, total_timeout=remaining)
-                task = asyncio.create_task(work)
+                synthesize = self.synthesis.synthesize_with_custom_tts if direct else self.synthesis.provider_audio
+                task = asyncio.create_task(synthesize(service, speech.text, total_timeout=remaining))
                 self._synthesizing.add(task)
                 try:
                     path = await asyncio.wait_for(task, remaining)
@@ -381,9 +369,13 @@ class ReplyDelivery:
         try:
             work = self._synthesize(event, speech, time.monotonic() - started)
             if deadline is None:
-                speech.audio_path = await work
+                path = await work
             else:
-                speech.audio_path = await asyncio.wait_for(work, max(0, deadline - time.monotonic()))
+                path = await asyncio.wait_for(work, max(0, deadline - time.monotonic()))
+            if path is None:
+                status = "cooldown"
+                return False
+            speech.audio_path = path
             # A provider can return a file even after its caller was cancelled.
             if asyncio.current_task().cancelling():
                 raise asyncio.CancelledError
@@ -426,9 +418,7 @@ class ReplyDelivery:
             if status:
                 if state.pending is speech:
                     state.take_pending()
-                if speech.gkey is not None:
-                    self._release(speech)
-                    self._outcome(event, status, started, detail)
+                self._outcome(event, status, started, detail)
                 self._discard_audio(speech)
 
     async def speak(self, event, speech, *, submitted=None, deadline=None):
@@ -436,10 +426,6 @@ class ReplyDelivery:
         started = time.monotonic() if submitted is None else submitted
         if not self._can_deliver(event):
             self._outcome(event, "blocked")
-            return False
-        speech.gkey = self.rhythm.reserve_group(event, speech)
-        if speech.gkey is None:
-            self._outcome(event, "cooldown")
             return False
         if submitted is not None:
             self.queue.waiting_for_slot.add(id(event))
@@ -501,7 +487,6 @@ class ReplyDelivery:
                 logger.warning(f"[{PLUGIN_DISPLAY_NAME}] {detail} ({type(exc).__name__})")
             return False
         finally:
-            self._release(speech, status == "sent")
             self._outcome(event, status, started, detail)
             self._discard_audio(speech, unknown=status == "unknown")
 
@@ -520,7 +505,7 @@ class ReplyDelivery:
             # submit the file or remove it from under the first sender.
             state.take_pending()
             if not self._can_deliver(event):
-                self._abort_deferred(speech)
+                self._discard_audio(speech)
                 self._outcome(event, "blocked")
                 return False
             if speech.audio_path:

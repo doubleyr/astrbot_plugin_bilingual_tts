@@ -165,7 +165,7 @@ class PromptBuilder:
             state.blocked = reason
             self._decision(event, "unsupported_platform")
         elif self.rhythm.is_group_in_cooldown(event):
-            state.blocked = "群聊语音冷却中"
+            state.blocked = "群聊合成冷却中"
             self._decision(event, "cooldown")
         elif smart:
             state.threshold = self.plans.get_speak_tendency()

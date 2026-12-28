@@ -44,11 +44,10 @@ from .validation import clamp_int, normalize_proxy_url
 
 @dataclass(eq=False, repr=False)
 class DeferredSpeech:
-    """One owner for the group reservation and resulting file."""
+    """Audio requested for a reply, optionally held for its body receipt."""
     text: str
     after_body: bool = False
     audio_path: str = ""
-    gkey: tuple[str, str] | str | None = None
     expires_at: float = 0
 
 

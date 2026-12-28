@@ -1,12 +1,10 @@
-"""Cooldown reservations, recent transcripts."""
+"""Group synthesis intervals and recent transcripts."""
 
 from __future__ import annotations
 
 import time
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
-from functools import partial
-from weakref import ref
 
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.message_components import Plain, Record
@@ -35,10 +33,8 @@ class ConversationRhythm:
     def __init__(self, *, plans: VoicePlans, sessions: SessionDirectory):
         self.plans = plans
         self.sessions = sessions
-        self.group_last_voice_ts: dict[tuple[str, str], float] = {}
+        self.group_last_synthesis: dict[tuple[str, str], float] = {}
         self._last_cooldown_prune_ts: float = 0.0
-        # Identical utterances can overlap. A slot belongs to one attempt, not its text.
-        self.in_flight: dict[tuple[str, str], set[ref]] = {}
         self.voice_transcripts: OrderedDict[tuple[str, str], list[_Transcript]] = OrderedDict()
         self.delivery_counts = Counter()
         self.decisions = Counter()
@@ -64,46 +60,32 @@ class ConversationRhythm:
         return ""
 
     def _prune_expired_cooldowns(self, now: float):
-        if len(self.group_last_voice_ts) < 256 or (now - self._last_cooldown_prune_ts) < 60.0:
+        if len(self.group_last_synthesis) < 256 or (now - self._last_cooldown_prune_ts) < 60.0:
             return
         self._last_cooldown_prune_ts = now
-        expired = [k for k, ts in self.group_last_voice_ts.items() if (now - ts) >= 3600]
+        expired = [k for k, ts in self.group_last_synthesis.items() if (now - ts) >= 3600]
         for k in expired:
-            self.group_last_voice_ts.pop(k, None)
+            self.group_last_synthesis.pop(k, None)
+
+    def _cooling_down(self, key, now):
+        last = self.group_last_synthesis.get(key)
+        return last is not None and now - last < self.plans.get_group_cooldown()
 
     def is_group_in_cooldown(self, event):
-        interval = self.plans.get_group_cooldown()
-        key = self._get_group_key(event) if interval else ""
-        return bool(key and self._busy(key, interval))
+        return self._cooling_down(self._get_group_key(event), time.monotonic())
 
-    def _busy(self, key, interval):
-        last = self.group_last_voice_ts.get(key)
-        return key in self.in_flight or (last is not None and time.monotonic() - last < interval)
-
-    def reserve_group(self, event, speech):
-        """All group turns contribute activity. Only the incoming plan decides whether to wait."""
-        interval = self.plans.get_group_cooldown()
+    def try_start_synthesis(self, event):
+        """Check and record in one event-loop turn, after admission to the service."""
         key = self._get_group_key(event)
-        if key:
-            if interval and self._busy(key, interval):
-                return None
-            self.in_flight.setdefault(key, set()).add(ref(speech, partial(self._release, key)))
-        return key
-
-    def _release(self, key, owner):
-        active = self.in_flight.get(key)
-        if not active or owner not in active:
+        if not key:
+            return True
+        now = time.monotonic()
+        if self._cooling_down(key, now):
             return False
-        active.remove(owner)
-        if not active:
-            del self.in_flight[key]
+        # An unlimited plan can still be followed by a plan with an interval.
+        self.group_last_synthesis[key] = now
+        self._prune_expired_cooldowns(now)
         return True
-
-    def finish_group(self, key, speech, sent=False):
-        if key and self._release(key, ref(speech)) and sent:
-            now = time.monotonic()
-            self.group_last_voice_ts[key] = now
-            self._prune_expired_cooldowns(now)
 
     def delivery_key(self, event: AstrMessageEvent, *, group=False):
         umo, group_id, _, canonical = self.sessions.extract_event_identity(event)
@@ -194,7 +176,7 @@ class ConversationRhythm:
         c = self.delivery_counts
         return (
             f"语音（本实例）接口正常返回 {c['sent']}，合成失败 {c['synthesis']}，"
-            f"发送异常 {c['send']}，未知 {c['unknown']}，忙碌 {c['busy']}，群聊间隔内跳过 {c['cooldown']}，"
+            f"发送异常 {c['send']}，未知 {c['unknown']}，忙碌 {c['busy']}，群聊合成间隔内跳过 {c['cooldown']}，"
             f"过期 {c['expired']}，拦截 {c['blocked']}，取消 {c['cancelled']}"
         )
 
@@ -204,5 +186,4 @@ class ConversationRhythm:
         self.decisions.clear()
         self.delivery_counts.clear()
         self.voice_transcripts.clear()
-        self.group_last_voice_ts.clear()
-        self.in_flight.clear()
+        self.group_last_synthesis.clear()
