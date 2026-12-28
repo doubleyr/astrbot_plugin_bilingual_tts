@@ -100,10 +100,45 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rhythm.delivery_counts, {"sent": 1, "cooldown": 1})
         self.assertFalse(syn._slots)
 
+    def assert_queue_outcome(self, delivery, expected):
+        report = delivery.diagnostics()
+        row, = report["recent"]
+        self.assertEqual(
+            [(s["stage"], s["status"]) for s in row["steps"] if s["stage"] in ("queue", "delivery")],
+            [("queue", expected), ("delivery", expected)],
+        )
+        self.assertEqual(row["status"], expected)
+        self.assertEqual(report["counts"], {expected: 1})
+
+    async def test_full_queue_and_wait_timeout_keep_text_and_report_distinct_outcomes(self):
+        for waiters, expected in ((64, "busy"), (0, "expired")):
+            with self.subTest(waiters=waiters):
+                rhythm, delivery, event = self.service_stack(1)
+                syn = delivery.synthesis
+                self.simple_reply(event)
+
+                async def wait_for_slot():
+                    async with syn.speech_slot():
+                        pass
+
+                async with asyncio.TaskGroup() as group, syn.speech_slot():
+                    for _ in range(waiters):
+                        group.create_task(wait_for_slot())
+                    await asyncio.sleep(0)
+                    with patch.dict(syn.speech_slot.__wrapped__.__globals__, TTS_QUEUE_SEC=0.02):
+                        await delivery.handle_bilingual_tts(event)
+                self.assertEqual(event.result.chain, [chat.Plain("正文")])
+                await event.send(event.result)
+                await delivery.on_after_message_sent(event)
+                self.assert_queue_outcome(delivery, expected)
+                syn.provider_audio.assert_not_awaited()
+                self.assertFalse(rhythm.is_group_in_cooldown(event))
+                self.assertFalse(syn._slots)
+
     async def test_queue_timeout_and_revocation_do_not_start_an_interval(self):
         rhythm, delivery, event = self.service_stack(1)
         self.assertFalse(await delivery.speak(event, Speech("超时"), submitted=time.monotonic() - 31))
-        self.assertEqual(rhythm.delivery_counts, {"busy": 1})
+        self.assert_queue_outcome(delivery, "expired")
         syn = delivery.synthesis
         async with syn.speech_slot(service=("host", "shared")):
             waiting = asyncio.create_task(delivery.speak(event, Speech("撤权")))
@@ -113,7 +148,7 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await waiting)
         syn.provider_audio.assert_not_awaited()
         self.assertFalse(rhythm.is_group_in_cooldown(event))
-        self.assertEqual(rhythm.delivery_counts, {"busy": 1, "blocked": 1})
+        self.assertEqual(rhythm.delivery_counts, {"expired": 1, "blocked": 1})
 
     def test_zero_interval_restarts_clock_and_private_chats_never_do(self):
         plans, rhythm, _, _, _, event = chat.ProductTests().stack()

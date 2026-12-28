@@ -27,7 +27,7 @@ from ..defaults import (
 from .catalog import ProviderCatalog
 from .cleaning import SpeechCleaner
 from .diagnostics import content, model_done, step, step_state
-from .errors import SpeechQueueFull, preview_error
+from .errors import SpeechQueueError, preview_error
 from .files import AudioFiles
 from .outbound import BodyReceipt, DeliveryBlocked, guard_webchat_close, rejected
 from .plans import VoicePlans
@@ -419,8 +419,8 @@ class ReplyDelivery:
                 raise
             # A cancelled provider request must still let the host deliver text.
             return False
-        except SpeechQueueFull:
-            status = "busy"
+        except SpeechQueueError as exc:
+            status = exc.status
             return False
         except Exception as exc:
             if not self._can_deliver(event):
