@@ -425,7 +425,7 @@ function previewAction(voice, rows) {
   const action = replay ? '回放' : host ? '核对并试听' : many ? '试听' : '生成试听';
   const hints = ['按原文朗读，不翻译。'];
   if (replay) hints.push('直接回放，不合成。');
-  if (host) hints.push('先核对托管服务，未变则回放。');
+  if (host) hints.push('先核对托管服务，有匹配缓存才回放，否则合成。');
   if (voice.sample_id)
     hints.push('合成会上传参考音频' + (usesText(cloneProtocol(voice)) ? '和原文' : '') + '。');
   if (service.protocol === 'minimax') hints.push('首次克隆可能另收费。');

@@ -429,7 +429,7 @@ function chooseTargets(p, create, initialTab) {
     create ? '新建草稿 · 选择目标' : '选择目标',
     `<small class="effect target-dialog-hint">留空不限，多组同时满足。</small><div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button><button id="tab2">发言人</button></div>
  <div id="qqEntry" hidden>
- <small>列表项绑定平台实例；裸填 QQ 号仅匹配 OneBot。</small>
+ <small>列表项绑定平台实例；未指定会话时，裸数字仅匹配 OneBot。</small>
  <textarea rows="2" id="entries" aria-label="添加发言人用户 ID" placeholder="QQ 号或 @实例ID/用户ID，多个用空格分隔"></textarea></div>${errorBox}
  <input type="search" id="search" aria-label="搜索目标" placeholder="搜索人格"><div id="choices"></div><div class="row" id="manual" hidden><input placeholder="完整会话 UMO" maxlength="1024"><button class="btn">添加</button></div>`,
     '<button id="reloadTargets" class="link">刷新列表</button>' + ok('确定')
