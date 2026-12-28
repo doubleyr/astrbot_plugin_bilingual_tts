@@ -60,8 +60,8 @@ function snapProb(val) {
 function strategyHint({ smart, threshold, prob }) {
   if (smart) return tendencies[5 - threshold][1];
   const hint = '模型同轮生成正文和台词，不按场景评分。';
-  if (!prob) return hint + '当前 0%，只发文字，不调语音服务。';
-  if (prob === 100) return hint + '台词有效时每轮都合成。';
+  if (!prob) return hint + '当前 0%，只发文字，不合成语音。';
+  if (prob === 100) return hint + '台词有效时每轮都尝试合成。';
   return hint + `收到台词后按 ${prob}% 概率合成。`;
 }
 const modeHint = p => p.advanced
