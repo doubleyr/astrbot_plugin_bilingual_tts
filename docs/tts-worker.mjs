@@ -15,7 +15,8 @@ function sampleAllowed(service, raw) {
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) return false;
   const { hostname, pathname } = url;
   if (service === 'fish') {
-    return hostname === 'platform.r2.fish.audio' || hostname === 'cdn.fish.audio' ||
+    return hostname === 'platform.r2.fish.audio' || hostname === 'public-platform.r2.fish.audio' ||
+      hostname === 'cdn.fish.audio' ||
       (/^[a-f0-9]{32}(?:\.eu)?\.r2\.cloudflarestorage\.com$/.test(hostname) &&
        /^\/fish-platform-data\/tasks?\//.test(pathname));
   }
