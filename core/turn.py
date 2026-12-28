@@ -325,7 +325,7 @@ class FinalBody:
 class ReplyState:
     """One event owns its decision, answer and at most one voice attempt."""
 
-    # Request. Only the initial decision can roll the dice.
+    # Request eligibility. Probability is evaluated later, on the single speech attempt.
     voice: VoiceSnapshot | None = None
     mode: str = ""
     decision: str = ""

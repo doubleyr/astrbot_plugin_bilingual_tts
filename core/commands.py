@@ -92,8 +92,8 @@ class Commands:
             mode_text = f"智能判断 · {tier}（{scene}）"
         else:
             prob = self.plans.get_speak_probability()
-            hint = {0: "只发文字", 100: "每轮尝试，仍需可用台词"}.get(prob, "抽中后仍需可用台词")
-            mode_text = f"按概率 · {prob}%（{hint}）"
+            hint = {0: "只发文字，不合成", 100: "有可用台词就尝试合成"}.get(prob, "抽中才尝试合成")
+            mode_text = f"按概率 · {prob}%（先生成正文和台词，不评分。{hint}）"
         adv_on = self.plans.get_enable_advanced_tts()
         pid = self.plans.voice.get("tts_provider_id", "") or "未选择语音服务"
         if self.plans.uses_direct_model():

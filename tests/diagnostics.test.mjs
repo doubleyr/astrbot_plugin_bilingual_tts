@@ -87,8 +87,11 @@ test('a missing submission has no inferred score and only eligible turns expect 
     const missing = turnReport({ status, steps: [{ ...steps[0], status: 'eligible' }, steps[1]] });
     assert.equal(missing.group, 'text');
     assert.match(missing.hint, /要求提交台词/);
-    const random = turnReport({ status, steps: [{ stage: 'decision', probability: 100 }] });
-    assert.doesNotMatch(random.reason, /评分|抽中/);
+    for (const probability of [0, 37, 100]) {
+      const random = turnReport({ status, steps: [{ stage: 'decision', status: 'eligible', probability }, steps[1]] });
+      assert.doesNotMatch(random.reason, /评分|抽中|收到台词/);
+      assert.match(random.hint, /要求提交台词/);
+    }
     for (const result of ['failed', 'unknown', 'rejected', 'unconfirmed']) {
       const broken = turnReport({ status, steps: [...steps, { stage: 'body', status: result }] });
       assert.equal(broken.group, 'attention');
@@ -128,11 +131,20 @@ test('do not confuse missing model evidence with an ordinary skip', () => {
   assert.match(afterQuery.reason, /2 分.*3 分/);
 });
 
-test('reasons use the turn evidence even at 0% or where a measurement is unavailable', () => {
-  const skipped = probability => turnReport({ status: 'probability', steps: [{ stage: 'decision', probability }] });
-  assert.match(skipped(0).reason, /0%.*只发文字/);
-  assert.match(skipped(37).reason, /37%.*未抽中/);
-  assert.doesNotMatch(skipped(null).reason, /%/);
+test('probability misses follow a script submission even at 0%', () => {
+  const skipped = (probability, draw) => turnReport({ status: 'probability', steps: [
+    { stage: 'decision', status: 'eligible', probability },
+    { stage: 'mode', status: 'tool' },
+    { stage: 'probability', status: 'missed', draw },
+    { stage: 'skip', status: 'probability' },
+  ] });
+  assert.match(skipped(0, null).reason, /已收到台词.*0%.*只发文字/);
+  assert.match(skipped(37, 0.7).reason, /已收到台词.*37%.*未抽中/);
+  assert.equal(skipped(37, 0.7).group, 'skipped');
+});
+
+test('reasons use the turn evidence where a measurement is unavailable', () => {
+  assert.doesNotMatch(turnReport({ status: 'probability', steps: [] }).reason, /收到台词|%/);
   assert.doesNotMatch(turnReport({ status: 'long', steps: [] }).reason, /undefined|NaN|\d/);
   const synthesis = turnReport({ status: 'synthesis', steps: [
     { stage: 'request', status: 'failed', http: 503 },

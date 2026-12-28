@@ -6,15 +6,16 @@ import { flushChanges } from './sync.js';
 import { bridge, bounded } from './bridge.js';
 
 const decisions = {
-  eligible: '等待模型回复', disabled: '总开关关闭', unmatched: '未匹配方案',
+  eligible: '已要求模型提交台词', disabled: '总开关关闭', unmatched: '未匹配方案',
   incomplete: '方案缺少配置', changed: '方案已更改',
   unsupported_platform: '当前平台或场景不支持',
-  cooldown: '群聊合成间隔内', probability: '未抽中',
+  cooldown: '群聊合成间隔内',
 };
 const skips = {
   invalid_rule: '清洗规则无效', conflicting_voice: '语音参数冲突，已保留正文',
   streaming_order: '流式输出无法保留指定顺序',
   no_tool: '无语音工具调用', no_tag: '无语音标签', score: '缺少评分或分数不足',
+  probability: '发声概率未命中', unfinished: '缺少完整正文',
   cooldown: '群聊合成间隔内', short: '没有可朗读内容', long: '超过字数上限',
 };
 const results = {
@@ -35,7 +36,7 @@ const labels = {
   ...decisions, ...skips, ...results, pending: '处理中', waiting_body: '等待正文回调',
   expired: '排队过期', body_expired: '等待正文回调超时',
   no_hook: '超过一分钟未见正文回调', incomplete_turn: '超过一分钟未见后续', unconfirmed: '正文未全部确认',
-  simple: '简单模式', tool: '工具模式',
+  simple: '简单模式', tool: '工具模式', selected: '通过', missed: '未通过',
   unfinished: '缺少完整正文或仍有其他工具任务', unchanged: '原样朗读',
   started: '开始', submitted: '已入队', ready: '就绪', returned: '正常返回', rejected: '拒收',
   failed: '失败', confirmed: '宿主已确认正文', receipt: '取得消息编号', accepted: '已受理',
@@ -43,12 +44,12 @@ const labels = {
   ...Object.fromEntries(Object.entries(outputs).map(([id, item]) => [id, item.label])),
 };
 const stages = {
-  decision: '判断', mode: '模式', skip: '跳过', model: '等待模型回复',
+  decision: '检查', mode: '模式', probability: '概率判断', skip: '跳过', model: '等待模型回复',
   clean: '台词', queue: '排队', synthesis: '合成', request: '服务请求', parameters: '声音参数',
   body: '正文', send: '语音发送', delivery: '语音结果',
 };
 const fields = {
-  score: '评分', threshold: '门槛', probability: '概率 %', draw: '抽样值',
+  score: '评分', threshold: '门槛', probability: '发声概率', draw: '抽样值',
   speed: '语速', before: '原字数', after: '处理后', max_length: '字数上限', service: '连接',
   http: 'HTTP', limit: '并发上限', budget: '超时秒数', protocol: '协议',
   model: '模型', voice: '音色', platform: '平台', message_id: '消息编号',
@@ -83,7 +84,7 @@ function describe(row, report) {
     }
     const values = Object.entries(s).filter(([k, v]) => fields[k] && v != null && v !== '' &&
       (typeof v !== 'object' || Object.keys(v).length)).map(([k, v]) =>
-      fields[k] + ' ' + (k === 'draw' ? v.toFixed(4) :
+      fields[k] + ' ' + (k === 'probability' ? v + '%' : k === 'draw' ? v.toFixed(4) :
         typeof v === 'object' ? JSON.stringify(v) : v));
     const status = s.stage === 'clean' && s.status === 'changed' ? '已清洗' : label(s.status);
     const callback = s.stage === 'body' && ['confirmed', 'unconfirmed'].includes(s.status);
@@ -170,10 +171,10 @@ function panels(data) {
       <div><small>本次加载已运行</small><strong>${Math.floor(number(data.uptime)/60)} 分钟</strong></div>
       <div><small>语音接口正常返回</small><strong>${number(data.counts.sent)} 次</strong></div>
     </div>
-    <div class="distributions">${distribution('发声判断', decisions, data.decisions)}
+    <div class="distributions">${distribution('模型回复前检查', decisions, data.decisions)}
       ${distribution('语音处理', results, data.counts)}
       ${distribution('合成前跳过', { ...decisions, ...skips, blocked: results.blocked }, data.skips)}</div>
-    <p>每轮只统计一次发声判断。上方筛选仅影响最近对话与接口返回用时。</p>
+    <p>每轮只统计一次回复前检查。收到台词后未抽中的轮次计入「合成前跳过」。上方筛选仅影响最近对话与接口返回用时。</p>
     </details>
     <details data-panel="environment"><summary>环境检查${warnings.length ? `<b>${warnings.length} 项提醒</b>` : ''}</summary>
       ${environmentHtml(data.environment)}

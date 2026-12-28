@@ -173,7 +173,7 @@ async def replay(
         assert result["debug"] is enabled
         return result["recent"]
 
-    record = problem in ("record_text", "record_voice")
+    record = problem in ("record_text", "record_voice", "zero_probability")
     if record:
         await recording(True)
     req = ProviderRequest(prompt=prompt, func_tool=tools, conversation=NS(token_usage=0, cid="x"))
@@ -434,6 +434,8 @@ async def replay(
                     assert "content" not in row
                 elif problem == "record_voice":
                     assert row["content"] == dict(body=body, script=script, spoken=script)
+                elif problem == "zero_probability":
+                    assert row["content"] == dict(body=body, script=script)
                 else:
                     assert row["content"] == dict(body=body)
     finally:
@@ -446,6 +448,16 @@ async def replay(
     if problem == "stop_command":
         assert event.get_extra("agent_stop_requested") and not event.is_stopped(), label
     assert timeline.count("model") == expected_queries, label
+    if problem in ("zero_probability", "full_probability"):
+        selected = problem == "full_probability"
+        steps = [s for s in row["steps"] if s["stage"] in ("decision", "mode", "probability")]
+        assert [(s["stage"], s["status"]) for s in steps] == [
+            ("decision", "eligible"), ("mode", "tool" if tool else "simple"),
+            ("probability", "selected" if selected else "missed"),
+        ], (label, row)
+        assert steps[0]["probability"] == (100 if selected else 0), label
+        assert steps[1].get("score") is None and steps[2]["draw"] is None, label
+        assert row["status"] == ("sent" if selected else "probability"), (label, row)
     assert delivered_images == ([image] if image else []), (label, delivered_images)
     silent = problem in ("low_score", "missing_score", "zero_probability", "text", "missing_script", "code_only")
     silent |= problem in ("record_text", "record_mid_turn")

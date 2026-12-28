@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import random
 import re
 
 from astrbot.api import logger
@@ -137,8 +136,11 @@ class PromptBuilder:
             tag = ('`<voice score="3">台词</voice>`。3 是问候示例，按实际场景填 1–5 的整数。'
                    if smart else '`<voice>台词</voice>`。')
             prompt = SIMPLE_PROMPT_TEMPLATE.format(tag=tag)
+        # Keep normal submission instructions in the stable system prefix. Only
+        # exceptional turn state and actual quotes need temporary context.
+        prompt += "\n[语音指令] 除非插件另有本轮语音状态限制，必须同时提交完整正文和台词。由插件决定是否发声。"
         if smart:
-            prompt += "\n" + VOICE_RUBRIC
+            prompt += "同时提交评分，低分也要提交。\n" + VOICE_RUBRIC
             if plans.get_enable_custom_judge() and (rule := plans.get_custom_judge_rules()):
                 prompt += f"附加评分规则为“{rule}”。"
         prompt += f"\n台词用{lang}，符合人设，最多 {plans.get_max_voice_length()} 字。用自然口语，不写动作、链接或代码。"
@@ -147,7 +149,7 @@ class PromptBuilder:
             prompt += self._bilingual_guidance(lang)
         return prompt
 
-    def _decision(self, event, category, *, probability=None, draw=None):
+    def _decision(self, event, category, *, probability=None):
         state = reply_state(event)
         if state.decision:
             return
@@ -155,9 +157,9 @@ class PromptBuilder:
         self.rhythm.decisions[category] += 1
         step(event, "decision", category, start=state.deciding,
              outcome=None if category == "eligible" else category,
-             threshold=state.threshold, probability=probability, draw=draw)
+             threshold=state.threshold, probability=probability)
 
-    def _decide_once(self, event, state, smart):
+    def _check_eligibility(self, event, state, smart):
         if state.decision:
             return
         allowed, reason, _ = check_delivery_allowed(event)
@@ -171,11 +173,7 @@ class PromptBuilder:
             state.threshold = self.plans.get_speak_tendency()
             self._decision(event, "eligible")
         else:
-            chance = self.plans.get_speak_probability()
-            draw = random.random() if 0 < chance < 100 else None
-            if chance == 0 or (draw is not None and draw >= chance / 100):
-                state.blocked = "本轮未抽中"
-            self._decision(event, "probability" if state.blocked else "eligible", probability=chance, draw=draw)
+            self._decision(event, "eligible", probability=self.plans.get_speak_probability())
 
     def block_voice_request(self, event, req, reason):
         state = reply_state(event)
@@ -199,7 +197,6 @@ class PromptBuilder:
         tool = plans.get_enable_advanced_tts()
         smart = plans.get_enable_smart_judge()
         rules = self._static_rules(req, tool=tool, smart=smart)
-        # The prompt owns the controls even on a text-only draw.
         state.mode = "tool" if tool else "simple"
         if state.tool_sent or state.attempted:
             hint = ("本轮语音已处理，不要重复已发送的正文，不要再次调用语音工具。"
@@ -207,16 +204,13 @@ class PromptBuilder:
             self._set_prompt(req, rules, "[语音状态] " + hint)
             return
 
-        self._decide_once(event, state, smart)
-        if state.blocked:
-            hint = f"[语音状态] 本轮只回文字（{state.blocked}），不要调用语音工具或附加语音标签。"
-        else:
-            # Only the plugin applies the threshold, after receiving the complete reply.
-            hint = ("[语音指令] 本轮必须同时提交完整正文、台词和评分，低分也要提交。由插件决定是否发声。"
-                    if smart else "[语音指令] 本轮必须同时提交完整正文和台词。")
+        self._check_eligibility(event, state, smart)
+        context = []
         quote = self.rhythm.match_quote(event)
         if quote:
-            hint = f"[引用语音上下文] 用户正在回复你发送的语音，原台词为：「{quote.text}」\n{hint}"
-        self._set_prompt(req, rules, hint)
+            context.append(f"[引用语音上下文] 用户正在回复你发送的语音，原台词为：「{quote.text}」")
+        if state.blocked:
+            context.append(f"[语音状态] 本轮只回文字（{state.blocked}），不要调用语音工具或附加语音标签。")
+        self._set_prompt(req, rules, "\n".join(context))
         if quote:
             quote_matched(event, quote.turn)

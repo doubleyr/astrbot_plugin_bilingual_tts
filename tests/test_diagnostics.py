@@ -145,20 +145,24 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         rhythm.logs.clear()
         self.assertEqual(list(rhythm.logs.export()), [])
 
-    async def test_empty_tool_script_is_not_an_ordinary_low_score(self):
-        _, rhythm, prompts, tool, delivery, event = reply_cases.ProductTests().stack(smart=True)
-        await prompts.inject_voice_prompt_scoped(event, NS(system_prompt="", extra_user_content_parts=[]))
-        await tool.send_voice_message_tool_scoped(event, "  ", "已经确认了。", score=2)
-        row, = rhythm.logs.export()
-        self.assertEqual(row["status"], "short")
-        delivery.synthesis.provider_audio.assert_not_awaited()
+    async def test_empty_tool_script_is_not_a_low_score_or_probability_miss(self):
+        for smart in (True, False):
+            plans, rhythm, prompts, tool, delivery, event = reply_cases.ProductTests().stack(smart=smart)
+            plans.get_speak_probability.return_value = 0
+            await prompts.inject_voice_prompt_scoped(event, NS(system_prompt="", extra_user_content_parts=[]))
+            await tool.send_voice_message_tool_scoped(event, "  ", "已经确认了。", score=2 if smart else None)
+            row, = rhythm.logs.export()
+            self.assertEqual(row["status"], "short")
+            self.assertNotIn("probability", [s["stage"] for s in row["steps"]])
+            delivery.synthesis.provider_audio.assert_not_awaited()
 
-    async def test_low_score_records_the_submission_without_starting_synthesis(self):
-        plans, rhythm, prompts, tool, delivery, _ = reply_cases.ProductTests().stack(smart=True)
+    async def test_low_score_and_zero_probability_keep_submission_without_synthesis(self):
         body, script = "已经确认了。", "確認しました。"
-        for advanced, record in product((True, False), repeat=2):
-            with self.subTest(advanced=advanced, record=record):
+        for smart, advanced, record in product((True, False), repeat=3):
+            with self.subTest(smart=smart, advanced=advanced, record=record):
+                plans, rhythm, prompts, tool, delivery, _ = reply_cases.ProductTests().stack(smart=smart)
                 plans.get_enable_advanced_tts.return_value = advanced
+                plans.get_speak_probability.return_value = 0
                 event = plan_cases.event()
                 result = NS(chain=[reply_cases.Plain(body)], result_content_type="llm")
                 event.get_result = lambda: result
@@ -168,16 +172,24 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                 await prompts.inject_voice_prompt_scoped(event, NS(system_prompt="", extra_user_content_parts=[]))
                 rhythm.logs.debug = not record
                 if advanced:
-                    await tool.send_voice_message_tool_scoped(event, script, body, score=2)
+                    await tool.send_voice_message_tool_scoped(event, script, body, score=2 if smart else None)
                 else:
-                    result.chain.append(reply_cases.Plain(f'<voice score="2">{script}</voice>'))
+                    tag = '<voice score="2">' if smart else '<voice>'
+                    result.chain.append(reply_cases.Plain(f'{tag}{script}</voice>'))
                 await delivery.handle_bilingual_tts(event)
                 self.assertEqual(result.chain, [reply_cases.Plain(body)])
                 row = next(rhythm.logs.export())
-                self.assertEqual(row["status"], "score")
+                self.assertEqual(row["status"], "score" if smart else "probability")
                 steps = {s["stage"]: s for s in row["steps"]}
-                self.assertEqual(steps["decision"]["threshold"], 3)
-                self.assertEqual(steps["mode"]["score"], 2)
+                self.assertEqual(steps["decision"]["status"], "eligible")
+                self.assertEqual(steps["mode"].get("score"), 2 if smart else None)
+                if smart:
+                    self.assertEqual(steps["decision"]["threshold"], 3)
+                    self.assertNotIn("probability", steps)
+                else:
+                    self.assertEqual(steps["decision"]["probability"], 0)
+                    self.assertEqual(steps["probability"]["status"], "missed")
+                    self.assertEqual(steps["skip"]["status"], "probability")
                 self.assertFalse({"queue", "synthesis", "request", "send"} & steps.keys())
                 delivery.synthesis.provider_audio.assert_not_awaited()
                 if record:
@@ -189,9 +201,10 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn(script, exported)
 
     async def test_plain_replies_use_their_own_recording_permission_despite_later_switches(self):
-        plans, rhythm, prompts, _, delivery, _ = reply_cases.ProductTests().stack(smart=True)
-        for tool in (True, False):
+        for smart, tool in product((True, False), repeat=2):
+            plans, rhythm, prompts, _, delivery, _ = reply_cases.ProductTests().stack(smart=smart)
             plans.get_enable_advanced_tts.return_value = tool
+            plans.get_speak_probability.return_value = 0
             rhythm.logs.debug = True
             event = plan_cases.event()
             result = NS(chain=[reply_cases.Plain("纯文字答复")], result_content_type="llm")
@@ -210,6 +223,6 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(row["content_enabled"], True)
             self.assertEqual(row["content"], {"body": "纯文字答复"})
             self.assertEqual(row["status"], "no_tool" if tool else "no_tag")
-            self.assertNotIn("mode", [s["stage"] for s in row["steps"]])
+            self.assertFalse({"mode", "probability"} & {s["stage"] for s in row["steps"]})
             self.assertIn("confirmed", [s["status"] for s in row["steps"]])
             delivery.synthesis.provider_audio.assert_not_awaited()
