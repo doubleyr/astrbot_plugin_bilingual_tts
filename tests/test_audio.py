@@ -375,6 +375,28 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(call.kwargs["before_send"])
         self.syn.render_audio.assert_not_called()
 
+    async def _check_proxy_auth_failure(self, protocol, method):
+        proxy = "http://proxy.invalid:1234"
+        calls = []
+
+        @asynccontextmanager
+        async def request(verb, url, **kwargs):
+            calls.append((verb, kwargs["proxy"]))
+            yield NS(status=407)
+
+        self.http.get_http_session = lambda: NS(request=request)
+        self.syn.render_audio = AsyncMock()
+        result = await self._probe(protocol=protocol, base_url="http://example.invalid", proxy=proxy)
+        self.assertEqual(result, ("代理认证失败，请检查代理账号和密码。", 502))
+        self.assertEqual(calls, [(method, proxy)])
+        self.syn.render_audio.assert_not_called()
+
+    async def test_proxy_auth_failure_during_catalog_lookup(self):
+        await self._check_proxy_auth_failure("openai", "GET")
+
+    async def test_proxy_auth_failure_without_catalog(self):
+        await self._check_proxy_auth_failure("gpt_sovits", "HEAD")
+
     async def test_catalog_http_responses_prove_reachability_without_a_second_request(self):
         self.syn.render_audio = AsyncMock()
         for code, reason in (

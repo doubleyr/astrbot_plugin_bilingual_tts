@@ -11,6 +11,7 @@ import aiohttp
 from ..defaults import MAX_PREVIEW_AUDIO_BYTES
 
 SendCheck = Callable[[], Awaitable[None]]
+PROXY_AUTH_FAILED = "代理认证失败，请检查代理账号和密码。"
 
 
 async def _before_headers(session, context, params):
@@ -112,7 +113,9 @@ class Transport:
                 return resp.status, await self.read_aiohttp_bytes_limited(resp, max_bytes)
         except asyncio.TimeoutError:
             raise TimeoutError("语音服务响应超时") from None
-        except (aiohttp.ClientProxyConnectionError, aiohttp.ClientHttpProxyError):
+        except (aiohttp.ClientProxyConnectionError, aiohttp.ClientHttpProxyError) as exc:
+            if isinstance(exc, aiohttp.ClientHttpProxyError) and exc.status == 407:
+                raise ServiceConnectionError(PROXY_AUTH_FAILED) from None
             raise ServiceConnectionError("无法通过代理连接，请检查代理设置。") from None
         except aiohttp.ClientSSLError:
             raise ServiceConnectionError("安全连接失败，请检查服务地址和证书。") from None

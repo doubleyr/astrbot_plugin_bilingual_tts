@@ -21,7 +21,7 @@ from ..defaults import (
 from ..providers import audio_options
 from .catalog import ProviderCatalog, connection_identity
 from .errors import SpeechQueueFull, preview_error
-from .http import HTTPStatusError, ServiceConnectionError, Transport
+from .http import PROXY_AUTH_FAILED, HTTPStatusError, ServiceConnectionError, Transport
 from .plans import VoicePlans
 from .probe import catalog_error, catalog_result, probe_request, reachable
 from .settings import Settings
@@ -132,7 +132,6 @@ class Preview:
                         timeout=remaining,
                     )
                 except HTTPStatusError as exc:
-                    # An HTTP error still proves we reached the server.
                     status, raw = exc.status, b""
                 await check_service()
                 latency_ms = int((time.monotonic() - start) * 1000)
@@ -149,6 +148,9 @@ class Preview:
                 return error_response("请检查代理、地址和网络。", status_code=500)
             return error_response("请检查网络和服务地址。", status_code=500)
 
+        # A 407 comes from the proxy, before the target service is reached.
+        if status == 407:
+            return error_response(PROXY_AUTH_FAILED, status_code=502)
         if request.no_catalog:
             result = reachable(request.no_catalog)
         elif not 200 <= status < 300:
