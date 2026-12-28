@@ -77,12 +77,12 @@ const select = (label, key, choices, value, display = x => x) =>
   `<div class="select-wrap"><select aria-label="${label}" data-key="${key}">${choices.map(x => opt(x, display(x), x === value)).join('')}</select>${icon('down')}</div>`;
 let timer;
 const info = {
-  language: ['语音语言', [['', '可与正文不同语种，由同一模型单轮直出，无需翻译模型。']]],
+  language: ['语音语言', [['', '可与正文不同语种，单轮直出，无需翻译模型。']]],
   tone: ['选择音色', [
-    ['音色 ID', '可选内置音色，或从服务商官网复制音色 ID 填入。'],
-    ['参考音频', '上传的录音保存在 AstrBot 主机。支持克隆的服务可直接用它合成，或用来创建云端音色。'],
+    ['音色 ID', '选内置音色或手填服务商音色 ID。'],
+    ['参考音频', '录音存 AstrBot 主机，用于即时克隆或创建云端音色。'],
   ]],
-  mode: ['语音模式', [['', '工具模式通过语音工具提交台词；模型不支持工具时，选「简单模式」改用隐藏标签。']]],
+  mode: ['语音模式', [['', '默认走语音工具；模型不支持工具时切「简单模式」。']]],
   output: ['输出方式', Object.values(outputs).map(({ label, hint }) => [label, hint])],
 };
 const openSet = new Set();

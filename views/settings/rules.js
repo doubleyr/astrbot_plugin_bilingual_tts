@@ -89,8 +89,8 @@ function chooseRule(p) {
   popup(
     '选择语音规则',
     (state.rules.length
-      ? '<small class="builtin-note">点名称选用；点铅笔编辑会同步更新所有用到该规则的方案。</small>' + ruleRows(p)
-      : '<small class="empty-library">还没有规则，新建后即可选用。</small>'),
+      ? '<small class="builtin-note">点名称选用，点铅笔修改共用规则。</small>' + ruleRows(p)
+      : '<small class="empty-library">暂无规则，新建后即可选用。</small>'),
     `<button class="btn primary" id="createRule">${icon('plus')}新建规则</button>`
   );
   $('#createRule').onclick = () => editRule(null, p, () => chooseRule(p));
@@ -110,7 +110,7 @@ function editRule(existing, p, back, copy) {
     `<details ${String(r[key] || '').trim() ? 'open' : ''}><summary>${label}</summary>${body}</details>`;
   const info =
     field('规则名称', 'rule-name', name, 255) +
-    (existing?.id === 'default' ? '<small class="builtin-note">新建方案会选用这条规则。</small>' : '');
+    (existing?.id === 'default' ? '<small class="builtin-note">新建方案默认选用。</small>' : '');
   const custom = area('判断条件', 'custom_judge_rules', '触发语音的条件');
   const clean = area('替换或删除文本', 'custom_clean_rules', 'TTS => 语音合成');
   const prompt = area(
@@ -121,11 +121,11 @@ function editRule(existing, p, back, copy) {
   popup(
     existing ? '编辑共用规则' : copy ? '复制语音规则' : '新建语音规则',
     `<div class="rule-editor">${info}${impact('受影响的方案', users)}<div class="rule-grid">
-  ${section('chat', '自定义判断', '智能判断开启时，模型会参考这些条件给发声场景打分。', custom, 'enable_custom_judge')}
-  ${section('rule', '双语提示词', '两种模式共用，指定语音语言后生效。{lang} 代表目标语种，格式标签由插件自动处理。', optional('自定义台词要求', 'custom_prompt_template', prompt))}
-  ${section('spark', '文本清洗', '去掉格式符号和动作描写。', '', 'enable_text_clean')}
-  ${section('shield', '跳过代码和链接', '从台词中去掉代码和网址。', '', 'skip_code_and_url')}
-  ${section('pen', '自定义文本处理', '每行一条，按顺序执行。写「原词 => 替换词」替换，只写原词或留空右侧即删除；正则用 /表达式/，# 开头为注释。', clean)}
+  ${section('chat', '自定义判断', '智能判断开启时参考这些条件评分。', custom, 'enable_custom_judge')}
+  ${section('rule', '双语提示词', '指定语音语言后生效，{lang} 为目标语种。', optional('自定义台词要求', 'custom_prompt_template', prompt))}
+  ${section('spark', '文本清洗', '去格式符号和动作描写。', '', 'enable_text_clean')}
+  ${section('shield', '跳过代码和链接', '去台词中的代码和网址。', '', 'skip_code_and_url')}
+  ${section('pen', '自定义文本处理', '每行一条：「原词 => 替换词」，留空右侧删除，正则用 /.../，# 注释。', clean)}
   </div>${errorBox}</div>`,
     ok(existing ? '保存共用规则' : '创建并选用'),
     back

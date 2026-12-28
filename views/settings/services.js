@@ -42,18 +42,18 @@ export function mountServices() {
   const root = $('#serviceDesk');
   if (!root) return;
   $('#newService').onclick = () => editModel(null, () => { dialog.close(); mountServices(); }, () => dialog.close());
-  root.innerHTML = '<small>修改服务会同步影响关联声音。测试连接不合成语音，试听请到「我的声音」。</small>';
+  root.innerHTML = '<small>修改服务会影响关联声音。测试连接不合成语音，试听去「我的声音」。</small>';
   const entries = serviceEntries();
   for (const hosted of [false, true]) {
     const items = entries.filter(entry => !!entry.host === hosted);
     const section = document.createElement('section');
     section.innerHTML = `<div class="gather"><h3>${hosted ? 'AstrBot 托管' : '插件直连'}</h3><span class="count">${items.length}</span></div>
-      ${hosted ? '<small>在 AstrBot 中增删服务和管理密钥，此处只调整插件使用的模型。</small>' : ''}`;
+      ${hosted ? '<small>地址和密钥在 AstrBot 后台管理，此处只调插件模型。</small>' : ''}`;
     if (items.length) section.append(...items.map(serviceCard));
     else {
       const empty = document.createElement('p');
       empty.className = 'empty-library';
-      empty.textContent = hosted ? '未发现可用的托管服务' : '点「添加服务」配置直连。首次使用可选免密钥的 Edge TTS。';
+      empty.textContent = hosted ? '无可用托管服务' : '点「添加服务」配置，新手可用免费 Edge TTS。';
       section.append(empty);
     }
     root.append(section);

@@ -163,7 +163,7 @@ function showExternalLink(url) {
   note.setAttribute('aria-label', '外部链接');
   note.innerHTML = `<div class="dialog-title"><h3>复制链接到浏览器打开</h3>${action('closeLink', 'x', '关闭')}</div>
     <div class="dialog-body">
-      <p>AstrBot 插件页运行在安全沙箱中，无法直接跳转到外部网页。</p>
+      <p>沙箱限制无法直接跳转，请复制链接到浏览器打开。</p>
       <input type="text" readonly aria-label="外部链接地址" value="${esc(url)}">
       <small class="effect" role="status" style="margin-top:8px"></small>
     </div>
@@ -180,7 +180,7 @@ function showExternalLink(url) {
     if (!copied && navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(url).then(
         () => {
-          status.textContent = '已复制链接，请粘贴到浏览器打开。';
+          status.textContent = '已复制，粘贴到浏览器打开。';
           copyBtn.textContent = '再次复制';
         },
         () => {}
@@ -197,16 +197,14 @@ function showExternalLink(url) {
     }
     if (ev.target.closest('[data-a=copyLink]')) {
       const copied = copyField();
-      status.textContent = copied ? '已复制链接，请粘贴到浏览器打开。' : '请直接复制选中的网址到浏览器打开。';
+      status.textContent = copied ? '已复制，粘贴到浏览器打开。' : '请手动复制上方网址。';
       if (copied) copyBtn.textContent = '再次复制';
     }
   };
   note.onkeydown = (ev) => ev.stopPropagation();
   note.showModal();
   const initial = copyField();
-  status.textContent = initial
-    ? '已自动复制链接，可直接粘贴到浏览器打开。'
-    : '请点击下方按钮或长按网址复制后在浏览器打开。';
+  status.textContent = initial ? '已自动复制。' : '点下方按钮或长按复制。';
   if (initial) copyBtn.textContent = '再次复制';
 }
 document.addEventListener('click', (e) => {
@@ -239,7 +237,7 @@ document.addEventListener('click', (e) => {
     // Do not destroy a voice editor's unsaved controls while explaining a conflict.
     viewState.dialogBack = null;
     dialog.innerHTML =
-      '<div class="dialog-title"><h3 id="dialog-title">配置已在别处修改</h3></div><div class="dialog-body"><p>重新加载会覆盖本页未保存的改动（已上传的音频不受影响），请先记下需要保留的内容。</p></div><div class="action">' +
+      '<div class="dialog-title"><h3 id="dialog-title">配置已在别处修改</h3></div><div class="dialog-body"><p>重载会覆盖本页未保存修改（已上传音频保留），请先记下要留的内容。</p></div><div class="action">' +
       ok('放弃本页修改并重载') +
       '</div>';
     dialog.showModal();

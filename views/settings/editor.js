@@ -91,7 +91,7 @@ function editVoice(p, i, draft, back) {
           .slice(0, 4)
           .map((o, n) => `<button type="button" class="cut" data-api="${n}">${esc(o.name)}</button>`)
           .join('')}</div>`
-      : `<small>${missing ? (m ? '原协议暂不支持。点右侧编辑按钮选择协议，或改用其他服务。' : '请重新选择语音服务') : current ? esc(sharedModel(v) || '默认模型') + ' · ' + count + ' 个声音共用' + (host ? ' · AstrBot 后台托管' : '') : '首次使用可选免费的 Edge TTS，无需填写密钥。'}</small>`
+      : `<small>${missing ? (m ? '原协议暂不支持，点右侧编辑重选协议或换服务。' : '请重选语音服务') : current ? esc(sharedModel(v) || '默认模型') + ' · ' + count + ' 个声音共用' + (host ? ' · AstrBot 托管' : '') : '无 API 可用免费免 Key 的 Edge TTS。'}</small>`
   }
  </div>`;
 
@@ -187,7 +187,7 @@ function editVoice(p, i, draft, back) {
    ${numeric('语速', 'speed', min, max, '.01', '×')}
    ${numeric('音量', 'volume', volumeMin, volumeMax, '.1', 'dB')}
    ${numeric('音调', 'pitch', -12, 12, 1, '')}
-  </div>` : '<small>当前模型使用固定语速、音量和音调。</small>'}
+  </div>` : '<small>当前模型不可调语速、音量、音调。</small>'}
   ${inline ? '<div id="phonePreview"></div>' : ''}
   <details class="extra-params voice-advanced">
     <summary>高级设置<small></small></summary>
