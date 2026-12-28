@@ -48,7 +48,7 @@ function describeClip(buffer, protocol) {
     Math.round((100 * quiet) / length) +
     '%。' +
     (tips.length ? tips.join('。') + '。' : '未发现明显音量或停顿问题。') +
-    '仅在浏览器分析，请试听确认人声。'
+    '仅作音量和停顿检测，人声清晰度请试听确认。'
   );
 }
 

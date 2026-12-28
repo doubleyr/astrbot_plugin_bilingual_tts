@@ -161,7 +161,7 @@ function cloneManager(box, d, choices, visit, show) {
       localLabel: '预置 30',
       btnLabel: '搜索',
       placeholder: '搜索英文名称或风格词，回车搜索',
-      hint: '拉取 Gemini /v1beta/voices 扩展库（2,000+ 预置及自定义音色）；列表不含试听链接，选用后可在声音库试听。',
+      hint: '拉取 Gemini 在线扩展库（2,000+ 预置及自定义音色）；列表无样音，选用后可在声音库试听。',
       scopes: [
         ['prebuilt', '扩展预置库'],
         ['all', '含自定义音色'],
@@ -186,7 +186,7 @@ function cloneManager(box, d, choices, visit, show) {
       localLabel: '内置收录',
       btnLabel: '拉取列表',
       placeholder: '拉取后输入关键词实时筛选（含小语种与克隆）',
-      hint: '调用 MiniMax /v1/get_voice 拉取当前账号所在站点的全部系统音色（含小语种）与云端克隆/设计音色，不合成语音。',
+      hint: '拉取当前账号的全部系统音色（含小语种）及云端克隆/设计音色，不合成语音。',
       clientFilter: true,
       scopes: [
         ['all', '全部（系统+克隆）'],
@@ -1444,7 +1444,7 @@ function cloneManager(box, d, choices, visit, show) {
         stop();
         render();
         if (r.pending) {
-          msg.textContent = '已提交，尚未确认音色可用。请稍后到服务后台查看，勿重复创建。请复制音色 ID，确认可用后手动填入。';
+          msg.textContent = '已提交创建，请稍后到服务后台确认就绪，别重复提交。先复制下面音色 ID，可用后手动填入。';
           const id = document.createElement('input');
           id.readOnly = true;
           id.setAttribute('aria-label', '待确认的音色 ID');

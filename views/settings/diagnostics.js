@@ -183,9 +183,9 @@ function panels(data) {
     <details data-panel="settings"><summary>高级运行设置${data.debug ? '<b>正在记录正文和台词</b>' : ''}</summary>
       <label class="logLimit">每个连接并发上限<input type="number" min="1" max="32" step="1"
         value="${number(state.cfg.tts_concurrency) || 4}" aria-label="每个连接并发上限"></label>
-      <small>适用所有连接。每个连接独立排队，最长 30 秒。修改后下次有任务加入或结束时生效。</small>
-      <label class="logDebug"><input type="checkbox" ${data.debug ? 'checked' : ''}> 从下一轮起记录正文和台词（仅本次加载）</label>
-      <small>每轮开始时确定是否记录，纯文字回复也能记录正文。开启后不补录历史，关闭后已有内容保留到清空或重载。清空对所有会话生效，不重置统计。</small>
+      <small>对所有连接生效，每个连接独立排队，最长 30 秒。</small>
+      <label class="logDebug"><input type="checkbox" ${data.debug ? 'checked' : ''}> 从下一轮起记录正文和台词（仅本次运行有效）</label>
+      <small>开启后从下一轮生效（不补录历史），关闭后已有内容保留到清空或重载。清空不影响累计统计。</small>
       <button class="btn" data-clear>清空全部记录</button>
     </details>`;
 }
@@ -288,7 +288,7 @@ export function mountDiagnostics(parent) {
     });
     root.innerHTML = `<div class="logActions"><h4>最近对话 <small data-count></small></h4>
       <button class="btn soft" data-export>导出全部日志</button></div>
-      <small>用时从本轮开始算到接口返回，送达情况请在聊天端核对。保留最近 200 轮，重载清空。导出时自动刷新，分享前请检查隐私。${data.debug ? '正在记录正文和台词。' : ''}</small>
+      <small>用时从本轮开始算到接口返回，是否送达以聊天端为准。保留最近 200 轮，重载清空；导出前自动刷新，分享注意脱敏。${data.debug ? '正在记录正文和台词。' : ''}</small>
       <div class="logFilters">${selects.join('')}</div>
       <small data-sensitive hidden>当前记录含正文或台词。</small>
       <ol></ol>${panels(data)}`;

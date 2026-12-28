@@ -213,7 +213,7 @@ function setupStudio() {
     <div class="gather">
     <button class="btn primary" id="another" data-a="another">${icon('plus')}新建声音</button></div>
    </div>
-   <div id="firstPlan" class="notice" hidden><div>声音已就绪，去建一个语音方案绑定它吧。</div><button class="btn" data-a="useVoice">用此声音新建方案</button></div>
+   <div id="firstPlan" class="notice" hidden><div>声音已配好，去新建一个语音方案即可使用。</div><button class="btn" data-a="useVoice">用此声音新建方案</button></div>
    <section id="voiceShelf" class="voice-roster" aria-label="已保存的声音" hidden></section>
    <div class="studio-split">
     <section id="auditionStage" class="audition-hero"></section>
