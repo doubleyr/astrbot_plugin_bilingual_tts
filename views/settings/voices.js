@@ -123,7 +123,7 @@ function chooseSound(p) {
       dialog.close();
     };
     const edit = row.querySelector('[data-a=modify]');
-    edit.title = '为当前方案调音 · ' + state.voices[n].name;
+    edit.title = '试听与调音 · ' + state.voices[n].name;
     edit.setAttribute('aria-label', edit.title);
     edit.onclick = () => editVoice(p, n, null, back);
     row.querySelector('[data-a=removeItem]').onclick = () => deleteVoice(n, back);

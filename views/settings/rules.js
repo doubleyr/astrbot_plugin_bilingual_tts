@@ -1,4 +1,4 @@
-import { editScope } from './bindings.js';
+import { impact } from './bindings.js';
 import {
   $,
   action,
@@ -16,7 +16,7 @@ import {
   warn,
 } from './components.js';
 import { state, syncState, viewState } from './store.js';
-import { ruleUsers } from './models.js';
+import { ruleUsers, uid } from './models.js';
 import { refresh } from './plans.js';
 import { flushChanges, retryChanges } from './sync.js';
 const ruleBadge = (r) =>
@@ -97,12 +97,8 @@ function chooseRule(p) {
   bindRules(dialog, p);
 }
 function editRule(existing, p, back, copy) {
-  const local = !!existing && !!p;
   const r = existing || copy || state.template;
   const users = existing ? ruleUsers(existing) : [];
-  const scope = editScope(p, existing, users, {
-    kind: '规则', rows: state.rules, isDefault: existing?.id === 'default',
-  });
   const name = existing ? r.name : copy ? r.name.slice(0, 250) + ' 副本' : '';
   const section = (symbol, title, hint, body, key = '') => `<section class="rule-part" data-switch="${key}">
   <div class="control"><div class="gather">${icon(symbol)}<strong>${title}</strong></div>
@@ -114,7 +110,7 @@ function editRule(existing, p, back, copy) {
     `<details ${String(r[key] || '').trim() ? 'open' : ''}><summary>${label}</summary>${body}</details>`;
   const info =
     field('规则名称', 'rule-name', name, 255) +
-    (!local && existing?.id === 'default' ? '<small class="builtin-note">新建方案会选用这条规则。</small>' : '');
+    (existing?.id === 'default' ? '<small class="builtin-note">新建方案会选用这条规则。</small>' : '');
   const custom = area('判断条件', 'custom_judge_rules', '触发语音的条件');
   const clean = area('替换或删除文本', 'custom_clean_rules', 'TTS => 语音合成');
   const prompt = area(
@@ -123,15 +119,15 @@ function editRule(existing, p, back, copy) {
     '台词的内容、长度或语气'
   );
   popup(
-    local ? '编辑当前方案的规则' : existing ? '编辑共用规则' : copy ? '复制语音规则' : '新建语音规则',
-    `<div class="rule-editor">${info}${scope.note}<div class="rule-grid">
+    existing ? '编辑共用规则' : copy ? '复制语音规则' : '新建语音规则',
+    `<div class="rule-editor">${info}${impact('受影响的方案', users)}<div class="rule-grid">
   ${section('chat', '自定义判断', '智能判断开启时，模型会参考这些条件给发声场景打分。', custom, 'enable_custom_judge')}
   ${section('rule', '双语提示词', '两种模式共用，指定语音语言后生效。{lang} 代表目标语种，格式标签由插件自动处理。', optional('自定义台词要求', 'custom_prompt_template', prompt))}
   ${section('spark', '文本清洗', '去掉格式符号和动作描写。', '', 'enable_text_clean')}
   ${section('shield', '跳过代码和链接', '从台词中去掉代码和网址。', '', 'skip_code_and_url')}
   ${section('pen', '自定义文本处理', '独立生效，每行一条，按顺序执行。写「原词 => 替换词」替换，只写原词或留空右侧可删除。正则写成 /表达式/，# 开头为注释。', clean)}
   </div>${errorBox}</div>`,
-    ok(local ? '保存到当前方案' : p ? '创建并选用' : existing ? '保存共用规则' : '创建规则'),
+    ok(existing ? '保存共用规则' : '创建并选用'),
     back
   );
   $('#rule-name').placeholder = '留空使用' + numbered('规则', state.rules, existing);
@@ -161,14 +157,17 @@ function editRule(existing, p, back, copy) {
       if (t.value.trim() !== (r[key] || '').trim()) values[key] = t.value.trim();
     }
     if (existing && title === existing.name && Object.keys(values).every(k => values[k] === existing[k])) return;
-    Object.assign(values, scope.identity(title));
-    if (existing && !scope.fork) Object.assign(existing, values);
-    else state.rules.push(values);
-    if (p) p.ruleId = values.id;
+    values.name = title;
+    if (existing) Object.assign(existing, values);
+    else {
+      values.id = uid();
+      state.rules.push(values);
+      p.ruleId = values.id;
+    }
     // 先结束输入和模态交互，再更新引用卡片。保存失败允许修订后重试。
     viewState.dialogBack = null;
     dialog.close();
-    for (const plan of p ? [p] : users) refresh(plan);
+    ruleUsers(values).forEach(refresh);
     if (syncState.failed) retryChanges();
     else flushChanges();
     return false;

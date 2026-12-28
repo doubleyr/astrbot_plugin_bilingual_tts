@@ -58,10 +58,11 @@ test('advanced settings open only on request, stay open across edits and never a
   const extras = ['[data-a=rules]', '[data-a=mode]', '[data-key=limit]', '[data-key=cooldown]'];
   for (const control of ['[data-a=targets]', '[data-a=voices]', '[data-key=lang]', '[data-key=out]', '.speak-card'])
     assert.ok(await page.isVisible(control), control);
-  assert.equal(await page.getAttribute('[data-a=audition]', 'title'), '试听与调音（仅当前方案）');
+  assert.equal(await page.getAttribute('[data-a=audition]', 'title'), '试听与调音');
   for (const control of extras) assert.ok(await page.isHidden(control), control);
   await page.click(advanced);
   for (const control of extras) assert.ok(await page.isVisible(control), control);
+  assert.equal(await page.getAttribute('[data-a=editPlanRule]', 'title'), '编辑共用规则');
   assert.equal(await page.evaluate(() => calls.length), 0);
   await page.fill('[data-key=limit]', '92');
   await page.fill('[data-key=cooldown]', '17');

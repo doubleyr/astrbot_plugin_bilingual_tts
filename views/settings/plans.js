@@ -251,7 +251,7 @@ function advancedSettings(p, rule) {
  <div>
  <div class="group"><div class="lab">语音规则</div><div class="sound">
  <button class="select fill ${!rule ? 'unfilled' : ''}" data-a="rules" aria-haspopup="dialog"><span class="miniwave">${icon('rule')}</span><span class="cut">${esc(label)}</span>${icon('down')}</button>
- ${state.rules.length ? action('editPlanRule', rule ? 'pen' : 'plus', rule ? '编辑当前方案的规则' : '为当前方案新建规则', 'btn listen') : ''}
+ ${state.rules.length ? action('editPlanRule', rule ? 'pen' : 'plus', rule ? '编辑共用规则' : '新建规则', 'btn listen') : ''}
  </div></div>
  <div class="switches">
    <div class="control"><span class="lab">语音模式${help('mode')}</span>
@@ -286,7 +286,7 @@ function planBody(p, missing = missingFields(p)) {
  </div>
  <div class="group"><div class="lab"><span class="step" aria-hidden="true">2</span>声音</div><div class="sound">
  <button class="select fill ${!v ? 'unfilled' : ''}" data-a="voices"><span class="miniwave">${icon('wave')}</span><span class="cut">${esc(v?.name || '选择声音')}</span><small>${esc(v ? serviceLabel(v) : '')}</small>${icon('down')}</button>
- ${v ? action('audition', 'headphones', '试听与调音（仅当前方案）', 'btn listen') : ''}
+ ${v ? action('audition', 'headphones', '试听与调音', 'btn listen') : ''}
  </div>
  </div>
  </div>
