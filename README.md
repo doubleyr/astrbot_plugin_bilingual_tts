@@ -19,8 +19,6 @@
 
 > **旧版用户请先阅读[升级说明](CHANGELOG.md)。**
 
-**[下载 v2.0.0 安装包（ZIP）](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases/download/v2.0.0/astrbot_plugin_bilingual_tts-v2.0.0.zip)** · [发布说明](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases/latest) · [旧版 v1.7.1](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases/tag/v1.7.1)
-
 在 AstrBot 插件管理页上传下载的 ZIP，无需解压。使用前请关闭 AstrBot「配置 → AI → 语音回复」，避免重复发送语音。
 
 ---
@@ -240,4 +238,3 @@ TTS => 语音合成
 ## 其他信息
 
 - [更新日志](CHANGELOG.md) · [维护与自测](docs/maintenance.md) · [问题反馈](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/issues) · [MIT License](LICENSE)
-- 合入 `refactor` 的 PR 须同步更新本页相关说明。
