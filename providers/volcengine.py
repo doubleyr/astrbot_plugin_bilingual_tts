@@ -7,7 +7,14 @@ import json
 import uuid
 from typing import Any
 
-from .common import Encoded, SpeechInput, encode_json, pcm16_to_wav_bytes, pop_bearer_key
+from .common import (
+    Encoded,
+    SpeechInput,
+    encode_json,
+    pcm16_to_wav_bytes,
+    pop_bearer_key,
+    response_object,
+)
 
 BASE_URL = "https://openspeech.bytedance.com"
 PATH = "/api/v3/tts/unidirectional"
@@ -25,10 +32,6 @@ def resource_for(model: str, speaker: str) -> str:
     if speaker.startswith("S_") and resource in ("seed-tts-2.0", "seed-tts-1.0", "seed-tts-1.0-concurr"):
         return "seed-icl-2.0"
     return resource
-
-
-def uses_emotion_scale(model: str, speaker: str, url: str) -> bool:
-    return url.rstrip("/").endswith("/api/v1/tts") or resource_for(model, speaker) in _V1_RESOURCES
 
 
 def supports_sample(model: str) -> bool:
@@ -67,8 +70,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
             "speed_ratio": round(max(0.5, min(2.0, req.speed)), 2),
             "volume_ratio": loudness,
         }
-        if req.emotion:
-            audio_obj["emotion"] = req.emotion
         if "emotion_scale" in extra:
             audio_obj["emotion_scale"] = round(max(1.0, min(5.0, float(extra["emotion_scale"]))), 1)
         body = {
@@ -121,8 +122,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
 
     is_v1_res = resource_id in _V1_RESOURCES
     if is_v1_res:
-        if req.emotion:
-            audio_params["emotion"] = req.emotion
         if "emotion_scale" in extra:
             audio_params["emotion_scale"] = round(max(1.0, min(5.0, float(extra["emotion_scale"]))), 1)
     else:
@@ -131,8 +130,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
             ctx_lines.extend(
                 line.strip() for line in str(extra["context_texts"]).splitlines() if line.strip()
             )
-        if req.emotion:
-            ctx_lines.insert(0, req.emotion)
         if ctx_lines:
             additions_obj["context_texts"] = ctx_lines
 
@@ -165,13 +162,10 @@ def decode(raw_resp: bytes, wire_format: str):
         raise RuntimeError("火山引擎未返回有效响应")
 
     if wire_format.startswith("v1"):
-        try:
-            data = json.loads(text)
-        except Exception as exc:
-            raise RuntimeError(f"火山引擎返回非 JSON 响应: {exc}") from exc
+        data = response_object(text)
         code = data.get("code")
         if code not in (None, 3000):
-            raise RuntimeError(f"火山引擎错误 {code}: {data.get('message', '')}")
+            raise RuntimeError("火山引擎请求失败，请检查语音服务和参数")
         b64 = data.get("data") or ""
         if not b64:
             raise RuntimeError("火山引擎未返回有效音频数据")
@@ -190,13 +184,10 @@ def decode(raw_resp: bytes, wire_format: str):
             line = line[5:].strip()
             if not line or line == "[DONE]":
                 continue
-        try:
-            obj = json.loads(line)
-        except Exception as exc:
-            raise RuntimeError(f"火山引擎返回无法解析的流数据: {exc}") from exc
+        obj = response_object(line)
         code = obj.get("code")
         if code not in (None, 0, 20000000):
-            raise RuntimeError(f"火山引擎错误 {code}: {obj.get('message', '')}")
+            raise RuntimeError("火山引擎请求失败，请检查语音服务和参数")
         b64 = obj.get("data")
         if isinstance(b64, str) and b64:
             chunks.append(base64.b64decode(b64))

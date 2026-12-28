@@ -3,6 +3,7 @@ import {
   action,
   backTopBtn,
   configureDialogs,
+  copyFieldSelection,
   dialog,
   dismiss,
   esc,
@@ -20,18 +21,13 @@ import {
 import {
   languages,
   makePlan,
-  mergeSessions,
-  normalizeProb,
+  mergeTargets,
   ruleFor,
-  ruleUsers,
-  sharedModel,
-  syncModels,
+  suggestPreviewLanguage,
 } from './models.js';
 import { loadState, state, syncState, targetIndex, viewState } from './store.js';
-import { dirty, flushChanges, snapshot, updateNotices } from './sync.js';
-import { adjustExpression } from './expression.js';
-import { auditionExpression } from './audition.js';
-import { jumpToAbout, showPage } from './navigation.js';
+import { dirty, flushChanges, retryChanges, setBaseline, updateNotices } from './sync.js';
+import { showPage, loadStudio, voiceTools } from './navigation.js';
 import {
   addPlan,
   chooseTargets,
@@ -39,23 +35,23 @@ import {
   deletePlan,
   move,
   options,
-  paintFrequency,
+  chooseSegment,
+  paintOutput,
+  paintProbability,
+  removeTarget,
   snapProb,
+  togglePlan,
   refresh,
   rename,
   render,
 } from './plans.js';
-import { displayVoice, guardVoice, inlineStudio, setVoiceDeleter, setVoiceEditor, setupStudio } from './studio.js';
 import { bounded, bridge } from './bridge.js';
-import { drawWave, endSample } from './player.js';
-import { addFromSource, chooseSound, deleteVoice } from './voices.js';
-import { editVoice } from './editor.js';
 import { chooseRule, editRule } from './rules.js';
-import { drag, drop } from './drag.js';
+import { drop } from './drag.js';
 // The track is an inert surface. Only a horizontal drag starting on the thumb
 // changes a range. Native inputs retain keyboard and assistive technology support.
 document.addEventListener('pointerdown', (e) => {
-  const wrap = e.target.closest('.slider-wrap, .prob-track-wrap, .aud-single-wrap, .pause-track');
+  const wrap = e.target.closest('.slider-wrap, .prob-track-wrap, .pause-track');
   if (!wrap || !e.isPrimary || e.button !== 0 || wrap.hasAttribute('data-held')) return;
   const slider = wrap.querySelector('input[type=range]');
   if (slider.disabled) return;
@@ -98,56 +94,37 @@ function loadData(data) {
   $('#libraryWarning').hidden = !data.library_unavailable;
   const cfg = data.config,
     r = data.routing;
+  if (cfg?.config_version !== 4) throw Error('配置格式已更新，请刷新设置页。旧版配置请先备份，再重新配置。');
   if (!r?.rule_template || !data.audio_profiles || !data.preview_samples?.['日语']) throw Error('请重载插件并刷新页面');
-  const known = data.personas || ['default'];
-  targetIndex.keys = Array.from(new Set([...known, ...r.voice_plans.flatMap((x) => x.personas)]));
-  targetIndex.people = targetIndex.keys.length;
-  targetIndex.labels = targetIndex.keys.map((k) =>
-    k === 'default' ? '默认人格' : known.includes(k) ? k : k + '（未找到）'
-  );
-  targetIndex.details = targetIndex.keys.map(() => '');
-  targetIndex.keys.push('');
-  targetIndex.labels.push('全部会话');
-  targetIndex.details.push('');
-  mergeSessions(data.sessions);
-  for (const row of r.voice_plans)
-    for (const umo of row.sessions) {
-      if (!targetIndex.keys.includes(umo, targetIndex.people + 1)) mergeSessions([{ umo }]);
-    }
+  mergeTargets(data, r.voice_plans);
   loadState({
-    diagnostics: data.diagnostics,
     audioProfiles: data.audio_profiles,
+    audioOverrides: data.audio_overrides.map(o => ({ ...o, pattern: new RegExp(o.pattern, 'i') })),
     extraSchemas: data.extra_schemas || {},
     library: data.library || [],
     users: Array.isArray(data.users) ? data.users : [],
-    enabled: cfg.enable !== false,
-    cfg,
+    enabled: cfg.enable,
+    cfg: { tts_concurrency: cfg.tts_concurrency },
     hostModels: new Map((cfg.provider_models || []).map((o) => [o.id, o.model])),
     providers: data.tts_providers,
     models: cfg.custom_tts_models,
     voices: r.voice_presets,
     rules: r.voice_rules,
-    expressionCatalog: data.expression_catalog,
     template: r.rule_template,
     samples: data.preview_samples,
-    test: { voice: r.voice_presets.length ? 0 : -1, words: '', language: '日语' },
+    test: { voice: r.voice_presets.length ? 0 : -1, language: '日语' },
   });
-  for (const host of state.providers) {
-    const ids = new Set(state.voices.filter((v) => v.tts_provider_id === host.id).map(sharedModel));
-    if (ids.size === 1 && !state.hostModels.has(host.id)) state.hostModels.set(host.id, [...ids][0]);
-  }
-  syncModels();
   state.plans = r.voice_plans.map(makePlan);
   targetIndex.next = state.plans.length;
   openSet.clear();
   if (state.plans.length) openSet.add(state.plans[0].id);
   if (state.plans[0]?.voice >= 0) state.test.voice = state.plans[0].voice;
+  suggestPreviewLanguage(state.plans[0]?.lang);
   render();
-  setupStudio();
   $('#alert').hidden = !data.native_tts_enabled;
   if ($('#masterOff')) $('#masterOff').hidden = state.enabled;
   $('#version').textContent = 'v' + data.version;
-  syncState.baseline = snapshot();
+  setBaseline();
   showPage();
   updateNotices();
 }
@@ -174,10 +151,10 @@ async function init() {
 }
 dialog.addEventListener('close', () => {
   if (!dialog.open) {
-    endSample();
+    voiceTools?.endSample();
     dialog.replaceChildren();
     viewState.dialogBack = null;
-    if (viewState.page === 'studio' && !$('#previewSlot').childElementCount) inlineStudio();
+    if (viewState.page === 'studio' && $('#previewSlot:empty')) voiceTools.inlineStudio();
     updateBackTop();
   }
 });
@@ -186,7 +163,7 @@ function showExternalLink(url) {
   note.setAttribute('aria-label', '外部链接');
   note.innerHTML = `<div class="dialog-title"><h3>复制链接到浏览器打开</h3>${action('closeLink', 'x', '关闭')}</div>
     <div class="dialog-body">
-      <p>AstrBot 插件页运行在安全沙箱中，无法直接跳转到外部网页。</p>
+      <p>沙箱限制无法直接跳转，请复制链接到浏览器打开。</p>
       <input type="text" readonly aria-label="外部链接地址" value="${esc(url)}">
       <small class="effect" role="status" style="margin-top:8px"></small>
     </div>
@@ -199,19 +176,11 @@ function showExternalLink(url) {
   const status = note.querySelector('[role=status]');
   const copyBtn = note.querySelector('[data-a=copyLink]');
   function copyField() {
-    field.focus({ preventScroll: true });
-    field.select();
-    field.setSelectionRange(0, field.value.length);
-    let copied = false;
-    try {
-      copied = document.execCommand('copy');
-    } catch {
-      copied = false;
-    }
+    const copied = copyFieldSelection(field);
     if (!copied && navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(url).then(
         () => {
-          status.textContent = '已复制链接，请粘贴到浏览器打开。';
+          status.textContent = '已复制，粘贴到浏览器打开。';
           copyBtn.textContent = '再次复制';
         },
         () => {}
@@ -228,16 +197,14 @@ function showExternalLink(url) {
     }
     if (ev.target.closest('[data-a=copyLink]')) {
       const copied = copyField();
-      status.textContent = copied ? '已复制链接，请粘贴到浏览器打开。' : '请直接复制选中的网址到浏览器打开。';
+      status.textContent = copied ? '已复制，粘贴到浏览器打开。' : '请手动复制上方网址。';
       if (copied) copyBtn.textContent = '再次复制';
     }
   };
   note.onkeydown = (ev) => ev.stopPropagation();
   note.showModal();
   const initial = copyField();
-  status.textContent = initial
-    ? '已自动复制链接，可直接粘贴到浏览器打开。'
-    : '请点击下方按钮或长按网址复制后在浏览器打开。';
+  status.textContent = initial ? '已自动复制。' : '点下方按钮或长按复制。';
   if (initial) copyBtn.textContent = '再次复制';
 }
 document.addEventListener('click', (e) => {
@@ -260,12 +227,6 @@ document.addEventListener('click', (e) => {
     }
     return;
   }
-  const jumpBtn = e.target.closest('[data-jump-about]');
-  if (jumpBtn) {
-    e.preventDefault();
-    jumpToAbout(jumpBtn.dataset.jumpAbout || 'about-no-api');
-    return;
-  }
   if (e.target.matches('input,select,textarea')) return;
   const btn = e.target.closest('[data-a]');
   if (!btn || btn.disabled) return;
@@ -276,7 +237,7 @@ document.addEventListener('click', (e) => {
     // Do not destroy a voice editor's unsaved controls while explaining a conflict.
     viewState.dialogBack = null;
     dialog.innerHTML =
-      '<div class="dialog-title"><h3 id="dialog-title">保护其他管理员的修改</h3></div><div class="dialog-body"><p>请先记下本页要保留的改动。重新加载会丢弃本页未保存的内容，已上传的音频不受影响。</p></div><div class="action">' +
+      '<div class="dialog-title"><h3 id="dialog-title">配置已在别处修改</h3></div><div class="dialog-body"><p>重载会覆盖本页未保存修改（已上传音频保留），请先记下要留的内容。</p></div><div class="action">' +
       ok('放弃本页修改并重载') +
       '</div>';
     dialog.showModal();
@@ -286,21 +247,9 @@ document.addEventListener('click', (e) => {
     });
     return;
   }
-  if (a === 'retry') {
-    syncState.failed = false;
-    $('#failure').hidden = true;
-    $('#sync').textContent = '';
-    $('#sync').dataset.state = '';
-    return flushChanges();
-  }
+  if (a === 'retry') return retryChanges();
   if (a === 'startVoice') {
-    window.addEventListener(
-      'hashchange',
-      () => {
-        if (viewState.page === 'studio' && !state.voices.length) $('#another').click();
-      },
-      { once: true }
-    );
+    viewState.studioAdding = !state.voices.length;
     location.hash = '/studio';
     return;
   }
@@ -317,14 +266,7 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (a === 'new') return addPlan();
-  if (a === 'another')
-    return guardVoice(() => {
-      viewState.studioAdding = true;
-      const seed = state.voices[state.test.voice];
-      displayVoice();
-      if (seed) addFromSource(null, seed);
-      $('#previewSlot').scrollIntoView({ block: 'nearest', behavior: reduce.matches ? 'instant' : 'smooth' });
-    });
+  if (a === 'another') return voiceTools.addVoice();
   if (a === 'hint') {
     const [title, content] = info[btn.dataset.key];
     // A separate dialog keeps the editor, focus and unsaved controls intact.
@@ -342,69 +284,45 @@ document.addEventListener('click', (e) => {
     note.showModal();
     return;
   }
-  if (a === 'tryExpression') {
-    return auditionExpression();
-  }
-  if (p && ['exLevel', 'exAdvanced'].includes(a))
-    return adjustExpression(p, a, btn.dataset.level, refresh);
-  if (a === 'editPlanRule') {
-    const r = ruleFor(p);
-    if (!r) return editRule(null, p);
-    const shared = r.id === 'default' || ruleUsers(r).length > 1;
-    return editRule(shared ? null : r, p, null, shared ? r : null, true);
-  }
+  if (a === 'editPlanRule') return editRule(ruleFor(p), p);
   if (a === 'rules') return state.rules.length ? chooseRule(p) : editRule(null, p);
   if (a === 'master') {
     state.enabled = !state.enabled;
     const sw = $('#top .switch[data-a="master"]');
     if (sw) sw.setAttribute('aria-checked', String(state.enabled));
-    if ($('#masterOff')) $('#masterOff').hidden = state.enabled;
-    return;
+    if (!state.enabled && syncState.failed && !syncState.conflict) return retryChanges();
+    return flushChanges();
   }
   if (!p) return;
   if (a === 'fold' || (a === 'rename' && !openSet.has(p.id))) return controlPlan(p, 'fold');
   if (a === 'rename') return rename(p);
   if (a === 'collapse') return controlPlan(p, 'collapse');
-  if (a === 'mode') {
-    p.advanced = btn.dataset.n === '1';
-    refresh(p);
-    return;
-  }
-  if (a === 'removeUser') {
-    p.users.splice(Number(btn.dataset.i), 1);
-    refresh(p);
-    return;
-  }
-  if (a === 'enabled') {
-    p.enabled = !p.enabled;
-    btn.setAttribute('aria-checked', String(p.enabled));
-    btn.closest('.card').classList.toggle('disabled', !p.enabled);
-    return;
-  }
-  if (a === 'remove') {
-    p.targets = p.targets.filter((i) => i !== Number(btn.dataset.i));
-    refresh(p);
-    return;
-  }
+  if (a === 'mode' || a === 'threshold' || a === 'smart') return chooseSegment(btn, p);
+  if (a === 'enabled') return togglePlan(p);
+  if (a === 'remove') return removeTarget(p, btn.dataset.group, Number(btn.dataset.i));
   if (a === 'targets') {
     const tab = btn.dataset.tab != null ? Number(btn.dataset.tab) : undefined;
     return chooseTargets(p, false, tab);
   }
-  if (a === 'voices') return state.voices.length ? chooseSound(p) : editVoice(p);
-  if (a === 'audition') {
-    state.test.voice = p.voice;
-    viewState.studioAdding = false;
-    location.hash = '/studio';
+  if (a === 'voices' || a === 'audition') {
+    btn.disabled = true;
+    const name = btn.querySelector('.cut');
+    const title = name?.textContent;
+    if (name) name.textContent = '正在加载声音库…';
+    loadStudio().then(tools => {
+      btn.disabled = false;
+      if (name) name.textContent = title;
+      if (!tools || !btn.isConnected || dialog.open || viewState.page !== 'plans' || !openSet.has(p.id)) return;
+      suggestPreviewLanguage(p.lang);
+      if (a === 'audition' && state.voices[p.voice]) tools.editVoice(p, p.voice);
+      else if (state.voices.length) tools.chooseSound(p);
+      else tools.editVoice(p);
+    });
     return;
   }
   if (a === 'deletePlan') return deletePlan(p);
   if (a === 'copy') return addPlan(p);
   if (a === 'options') return options(p);
-  if (a === 'tendency' || a === 'smart') {
-    if (a === 'smart') p.smart = btn.dataset.n === '1';
-    else p.tendency = Number(btn.dataset.n);
-    paintFrequency(btn.closest('.speak-card'), p);
-  }
 });
 list.addEventListener('input', (e) => {
   if (e.target.matches('[data-exact]')) {
@@ -413,8 +331,8 @@ list.addEventListener('input', (e) => {
   }
   if (!e.target.matches('[data-prob]')) return;
   const p = getPlan(e.target.closest('article').dataset.id);
-  p.prob = normalizeProb(e.target.value, p.prob);
-  paintFrequency(e.target.closest('.speak-card'), p);
+  p.prob = e.target.valueAsNumber;
+  paintProbability(e.target.closest('.speak-card'), p);
 });
 list.addEventListener('change', (e) => {
   if (e.target.matches('[data-prob],[data-exact]')) {
@@ -422,10 +340,7 @@ list.addEventListener('change', (e) => {
     if (e.target.matches('[data-exact]')) {
       if (e.target.value !== '' && e.target.validity.valid) plan.prob = Number(e.target.value);
       else message('请填写 0 到 100 的整数，已保留原概率');
-      e.target.value = String(plan.prob);
-      const slider = e.target.closest('article').querySelector('[data-prob]');
-      slider.value = e.target.value;
-      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      paintProbability(e.target.closest('.speak-card'), plan);
     }
     flushChanges();
     return;
@@ -439,10 +354,6 @@ list.addEventListener('change', (e) => {
       p[k] = Math.max(Number(e.target.min), Math.min(Number(e.target.max), Math.round(parsed)));
     }
     e.target.value = p[k];
-  } else if (k === 'out') {
-    p.muted = e.target.value === '仅发文字';
-    if (!p.muted) p.out = e.target.value;
-    refresh(p);
   } else if (k === 'lang' && e.target.value === '自定义…') {
     const wrap = e.target.closest('.select-wrap');
     wrap.hidden = true;
@@ -473,10 +384,13 @@ list.addEventListener('change', (e) => {
     };
     input.focus();
     input.select();
+    return;
   } else {
     p[k] = e.target.value;
-    refresh(p);
+    if (k === 'out') paintOutput(e.target.closest('article'), p);
+    else refresh(p);
   }
+  flushChanges();
 });
 document.addEventListener('keydown', (e) => {
   if ($('#leaveVoice').open) return;
@@ -506,30 +420,16 @@ document.addEventListener('keydown', (e) => {
     move(getPlan(e.target.closest('article').dataset.id), e.key === 'ArrowUp' ? -1 : 1);
   }
 });
-let dirtyTimer;
-for (const event of ['click', 'change', 'pointerup', 'keydown', 'focusout']) {
-  document.addEventListener(
-    event,
-    (e) => {
-      if (e.type === 'keydown' && !e.target.closest('.handle')) return;
-      if (dialog.open && e.type !== 'click') return;
-      if (e.type === 'pointerup' && !drag) return;
-      clearTimeout(dirtyTimer);
-      dirtyTimer = setTimeout(flushChanges, 0);
-    },
-    true
-  );
-}
 if (backTopBtn) {
   backTopBtn.onclick = () => window.scrollTo({ top: 0, behavior: reduce.matches ? 'instant' : 'smooth' });
 }
 window.addEventListener('scroll', updateBackTop, { passive: true });
 window.addEventListener('resize', () => {
   updateBackTop();
-  if (viewState.page === 'studio' || dialog.open) drawWave();
+  if (viewState.page === 'studio' || dialog.open) voiceTools?.drawWave();
 });
 window.addEventListener('beforeunload', (e) => {
-  if (!syncState.allowReload && (dirty() || viewState.desk?.changed || $('#cloneManager')?.dataset.busy === 'true')) {
+  if (!syncState.allowReload && (dirty() || $('#cloneManager')?.dataset.busy === 'true')) {
     e.preventDefault();
     e.returnValue = '';
   }
@@ -538,12 +438,10 @@ configureDialogs(() => {
   // popup() removes the editor before the dialog opens. Detach all readers first.
   if (viewState.page === 'studio') {
     viewState.syncDock = null;
-    viewState.exprController?.dispose();
-    viewState.exprController = null;
+    viewState.audition?.dispose();
+    viewState.audition = null;
   }
-  endSample();
+  voiceTools?.endSample();
   drop(true);
 });
-setVoiceEditor(editVoice);
-setVoiceDeleter(deleteVoice);
 init();

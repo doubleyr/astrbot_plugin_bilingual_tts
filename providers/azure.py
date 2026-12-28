@@ -86,17 +86,8 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         "</prosody>"
     )
     role = str(extra.get("role") or "").strip()
-    style_deg = extra.get("styledegree")
-    if req.emotion or role:
-        attrs = []
-        if req.emotion:
-            attrs.append(f"style={quoteattr(req.emotion)}")
-        if style_deg is not None and req.emotion:
-            deg = round(max(0.01, min(2.0, float(style_deg))), 2)
-            attrs.append(f"styledegree='{deg}'")
-        if role:
-            attrs.append(f"role={quoteattr(role)}")
-        inner = f"<mstts:express-as {' '.join(attrs)}>{inner}</mstts:express-as>"
+    if role:
+        inner = f"<mstts:express-as role={quoteattr(role)}>{inner}</mstts:express-as>"
 
     ssml = (
         "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' "

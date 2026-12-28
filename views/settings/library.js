@@ -41,7 +41,7 @@ function openLibrary(visit = null) {
   const choices = [
     ...state.models.map((m) => ({ active_custom_tts_id: m.id })),
     ...state.providers.filter((p) => p.protocol).map((p) => ({ tts_provider_id: p.id })),
-  ];
+  ].filter(controlsFor);
   const show = (id) => {
     const d = choices.find(v => sourceKey(v) === id) || choices[0] || {};
     cloneManager(box, d, choices, visit, show);
@@ -64,24 +64,24 @@ function cloneManager(box, d, choices, visit, show) {
     instant = cloning === 'instant',
     unsupported = !!source && cloning === 'none';
   const hints = {
-    cosy: '合成时发送录音和原文（必填），直接克隆声音；建议 3–10 秒清晰单人干声。',
-    mimo: '合成时将录音发送至 MiMo VoiceClone，无需原文；建议清晰单人干声。',
-    fish_audio: '合成时发送录音和原文（必填），直接克隆声音；建议 10–30 秒清晰单人录音。',
-    minimax: '官方要求 10 秒至 5 分钟清晰单人 MP3/WAV 录音，无需原文；首次使用克隆音色可能收取克隆费。',
-    openai: '官方要求参考音频和本人声明录音须来自同一人，每段不超过 60 秒。',
-    elevenlabs: '需 ElevenLabs Starter 及以上付费订阅；官方建议 10 秒至 3 分钟清晰单人无噪音录音（超过 3 分钟可能降质），无需原文。',
-    dashscope: '复刻音色与当前模型绑定（换模型需重新创建）；推荐 10–20 秒（5–60 秒内，采样率 ≥16 kHz），支持 CosyVoice 与 Qwen-Audio-TTS；cosyvoice-v3.5 仅支持复刻/设计音色。',
-    stepfun: '官方要求 5–10 秒清晰单人 MP3/WAV 录音（stepaudio-2.5-tts 最短支持 3 秒）；原文选填（留空由官方自动识别）。',
-    gpt_sovits: '推荐 3–10 秒清晰单人干声（超过 10 秒易截断），原文选填；api_v2 要求音频在服务端本地，仅本机部署可直接选用，远程服务请把服务端路径填到「音色 ID」。',
-    volcengine: '火山豆包声音复刻需先在火山引擎控制台获取 S_ 开头的 Speaker ID，再填入「音色 ID」并选用 seed-icl-2.0 模型（录音要求 10–30 秒清晰干声）。',
-    edge_tts: 'Edge TTS 不支持克隆，请切到「音色 ID」选官方内置音色。',
-    azure: 'Azure 不支持自助克隆，请切到「音色 ID」选官方内置音色。',
-    gemini: 'Gemini 不支持克隆，请切到「音色 ID」选预置音色。',
-    deepseek: 'DeepSeek 不支持克隆，请切到「音色 ID」选 stella 或 tide。',
+    cosy: '3–10 秒单人干声，必填原文，合成时即时克隆。',
+    mimo: '单人干声，无需原文，合成时即时克隆。',
+    fish_audio: '10–30 秒单人录音，必填原文，合成时即时克隆。',
+    minimax: '10 秒–5 分钟 MP3/WAV，无需原文；首次使用可能收取克隆费。',
+    openai: '参考录音与本人声明录音须为同一人，各 ≤ 60 秒。',
+    elevenlabs: '需 Starter+ 订阅；建议 10 秒–3 分钟无噪音录音，无需原文。',
+    dashscope: '5–60 秒（推荐 10–20 秒，≥16 kHz），与当前模型绑定；仅 CosyVoice / Qwen-Audio 支持。',
+    stepfun: '5–10 秒 MP3/WAV（2.5 最短 3 秒），原文选填。',
+    gpt_sovits: '3–10 秒单人干声，原文选填；仅本机可直接选用，远程在「选择音色」填服务端路径。',
+    volcengine: '先在火山控制台拿 S_ 开头 Speaker ID，填入「选择音色」并选 seed-icl-2.0。',
+    edge_tts: '不支持克隆，请在「选择音色」选用内置音色。',
+    azure: '不支持克隆，请在「选择音色」选用内置音色。',
+    gemini: '不支持克隆，请在「选择音色」选用预置音色。',
+    deepseek: '不支持克隆，请在「选择音色」选 stella 或 tide。',
   };
   const guideHint =
     protocol === 'dashscope' && unsupported
-      ? 'Qwen3-TTS 模型不支持声音复刻，请切换至「音色 ID」（如 Cherry）或改用 CosyVoice / Qwen-Audio-TTS 模型。'
+      ? 'Qwen3-TTS 不支持复刻，请切「选择音色」或换用 CosyVoice / Qwen-Audio-TTS。'
       : hints[protocol] || '';
   const guideTitle = cloud ? '云端创建' : instant ? '即时克隆' : '不支持克隆';
   const label = (v) =>
@@ -98,15 +98,14 @@ function cloneManager(box, d, choices, visit, show) {
       }
     }
   }
-  const rawProto = controlsFor(d)?.protocol || '';
-  const serviceProto = rawProto === 'nimo' ? 'mimo' : rawProto;
+  const serviceProto = controlsFor(d)?.protocol || '';
   const DISCOVERY_CFG = {
     fish_audio: {
       tabLabel: '在线搜索',
       localLabel: '我的预设',
       btnLabel: '搜索',
-      placeholder: '关键词或 32 位音色 ID，回车搜索',
-      hint: '支持检索 Fish Audio 社区音色、官方授权库、我的音色，或直接粘贴 32 位 ID 反查并试听。',
+      placeholder: '关键词或 32 位音色 ID',
+      hint: '搜社区/官方/我的音色，或直接输 32 位 ID 反查。',
       scopes: [
         ['public', '公开社区'],
         ['licensed', '官方授权'],
@@ -131,8 +130,8 @@ function cloneManager(box, d, choices, visit, show) {
       tabLabel: '在线语音库',
       localLabel: '我的预设',
       btnLabel: '搜索',
-      placeholder: '搜索音色名称或风格词，回车搜索',
-      hint: '可检索公共语音库并一键加入你的 ElevenLabs 账号，或切至「我的账号库」查看已有与克隆音色。',
+      placeholder: '音色名称或风格词',
+      hint: '搜公共库并加入账号，或在「我的账号库」查看已有音色。',
       scopes: [
         ['shared', '公共语音库'],
         ['featured', '官方精选'],
@@ -161,8 +160,8 @@ function cloneManager(box, d, choices, visit, show) {
       tabLabel: '在线扩展库',
       localLabel: '预置 30',
       btnLabel: '搜索',
-      placeholder: '搜索英文名称或风格词，回车搜索',
-      hint: '拉取 Gemini /v1beta/voices 扩展库（2,000+ 预置及自定义音色）；列表不含试听链接，选用后可在声音库试听。',
+      placeholder: '英文名称或风格词',
+      hint: '拉取 2,000+ 扩展音色（无样音，选用后试听）。',
       scopes: [
         ['prebuilt', '扩展预置库'],
         ['all', '含自定义音色'],
@@ -186,8 +185,8 @@ function cloneManager(box, d, choices, visit, show) {
       tabLabel: '在线全量/克隆',
       localLabel: '内置收录',
       btnLabel: '拉取列表',
-      placeholder: '拉取后输入关键词实时筛选（含小语种与克隆）',
-      hint: '调用 MiniMax /v1/get_voice 拉取当前账号所在站点的全部系统音色（含小语种）与云端克隆/设计音色，零计费。',
+      placeholder: '输入关键词筛选',
+      hint: '拉取当前账号全部系统及克隆音色，不合成语音。',
       clientFilter: true,
       scopes: [
         ['all', '全部（系统+克隆）'],
@@ -199,8 +198,8 @@ function cloneManager(box, d, choices, visit, show) {
       tabLabel: '在线全量 309',
       localLabel: '常用 39',
       btnLabel: '拉取全量',
-      placeholder: '拉取后输入关键词或语言码（如 fr / de / zh）实时筛选',
-      hint: '免费免 Key，拉取微软 Edge 实时全量 309 个音色 / 142 个语种区域。',
+      placeholder: '关键词或语言码（如 fr / de / zh）',
+      hint: '免费免 Key，拉取全量 309 个音色。',
       clientFilter: true,
       localLangFilter: [
         ['', '全部语种'],
@@ -224,7 +223,10 @@ function cloneManager(box, d, choices, visit, show) {
   </div>
  <div class="clone-card"><div class="dialog-body">
   <div class="library-top${visit ? ' is-visit' : ''}">
-    <div class="tabs segments"><button id="clips">参考音频</button><button id="tones">音色 ID</button></div>
+    <div class="tabs segments">
+      <button id="tones">选择音色</button>
+      <button id="clips">${unsupported ? '录音管理' : cloud ? '云端克隆' : '参考录音'}</button>
+    </div>
     ${visit ? ''
       : choices.length ? `<div class="select-wrap"><select aria-label="语音服务" id="librarySource">${choices.map(o => opt(sourceKey(o), label(o), sourceKey(o) === source)).join('')}</select>${icon('down')}</div>`
       : '<small>尚未添加语音服务，可管理本地录音。</small>'}
@@ -254,7 +256,7 @@ function cloneManager(box, d, choices, visit, show) {
      <div id="toneSelected" class="tone-selected" hidden></div>
      <audio controls hidden preload="none" id="onlinePlayer"></audio>
      <div class="tone-input-bar">
-      <label class="field" id="idField"><span class="id-label">音色 ID</span><input id="libraryValue" maxlength="200" placeholder="点选音色或直接输入 ID" autocomplete="off"></label>
+      <label class="field" id="idField"><span class="id-label">手动输入音色 ID</span><input id="libraryValue" maxlength="200" placeholder="点选音色或直接输入 ID" autocomplete="off"></label>
       <div class="tone-heading">
         <button class="link" id="resetTone"><span class="lbl-long">使用默认音色</span><span class="lbl-short">默认</span></button>
         <button class="btn soft" id="addTone">${icon('plus')}<span class="lbl-long">存为预设</span><span class="lbl-short">存预设</span></button>
@@ -267,7 +269,7 @@ function cloneManager(box, d, choices, visit, show) {
      <input type="file" id="clipInput" accept=".mp3,.wav,audio/mpeg,audio/wav" hidden>
      <label class="field">音频名称<input id="clipName" maxlength="80" placeholder="留空自动编号"></label>
      <button class="btn soft" id="uploadClip">${icon('plus')}上传音频</button>
-     <small>MP3 或 WAV，最大 4 MiB。上传后保存在 AstrBot 主机。</small>
+     <small>MP3/WAV ≤ 4 MiB，存 AstrBot 主机，取消调音不删除。</small>
      <audio controls hidden preload="none" id="original"></audio>
     </section>
     ${source ? `<div class="clone-guide"><strong>${guideTitle}</strong><small>${esc(guideHint)}</small><small>${esc(destination)}</small></div>` : ''}
@@ -276,7 +278,7 @@ function cloneManager(box, d, choices, visit, show) {
    <button type="button" id="inspectClip" class="btn soft">${icon('wave')}检查录音</button>
    <div id="audioReport" class="notice" hidden role="status"></div>
    ${!cloud && !unsupported ? '<label class="field">参考音频原文<textarea rows="3" maxlength="2000" id="referenceText" placeholder="逐字填写录音中说的话"></textarea></label><small>修改原文不影响已保存的声音。</small><button class="btn" id="saveText">保存原文</button>' : ''}
-   ${unsupported ? '<small>当前语音服务或模型不支持直接克隆，可在此管理本地录音，或切换上方「音色 ID」选用可用音色。</small>' : ''}
+   ${unsupported ? '<small>当前服务不支持克隆，可在此管理本地录音。</small>' : ''}
    ${
      cloud
        ? `<label class="field">克隆音色名称<input id="cloneName" maxlength="80" placeholder="留空使用音频名称"></label>
@@ -285,14 +287,14 @@ function cloneManager(box, d, choices, visit, show) {
         ? `<label class="field">声明记录 ID<input id="consentId" placeholder="填写已有 ID 或上传下方录音" maxlength="200"></label>
     <div id="consentPanel">
      <label class="field">本人声明录音<div class="select-wrap"><select id="consentLang"><option value="zh">中文</option><option value="en">English</option></select>${icon('down')}</div></label>
-     <small>请按 <a href="https://developers.openai.com/api/docs/guides/custom-voices" target="_blank" rel="noopener noreferrer">OpenAI 官方示例 ↗</a> 单独录制。</small>
+     <small>按 <a href="https://developers.openai.com/api/docs/guides/custom-voices" target="_blank" rel="noopener noreferrer">OpenAI 官方示例 ↗</a> 录制。</small>
      <input id="consentFile" type="file" accept=".mp3,.wav,audio/mpeg,audio/wav">
     </div>`
         : ''
     }
     ${
       protocol === 'stepfun'
-        ? `<label class="field">参考音频原文（选填）<textarea rows="2" maxlength="500" id="stepfunText" placeholder="留空由阶跃星辰自动识别，填写可提升复刻准确度"></textarea></label>`
+        ? `<label class="field">参考音频原文（选填）<textarea rows="2" maxlength="500" id="stepfunText" placeholder="留空自动识别，填写可提升准确度"></textarea></label>`
         : ''
     }
     ${
@@ -305,7 +307,7 @@ function cloneManager(box, d, choices, visit, show) {
         ? `<label class="key-reset"><input type="checkbox" id="dsPreprocess"> 音频预处理（降噪与人声增强，enable_preprocess）</label>`
         : ''
     }
-    <small>创建时会将录音发给「${esc(label(d))}」，返回的音色 ID 自动存为预设。</small>`
+    <small>创建会上传录音至「${esc(label(d))}」（可能计费），取消调音不撤销。</small>`
        : ''
    }
   </section>
@@ -677,7 +679,7 @@ function cloneManager(box, d, choices, visit, show) {
     q('.tone-fine').textContent = textDrafts.size
       ? '有 ' + textDrafts.size + ' 条原文尚未保存到库中。'
       : info && apply
-        ? '已选：' + info.title
+        ? '选用后可试听，保存声音后生效。'
         : apply ? '选用后需保存声音。' : '素材修改自动保存。';
   }
   function buttons() {
@@ -689,7 +691,7 @@ function cloneManager(box, d, choices, visit, show) {
     q('#cloudCreate').hidden = !create;
     q('#toneApply').hidden = !canApply;
     q('#toneApply').disabled = busy || !valid;
-    q('#toneApply').textContent = clips ? '选用音频' : useDefault ? '选用默认音色' : '选用 ID';
+    q('#toneApply').textContent = clips ? '选用录音' : useDefault ? '选用默认音色' : '选用音色';
     q('#doneLibrary').hidden = !!create || canApply;
     q('#doneLibrary').disabled = busy;
     q('#resetTone').hidden = !apply || archive;
@@ -919,12 +921,12 @@ function cloneManager(box, d, choices, visit, show) {
     q('#presetTitle').textContent = archive
       ? '失效服务的预设仍可改名或删除。'
       : useDefault
-        ? '已选择当前服务的默认音色。'
+        ? '已选当前服务默认音色。'
         : inOnline
           ? discCfg.hint
           : officialVoices.length
-            ? '点选官方内置音色（双击即选用），也可手填其他 ID 并存为预设。'
-            : '预设只在当前语音服务下可用。';
+            ? '点选内置音色或手填 ID。'
+            : '可手填 ID 并存为本地预设。';
     const term = search.value.trim().toLowerCase();
     const match = (t) =>
       !term ||
@@ -1322,7 +1324,7 @@ function cloneManager(box, d, choices, visit, show) {
     while (panel.children.length > 3) extra.append(panel.children[3]);
     panel.append(extra);
   }
-  if (protocol === 'openai') {
+  if (cloud && protocol === 'openai') {
     q('#consentId').oninput = () => (q('#consentPanel').hidden = !!q('#consentId').value.trim());
   }
   const transcript = () => {
@@ -1407,6 +1409,11 @@ function cloneManager(box, d, choices, visit, show) {
       id: selected,
       name: q('#cloneName').value.trim(),
     };
+    if (source.startsWith('p:')) {
+      const saved = state.voices.find(v => v.id === d.id && sourceKey(v) === source);
+      if (saved) body.preset_id = saved.id;
+      body.target_model = sharedModel(d);
+    }
     const consentFile = q('#consentFile')?.files[0];
     if (protocol === 'openai') {
       body.consent = q('#consentId').value.trim();
@@ -1427,12 +1434,25 @@ function cloneManager(box, d, choices, visit, show) {
       body,
       (r) => {
         if (!r.voice) throw Error('未返回云端音色 ID，请先核对语音服务后台');
-        input.value = r.voice;
+        if (!r.pending) {
+          input.value = r.voice;
+          useDefault = false;
+        }
         search.value = '';
-        useDefault = archive = false;
+        archive = false;
         clips = false;
         stop();
         render();
+        if (r.pending) {
+          msg.textContent = '已提交创建，请稍后到服务后台确认就绪，别重复提交。先复制下面音色 ID，可用后手动填入。';
+          const id = document.createElement('input');
+          id.readOnly = true;
+          id.setAttribute('aria-label', '待确认的音色 ID');
+          id.value = r.voice;
+          id.onclick = () => id.select();
+          msg.append(id);
+          return;
+        }
         msg.textContent = r.unsaved
           ? '已创建，但保存预设失败。请记下音色 ID：' + r.voice
           : '已创建并保存为预设。';

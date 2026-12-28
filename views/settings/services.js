@@ -1,0 +1,61 @@
+import { $, confirmRemoval, dialog, esc, icon } from './components.js';
+import { bindProbe, editHost, editModel, serviceEntries, serviceInfo } from './connections.js';
+import { impactedPlans } from './models.js';
+import { serviceImpact } from './bindings.js';
+import { detachConnection } from './voices.js';
+
+// A manager entry operates on a service alone. The same editors are also
+// used from a voice, where they have an explicit draft to return to.
+function serviceCard(entry) {
+  const { key, name, host, model } = entry;
+  const { voices, supported, summary, current } = serviceInfo(entry);
+  const node = document.createElement('div');
+  node.className = 'service-card';
+  node.dataset.service = key;
+  node.innerHTML = `<div class="service-row">
+    <span class="tile ${host ? 'hosted' : ''}">${icon(host ? 'layers' : 'server')}</span>
+    <div class="service-info"><strong>${esc(name)}</strong><small>${esc(summary)}</small></div>
+    <div class="gather service-actions">
+      <button class="btn" data-edit>${host ? '模型设置' : '编辑'}</button>
+      <button class="btn soft" data-probe ${supported ? '' : 'disabled'}>测试连接</button>
+      ${model ? `<button class="icon trash" data-remove title="删除服务" aria-label="删除服务 ${esc(name)}">${icon('bin')}</button>` : ''}
+    </div>
+  </div>
+  ${voices.length ? `<details class="service-impact"><summary>关联 ${voices.length} 个声音 · ${impactedPlans(voices).length} 个方案</summary>
+    ${serviceImpact(voices, false)}</details>` : '<small>尚未关联声音</small>'}
+  <small role="status" hidden></small>`;
+  const done = () => { dialog.close(); mountServices(); };
+  const close = () => dialog.close();
+  node.querySelector('[data-edit]').onclick = () => host
+    ? editHost(host, null, done)
+    : editModel(model, done, close);
+  if (model) node.querySelector('[data-remove]').onclick = () => {
+    confirmRemoval('语音服务', name, voices, () => detachConnection(model), close, done);
+  };
+  bindProbe(node.querySelector('[data-probe]'), node.querySelector('[role=status]'), () => host
+    ? { tts_provider_id: host.id, model_id: current }
+    : { custom_tts_model: model });
+  return node;
+}
+
+export function mountServices() {
+  const root = $('#serviceDesk');
+  if (!root) return;
+  $('#newService').onclick = () => editModel(null, () => { dialog.close(); mountServices(); }, () => dialog.close());
+  root.innerHTML = '<small>修改服务会影响关联声音。测试连接不合成语音，试听去「我的声音」。</small>';
+  const entries = serviceEntries();
+  for (const hosted of [false, true]) {
+    const items = entries.filter(entry => !!entry.host === hosted);
+    const section = document.createElement('section');
+    section.innerHTML = `<div class="gather"><h3>${hosted ? 'AstrBot 托管' : '插件直连'}</h3><span class="count">${items.length}</span></div>
+      ${hosted ? '<small>地址和密钥在 AstrBot 后台管理，此处只调插件模型。</small>' : ''}`;
+    if (items.length) section.append(...items.map(serviceCard));
+    else {
+      const empty = document.createElement('p');
+      empty.className = 'empty-library';
+      empty.textContent = hosted ? '无可用托管服务' : '点「添加服务」配置，新手可用免费 Edge TTS。';
+      section.append(empty);
+    }
+    root.append(section);
+  }
+}

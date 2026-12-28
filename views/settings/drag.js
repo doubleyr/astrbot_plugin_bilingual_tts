@@ -1,3 +1,4 @@
+import { flushChanges } from './sync.js';
 import { state } from './store.js';
 import { getPlan, list, reduce } from './components.js';
 import { flip, syncOrder } from './plans.js';
@@ -54,8 +55,11 @@ function drop(cancel) {
     const { node, ghost, frame, box } = drag;
     cancelAnimationFrame(frame);
     document.body.classList.remove('sorting');
-    if (!cancel) state.plans = [...list.children].map((n) => getPlan(n.dataset.id)).filter(Boolean);
-    else syncOrder();
+    if (cancel) syncOrder();
+    else {
+      state.plans = [...list.children].map((n) => getPlan(n.dataset.id)).filter(Boolean);
+      flushChanges();
+    }
     const goal = node.getBoundingClientRect().top - box.top;
     const landing = ghost.animate(
       [
@@ -85,4 +89,4 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') drop(true);
 });
 
-export { drop, drag };
+export { drop };

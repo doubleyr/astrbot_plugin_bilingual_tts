@@ -9,7 +9,13 @@ import re
 import uuid
 from typing import Any
 
-from .common import Encoded, SpeechInput, encode_json, pcm16_to_wav_bytes
+from .common import (
+    Encoded,
+    SpeechInput,
+    encode_json,
+    pcm16_to_wav_bytes,
+    response_object,
+)
 
 BASE_URL = "https://dashscope.aliyuncs.com"
 PATH = "/api/v1/services/audio/tts/SpeechSynthesizer"
@@ -111,8 +117,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         "volume": vol,
         "pitch": pitch,
     }
-    if req.emotion:
-        inp["instruction"] = req.emotion
     if extra.get("language_hints"):
         hints = [h.strip() for h in re.split(r"[,，\s]+", str(extra["language_hints"])) if h.strip()]
         if hints:
@@ -138,12 +142,9 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
 
 
 def decode(raw_resp: bytes, wire_format: str):
-    try:
-        data = json.loads(raw_resp.decode("utf-8"))
-    except Exception as exc:
-        raise RuntimeError(f"阿里云百炼返回非 JSON 响应: {exc}") from exc
+    data = response_object(raw_resp)
     if data.get("code"):
-        raise RuntimeError(f"阿里云百炼错误 {data.get('code')}: {data.get('message', '')}")
+        raise RuntimeError("阿里云百炼请求失败，请检查语音服务和参数")
     audio = (data.get("output") or {}).get("audio") or {}
     b64 = audio.get("data") or ""
     if isinstance(b64, str) and b64:
@@ -179,28 +180,34 @@ async def create_voice(post, cfg, req, name, sample, decode_clip):
         body={"model": "voice-enrollment", "input": inp},
     )
     if res.get("code"):
-        raise ValueError(f"阿里云百炼复刻失败（{res.get('code')}），请检查音频格式、时长及模型权限")
+        raise ValueError("阿里云百炼复刻失败，请检查音频格式、时长及模型权限")
     voice_id = (res.get("output") or {}).get("voice_id")
     if not isinstance(voice_id, str) or not voice_id.strip():
         raise ValueError("阿里云百炼未返回有效音色 ID")
     voice_id = voice_id.strip()
 
-    for _ in range(15):
-        await asyncio.sleep(2)
-        status_res = await post(
-            cfg,
-            "api/v1/services/audio/tts/customization",
-            body={
-                "model": "voice-enrollment",
-                "input": {
-                    "action": "query_voice",
-                    "voice_id": voice_id,
+    async def wait_for_review():
+        for _ in range(15):
+            await asyncio.sleep(2)
+            result = await post(
+                cfg,
+                "api/v1/services/audio/tts/customization",
+                body={
+                    "model": "voice-enrollment",
+                    "input": {"action": "query_voice", "voice_id": voice_id},
                 },
-            },
-        )
-        status = ((status_res.get("output") or {}).get("status") or "").upper()
-        if status == "OK":
-            return voice_id
-        if status in ("UNDEPLOYED", "FAILED"):
-            raise ValueError("阿里云百炼音色复刻未通过审核，请更换清晰单人录音重试")
-    return voice_id
+            )
+            status = ((result.get("output") or {}).get("status") or "").upper()
+            if status in ("OK", "UNDEPLOYED", "FAILED"):
+                return status
+
+    # Creation has already succeeded. Keep the ID even if polling fails or runs out of time.
+    try:
+        status = await asyncio.wait_for(wait_for_review(), timeout=40)
+    except Exception:
+        status = None
+    if status == "OK":
+        return voice_id
+    if status in ("UNDEPLOYED", "FAILED"):
+        raise ValueError("阿里云百炼音色复刻未通过审核，请更换清晰单人录音重试")
+    return {"voice": voice_id, "pending": True, "saved": False}

@@ -1,0 +1,70 @@
+/* A service is shared by voices and lives independently of the editor. */
+#studioHead { gap: 10px; }
+.studio-tabs { min-width: 0; }
+.studio-tabs button { white-space: nowrap; min-width: 92px; }
+#serviceDesk, #serviceDesk section, .service-card, .service-info {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+#serviceDesk { gap: 24px; }
+#serviceDesk h3 { margin: 0; font-size: 16px; }
+#serviceDesk small, #probeStatus, #officialAddress {
+  display: block;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+#serviceDesk > small { font-size: 13px; }
+.service-card {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  padding: 16px 18px;
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-sm);
+}
+.service-row { display: flex; align-items: center; gap: 12px; }
+.service-info { flex: 1; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
+.service-actions { gap: 8px; }
+.service-actions button { font-size: 13px; min-height: 34px; }
+.service-impact, .service-advanced {
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.service-impact summary, .service-advanced summary {
+  cursor: pointer;
+  color: var(--strong);
+  font-weight: 550;
+  padding-top: 12px;
+}
+.service-impact[open] summary, .service-advanced[open] summary { margin-bottom: 12px; }
+.service-impact .rule-users:last-child { margin-bottom: 0; }
+.service-advanced { margin: 12px 0; }
+#probeStatus, #officialAddress { margin: 4px 0 10px; }
+:is(#probeStatus, #serviceDesk small)[data-probe-state=success] { color: var(--chat); }
+:is(#probeStatus, #serviceDesk small)[data-probe-state=warning] { color: var(--warn); }
+:is(#probeStatus, #serviceDesk small)[data-probe-state=error] { color: var(--danger); }
+#dialog:has(#probeStatus) .action { flex-wrap: nowrap; }
+#dialog:has(#probeStatus) .action button { padding-inline: 12px; }
+.voice-options-extra { margin-top: 14px; display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.voice-advanced > summary small { font-weight: 400; margin-left: auto; }
+.voice-advanced .protocol-options { padding-top: 12px; border-top: 1px solid var(--line); font-size: 13px; }
+#previewSlot .voice-advanced .extra-field[aria-disabled=true],
+.studio-page .voice-advanced .extra-field[aria-disabled=true] { display: none; }
+.protocol-options:not(:has(.extra-field[aria-disabled=false])) { display: none; }
+.studio-page .voice-params:has(.field:only-child) { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 560px) {
+  .service-card { padding: 13px; }
+  .service-row { flex-wrap: wrap; }
+  .service-actions { width: 100%; }
+  .service-actions .btn { flex: 1; }
+  .studio-tabs button { min-width: 0; padding-inline: 9px; }
+}
+@media (max-width: 410px) {
+  #studioHead .btn { padding-inline: 7px; font-size: 13px; }
+  #dialog:has(#probeStatus) .action { gap: 5px; padding-inline: 8px; }
+  #dialog:has(#probeStatus) .action button { padding-inline: 8px; font-size: 13px; }
+}
+@media (max-width: 350px) {
+  #studioHead .btn svg { display: none; }
+  .studio-tabs button { padding-inline: 7px; }
+}

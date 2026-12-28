@@ -1,71 +1,45 @@
-import { controlsFor, needsTone, outputs, ruleFor } from './models.js';
-import { state, syncState, targetIndex, textDrafts, viewState } from './store.js';
+import { controlsFor, needsTone, sameKeyTarget, serializePlan, uid } from './models.js';
+import { state, syncState, textDrafts, viewState } from './store.js';
 import { $, dialog, message } from './components.js';
 import { bounded, bridge } from './bridge.js';
 function payload() {
   return {
-    ...state.cfg,
+    config_version: 4,
+    tts_concurrency: state.cfg.tts_concurrency,
     enable: state.enabled,
     voice_rules: state.rules,
-    expression_version: 2,
-    persona_config_version: 3,
-    persona_voices: [],
     custom_tts_models: state.models,
     provider_models: Array.from(state.hostModels, ([id, model]) => ({ id, model })),
-    voice_presets: state.voices.map(({ model, ...v }) => {
-      if (state.hostModels.has(v.tts_provider_id)) delete v.model_id;
-      return v;
-    }),
-    voice_plans: state.plans.map((p) => ({
-      name: p.name,
-      rule_id: ruleFor(p)?.id || '',
-      expression: p.expression ?? null,
-      enabled: p.enabled,
-      muted: p.muted,
-      preset_id: state.voices[p.voice]?.id || '',
-      target_mode: 'and',
-      users: p.users,
-      personas: p.targets.filter((i) => i < targetIndex.people).map((i) => targetIndex.keys[i]),
-      sessions: p.targets.filter((i) => i > targetIndex.people).map((i) => targetIndex.keys[i]),
-      all_sessions: p.targets.includes(targetIndex.people),
-      settings: {
-        ...p.settings,
-        voice_language: p.lang,
-        output_mode: outputs[p.out],
-        enable_smart_judge: p.smart,
-        enable_advanced_tts: p.advanced,
-        single_round_tool: true,
-        speak_tendency: p.tendency,
-        speak_probability: p.prob,
-        advanced: { ...p.settings.advanced, max_voice_length: p.limit, group_cooldown: p.cooldown },
-      },
-    })),
+    voice_presets: state.voices,
+    voice_plans: state.plans.map(serializePlan),
   };
 }
 function snapshot() {
   return JSON.stringify(payload());
 }
+let confirmedPlans = new Set();
+export function setBaseline(saved = payload()) {
+  syncState.baseline = JSON.stringify(saved);
+  confirmedPlans = new Set(saved.voice_plans.filter(p => p.status === 'enabled').map(p => p.plan_id));
+}
 function dirty() {
-  return (
-    !!syncState.baseline &&
-    (textDrafts.size ||
-      syncState.deleting ||
-      syncState.saving ||
-      viewState.desk?.changed ||
-      snapshot() !== syncState.baseline)
+  return !!syncState.baseline && Boolean(
+    textDrafts.size || syncState.deleting || syncState.saving || syncState.failed || viewState.desk?.changed ||
+    snapshot() !== syncState.baseline
   );
 }
 function showConflict() {
   syncState.conflict = syncState.failed = true;
+  syncState.confirmedEnable = null;
   $('#toast').hidden = true;
   $('#sync').textContent = '保存暂停';
   $('#sync').dataset.state = 'error';
   $('#failure').hidden = false;
-  $('#failure span').textContent = '设置已在别处更新，自动保存已暂停（本页改动仍保留）。';
+  $('#failure span').textContent = '设置已在别处更新，自动保存已暂停。';
   $('#failure button').textContent = '查看处理方式';
   if (!dialog.open) $('#failure').scrollIntoView({ block: 'nearest' });
 }
-function updateNotices() {
+export function updateFirstPlan() {
   const quick = $('#firstPlan');
   if (quick)
     quick.hidden = !!(
@@ -78,23 +52,29 @@ function updateNotices() {
       !controlsFor(state.voices[state.test.voice]) ||
       needsTone(state.voices[state.test.voice])
     );
+}
+function updateNotices() {
+  updateFirstPlan();
   $('#empty [data-a=startVoice]').hidden = !!state.voices.length;
   $('#empty p').textContent = state.voices.length
-    ? '点「新建方案」选好目标并绑定声音即可生效，修改自动保存。'
-    : '点「新建方案」选好目标，再在方案内添加声音即可生效，其余默认已是推荐配置。';
+    ? '新方案存为草稿，配好目标和声音后点「启用」。'
+    : '先去声音库加声音，再建方案并启用。';
   const box = $('#planCheck'),
-    enabled = state.plans.filter((p) => p.enabled);
+    enabled = state.plans.filter(p => p.status === 'enabled');
   const all = enabled.findIndex(
-    (p) =>
-      p.targets.includes(targetIndex.people) &&
-      !p.users.length &&
-      !p.targets.some((i) => i < targetIndex.people)
+    (p) => p.sessions.includes('') && !p.users.length && !p.personas.length
   );
   const blocked = all < 0 ? 0 : enabled.length - all - 1;
   const hints = [];
-  if (!state.enabled) hints.push('语音总开关已关闭，当前只发文字。');
-  else if (state.plans.length && !enabled.length) hints.push('所有方案已停用。');
-  if (blocked)
+  // A queued reversal can match the baseline while the previous switch is
+  // still in flight. Both the page and the request must agree with the receipt.
+  const changed = enabled.length !== confirmedPlans.size || enabled.some(p => !confirmedPlans.has(p.planId))
+    || pending?.sent.voice_plans.some(row => (row.status === 'enabled') !== confirmedPlans.has(row.plan_id));
+  if (changed) hints.push('方案开关尚未确认保存。');
+  const confirmed = !changed && !syncState.failed && !syncState.saving;
+  if (confirmed && state.enabled && state.plans.length && !enabled.length)
+    hints.push(state.plans.some(p => p.status === 'draft') ? '暂无启用的方案。草稿不参与匹配。' : '所有方案已停用。');
+  if (confirmed && blocked)
     hints.push(
       '「' +
         enabled[all].name +
@@ -105,7 +85,10 @@ function updateNotices() {
   const content = hints.join(' ');
   if (box.textContent !== content) box.textContent = content;
   box.hidden = !content;
-  if ($('#masterOff')) $('#masterOff').hidden = state.enabled;
+  $('#masterOff').hidden = state.enabled;
+  $('#masterOff span').textContent = syncState.confirmedEnable === false
+    ? '全局语音已关闭'
+    : '已选择关闭语音，尚未确认保存';
 }
 function adoptAccess(sent, access) {
   if (sent.enable === access.enable) return true;
@@ -116,34 +99,128 @@ function adoptAccess(sent, access) {
   message('已保留其他管理员更新的语音开关');
   return true;
 }
+export function retryChanges() {
+  if (syncState.conflict) return;
+  syncState.failed = false;
+  $('#failure').hidden = true;
+  $('#sync').textContent = '';
+  $('#sync').dataset.state = '';
+  return flushChanges();
+}
+
+// Only a matching receipt can distinguish our lost reply from another edit.
+// Keep it in this tab until confirmed, never replay a superseded choice.
+let pending;
+function isReceipt(result) {
+  return result?.saved && result.revision?.body && result.revision.access &&
+    typeof result.access?.enable === 'boolean';
+}
+async function checkSave() {
+  $('#sync').textContent = '正在核对';
+  const data = await bounded(bridge.apiGet('config'));
+  if (data?.config?.config_version !== 4 || !data.revision?.body || !data.revision.access || typeof data.config.enable !== 'boolean')
+    throw Error('未能读取当前设置');
+  if (data.last_save_id === pending.id)
+    return { revision: data.revision, access: data.config, native_tts_enabled: data.native_tts_enabled,
+      hosted_audio: data.routing?.voice_presets, tts_providers: data.tts_providers };
+  const changed = data.revision.body !== syncState.revision.body ||
+    data.revision.access !== syncState.revision.access ||
+    data.revision.access_version !== syncState.revision.access_version;
+  // The GET can overtake a write. Even an access-only conflict must settle
+  // the request, or its body could still merge after this tab has paused.
+  const result = await bounded(bridge.apiPost('config/save', {
+    revision: syncState.revision, cancel_save_id: pending.id,
+  }));
+  if (result?.conflict || isReceipt(result)) return result;
+  if (result?.cancelled !== pending.id) throw Error('无法确认原保存请求是否已取消');
+  if (changed) return { conflict: true };
+  syncState.confirmedEnable = data.config.enable;
+  pending = null;
+}
+async function saveOrCheck(snap) {
+  if (pending) return checkSave();
+  const sent = JSON.parse(snap);
+  const baseline = JSON.parse(syncState.baseline);
+  // Turning speech off must succeed even with an invalid voice. Unrelated
+  // edits remain queued and are validated separately against the new revision.
+  const disable = baseline.enable && !sent.enable;
+  if (sent.enable !== baseline.enable) syncState.confirmedEnable = null;
+  pending = {
+    id: uid(),
+    sent: disable ? { ...baseline, enable: false } : sent,
+    voiceSaved: disable ? null : syncState.pendingVoiceSave,
+  };
+  try {
+    const result = await bounded(bridge.apiPost('config/save', {
+      ...(disable ? { disable_only: true, enable: false } : sent),
+      revision: syncState.revision, save_id: pending.id,
+    }));
+    if (result?.conflict || isReceipt(result)) return result;
+    throw Error(result?.message || '未收到保存确认，请重试。');
+  } catch (error) {
+    const result = await checkSave();
+    if (!result) throw error;
+    return result;
+  }
+}
+
+function adoptHostedAudio(sent, values) {
+  const accepted = new Map((values || []).filter(v => v.tts_provider_id).map(v => [v.id, v]));
+  const models = new Map(sent.provider_models.map(m => [m.id, m.model]));
+  for (const v of sent.voice_presets) {
+    const saved = accepted.get(v.id);
+    if (!saved || saved.tts_provider_id !== v.tts_provider_id || !saved.format || !Number.isInteger(saved.sample_rate))
+      continue;
+    const current = state.voices.find(x => x.id === v.id);
+    const audio = { format: saved.format, sample_rate: saved.sample_rate };
+    if (current?.tts_provider_id === v.tts_provider_id && current.format === v.format &&
+        current.sample_rate === v.sample_rate && state.hostModels.get(v.tts_provider_id) === models.get(v.tts_provider_id)) Object.assign(current, audio);
+    Object.assign(v, audio);
+  }
+}
+
+// Called only by committed edits. An edit during a save is picked up once
+// the server acknowledges the previous revision, using the latest values.
 async function flushChanges() {
   if (!syncState.baseline) return;
   updateNotices();
   if (syncState.saving || syncState.failed || syncState.deleting || syncState.conflict) return;
-  const snap = snapshot(), voiceSaved = syncState.pendingVoiceSave;
+  const snap = pending ? null : snapshot();
   if (snap === syncState.baseline) {
     syncState.pendingVoiceSave = null;
     return;
   }
   syncState.saving = true;
+  const wasEnabled = pending ? pending.sent.enable : state.enabled;
+  let queuedDisable = false;
+  updateNotices();
   $('#sync').textContent = '保存中';
   $('#sync').dataset.state = 'saving';
   try {
-    const sent = JSON.parse(snap);
-    const result = await bounded(
-      bridge.apiPost('config/save', { ...sent, revision: syncState.revision })
-    );
-    if (result?.conflict) {
-      showConflict();
+    const result = await saveOrCheck(snap);
+    if (!result) {
+      // No change on the server. The next flush will use the latest edits.
+      $('#sync').textContent = '已核对';
+      $('#sync').dataset.state = 'saved';
+      if (snapshot() === syncState.baseline) syncState.pendingVoiceSave = null;
       return;
     }
-    if (!result?.saved || !result.revision || !result.access)
-      throw Error(result?.message || '未收到保存确认，请重试。');
-    if (!adoptAccess(sent, result.access)) {
+    const { sent, voiceSaved } = pending;
+    pending = null;
+    if (result.conflict || !adoptAccess(sent, result.access)) {
       showConflict();
       return;
     }
     syncState.revision = result.revision;
+    syncState.confirmedEnable = result.access.enable;
+    adoptHostedAudio(sent, result.hosted_audio);
+    if (Array.isArray(result.tts_providers)) {
+      const previous = state.providers;
+      state.providers = result.tts_providers;
+      viewState.desk?.refreshHost?.();
+      if (viewState.refreshServices && JSON.stringify(previous) !== JSON.stringify(state.providers))
+        viewState.refreshServices();
+    }
     // An API key entered in this tab is only needed until the server acknowledges it.
     for (const m of sent.custom_tts_models) {
       if (!m.api_key) continue;
@@ -151,8 +228,7 @@ async function flushChanges() {
       if (
         current &&
         current.api_key === m.api_key &&
-        current.base_url === m.base_url &&
-        current.protocol === m.protocol
+        sameKeyTarget(current, m)
       ) {
         current.api_key = '';
         current.has_api_key = true;
@@ -160,8 +236,7 @@ async function flushChanges() {
       m.api_key = '';
       m.has_api_key = true;
     }
-    syncState.baseline = JSON.stringify(sent);
-    updateNotices();
+    setBaseline(sent);
     $('#alert').hidden = !result.native_tts_enabled;
     $('#sync').textContent = '已保存';
     $('#sync').dataset.state = 'saved';
@@ -170,19 +245,24 @@ async function flushChanges() {
       if (viewState.page === 'studio') message('声音已保存');
     }
   } catch (e) {
+    // If a regular save was definitively rejected while the user switched
+    // speech off, process that independent request before retrying edits.
+    queuedDisable = !pending && wasEnabled && !state.enabled && syncState.confirmedEnable === true;
     syncState.failed = true;
-    $('#sync').textContent = '保存失败';
+    $('#sync').textContent = pending ? '保存未确认' : '保存失败';
     $('#sync').dataset.state = 'error';
     $('#toast').hidden = true;
     $('#failure').hidden = false;
-    $('#failure span').textContent = (e.message || '保存失败') + ' 修改仍保留在本页。';
+    $('#failure span').textContent = pending
+      ? '保存未确认，请点「重试」。'
+      : (e.message || '保存失败') + ' 修改仍保留在本页。';
     $('#failure button').textContent = '重试';
     if (!dialog.open) $('#failure').scrollIntoView({ block: 'nearest' });
   } finally {
     syncState.saving = false;
     updateNotices();
-    if (!syncState.failed && snapshot() !== syncState.baseline)
-      flushChanges();
+    if (queuedDisable) await retryChanges();
+    else if (!syncState.failed && snapshot() !== syncState.baseline) await flushChanges();
   }
 }
 export { snapshot, updateNotices, flushChanges, showConflict, dirty };

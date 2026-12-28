@@ -1,6 +1,18 @@
 import { state, viewState } from './store.js';
-import { impactedPlans } from './models.js';
+import { impactedPlans, outputs } from './models.js';
 const $ = (s) => document.querySelector(s);
+// Embedded plugin views may only support the synchronous clipboard command.
+export function copyFieldSelection(field) {
+  try {
+    field.focus({ preventScroll: true });
+    field.select();
+    field.setSelectionRange(0, field.value.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  }
+}
+
 const paths = {
   book: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
   rule: 'M6 4h2m8 0h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2M8 2h8v5H8zM8 12h8m-8 5h5',
@@ -61,22 +73,17 @@ const toggle = (a, on, title, off = false) =>
   `<button class="switch" role="switch" aria-label="${title}" data-a="${a}" aria-checked="${on}" ${off ? 'disabled' : ''}></button>`;
 const wave = (n) =>
   `<span class="wave" style="--accent:${['#6155ea', '#e27a4f', '#189c92', '#b366bf'][n % 4]}">${icon(['wave', 'wave2', 'wave3'][n % 3])}</span>`;
-const select = (label, key, choices, value) =>
-  `<div class="select-wrap"><select aria-label="${label}" data-key="${key}">${choices.map((x) => `<option ${x === value ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>${icon('down')}</div>`;
+const select = (label, key, choices, value, display = x => x) =>
+  `<div class="select-wrap"><select aria-label="${label}" data-key="${key}">${choices.map(x => opt(x, display(x), x === value)).join('')}</select>${icon('down')}</div>`;
 let timer;
 const info = {
-  language: ['语音语言', [['', '可与正文不同语种，由同一模型单轮直出，无需翻译模型。']]],
-  tone: ['参考音频或音色 ID', [
-    ['音色 ID', '可选官方内置音色，或从服务商官网复制音色 ID 填入。'],
-    ['参考音频', '上传清晰单人录音即可克隆声音（部分服务会先创建云端音色）。'],
+  language: ['语音语言', [['', '可与正文不同语种，单轮直出，无需翻译模型。']]],
+  tone: ['选择音色', [
+    ['音色 ID', '选内置音色或手填服务商音色 ID。'],
+    ['参考音频', '录音存 AstrBot 主机，用于即时克隆或创建云端音色。'],
   ]],
-  output: ['输出方式', [
-    ['文字在前', '合成后先发文字再发语音（默认）。'],
-    ['语音在前', '合成后先发语音再发文字。'],
-    ['正文不等语音', '先发文字，语音合成完随后补发。'],
-    ['仅发语音', '只发语音，合成失败或超长时改发文字。'],
-    ['仅发文字', '只发文字，命中后不再往下匹配其他方案。'],
-  ]],
+  mode: ['语音模式', [['', '默认走语音工具；模型不支持工具时切「简单模式」。']]],
+  output: ['输出方式', Object.values(outputs).map(({ label, hint }) => [label, hint])],
 };
 const openSet = new Set();
 const list = $('#list'),
@@ -99,13 +106,13 @@ dialog.addEventListener('cancel', (e) => {
   }
 });
 function popup(title, content, footer = '', back = null) {
-  if (viewState.page === 'studio') {
-    const slot = $('#previewSlot');
+  const slot = $('#previewSlot');
+  if (viewState.page === 'studio' && slot) {
     if (viewState.studioScrollY === null) viewState.studioScrollY = window.scrollY;
-    if (slot && slot.offsetHeight) slot.style.minHeight = slot.offsetHeight + 'px';
+    if (slot.offsetHeight) slot.style.minHeight = slot.offsetHeight + 'px';
   }
   beforeDialog();
-  $('#previewSlot').replaceChildren();
+  $('#previewSlot')?.replaceChildren();
   viewState.dialogBack = back;
   dialog.innerHTML = `<div class="dialog-title"><h3 id="dialog-title">${esc(title)}</h3>${action('cancel', 'x', '关闭')}</div><div class="dialog-body">${content}</div>${footer ? `<div class="action">${footer}</div>` : ''}`;
   if (!dialog.open) dialog.showModal();
@@ -163,7 +170,7 @@ function confirmRemoval(type, name, users, remove, back, after = back) {
     : '';
   popup(
     '删除' + type + '？',
-    `<p>确定删除「${esc(name)}」吗？</p>${impact}${connection ? '<p>本地音色库和云端资源保留。</p>' : ''}`,
+    `<p>确定删除「${esc(name)}」吗？</p>${impact}${connection ? '<p>已上传的录音和云端音色不会删除。</p>' : ''}`,
     ok('确认删除'),
     back
   );
@@ -190,7 +197,7 @@ function updateBackTop() {
   const show = window.scrollY > 140 && !dialog.open && !$('#leaveVoice').open;
   backTopBtn.hidden = !show;
   if (show) {
-    const label = viewState.page === 'studio' ? '回顶试听' : '回到顶部';
+    const label = viewState.page === 'studio' && !$('#serviceDesk') ? '回顶试听' : '回到顶部';
     if (backTopBtn.dataset.label !== label) {
       backTopBtn.dataset.label = label;
       backTopBtn.setAttribute('aria-label', label);

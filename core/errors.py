@@ -23,6 +23,8 @@ def preview_error(exc, sample=False):
         or re.search(r"timed? ?out|超时", reason)
     ):
         return "试听超时，请检查网络和语音服务响应速度。"
+    if code and 300 <= code < 400:
+        return "语音服务要求跳转。为保护密钥，请直接填写服务商提供的最终接口地址。"
     if code in (401, 403):
         return "鉴权失败或权限不足，请检查密钥、模型和音色权限。"
     if code == 429:

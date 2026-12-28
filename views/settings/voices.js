@@ -1,4 +1,4 @@
-import { matchesVoice, voiceSearch } from './voice-search.js';
+import { matchesVoice, toneName, voiceSearch } from './voice-search.js';
 import { state, viewState } from './store.js';
 import {
   connectionName,
@@ -8,15 +8,14 @@ import {
   modelUsers,
   providerFor,
   sourceKey,
-  syncModels,
-  toneName,
+  serviceLabel,
   uid,
-  voiceDefaults,
   voiceUsers,
 } from './models.js';
 import { flushChanges } from './sync.js';
 import { refresh } from './plans.js';
-import { displayVoice, editVoice, renderShelf } from './studio.js';
+import { editVoice } from './editor.js';
+import { displayVoice, renderShelf } from './studio.js';
 import { endSample } from './player.js';
 import { $, confirmRemoval, dialog, esc, icon, optionRow, popup, wave } from './components.js';
 function detachConnection(model, draft) {
@@ -28,9 +27,8 @@ function detachConnection(model, draft) {
     if (v.active_custom_tts_id !== model.id) continue;
     v.active_custom_tts_id = '';
     v.voice_id = '';
-    for (const k of ['sample_id', 'sample_text', 'tone_missing', 'use_default_tone', 'format', 'sample_rate', 'speed', 'volume', 'model_id']) delete v[k];
+    for (const k of ['sample_id', 'sample_text', 'tone_missing', 'use_default_tone', 'format', 'sample_rate', 'speed', 'volume', 'pitch', 'extra']) delete v[k];
   }
-  syncModels();
   renderShelf();
   impactedPlans(affected).forEach(refresh);
   flushChanges();
@@ -68,9 +66,7 @@ function addFromSource(p, v, back) {
       name: '',
       active_custom_tts_id: m?.id || '',
       tts_provider_id: m ? '' : v.tts_provider_id,
-      model_id: v.model_id,
       voice_id: '',
-      ...(m ? voiceDefaults(m) : {}),
     },
     back
   );
@@ -88,7 +84,7 @@ function chooseSound(p) {
     const first = indices[0],
       v = state.voices[first],
       m = modelFor(v);
-    const title = m ? connectionName(m) : v.model;
+    const title = m ? connectionName(m) : serviceLabel(v);
     return `<section class="voice-group">
    <div class="source-label"><strong class="cut" title="${esc(title)}">${esc(title)}</strong>
    </div>
@@ -123,9 +119,13 @@ function chooseSound(p) {
     btn.onclick = () => {
       p.voice = n;
       refresh(p);
+      flushChanges();
       dialog.close();
     };
-    row.querySelector('[data-a=modify]').onclick = () => editVoice(null, n, null, back);
+    const edit = row.querySelector('[data-a=modify]');
+    edit.title = '试听与调音 · ' + state.voices[n].name;
+    edit.setAttribute('aria-label', edit.title);
+    edit.onclick = () => editVoice(p, n, null, back);
     row.querySelector('[data-a=removeItem]').onclick = () => deleteVoice(n, back);
   });
 }

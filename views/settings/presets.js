@@ -12,8 +12,9 @@ import {
   DASHSCOPE_QWEN_AUDIO_VOICES,
 } from './presets-dashscope.js';
 import { STEPFUN_VOICES } from './presets-stepfun.js';
+import { CTTS_PRESETS } from './models.js';
 
-const COSYVOICE_MODEL = 'FunAudioLLM/CosyVoice2-0.5B';
+const COSYVOICE_MODEL = CTTS_PRESETS.siliconflow.model;
 const FISH_SPEECH_SF_MODEL = 'fishaudio/fish-speech-1.5';
 
 // Verified official built-in voices grouped by protocol (and model where voices differ).
@@ -78,24 +79,24 @@ const AZURE_VOICES = [
 ];
 
 const OPENAI_ALL_VOICES = [
-  ["marin", "Marin · 官方最佳推荐（默认）", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "**不支持 `tts-1`/`tts-1-hd`**；Realtime 默认音色", "4o,rt"],
+  ["marin", "Marin · 官方推荐", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "不支持 tts-1 和 tts-1-hd", "4o,rt"],
   ["cedar", "Cedar · 官方最佳推荐", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "**不支持 `tts-1`/`tts-1-hd`**；支持 Realtime API", "4o,rt"],
   ["coral", "Coral · 官方示例音色", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
-  ["alloy", "Alloy · 全模型通用音色", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
+  ["alloy", "Alloy · 全模型通用音色（直连默认）", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
   ["ash", "Ash · 全模型通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
-  ["ballad", "Ballad · 新代通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "**不支持 `tts-1`/`tts-1-hd`**；支持 `instructions`", "4o,rt"],
+  ["ballad", "Ballad · 新代通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "不支持 tts-1 和 tts-1-hd", "4o,rt"],
   ["echo", "Echo · 全模型通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
   ["fable", "Fable · 旧代兼容音色", "配音有声", 0, "多语种（英语优化） 配音有声 英语 多语种", "**不支持 Realtime API**，迁移前须更换", "tts1,4o"],
   ["nova", "Nova · 旧代兼容音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "**不支持 Realtime API**，迁移前须更换", "tts1,4o"],
   ["onyx", "Onyx · 旧代兼容音色", "新闻播报", 0, "多语种（英语优化） 新闻播报 英语 多语种", "**不支持 Realtime API**，迁移前须更换", "tts1,4o"],
   ["sage", "Sage · 全模型通用音色", "客服教育", 0, "多语种（英语优化） 通用 客服教育 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
   ["shimmer", "Shimmer · 全模型通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
-  ["verse", "Verse · 新代通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "**不支持 `tts-1`/`tts-1-hd`**；支持 `instructions`", "4o,rt"],
+  ["verse", "Verse · 新代通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "不支持 tts-1 和 tts-1-hd", "4o,rt"],
 ];
 
 const SILICONFLOW_COSY_VOICES = [
   ["FunAudioLLM/CosyVoice2-0.5B:alex", "Alex · 沉稳男声（默认）", "男声", 1, "男声 多语种（中/英/日/韩/方言） 通用 多语种", "官方文档示例默认音色（Steady Male Voice）"],
-  ["FunAudioLLM/CosyVoice2-0.5B:benjamin", "Benjamin · 低沉男声", "男声", 0, "男声 多语种（中/英/日/韩/方言） 通用 多语种", "Deep Male Voice；支持 `<"],
+  ["FunAudioLLM/CosyVoice2-0.5B:benjamin", "Benjamin · 低沉男声", "男声", 0, "男声 多语种（中/英/日/韩/方言） 通用 多语种", "Deep Male Voice"],
   ["FunAudioLLM/CosyVoice2-0.5B:charles", "Charles · 磁性男声", "男声", 0, "男声 多语种（中/英/日/韩/方言） 通用 配音有声 多语种", "Magnetic Male Voice"],
   ["FunAudioLLM/CosyVoice2-0.5B:david", "David · 欢快男声", "男声", 0, "男声 多语种（中/英/日/韩/方言） 通用 多语种", "Cheerful Male Voice"],
   ["FunAudioLLM/CosyVoice2-0.5B:anna", "Anna · 沉稳女声", "女声", 1, "女声 多语种（中/英/日/韩/方言） 通用 多语种", "Steady Female Voice"],
@@ -179,7 +180,7 @@ function minimaxRows(lowUrl) {
   );
 }
 
-function builtinVoicesFor(protocol, model = '', baseUrl = '') {
+function builtinRows(protocol, model, baseUrl) {
   const proto = protocol === 'nimo' ? 'mimo' : protocol;
   const lowModel = String(model || '').trim().toLowerCase();
   const lowUrl = String(baseUrl || '').trim().toLowerCase().replace(/\/+$/, '');
@@ -196,7 +197,7 @@ function builtinVoicesFor(protocol, model = '', baseUrl = '') {
         ? []
         : MIMO_VOICES;
   } else if (proto === 'openai') {
-    if (model === COSYVOICE_MODEL) rows = SILICONFLOW_COSY_VOICES;
+    if (lowModel === COSYVOICE_MODEL.toLowerCase()) rows = SILICONFLOW_COSY_VOICES;
     else if (model === FISH_SPEECH_SF_MODEL) {
       rows = SILICONFLOW_COSY_VOICES.map((row) => [
         row[0].replace(COSYVOICE_MODEL + ':', FISH_SPEECH_SF_MODEL + ':'),
@@ -222,7 +223,11 @@ function builtinVoicesFor(protocol, model = '', baseUrl = '') {
     else if (lowModel.startsWith('seed-tts-1.0')) rows = VOLCENGINE_1_VOICES;
     else rows = VOLCENGINE_2_VOICES;
   }
-  return rows.map(([voice, name, tag, featured, meta, note]) => ({
+  return rows;
+}
+
+function builtinVoicesFor(protocol, model = '', baseUrl = '') {
+  return builtinRows(protocol, model, baseUrl).map(([voice, name, tag, featured, meta, note]) => ({
     voice,
     name,
     tag,
@@ -236,8 +241,8 @@ function builtinVoicesFor(protocol, model = '', baseUrl = '') {
 function builtinVoiceName(protocol, model, voiceId, baseUrl = '') {
   const id = String(voiceId || '').trim();
   if (!id) return '';
-  const hit = builtinVoicesFor(protocol, model, baseUrl).find((item) => item.voice === id);
-  return hit ? hit.name : '';
+  const hit = builtinRows(protocol, model, baseUrl).find(([voice]) => voice === id);
+  return hit?.[1] || '';
 }
 
 export { builtinVoicesFor, builtinVoiceName };

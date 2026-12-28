@@ -1,54 +1,142 @@
-"""Stateless normalization shared by imports, UI and runtime."""
+"""Current configuration format and values shared by the panel and runtime."""
 
 from __future__ import annotations
 
-import math
 import re
-import uuid
 from typing import Any
 
 from ..defaults import (
+    CONFIG_VERSION,
     MAX_UMO_LIST_ITEMS,
-    VALID_CUSTOM_FORMATS,
-    VALID_CUSTOM_PROTOCOLS,
-    VALID_TENDENCY_LEVELS,
-    VOICE_ADVANCED,
-    VOICE_FIELDS,
+    PLAN_FIELDS,
+    PLAN_STATUSES,
+    RULE_DEFAULTS,
+    SOUND_FIELDS,
+    TUNING_FIELDS,
+    VALID_OUTPUT_MODES,
 )
-from ..providers import codec
+from ..providers import AUDIO_PROFILES, codec, effective_profile
+
+
+PLAN_KEYS = {
+    "plan_id", "name", "status", "personas", "sessions", "users", "all_sessions",
+    "preset_id", "rule_id", "settings",
+}
+# Required and optional fields in each persisted row.
+_CONFIG_TABLES = {
+    "custom_tts_models": ({"id", "name", "protocol", "model", "base_url", "api_key"}, {"proxy"}),
+    "provider_models": ({"id", "model"}, set()),
+    "voice_presets": ({"id", "name", *SOUND_FIELDS}, {"use_default_tone", "tone_missing", *TUNING_FIELDS}),
+    "voice_rules": ({"id", "name", *RULE_DEFAULTS}, set()),
+    "voice_plans": (PLAN_KEYS, set()),
+}
+
+
+def validate_config(config):
+    """AstrBot inserts missing schema defaults before loading a plugin, including its version.
+    Check list rows too, before any voices can be routed or any data sent to the page.
+    """
+    error = "语音配置格式不兼容，请备份并移走旧配置，再重新加载插件并配置语音。"
+    if config.keys() != {"config_version", "enable", "tts_concurrency", *_CONFIG_TABLES}:
+        raise ValueError(error)
+    for table, (required, optional) in _CONFIG_TABLES.items():
+        allowed = required | optional
+        rows = config[table]
+        if not isinstance(rows, list):
+            raise ValueError(error)
+        ids = set()
+        for row in rows:
+            if not isinstance(row, dict) or not required <= row.keys() <= allowed:
+                raise ValueError(error)
+            key = row.get("plan_id" if table == "voice_plans" else "id")
+            if not isinstance(key, str) or not key.strip() or key in ids:
+                raise ValueError(error)
+            ids.add(key)
+    try:
+        parse_globals(config)
+        for row in config["voice_plans"]:
+            parse_plan(row)
+    except ValueError as exc:
+        raise ValueError(f"{error} {exc}") from None
+
+
+def check_text(value, limit, required=False):
+    if not isinstance(value, str) or len(value) > limit or (required and not value.strip()):
+        raise ValueError("名称、目标或 ID 为空或过长")
+    return value
+
+
+def targets(items):
+    if not isinstance(items, list):
+        raise ValueError("方案目标格式错误")
+    return list(dict.fromkeys(check_text(v, 1024, True) for v in items))
+
+
+def parse_globals(payload):
+    if type(payload.get("config_version")) is not int or payload["config_version"] != CONFIG_VERSION:
+        raise ValueError("配置格式不兼容，请刷新设置页并重新配置")
+    if type(payload.get("enable")) is not bool:
+        raise ValueError("全局语音开关格式错误")
+    limit = payload.get("tts_concurrency")
+    if type(limit) is not int or not 1 <= limit <= 32:
+        raise ValueError("每个语音连接的并发上限必须是 1 到 32 之间的整数")
+    return dict(config_version=CONFIG_VERSION, enable=payload["enable"], tts_concurrency=limit)
+
+
+def parse_plan(row):
+    if not isinstance(row, dict) or row.keys() != PLAN_KEYS:
+        raise ValueError("方案格式无效，请刷新设置页")
+    name = check_text(row["name"], 255, True).strip()
+    if row["status"] not in PLAN_STATUSES or type(row["all_sessions"]) is not bool:
+        raise ValueError(f"方案「{name}」状态或目标格式错误")
+    ref = check_text(row["preset_id"], 64)
+    rid = check_text(row["rule_id"], 64)
+    try:
+        settings = plan_options(row["settings"])
+    except ValueError as exc:
+        raise ValueError(f"「{name}」{exc}") from exc
+    return dict(
+        plan_id=check_text(row["plan_id"], 64, True),
+        name=name,
+        status=row["status"],
+        personas=targets(row["personas"]),
+        sessions=targets(row["sessions"]),
+        users=normalize_user_id_list(row["users"]),
+        all_sessions=row["all_sessions"],
+        preset_id=ref,
+        rule_id=rid,
+        settings=settings,
+    )
+
+
+def plan_options(data):
+    """Only fields owned by a plan are stored in it. Validate the same schema on load and save."""
+    if not isinstance(data, dict) or data.keys() != PLAN_FIELDS:
+        raise ValueError("方案设置格式不正确")
+    for key in ("enable_smart_judge", "enable_advanced_tts"):
+        if type(data[key]) is not bool:
+            raise ValueError("方案开关格式不正确")
+    language = data["voice_language"]
+    if not isinstance(language, str) or not 1 <= len(language.strip()) <= 64:
+        raise ValueError("请选择语音语言或填写不超过 64 字的语言名称")
+    if data["output_mode"] not in VALID_OUTPUT_MODES:
+        raise ValueError("不支持的消息输出方式")
+    for key, label, low, high in (
+        ("threshold", "智能发声门槛", 1, 5),
+        ("speak_probability", "触发概率", 0, 100),
+        ("max_voice_length", "最大语音字数", 10, 2000),
+        ("group_cooldown", "群聊合成间隔", 0, 3600),
+    ):
+        if type(data[key]) is not int or not low <= data[key] <= high:
+            raise ValueError(f"{label}必须是 {low} 到 {high} 之间的整数")
+    return dict(data, voice_language=language.strip())
 
 
 def clamp_int(raw: Any, default: int, lo: int, hi: int) -> int:
-    if raw in (None, ""):
-        return default
     try:
-        val = int(raw)
-    except (TypeError, ValueError):
+        return max(lo, min(hi, int(raw)))
+    except (TypeError, ValueError, OverflowError):
         return default
-    return max(lo, min(hi, val))
-
-
-def voice_fields(config):
-    settings = {k: config[k] for k in VOICE_FIELDS if k in config}
-    advanced = config.get("advanced")
-    if not isinstance(advanced, dict):
-        advanced = {}
-    settings["advanced"] = {k: advanced[k] for k in VOICE_ADVANCED if k in advanced}
-    return settings
-
-
-def snap_tendency(raw: Any, default: int = 50) -> int:
-    if raw in (None, ""):
-        return default
-    try:
-        val = float(raw)
-        if not math.isfinite(val):
-            return default
-    except (TypeError, ValueError):
-        return default
-    clamped = max(0.0, min(100.0, val))
-    snapped = int(round(clamped / 25.0)) * 25
-    return snapped if snapped in VALID_TENDENCY_LEVELS else default
 
 
 _PROXY_URL_RE = re.compile(r"^https?://[^/\s]+(?::\d+)?(?:/[^\s]*)?$", re.IGNORECASE)
@@ -63,65 +151,45 @@ def normalize_proxy_url(raw: Any) -> str:
     return val
 
 
-def normalize_custom_tts_models(raw: Any) -> list[dict[str, Any]]:
+def normalize_custom_tts_models(raw: Any, *, preserve_unknown=False) -> list[dict[str, Any]]:
+    """Keep only connection fields. Unavailable protocols may be displayed for repair."""
     if not isinstance(raw, list):
         return []
-    out: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
+    out = []
+    seen = set()
     for item in raw:
         if not isinstance(item, dict):
             continue
-        mid = str(item.get("id") or "").strip()[:64] or uuid.uuid4().hex[:10]
-        if mid in seen_ids:
-            mid = uuid.uuid4().hex[:10]
-        seen_ids.add(mid)
-        protocol = str(item.get("protocol") or "fish_audio").strip().lower()
-        if protocol == "nimo":
-            protocol = "mimo"
-        if protocol not in VALID_CUSTOM_PROTOCOLS:
-            protocol = "fish_audio"
-        name = str(item.get("name") or "").strip()[:80] or codec(protocol).DISPLAY_NAME
-        base_url = str(item.get("base_url") or "").strip()[:500]
-        api_key = str(item.get("api_key") or "").strip()[:500]
+        mid = str(item.get("id") or "").strip()[:64]
+        protocol = str(item.get("protocol") or "").strip().lower()
+        if mid in seen or not protocol or (protocol not in AUDIO_PROFILES and not preserve_unknown):
+            continue
+        seen.add(mid)
+        name = str(item.get("name") or "").strip()[:80]
+        if not name:
+            name = codec(protocol).DISPLAY_NAME if protocol in AUDIO_PROFILES else "待重新选择协议"
         proxy = normalize_proxy_url(item.get("proxy"))
-        model = str(item.get("model") or "").strip()[:120]
-        voice_id = str(item.get("voice_id") or "").strip()[:200]
-        fmt = str(item.get("format") or "mp3").strip().lower()
-        if fmt not in VALID_CUSTOM_FORMATS:
-            fmt = "mp3"
-        try:
-            speed = float(item.get("speed", 1.0))
-            if not math.isfinite(speed):
-                speed = 1.0
-        except (TypeError, ValueError):
-            speed = 1.0
-        speed = round(max(0.25, min(2.0, speed)), 2)
-        try:
-            volume = float(item.get("volume", 0.0))
-            if not math.isfinite(volume):
-                volume = 0.0
-        except (TypeError, ValueError):
-            volume = 0.0
-        volume = round(max(-20.0, min(20.0, volume)), 1)
-        out.append(
-            {
-                "id": mid,
-                "name": name,
-                "protocol": protocol,
-                "base_url": base_url,
-                "api_key": api_key,
-                "model": model,
-                "format": fmt,
-                **({"proxy": proxy} if proxy else {}),
-                # 仅旧数据和临时合成请求携带这三个字段。
-                **({"voice_id": voice_id} if "voice_id" in item else {}),
-                **({"speed": speed} if "speed" in item else {}),
-                **({"volume": volume} if "volume" in item else {}),
-            }
-        )
-        if len(out) >= 30:
-            break
+        out.append({
+            "id": mid,
+            "name": name,
+            "protocol": protocol,
+            "base_url": str(item.get("base_url") or "").strip()[:500],
+            "api_key": str(item.get("api_key") or "").strip()[:500],
+            "model": str(item.get("model") or "").strip()[:120],
+            **({"proxy": proxy} if proxy else {}),
+        })
     return out
+
+
+def apply_voice(service, voice):
+    """Apply the same voice controls to a direct connection for both chat and preview."""
+    result = dict(service)
+    for key in ("voice_id", *TUNING_FIELDS):
+        if key != "pitch" and key in voice:
+            result[key] = voice[key]
+    if effective_profile(service["protocol"], service.get("model", "")).get("pitch"):
+        result["preview_pitch"] = clamp_int(voice.get("pitch"), 0, -12, 12)
+    return result
 
 
 _USER_ID_RE = re.compile(r"^[^\s\x00-\x1f\x7f]{1,128}$")
@@ -150,7 +218,3 @@ def normalize_user_id_list(raw: Any) -> list[str]:
     if len(users) > MAX_UMO_LIST_ITEMS:
         raise ValueError("每个方案最多选择 500 位用户")
     return users
-
-
-# Backward-compatible alias for existing callers and tests.
-normalize_qq_id_list = normalize_user_id_list

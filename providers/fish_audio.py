@@ -23,7 +23,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     transcript = req.transcript
     volume = req.volume
     speed = req.speed
-    emo = req.emotion
     voice_id = req.voice
     model_name = req.model
     fmt = req.format
@@ -33,9 +32,8 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         out_ext = "mp3"
     if model_name:
         headers["model"] = model_name
-    final_text = f"({emo}) {text}" if emo and not text.lstrip().startswith("(") else text
     body: dict[str, Any] = {
-        "text": final_text,
+        "text": text,
         "format": fmt,
         "prosody": {"speed": speed, "volume": round(max(-20.0, min(20.0, volume)), 1)},
     }

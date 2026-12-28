@@ -56,8 +56,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         wire = f"pcm:{pcm_sr}"
 
     text = req.text
-    if req.emotion and low.startswith(("eleven_v3", "eleven_v4")) and not text.lstrip().startswith("["):
-        text = f"[{req.emotion}] {text}"
 
     body: dict[str, Any] = {
         "text": text,

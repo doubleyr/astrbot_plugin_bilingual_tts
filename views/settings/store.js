@@ -4,13 +4,13 @@ const pages = { plans: '语音方案', studio: '声音库', general: '运行诊�
 export let state;
 export function loadState(data) {
   state = data;
+  syncState.confirmedEnable = data.enabled;
 }
+// A persona and a session may share a name. Keep their IDs in separate maps.
 export const targetIndex = {
-  next: undefined,
-  people: undefined,
-  labels: undefined,
-  keys: undefined,
-  details: undefined,
+  next: 0,
+  personas: new Map(),
+  sessions: new Map(),
 };
 export const syncState = {
   baseline: undefined,
@@ -20,6 +20,7 @@ export const syncState = {
   deleting: false,
   allowReload: false,
   failed: false,
+  confirmedEnable: null,
   pendingVoiceSave: null,
 };
 export const viewState = {
@@ -31,10 +32,9 @@ export const viewState = {
   studioAdding: false,
   rosterExpanded: false,
   dockExpanded: false,
-  exprFineTuneOpen: false,
   syncDock: null,
-  exprController: null,
-  aboutTarget: '',
+  refreshServices: null,
+  audition: null,
   desk: null,
   generation: 0,
 };

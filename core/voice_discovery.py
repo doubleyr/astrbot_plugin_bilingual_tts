@@ -11,9 +11,11 @@ import socket
 import urllib.parse
 from typing import Any
 
-from ..compat import aiohttp
-from ..defaults import PLUGIN_VERSION
+import aiohttp
+
+from ..defaults import AUDIO_MIME_MAP, PLUGIN_VERSION
 from ..providers import minimax
+from ..providers.common import compressed_audio_format, wav_has_frames
 from .http import Transport
 from .validation import normalize_proxy_url
 
@@ -23,7 +25,7 @@ _ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,120}$")
 _FISH_HEX_ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 _MAX_DISCOVERY_BYTES = 4 * 1024 * 1024
 _MAX_SAMPLE_BYTES = 4 * 1024 * 1024
-_EDGE_VOICES_URL = (
+EDGE_VOICES_URL = (
     "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list"
     "?trustedclienttoken=6A5AA1D4EAFF4E9FB37E23D68491D6F4"
 )
@@ -94,25 +96,11 @@ def _gender_label(raw: Any) -> str:
     return _GENDER_ZH.get(key, "")
 
 
-def _detect_audio_mime(raw: bytes, content_type: str = "") -> str:
-    if len(raw) < 16:
-        return ""
+def _detect_audio_mime(raw: bytes) -> str:
+    # A successful CDN response can carry a valid media type but no audio.
     if raw.startswith(b"RIFF") and raw[8:12] == b"WAVE":
-        return "audio/wav"
-    if raw.startswith(b"OggS"):
-        return "audio/ogg"
-    if raw.startswith(b"fLaC"):
-        return "audio/flac"
-    if len(raw) >= 12 and raw[4:8] == b"ftyp":
-        return "audio/mp4"
-    if raw.startswith(b"ID3"):
-        return "audio/mpeg"
-    if raw[0] == 0xFF and (raw[1] & 0xE0) == 0xE0:
-        return "audio/mpeg"
-    ct = (content_type or "").split(";", 1)[0].strip().lower()
-    if ct in ("audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/ogg", "audio/flac", "audio/mp4", "audio/aac"):
-        return "audio/mpeg" if ct == "audio/mp3" else ("audio/wav" if ct == "audio/x-wav" else ct)
-    return ""
+        return "audio/wav" if wav_has_frames(raw) else ""
+    return AUDIO_MIME_MAP.get("." + compressed_audio_format(raw), "")
 
 
 def _host_matches_suffix(host: str, suffixes: tuple[str, ...]) -> bool:
@@ -124,24 +112,44 @@ def _host_matches_suffix(host: str, suffixes: tuple[str, ...]) -> bool:
     return False
 
 
+def _preview_base_host(base_url: str) -> str:
+    try:
+        return (urllib.parse.urlsplit(_clean_base_url(base_url, "")).hostname or "").rstrip(".")
+    except ValueError:
+        return ""
+
+
 def _validate_preview_url(url: str, protocol: str, base_url: str) -> str:
     raw = str(url or "").strip()
-    if not raw or len(raw) > 2048:
+    # A relay can percent-encode a complete, signed sample URL in its query.
+    if not raw or len(raw) > 8192:
         raise ValueError("试听链接无效")
     parsed = urllib.parse.urlsplit(raw)
     if parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError("仅支持安全的 HTTPS 试听链接")
     host = parsed.hostname.lower().rstrip(".")
     allowed = list(_PREVIEW_ALLOWED_SUFFIXES.get(protocol, ()))
-    try:
-        base_host = urllib.parse.urlsplit(_clean_base_url(base_url, "")).hostname
-        if base_host:
-            allowed.append(base_host.lower().rstrip("."))
-    except ValueError:
-        pass
+    relay = _preview_base_host(base_url)
+    if relay:
+        allowed.append(relay)
+    if len(raw) > 2048 and not (host == relay and parsed.path.endswith("/__tts_sample")):
+        raise ValueError("试听链接无效")
     if not _host_matches_suffix(host, tuple(allowed)):
         raise ValueError("试听音频域名不在该服务商允许范围内")
     return raw
+
+
+def _preview_timeout(target: urllib.parse.SplitResult, protocol: str, base_url: str) -> str:
+    # Report the last hop, never a private hostname, object key or signed query.
+    host = (target.hostname or "").rstrip(".")
+    if host and host == _preview_base_host(base_url):
+        if target.path.endswith("/__tts_sample"):
+            return "请求中转的样音接口超时。请检查服务器到中转、中转到样音存储的连接。"
+        return "下载 API 同域样音超时。请检查服务器到服务商的连接。"
+    for suffix in _PREVIEW_ALLOWED_SUFFIXES.get(protocol, ()):
+        if _host_matches_suffix(host, (suffix,)):
+            return f"下载外部样音（{suffix}）超时。请检查网络或代理。若使用中转，请确认支持样音并重新搜索。"
+    return "下载外部样音超时。请检查服务器网络或代理设置。"
 
 
 async def _ensure_public_host(host: str) -> None:
@@ -455,8 +463,6 @@ class VoiceDiscovery:
         timeout_sec: float = 20.0,
     ) -> Any:
         session = self.http.get_http_session()
-        if session is None:
-            raise ValueError("当前环境缺少 aiohttp，无法发起在线查询")
         kwargs: dict[str, Any] = {
             "headers": {"Accept": "application/json", "User-Agent": f"AstrBot-BetterTTS/{PLUGIN_VERSION}", **headers},
             "timeout": aiohttp.ClientTimeout(total=timeout_sec),
@@ -478,6 +484,8 @@ class VoiceDiscovery:
                 if not 200 <= resp.status < 300:
                     raise ValueError(f"在线查询失败（HTTP {resp.status}），请检查网络、代理或转发白名单")
                 raw = await self.http.read_aiohttp_bytes_limited(resp, _MAX_DISCOVERY_BYTES)
+        except aiohttp.InvalidURL:
+            raise ValueError("在线查询地址无效，请检查连接设置") from None
         except ValueError:
             raise
         except asyncio.TimeoutError:
@@ -490,7 +498,7 @@ class VoiceDiscovery:
             raise ValueError("服务商未返回有效的 JSON 数据") from None
 
     async def discover(self, cfg: dict[str, Any], req: dict[str, Any]) -> dict[str, Any]:
-        proto = "mimo" if cfg.get("protocol") == "nimo" else str(cfg.get("protocol") or "")
+        proto = str(cfg.get("protocol") or "")
         if proto not in SUPPORTED_DISCOVERY_PROTOCOLS:
             raise ValueError("当前语音服务暂不支持在线音色搜索")
         if proto == "fish_audio":
@@ -783,11 +791,7 @@ class VoiceDiscovery:
         )
         if not isinstance(data, dict):
             raise ValueError("MiniMax 响应格式异常")
-        base_resp = data.get("base_resp") or {}
-        if base_resp.get("status_code") not in (None, 0):
-            raise ValueError(
-                f"MiniMax 错误 {base_resp.get('status_code')}: {base_resp.get('status_msg', '')}"
-            )
+        minimax.check_status(data)
         items = _parse_minimax_items(data, scope)
         return {
             "protocol": "minimax",
@@ -818,7 +822,7 @@ class VoiceDiscovery:
         if not isinstance(raw_list, list) or not raw_list:
             raw_list = await self._request_json(
                 "GET",
-                _EDGE_VOICES_URL,
+                EDGE_VOICES_URL,
                 headers={},
                 proxy=proxy,
                 timeout_sec=15.0,
@@ -840,10 +844,9 @@ class VoiceDiscovery:
         proto = str(cfg.get("protocol") or "")
         if proto not in ("fish_audio", "elevenlabs"):
             raise ValueError("当前服务不支持外链试听代理")
-        url = _validate_preview_url(raw_url, proto, cfg.get("base_url") or "")
+        base_url = cfg.get("base_url") or ""
+        url = _validate_preview_url(raw_url, proto, base_url)
         session = self.http.get_http_session()
-        if session is None:
-            raise ValueError("当前环境缺少 aiohttp，无法代理试听音频")
         proxy = normalize_proxy_url(cfg.get("proxy")) or None
 
         current_url = url
@@ -864,12 +867,12 @@ class VoiceDiscovery:
                         if not loc:
                             raise ValueError("试听音频重定向无效")
                         next_url = urllib.parse.urljoin(current_url, loc)
-                        current_url = _validate_preview_url(next_url, proto, cfg.get("base_url") or "")
+                        current_url = _validate_preview_url(next_url, proto, base_url)
                         continue
                     if not 200 <= resp.status < 300:
                         raise ValueError(f"试听音频获取失败（HTTP {resp.status}）")
                     raw = await self.http.read_aiohttp_bytes_limited(resp, _MAX_SAMPLE_BYTES)
-                    mime = _detect_audio_mime(raw, resp.headers.get("Content-Type") or "")
+                    mime = await asyncio.to_thread(_detect_audio_mime, raw)
                     if not mime:
                         raise ValueError("试听链接未返回有效音频内容")
                     return {
@@ -879,7 +882,7 @@ class VoiceDiscovery:
             except ValueError:
                 raise
             except asyncio.TimeoutError:
-                raise ValueError("获取试听音频超时，请检查网络或代理") from None
+                raise ValueError(_preview_timeout(parsed, proto, base_url)) from None
             except Exception as exc:
                 raise ValueError(f"获取试听音频失败（{type(exc).__name__}）") from None
         raise ValueError("试听音频重定向次数过多")

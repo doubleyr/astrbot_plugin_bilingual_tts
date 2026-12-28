@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import base64
-import json
 import re
 import urllib.parse
 from typing import Any
 
-from .common import Encoded, SpeechInput, encode_json, pcm16_to_wav_bytes, pop_bearer_key
+from .common import (
+    Encoded,
+    SpeechInput,
+    encode_json,
+    pcm16_to_wav_bytes,
+    pop_bearer_key,
+    response_object,
+)
 
 BASE_URL = "https://generativelanguage.googleapis.com"
 PATH = "/v1beta/models"
@@ -66,7 +72,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         url = f"{base}/v1beta/models/{urllib.parse.quote(model, safe='')}:generateContent"
 
     extra = req.extra or {}
-    prompt = f"{req.emotion}: {req.text}" if req.emotion else req.text
+    prompt = req.text
     multi = _parse_multi_speakers(extra.get("multi_speakers", ""))
     speech_cfg: dict[str, Any] = {}
     if len(multi) == 2:
@@ -92,13 +98,12 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
 
 
 def decode(raw_resp: bytes, wire_format: str):
-    try:
-        data = json.loads(raw_resp.decode("utf-8"))
-    except Exception as exc:
-        raise RuntimeError(f"Gemini TTS 返回非 JSON 响应: {exc}") from exc
+    data = response_object(raw_resp)
     if isinstance(data.get("error"), dict):
-        err = data["error"]
-        raise RuntimeError(f"Gemini 错误 {err.get('code', '')}: {err.get('message', '')}")
+        code = data["error"].get("code")
+        if type(code) is int and 400 <= code <= 599:
+            raise RuntimeError(f"Gemini 请求失败 HTTP {code}")
+        raise RuntimeError("Gemini 语音服务未返回有效音频")
     candidates = data.get("candidates")
     cand = candidates[0] if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict) else {}
     parts = (cand.get("content") or {}).get("parts") or []

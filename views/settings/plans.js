@@ -1,3 +1,4 @@
+import { flushChanges } from './sync.js';
 import {
   $,
   action,
@@ -13,6 +14,7 @@ import {
   help,
   icon,
   list,
+  message,
   numbered,
   ok,
   openSet,
@@ -26,24 +28,28 @@ import {
   fresh,
   languages,
   makePlan,
-  mergeSessions,
+  serializePlan,
+  uid,
+  broadensTargets,
+  addSession,
+  selectSession,
+  mergeTargets,
   missingFields,
   outputs,
   ruleFor,
-  syncModels,
-  targetIcon,
+  serviceLabel,
+  hasTargets,
 } from './models.js';
 import { pages, state, targetIndex } from './store.js';
 import { mountDiagnostics } from './diagnostics.js';
 import { bounded, bridge } from './bridge.js';
-import { displayVoice } from './studio.js';
-import { expressionPanel } from './expression.js';
+// Same five levels as SPEAK_TENDENCY_TIERS, described through typical conversations.
 const tendencies = [
-  ['应邀', '仅在明确请求语音时触发。'],
-  ['偶尔', '模型评 1–5 分，基础门槛 4 分，随对话节奏调整。'],
-  ['日常', '模型评 1–5 分，基础门槛 3 分，随对话节奏调整。'],
-  ['主动', '模型评 1–5 分，基础门槛 2 分，随对话节奏调整。'],
-  ['总是', '评分达到 1 分即可发声，纯代码等内容除外。'],
+  ['极少', '仅强烈情绪或撒娇。'],
+  ['偶尔', '明显情绪、关心、安慰或吐槽。'],
+  ['日常', '问候、闲聊或情绪交流。'],
+  ['主动', '含简短问答和确认的大多数对话。'],
+  ['频繁', '含信息说明和长回答的各类对话。'],
 ];
 const probSnaps = [0, 25, 50, 75, 100];
 function snapProb(val) {
@@ -51,27 +57,26 @@ function snapProb(val) {
   for (const n of probSnaps) if (Math.abs(v - n) <= 3) return n;
   return v;
 }
-function probSummary(prob) {
-  if (!prob) return '仅在明确请求语音时触发。';
-  if (prob === 100) return '每轮都请求生成语音。';
-  return '明确要求发语音时，不受概率限制。';
+function strategyHint({ smart, threshold, prob }) {
+  if (smart) return tendencies[5 - threshold][1];
+  const hint = '同轮生成正文和台词，不按场景评分。';
+  if (!prob) return hint + '0% 只发文字，不合成。';
+  if (prob === 100) return hint + '台词有效时每轮都尝试合成。';
+  return hint + `收到台词后按 ${prob}% 概率合成。`;
 }
+const modeHint = p => p.advanced
+  ? '通过语音工具提交正文和台词。'
+  : '通过隐藏标签提交台词，无需工具。';
 const segment = (a, k, selected, title) =>
   `<button type="button" data-a="${a}" data-n="${k}" aria-pressed="${selected}" class="${selected ? 'on' : ''}">${title}</button>`;
 function frequency(p) {
-  const [label, effect] = tendencies[p.tendency / 25];
   return `<div class="speak-card" data-smart="${p.smart}">
     <div class="speak-head">
-      <div class="speak-title"><span class="lab">发声策略</span>
-       <div class="swap">
-        <span class="speak-badge smart-side">${label}</span>
-        <label class="exact prob-side"><input type="number" inputmode="numeric" aria-label="精确触发概率" data-exact style="--digits:${String(p.prob).length}" min="0" max="100" step="1" value="${p.prob}">%</label>
-       </div>
-      </div>
-      <div class="segments speak-mode glide">${segment('smart', 1, p.smart, '智能判断')}${segment('smart', 0, !p.smart, '按概率')}</div>
+      <span class="lab">发声策略</span>
+      <div class="segments speak-mode glide" role="group" aria-label="发声策略">${segment('smart', 1, p.smart, '智能判断')}${segment('smart', 0, !p.smart, '按概率')}</div>
     </div>
-    <div class="swap speak-body">
-      <div class="segments smart-side">${tendencies.map(([name], i) => segment('tendency', i * 25, p.tendency === i * 25, name)).join('')}</div>
+    <div class="speak-body">
+      <div class="segments smart-side" role="group" aria-label="发声频率">${tendencies.map(([name], i) => segment('threshold', 5 - i, p.threshold === 5 - i, name)).join('')}</div>
       <div class="prob-slider-box prob-side">
        <div class="prob-track-wrap" style="--pct:${p.prob}%">
         <div class="prob-ticks" aria-hidden="true">${probSnaps.map((n) => `<span style="left:${n}%"></span>`).join('')}</div>
@@ -79,31 +84,41 @@ function frequency(p) {
        </div>
        <div class="prob-marks" aria-hidden="true">${probSnaps.map(n => `<span style="left:${n}%" class="prob-mark ${p.prob === n ? 'on' : ''}" data-n="${n}">${n}%</span>`).join('')}</div>
       </div>
+      <label class="exact prob-side"><input type="number" inputmode="numeric" aria-label="精确触发概率" data-exact style="--digits:${String(p.prob).length}" min="0" max="100" step="1" value="${p.prob}">%</label>
     </div>
-    <div class="swap" aria-live="polite">
-      <small class="effect smart-side">${effect}</small>
-      <small class="effect prob-side">${probSummary(p.prob)}</small>
-    </div>
+    <small class="effect" aria-live="polite">${strategyHint(p)}</small>
   </div>`;
 }
-function paintFrequency(root, p) {
-  root.dataset.smart = String(p.smart);
-  const [label, effect] = tendencies[p.tendency / 25];
-  root.querySelector('.speak-badge').textContent = label;
-  root.querySelector('.effect.smart-side').textContent = effect;
-  root.querySelector('.effect.prob-side').textContent = probSummary(p.prob);
+// Update just the changed control. Replacing the card here would discard
+// an uncommitted custom language and move keyboard focus away from the user.
+function chooseSegment(btn, p) {
+  const { a, n } = btn.dataset;
+  const key = a === 'mode' ? 'advanced' : a;
+  const value = key === 'threshold' ? Number(n) : n === '1';
+  if (p[key] === value) return;
+  p[key] = value;
+  for (const item of btn.parentElement.children) {
+    item.classList.toggle('on', item === btn);
+    item.setAttribute('aria-pressed', String(item === btn));
+  }
+  const root = btn.closest('.switches, .speak-card');
+  if (a === 'smart') root.dataset.smart = String(p.smart);
+  root.querySelector('.effect').textContent = a === 'mode' ? modeHint(p) : strategyHint(p);
+  flushChanges();
+}
+function paintProbability(root, p) {
   const exact = root.querySelector('[data-exact]');
   exact.value = String(p.prob);
   exact.style.setProperty('--digits', exact.value.length);
   root.querySelector('[data-prob]').value = String(p.prob);
   root.querySelector('.prob-track-wrap').style.setProperty('--pct', p.prob + '%');
-  for (const item of root.querySelectorAll('[data-n]')) {
-    const key = item.dataset.a;
-    const value = key === 'smart' ? Number(p.smart) : key === 'tendency' ? p.tendency : p.prob;
-    const on = Number(item.dataset.n) === value;
-    item.classList.toggle('on', on);
-    if (key) item.setAttribute('aria-pressed', String(on));
-  }
+  for (const mark of root.querySelectorAll('.prob-mark'))
+    mark.classList.toggle('on', Number(mark.dataset.n) === p.prob);
+  root.querySelector('.effect').textContent = strategyHint(p);
+}
+function paintOutput(card, p) {
+  card.querySelector('.caption').innerHTML = planCaption(p);
+  card.querySelector('.output-hint').textContent = outputs[p.out].hint;
 }
 function parseUserTarget(target) {
   const value = String(target || '');
@@ -131,10 +146,8 @@ function userDisplay(target) {
   return { text, title };
 }
 function targetGroupsHtml(p) {
-  const personas = p.targets.filter((i) => i < targetIndex.people);
-  const sessions = p.targets.filter((i) => i >= targetIndex.people);
-  const users = p.users;
-  const hasAny = Boolean(personas.length || sessions.length || users.length);
+  const { users } = p;
+  const hasAny = hasTargets(p);
   const emptyTag = (anyLabel) =>
     hasAny
       ? `<span class="any-tag">${anyLabel}（不限）</span>`
@@ -145,79 +158,46 @@ function targetGroupsHtml(p) {
       <button class="add" data-a="targets" data-tab="${tab}">${icon('plus')}${chips ? '添加' : hasAny ? '限定' : '选择'}</button>
     </div>
   </div>`;
-  const personaChips = personas
-    .map(
-      (i) =>
-        `<span class="chip">${icon('user')}<span class="cut">${esc(targetIndex.labels[i])}</span>${action('remove', 'x', '移除' + targetIndex.labels[i], '', `data-i="${i}"`)}</span>`
-    )
-    .join('');
-  const sessionChips = sessions
-    .map(
-      (i) =>
-        `<span class="chip chat">${icon('chat')}<span class="cut">${esc(targetIndex.labels[i])}</span>${action('remove', 'x', '移除' + targetIndex.labels[i], '', `data-i="${i}"`)}</span>`
-    )
-    .join('');
+  const chips = (group, key) => p[group].map((id, i) => {
+    const { label } = targetIndex[group].get(id);
+    return `<span class="chip ${key === 'chat' ? 'chat' : ''}">${icon(key)}<span class="cut">${esc(label)}</span>${action('remove', 'x', '移除' + label, '', `data-group="${group}" data-i="${i}"`)}</span>`;
+  }).join('');
   const userChips =
     users
       .slice(0, 4)
       .map((uid, i) => {
         const u = userDisplay(uid);
-        return `<span class="chip qq" title="${esc(u.title)}">${icon('user')}<span class="cut">${esc(u.text)}</span>${action('removeUser', 'x', '移除 ' + uid, '', `data-i="${i}"`)}</span>`;
+        return `<span class="chip qq" title="${esc(u.title)}">${icon('user')}<span class="cut">${esc(u.text)}</span>${action('remove', 'x', '移除 ' + uid, '', `data-group="users" data-i="${i}"`)}</span>`;
       })
       .join('') +
     (users.length > 4
       ? `<button class="chip qq" data-a="targets" data-tab="2">共 ${users.length} 人</button>`
       : '');
   const hint = hasAny
-    ? '留空分组默认不限；已填分组须同时满足，列表越靠上越优先。'
-    : '请至少在一个分组中选择目标（三组全空时本方案不生效）。';
+    ? '留空不限，多组同时满足。'
+    : '至少选一个目标，全空不生效。';
   return `<small class="effect target-hint">${hint}</small>
   <div class="target-groups">
-    ${row('人格', 0, personaChips, '全部人格')}
-    ${row('会话', 1, sessionChips, '全部会话')}
+    ${row('人格', 0, chips('personas', 'user'), '全部人格')}
+    ${row('会话', 1, chips('sessions', 'chat'), '全部会话')}
     ${row('发言人', 2, userChips, '全部成员')}
   </div>`;
 }
-function planCaption(p) {
+function planCaption(p, missing = missingFields(p)) {
   const open = openSet.has(p.id),
     v = state.voices[p.voice];
-  const personas = p.targets.filter((i) => i < targetIndex.people);
-  const sessions = p.targets.filter((i) => i >= targetIndex.people);
-  const users = p.users;
+  const { personas, sessions, users } = p;
   const wideParts = [];
   const narrowParts = [];
-  if (personas.length) {
-    wideParts.push(
-      icon('user') +
-        '<span class="cut">' +
-        esc(personas.length === 1 ? targetIndex.labels[personas[0]] : personas.length + ' 个人格') +
-        '</span>'
-    );
-    narrowParts.push(
-      icon('user') +
-        esc(
-          personas.length === 1 && !sessions.length && !users.length && targetIndex.labels[personas[0]].length <= 4
-            ? targetIndex.labels[personas[0]]
-            : personas.length
-        )
-    );
+  function summarize(items, group, symbol, suffix, other) {
+    if (!items.length) return;
+    const label = items.length === 1 ? group.get(items[0]).label : items.length + suffix;
+    const short = !other.length && !users.length && label.length <= 4 && items.length === 1;
+    wideParts.push(icon(symbol) + '<span class="cut">' + esc(label) + '</span>');
+    narrowParts.push(icon(symbol) + esc(short ? label : items.length));
   }
-  if (sessions.length) {
-    wideParts.push(
-      icon('chat') +
-        '<span class="cut">' +
-        esc(sessions.length === 1 ? targetIndex.labels[sessions[0]] : sessions.length + ' 个会话') +
-        '</span>'
-    );
-    narrowParts.push(
-      icon('chat') +
-        esc(
-          sessions.length === 1 && !personas.length && !users.length && targetIndex.labels[sessions[0]].length <= 4
-            ? targetIndex.labels[sessions[0]]
-            : sessions.length
-        )
-    );
-  }
+  summarize(personas, targetIndex.personas, 'user', ' 个人格', sessions);
+  summarize(sessions, targetIndex.sessions, 'chat', ' 个会话', personas);
   if (users.length) {
     wideParts.push(
       icon('user') +
@@ -230,79 +210,95 @@ function planCaption(p) {
   const who = wideParts.length
     ? '<span class="wide">' + wideParts.join('<span></span>') + '</span><span class="compact">' + narrowParts.join('<span></span>') + '</span>'
     : '未选择目标';
-  const missing = missingFields(p);
-  const ex = p.expression;
-  const exLabel = state.expressionCatalog?.levels
-    ? !p.advanced
-      ? '简单模式 · 固定'
-      : ex?.mode === 'fixed'
-          ? '固定演绎'
-          : ex && state.expressionCatalog.levels[ex.level]
-            ? state.expressionCatalog.levels[ex.level].name + '演绎'
-            : ''
-    : '';
-  const exTail = exLabel ? `<span class="output-summary ex-cap-tag"><span class="sep"></span>${esc(exLabel)}</span>` : '';
-  return missing.length
+  const draft = p.status === 'draft' ? '<span class="draft-label">草稿</span>' : '';
+  return draft + (missing.length
     ? `<span class="pending" title="缺少${missing.join('、')}，暂不发声"><span class="cut">待选${missing.join('、')}</span></span>`
-    : p.muted
-      ? `${who}<span class="sep"></span>仅发文字`
-      : open
-        ? `${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')}</span><span class="sep"></span><span class="cut">${esc(p.lang)}</span><span class="output-summary"><span class="sep"></span>${p.out}</span>${exTail}`
-        : `${who}<span class="sep"></span>${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')} · ${esc(p.lang)}</span>${exTail}`;
+    : open
+      ? `${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')}</span><span class="sep"></span><span class="cut">${esc(p.lang)}</span><span class="output-summary"><span class="sep"></span>${outputs[p.out].label}</span>`
+      : `${who}<span class="sep"></span>${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')} · ${esc(p.lang)}</span>`);
 }
 function card(p) {
   const open = openSet.has(p.id);
-  return `<article class="card ${open ? 'open' : ''} ${p.enabled ? '' : 'disabled'}" data-id="${p.id}">
+  const missing = missingFields(p);
+  const incomplete = p.status !== 'enabled' && missing.length > 0;
+  const power = p.status === 'draft'
+    ? `<button type="button" class="btn soft launch" data-a="enabled" ${incomplete ? 'disabled' : ''}>启用</button>`
+    : toggle('enabled', p.status === 'enabled', '启用此方案', incomplete);
+  return `<article class="card ${open ? 'open' : ''} ${p.status === 'enabled' ? '' : 'disabled'}" data-id="${p.id}">
  <div class="head" data-a="fold">
  ${action('drag', 'grip', '拖动排序，或按上下键移动', 'handle')}
  ${wave(p.id)}
  <div class="fill">
  <button class="name" data-a="rename" title="${open ? '修改名称' : '展开方案'}"><span class="cut" title="${esc(p.name)}">${esc(p.name)}</span>${icon('pen')}</button>
- <div class="caption">${planCaption(p)}</div></div>
- <div class="tools">${toggle('enabled', p.enabled, '启用此方案')}${action('deletePlan', 'bin', '删除方案', 'icon trash')}${action('fold', 'down', open ? '收起方案' : '展开方案', 'icon fold', `aria-expanded="${open}"`)}</div>
+ <div class="caption">${planCaption(p, missing)}</div></div>
+ <div class="tools">${power}${action('deletePlan', 'bin', '删除方案', 'icon trash')}${action('fold', 'down', open ? '收起方案' : '展开方案', 'icon fold', `aria-expanded="${open}"`)}</div>
  </div>
- <div class="slide editor ${open ? 'shown' : ''}" ${open ? '' : 'inert'}><div class="inner">${open ? planBody(p) : ''}</div></div></article>`;
+ <div class="slide editor ${open ? 'shown' : ''}" ${open ? '' : 'inert'}><div class="inner">${open ? planBody(p, missing) : ''}</div></div></article>`;
 }
-function planBody(p) {
+// The card body is replaced on edits and released on collapse. Keep disclosure
+// state per plan, separate from the saved tool mode (p.advanced).
+const advancedOpen = new WeakMap();
+function rememberAdvanced(node, plan) {
+  const details = node.querySelector('.plan-advanced');
+  if (details) advancedOpen.set(plan, details.open);
+}
+function advancedSettings(p, rule) {
+  const open = advancedOpen.get(p) ?? !rule;
+  const label = rule?.name || (state.rules.length ? '选择规则' : '新建规则');
+  return `<details class="plan-advanced" ${open ? 'open' : ''}>
+ <summary>高级设置${rule ? '' : '<small class="rule-required">待选规则</small>'}${icon('down')}</summary>
+ <div class="plan-columns">
+ <div>
+ <div class="group"><div class="lab">语音规则</div><div class="sound">
+ <button class="select fill ${!rule ? 'unfilled' : ''}" data-a="rules" aria-haspopup="dialog"><span class="miniwave">${icon('rule')}</span><span class="cut">${esc(label)}</span>${icon('down')}</button>
+ ${state.rules.length ? action('editPlanRule', rule ? 'pen' : 'plus', rule ? '编辑共用规则' : '新建规则', 'btn listen') : ''}
+ </div></div>
+ <div class="switches">
+   <div class="control"><span class="lab">语音模式${help('mode')}</span>
+   <div class="segments glide" role="group" aria-label="语音模式">${segment('mode',1,p.advanced,'工具模式')}${segment('mode',0,!p.advanced,'简单模式')}</div></div>
+   <small class="effect" aria-live="polite">${modeHint(p)}</small>
+ </div>
+ </div>
+ <div>
+ <div class="limits-card">
+ <label class="control"><span class="lab">台词字数上限</span><input type="number" min="10" max="2000" data-key="limit" value="${esc(p.limit)}"></label>
+ <label class="control"><span class="lab">群聊合成间隔（秒）</span><input type="number" min="0" max="3600" data-key="cooldown" value="${esc(p.cooldown)}"></label>
+ <small class="effect">从开始合成计时，失败也计入，0 不限。</small></div>
+ </div>
+ </div>
+ </details>`;
+}
+function planBody(p, missing = missingFields(p)) {
   const v = state.voices[p.voice];
+  const rule = ruleFor(p);
+  const hint = p.status === 'draft'
+    ? '草稿不参与匹配，配好后点「启用」。'
+    : p.status === 'enabled' && hasTargets(p) && missing.length
+      ? '配置不完整，命中时只发文字，不往下匹配。'
+      : '';
+  const ruleHint = rule ? '' : `缺少语音规则。<button data-a="rules" aria-haspopup="dialog">${state.rules.length ? '选择或新建规则' : '新建规则'}</button>`;
   return `<div class="body">
+ ${hint || ruleHint ? `<small class="effect plan-hint">${hint}${ruleHint}</small>` : ''}
+ <div class="plan-columns">
+ <div>
  <div class="group"><div class="lab"><span class="step" aria-hidden="true">1</span>目标</div>
  ${targetGroupsHtml(p)}
  </div>
- ${
-   p.muted
-     ? ''
-     : `<div class="group"><div class="lab"><span class="step" aria-hidden="true">2</span>声音</div><div class="sound">
- <button class="select fill ${!v && !p.muted ? 'unfilled' : ''}" data-a="voices"><span class="miniwave">${icon('wave')}</span><span class="cut">${esc(v?.name || '选择声音')}</span><small>${esc(v?.model || '')}</small>${icon('down')}</button>
- ${v ? action('audition', 'headphones', '前往声音库试听与调音', 'btn listen') : ''}
+ <div class="group"><div class="lab"><span class="step" aria-hidden="true">2</span>声音</div><div class="sound">
+ <button class="select fill ${!v ? 'unfilled' : ''}" data-a="voices"><span class="miniwave">${icon('wave')}</span><span class="cut">${esc(v?.name || '选择声音')}</span><small>${esc(v ? serviceLabel(v) : '')}</small>${icon('down')}</button>
+ ${v ? action('audition', 'headphones', '试听与调音', 'btn listen') : ''}
  </div>
  </div>
- <div class="group"><div class="lab"><span class="step" aria-hidden="true">3</span>规则</div><div class="sound">
- <button class="select fill ${!ruleFor(p) && !p.muted ? 'unfilled' : ''}" data-a="rules" aria-haspopup="dialog"><span class="miniwave">${icon('rule')}</span><span class="cut">${esc(ruleFor(p)?.name || '选择规则')}</span>${icon('down')}</button>
- ${action('editPlanRule', 'pen', ruleFor(p) ? '编辑当前方案的规则' : '为当前方案新建规则', 'btn listen')}
- </div></div>
-`
- }
- <div class="two pair delivery">
- <div class="control" ${p.muted ? 'hidden' : ''}><span class="lab">语音语言${help("language")}</span>${select('语音语言', 'lang', [...new Set([...languages, p.lang, '自定义…'])], p.lang)}</div>
- <div class="control"><span class="lab">输出方式${help('output')}</span>${select('输出方式', 'out', [...Object.keys(outputs), '仅发文字'], p.muted ? '仅发文字' : p.out)}</div></div>
- <div class="more">${
-   p.muted
-     ? '<small class="effect">命中后只发文字，不再往下匹配。</small>'
-     : `
+ </div>
+ <div>
+ <div class="delivery">
+ <div class="control"><span class="lab">语音语言${help('language')}</span>${select('语音语言', 'lang', [...new Set([...languages, p.lang, '自定义…'])], p.lang)}</div>
+ <div class="control"><span class="lab">输出方式${help('output')}</span>${select('输出方式', 'out', Object.keys(outputs), p.out, key => outputs[key].label)}</div></div>
+ <small class="effect output-hint" aria-live="polite">${outputs[p.out].hint}</small>
  ${frequency(p)}
- <div class="switches" data-tool="${p.advanced}">
-   <div class="control"><span class="lab">语音模式</span>
-   <div class="segments glide">${segment('mode',1,p.advanced,'工具模式')}${segment('mode',0,!p.advanced,'简单模式')}</div></div>
-   <div class="swap">
-     <small class="effect tool-side">模型调用工具提交正文与台词，可选固定或动态演绎。</small>
-     <small class="effect simple-side">模型用隐藏标签提交台词，固定语气，无需调用工具。</small>
-   </div>
  </div>
- ${expressionPanel(p, v)}
- <div class="limits-card"><div class="two pair"><label class="control"><span class="lab">台词字数上限</span><input type="number" min="10" max="2000" data-key="limit" value="${esc(p.limit)}"></label>
- <label class="control"><span class="lab">群冷却（秒 · 0 不限）</span><input type="number" min="0" max="3600" data-key="cooldown" value="${esc(p.cooldown)}"></label></div></div>`
- }</div>
+ </div>
+ ${advancedSettings(p, rule)}
  <div class="foot"><button data-a="collapse">${icon('up')}收起方案</button>
  <div class="gather">${action('copy', 'copy', '复制方案')}${action('options', 'more', '更多操作')}</div></div>
  </div>`;
@@ -325,7 +321,7 @@ function render() {
   $('#new').innerHTML = icon('plus') + '新建方案';
   $('#empty').innerHTML =
     `<div class="steps">${icon('chat')}${icon('right')}${icon('wave')}${icon('right')}${icon('check')}</div>
- <h3>创建第一个语音方案</h3><p>选好目标和声音即可生效，修改自动保存。</p>
+ <h3>创建第一个语音方案</h3><p></p>
  <div class="start-actions"><button class="btn soft" data-a="startVoice">${icon('wave')}打开声音库</button>
  <button class="btn primary" data-a="new">${icon('plus')}新建方案</button></div>`;
   list.innerHTML = state.plans.map(card).join('');
@@ -333,12 +329,16 @@ function render() {
 }
 function refresh(p) {
   const node = list.querySelector('[data-id="' + p.id + '"]');
-  const before = node.offsetHeight;
+  rememberAdvanced(node, p);
+  const animate = !reduce.matches && openSet.has(p.id) && !$('#plans').hidden;
+  const before = animate && node.offsetHeight;
   const fragment = document.createElement('template');
   fragment.innerHTML = card(p);
+  node.classList.toggle('disabled', p.status !== 'enabled');
   node.replaceChildren(...fragment.content.firstElementChild.childNodes);
+  if (!animate) return;
   const after = node.offsetHeight;
-  if (!reduce.matches && before !== after)
+  if (before !== after)
     node.animate([{ height: before + 'px' }, { height: after + 'px' }], {
       duration: 260,
       easing: 'cubic-bezier(.2,.78,.24,1)',
@@ -354,18 +354,84 @@ function rename(p) {
   finish(() => {
     p.name = $('#title').value.trim() || numbered('方案', state.plans, p);
     refresh(p);
+    flushChanges();
+  });
+}
+function togglePlan(p) {
+  if (p.status !== 'enabled') {
+    const missing = missingFields(p);
+    if (missing.length) {
+      refresh(p);
+      return message('启用前请先配置' + missing.join('、'));
+    }
+  }
+  p.status = p.status === 'enabled' ? 'disabled' : 'enabled';
+  refresh(p);
+  list.querySelector(`[data-id="${p.id}"] [data-a=enabled]`).focus({ preventScroll: true });
+  flushChanges();
+}
+function scopeSummary(targets) {
+  if (!hasTargets(targets)) return '未选择目标，不参与匹配';
+  const group = (key, label, any) => {
+    const ids = targets[key];
+    if (!ids.length || (key === 'sessions' && ids.includes(''))) return any;
+    const names = ids.map(id => {
+      if (key === 'users') return userDisplay(id).title;
+      const name = targetIndex[key].get(id)?.label;
+      return name && name !== id ? `${name}（${id}）` : id;
+    });
+    return label + ' ' + names.join('、');
+  };
+  return [
+    group('personas', '人格', '全部人格'),
+    group('sessions', '会话', '全部会话'),
+    group('users', '发言人', '全部发言人'),
+  ].join(' · ');
+}
+// The editor and the inline remove buttons both stage a proposed scope. Never
+// expose it to an in-flight autosave before the administrator has confirmed it.
+function applyTargets(p, next, create = false) {
+  function commit() {
+    next.sessions.filter(Boolean).forEach(addSession);
+    Object.assign(p, next);
+    if (create) return insertPlan(p);
+    refresh(p);
+    flushChanges();
+  }
+  const clearing = hasTargets(p) && !hasTargets(next);
+  if (p.status !== 'enabled' || (!clearing && !broadensTargets(p, next))) return commit();
+  const effect = clearing
+    ? '将不再匹配，排在后面的其他方案可能接替。'
+    : '可能匹配到新的人格、会话或发言人。命中后将不再尝试后面的方案。';
+  popup(
+    clearing ? '确认清空目标？' : '确认扩大发声范围？',
+    `<p>「${esc(p.name)}」${effect}</p>
+     <div class="scope-summary"><p><strong>修改前</strong><br>${esc(scopeSummary(p))}</p>
+     <p><strong>修改后</strong><br>${esc(scopeSummary(next))}</p></div>`,
+    ok(clearing ? '确认清空' : '确认扩大范围')
+  );
+  finish(commit);
+  dialog.querySelector('.action [data-a=cancel]').focus();
+  return false;
+}
+function removeTarget(p, group, index) {
+  applyTargets(p, {
+    personas: p.personas, sessions: p.sessions, users: p.users,
+    [group]: p[group].filter((_, i) => i !== index),
   });
 }
 function chooseTargets(p, create, initialTab) {
-  let draft = new Set(p.targets);
+  const personas = new Set(p.personas);
+  const sessions = new Set(p.sessions);
+  const manualSessions = new Map();
   const users = new Set(p.users);
   popup(
-    create ? '新建方案 · 选择目标' : '选择目标',
-    `<small class="effect target-dialog-hint">分组留空即不限；多组都填须同时满足，同组任一命中即可。</small><div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button><button id="tab2">发言人</button></div>
+    create ? '新建草稿 · 选择目标' : '选择目标',
+    `<small class="effect target-dialog-hint">留空不限，多组同时满足。</small><div class="tabs segments"><button class="on" id="tab0">人格</button><button id="tab1">会话</button><button id="tab2">发言人</button></div>
  <div id="qqEntry" hidden>
- <small>从列表选择会绑定平台实例。旧裸 ID 请重选或限定具体会话，裸数字默认匹配 OneBot。旧静音规则继续生效。</small>
+ <small>列表项绑定平台实例；未指定会话时，裸数字仅匹配 OneBot。</small>
  <textarea rows="2" id="entries" aria-label="添加发言人用户 ID" placeholder="QQ 号或 @实例ID/用户ID，多个用空格分隔"></textarea></div>${errorBox}
- <input type="search" id="search" placeholder="搜索人格"><div id="choices"></div><div class="row" id="manual" hidden><input placeholder="完整会话 UMO" maxlength="1024"><button class="btn">添加</button></div>`,
+ <input type="search" id="search" aria-label="搜索目标" placeholder="搜索人格"><div id="choices"></div><div class="row" id="manual" hidden><input placeholder="完整会话 UMO" maxlength="1024"><button class="btn">添加</button></div>`,
     '<button id="reloadTargets" class="link">刷新列表</button>' + ok('确定')
   );
   let tab = Number.isInteger(initialTab) && initialTab >= 0 && initialTab <= 2 ? initialTab : 0;
@@ -397,28 +463,24 @@ function chooseTargets(p, create, initialTab) {
       numbers();
       return;
     }
-    $('#choices').innerHTML =
-      targetIndex.labels
-        .map((name, i) => {
-          if (
-            i >= targetIndex.people !== Boolean(tab) ||
-            !(name + ' ' + targetIndex.keys[i] + ' ' + targetIndex.details[i]).toLowerCase().includes(filter)
-          )
-            return '';
-          return `<label class="choice">${icon(targetIcon(i))}<span>${esc(name)}<small>${esc(targetIndex.details[i])}</small></span><input type="checkbox" value="${i}" ${draft.has(i) ? 'checked' : ''}></label>`;
-        })
-        .join('') || '<p style="text-align:center;padding:22px">无匹配结果</p>';
+    const options = tab === 0 ? targetIndex.personas : new Map([...manualSessions, ...targetIndex.sessions]);
+    const selected = tab === 0 ? personas : sessions;
+    $('#choices').innerHTML = [...options]
+      .filter(([id, {label, detail = ''}]) => (label + ' ' + id + ' ' + detail).toLowerCase().includes(filter))
+      .map(([id, {label, detail = ''}]) =>
+        `<label class="choice">${icon(tab === 0 ? 'user' : 'chat')}<span>${esc(label)}<small>${esc(detail)}</small></span>
+          <input type="checkbox" value="${esc(id)}" ${selected.has(id) ? 'checked' : ''}></label>`
+      ).join('') || '<p style="text-align:center;padding:22px">无匹配结果</p>';
     numbers();
   }
   function numbers() {
-    const a = [...draft].filter((i) => i < targetIndex.people).length;
-    $('#tab0').textContent = '人格' + (a ? ' · ' + a : '');
-    $('#tab1').textContent = '会话' + (draft.size - a ? ' · ' + (draft.size - a) : '');
+    $('#tab0').textContent = '人格' + (personas.size ? ' · ' + personas.size : '');
+    $('#tab1').textContent = '会话' + (sessions.size ? ' · ' + sessions.size : '');
     const count = new Set([...users, ...typed()]).size;
     $('#tab2').textContent = '发言人' + (count ? ' · ' + count : '');
-    const size = draft.size + count;
+    const size = personas.size + sessions.size + count;
     dialog.querySelector('[data-a=ok]').textContent =
-      (create ? (size ? '创建方案' : '稍后选目标') : '确定') + (size ? ' (' + size + ')' : '');
+      (create ? (size ? '创建草稿' : '先建草稿') : '确定') + (size ? ' (' + size + ')' : '');
   }
   const typed = () => $('#entries').value.split(/[\s,，;；]+/).filter(Boolean);
   $('#entries').oninput = () => {
@@ -439,31 +501,9 @@ function chooseTargets(p, create, initialTab) {
     try {
       const data = await bounded(bridge.apiGet('config'));
       if (!btn.isConnected || !dialog.open) return;
-      // 插入新人格时同步平移所有会话索引，保留未确认的勾选和其他方案草稿。
-      const incoming = (data.personas || []).filter(
-        (k) => !targetIndex.keys.slice(0, targetIndex.people).includes(k)
-      );
-      if (incoming.length) {
-        const shift = (i) => (i < targetIndex.people ? i : i + incoming.length);
-        for (const plan of state.plans) plan.targets = plan.targets.map(shift);
-        draft = new Set([...draft].map(shift));
-        targetIndex.keys.splice(targetIndex.people, 0, ...incoming);
-        targetIndex.labels.splice(targetIndex.people, 0, ...incoming);
-        targetIndex.details.splice(targetIndex.people, 0, ...incoming.map(() => ''));
-        targetIndex.people += incoming.length;
-      }
-      if (data.personas)
-        for (let i = 0; i < targetIndex.people; i++) {
-          targetIndex.labels[i] =
-            targetIndex.keys[i] === 'default'
-              ? '默认人格'
-              : targetIndex.keys[i] + (data.personas.includes(targetIndex.keys[i]) ? '' : '（未找到）');
-        }
-      mergeSessions(data.sessions);
+      mergeTargets(data);
       state.users = data.users || [];
       state.providers = data.tts_providers;
-      syncModels();
-      displayVoice();
       state.plans.forEach(refresh);
       update();
       btn.textContent = '已刷新';
@@ -482,24 +522,22 @@ function chooseTargets(p, create, initialTab) {
       input.oninput = () => input.setCustomValidity('');
       return;
     }
-    let i = targetIndex.keys.indexOf(val, targetIndex.people + 1);
-    if (i === -1) {
-      i = targetIndex.keys.length;
-      targetIndex.keys.push(val);
-      targetIndex.labels.push(val);
-      targetIndex.details.push('');
-    }
-    draft.add(i);
+    manualSessions.set(val, { label: val });
+    selectSession(sessions, val);
     $('#manual input').value = '';
     $('#search').value = val;
     update();
   };
   $('#search').oninput = update;
   $('#choices').onchange = (e) => {
-    const collection = tab === 2 ? users : draft;
-    const i = tab === 2 ? e.target.value : Number(e.target.value);
-    if (e.target.checked) collection.add(i);
-    else collection.delete(i);
+    const selected = [personas, sessions, users][tab];
+    const value = e.target.value;
+    if (!e.target.checked) selected.delete(value);
+    else if (selected === sessions) selectSession(sessions, value);
+    else selected.add(value);
+    if (selected === sessions) {
+      for (const box of $('#choices').querySelectorAll('input:checked')) box.checked = sessions.has(box.value);
+    }
     numbers();
   };
   $('#tab' + tab).click();
@@ -516,15 +554,7 @@ function chooseTargets(p, create, initialTab) {
       $('#entries').focus();
       return warn(invalid ? '用户 ID 不能包含空白字符且长度应为 1 至 128 位' : '每个方案最多选择 500 位用户');
     }
-    p.targetMode = 'and';
-    p.users = ids;
-    p.targets = [...draft].sort((a, b) => a - b);
-    if (!create) {
-      refresh(p);
-      return;
-    }
-    p.name = numbered('方案', state.plans);
-    insertPlan(p);
+    return applyTargets(p, { users: ids, personas: [...personas], sessions: [...sessions] }, create);
   });
 }
 function setPlanOpen(plan, yes) {
@@ -545,6 +575,7 @@ function setPlanOpen(plan, yes) {
   if (yes && !inner.firstElementChild) inner.innerHTML = planBody(plan);
   expand(editor, yes);
   if (!yes) {
+    rememberAdvanced(node, plan);
     // Keep the body through the closing animation. Reopening cancels disposal.
     editor.releaseTimer = setTimeout(() => {
       if (editor.inert) inner.replaceChildren();
@@ -595,6 +626,7 @@ function move(p, step) {
   state.plans.splice(index, 1);
   state.plans.splice(dest, 0, p);
   syncOrder();
+  flushChanges();
   list.querySelector('[data-id="' + p.id + '"] .handle').focus({ preventScroll: true });
 }
 function options(p) {
@@ -627,26 +659,24 @@ function deletePlan(p) {
 
       list.querySelector('[data-id="' + p.id + '"]').remove();
       $('#count').textContent = state.plans.length;
+      flushChanges();
     },
     () => dialog.close()
   );
 }
 function addPlan(copy, voiceIndex) {
-  const p = copy
-    ? { ...structuredClone(copy), id: targetIndex.next++, name: numbered('方案', state.plans) }
-    : makePlan(
-        {
-          name: numbered('方案', state.plans),
-          rule_id: state.rules.find(r => r.id === 'default')?.id || '',
-          enabled: true,
-          muted: false,
-          personas: [],
-          sessions: [],
-          settings: fresh(),
-        },
-        targetIndex.next++
-      );
-  if (!copy) p.expression = structuredClone(state.expressionCatalog?.defaults ?? null);
+  const base = copy ? structuredClone(serializePlan(copy)) : {
+    rule_id: state.rules.find(r => r.id === 'default')?.id || '',
+    preset_id: '',
+    personas: [],
+    sessions: [],
+    users: [],
+    all_sessions: false,
+    settings: fresh(),
+  };
+  const p = makePlan({
+    ...base, plan_id: uid(), name: numbered('方案', state.plans), status: 'draft',
+  }, targetIndex.next++);
   if (Number.isInteger(voiceIndex)) p.voice = voiceIndex;
   if (!copy) return chooseTargets(p, true);
   insertPlan(p, copy);
@@ -660,10 +690,11 @@ function insertPlan(p, copy) {
   const node = list.querySelector('[data-id="' + p.id + '"]');
   fadeIn(node);
   controlPlan(p, 'fold');
+  flushChanges();
   if (!copy) {
     requestAnimationFrame(() => {
       node
-        .querySelector(p.targets.length || p.users.length ? '[data-a=voices]' : '[data-a=targets]')
+        .querySelector(hasTargets(p) ? '[data-a=voices]' : '[data-a=targets]')
         .focus({ preventScroll: true });
       node.scrollIntoView({ block: 'start', behavior: reduce.matches ? 'instant' : 'smooth' });
     });
@@ -687,6 +718,7 @@ function insertPlan(p, copy) {
     btn.querySelector('.cut').textContent = p.name;
     btn.querySelector('.cut').title = p.name;
     input.replaceWith(btn);
+    flushChanges();
   };
 }
 
@@ -695,12 +727,16 @@ export {
   refresh,
   rename,
   chooseTargets,
+  removeTarget,
+  togglePlan,
   controlPlan,
   options,
   deletePlan,
   addPlan,
   snapProb,
-  paintFrequency,
+  chooseSegment,
+  paintProbability,
+  paintOutput,
   move,
   flip,
   syncOrder,

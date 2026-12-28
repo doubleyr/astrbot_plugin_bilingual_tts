@@ -3,22 +3,89 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from astrbot.api.message_components import Plain
 
 from ..compat import ResultContentType
-from .prompts import PromptBuilder
+from .tags import ReplyText, join_fragments, parse_reply, tool_script, trim_body
+
+if TYPE_CHECKING:
+    from asyncio import Event
+
+    from .outbound import BodyReceipt
+    from .plans import VoiceSnapshot
+    from .synthesis import DeferredSpeech
 
 
 def normalized(text: str) -> str:
-    return "".join(text.split())
+    return " ".join(text.split())
+
+
+def clean_chain(chain: list, *, fallback=False) -> tuple[ReplyText, list]:
+    """Remove controls across text fragments without moving attachments or quotes."""
+    if len(chain) == 1 and isinstance(chain[0], Plain):
+        answer = parse_reply(chain[0].text or "")
+        if answer.changed:
+            text = answer.visible if fallback else answer.body
+            chain = [Plain(text)] if text else []
+        return answer, chain
+
+    texts = [item.text or "" for item in chain if isinstance(item, Plain)]
+    removed = []
+    joined, offsets = join_fragments(texts)
+    answer = parse_reply(joined, removed=removed)
+    if not answer.changed:
+        return answer, chain
+
+    output = []
+    starts = iter(offsets)
+    index = 0
+    for item in chain:
+        if not isinstance(item, Plain):
+            output.append(item)
+            continue
+        text = item.text or ""
+        pos = next(starts)
+        end = pos + len(text)
+        start = pos
+        keep = []
+        while index < len(removed) and removed[index][0] < end:
+            left, right = removed[index]
+            if left > start:
+                keep.append(text[start-pos:left-pos])
+            start = right
+            if right > end:
+                break
+            index += 1
+        if start < end:
+            keep.append(text[start-pos:])
+        cleaned = "".join(keep)
+        if cleaned:
+            output.append(item if cleaned == text else Plain(cleaned))
+    # A tag spanning two components can leave separate words on each side.
+    body, _ = join_fragments([item.text for item in output if isinstance(item, Plain)])
+    if fallback and not answer.body and answer.script:
+        first = next(i for i, part in enumerate(chain) if isinstance(part, Plain))
+        output.insert(first, Plain(answer.script))
+    return ReplyText(trim_body(body), answer.script, answer.score, changed=True), output
 
 
 def body_text(text: str) -> str:
     if not isinstance(text, str):
         return ""
-    return PromptBuilder.extract_tags_from_text(text.strip(), empty_fallback=False)[3].strip()
+    return trim_body(parse_reply(text).body)
+
+
+def tool_answer(reply_text, speech_text, narration: str) -> str:
+    """Recognize an existing answer without inventing one from a script or preamble."""
+    if body := body_text(reply_text):
+        return body
+    answer = parse_reply(narration)
+    body = trim_body(answer.body)
+    # A paired script identifies the accompanying prose as the answer. It
+    # never authorizes speech in tool mode, even when the tool text is empty.
+    return body if answer.script or body == tool_script(speech_text) else ""
 
 
 def narration_of(decision) -> str:
@@ -38,38 +105,49 @@ def _voice_call(call) -> bool:
     return _field(_field(call, "function"), "name") == "send_voice_message"
 
 
-def _argument_key(call):
+def voice_score(raw) -> int | None:
+    """JSON numbers may be integral floats. Booleans are not ratings."""
+    return int(raw) if type(raw) in (int, float) and raw in (1, 2, 3, 4, 5) else None
+
+
+def _voice_args(call, smart, narration):
     args = _field(_field(call, "function"), "arguments")
-    try:
-        if isinstance(args, str):
+    if isinstance(args, str):
+        try:
             args = json.loads(args)
-        if isinstance(args, dict) and args:
-            return json.dumps(args, sort_keys=True, ensure_ascii=False)
-    except (TypeError, ValueError, RecursionError):
-        pass
-    return None
+        except (ValueError, RecursionError):
+            return "", None
+    if not isinstance(args, dict):
+        return "", None
+    text = args.get("text", "")
+    score = voice_score(args.get("score")) if smart else None
+    return tool_answer(args.get("reply_text"), text, narration), (text, score)
 
 
-def voice_decision(run):
-    """Only the current decision must be independent. Earlier tools may have finished."""
+def voice_decision(run, *, smart=False):
+    """Find a voice-only decision and reconcile repeated calls before executing any."""
     messages = run.messages
     if len(messages) < 2 or getattr(messages[-2], "role", None) not in ("user", "tool"):
-        return None
+        return None, False, ""
     decision = messages[-1]
     calls = getattr(decision, "tool_calls", None) or ()
     if getattr(decision, "role", None) != "assistant" or not calls or not all(map(_voice_call, calls)):
-        return None
-    # Keep every call ID and tool result in the runner. Only identical requests
-    # constitute one decision. Unknown or different arguments need the runner.
-    if len(calls) > 1:
-        first = _argument_key(calls[0])
-        if first is None or any(_argument_key(call) != first for call in calls[1:]):
-            return None
-    return decision
+        return None, False, ""
+    # Distinct answers must go back to the agent. A single shared answer is
+    # usable even if the calls disagree on what to speak.
+    if len(calls) == 1:
+        return decision, False, ""
+    narration = narration_of(decision)
+    options = [_voice_args(call, smart, narration) for call in calls]
+    answers = {body for body, _ in options if body}
+    if len(answers) != 1:
+        return None, False, ""
+    conflict = any(voice != options[0][1] for _, voice in options[1:])
+    return decision, conflict, answers.pop()
 
 
-def plain_text(result) -> str:
-    return "".join(c.text or "" for c in getattr(result, "chain", ()) or () if isinstance(c, Plain))
+def plain_text(chain) -> str:
+    return "".join(c.text or "" for c in chain if isinstance(c, Plain))
 
 
 def _is_llm(result) -> bool:
@@ -77,14 +155,18 @@ def _is_llm(result) -> bool:
     return kind is None or ResultContentType is None or kind == ResultContentType.LLM_RESULT
 
 
-def _same_text(actual: str, original: str) -> bool:
-    text = normalized(actual)
-    if not text:
+def _same_text(parts: list[str], original: str) -> bool:
+    # The presenter keeps the original fragments. AstrBot can join them
+    # with a space in history. Never strip spaces from individual fragments.
+    actual = "".join(parts)
+    if not actual.strip():
         return False
-    if text == normalized(original):
+    if normalized(original) in (normalized(actual), normalized(" ".join(parts))):
         return True
+    # Reuse the tag parser's boundaries when controls have been removed.
+    joined, _ = join_fragments(parts)
     clean = normalized(body_text(original))
-    return bool(clean) and clean == normalized(body_text(actual))
+    return bool(clean) and clean == normalized(body_text(joined))
 
 
 @dataclass
@@ -92,21 +174,32 @@ class VoiceTurn:
     run: Any
     turn: Any
     decision: Any = None
+    conflicting_voice: bool = False
     narration: str = ""
     body: str = ""
     held_result: Any = None
-    extra: list = field(default_factory=list)
+    held_chain: list = field(default_factory=list)
     sent: set[str] = field(default_factory=set)
     sent_result: Any = None
     presenting: Any = None
     notice: Any = None
+    speech: DeferredSpeech | None = None
     spoke: bool = False
     hide_body: bool = False
+    tool_timeout: float | None = None
 
-    def pending_call(self) -> bool:
+    @property
+    def extra(self):
+        return [part for part in self.held_chain if not isinstance(part, Plain)]
+
+    def pending_call(self, *, other_only=False) -> bool:
         messages = self.run.messages
-        calls = getattr(messages[-1], "tool_calls", None) if messages else None
-        return any(_voice_call(call) for call in calls or ())
+        if not messages:
+            return False
+        if getattr(messages[-1], "role", None) == "tool":
+            return True
+        calls = getattr(messages[-1], "tool_calls", None) or ()
+        return any(not _voice_call(call) for call in calls) if other_only else bool(calls)
 
     def remember_notice(self, result):
         # The presenter can replace a pending general result before tool entry.
@@ -115,7 +208,7 @@ class VoiceTurn:
             and ResultContentType is not None
             and getattr(result, "result_content_type", None) == ResultContentType.GENERAL_RESULT
             and result is not self.sent_result and result is not self.presenting
-            and voice_decision(self.run) is not None
+            and voice_decision(self.run)[0] is not None
         ):
             self.notice = result
 
@@ -139,15 +232,16 @@ class VoiceTurn:
         # return but before on_agent_done. Never wait here for the producer.
         if self.held_result is not None or not getattr(result, "chain", None):
             return False
-        decision = self.decision or voice_decision(self.run)
+        decision = self.decision or voice_decision(self.run)[0]
         if decision is None:
             return False
         narration = narration_of(decision)
-        if not narration.strip() or not _is_llm(result) or not _same_text(plain_text(result), narration):
+        parts = [p.text or "" for p in result.chain if isinstance(p, Plain)]
+        if not narration.strip() or not _is_llm(result) or not _same_text(parts, narration):
             return False
         self.decision = decision
         self.narration = narration
-        self.extra = [c for c in result.chain if not isinstance(c, Plain)]
+        self.held_chain = result.chain
         self.held_result = result
         result.chain = []
         return True
@@ -164,7 +258,7 @@ class VoiceTurn:
         if result is not None and result is self.held_result:
             text = self.narration if not self.extra else ""
         elif len(getattr(result, "chain", ()) or ()) == 1:
-            text = plain_text(result)
+            text = plain_text(result.chain)
         else:
             return
         if clean := normalized(body_text(text)):
@@ -182,11 +276,25 @@ class FinalBody:
     """The next matching chain is either queued narration or a fresh MessageCompleted."""
     expected: str
     body: str
-    speech: Any = None
-    extra: list = field(default_factory=list)
+    held_chain: list = field(default_factory=list)
 
-    def matches_stream(self, result) -> bool:
-        return _same_text(plain_text(result), self.body)
+    def _suffix(self, parts):
+        # Prefer the whole reply, including its leading and trailing whitespace.
+        if _same_text(parts, self.expected):
+            return 0
+        # Count non-space characters only to locate the candidate after any
+        # buffered query progress. Compare the complete text before removing it.
+        remaining = sum(map(len, self.expected.split()))
+        for start in range(len(parts) - 1, 0, -1):
+            remaining -= sum(map(len, parts[start].split()))
+            if remaining <= 0:
+                if remaining == 0 and _same_text(parts[start:], self.expected):
+                    return start
+                break
+        # Some presenters have already stripped the speech controls.
+        if len(parts) > 1 and _same_text(parts[-1:], self.expected):
+            return len(parts) - 1
+        return None
 
     def apply(self, result) -> bool:
         if not _is_llm(result) or not getattr(result, "chain", None):
@@ -196,14 +304,86 @@ class FinalBody:
         indices = [i for i, p in enumerate(result.chain) if isinstance(p, Plain)]
         if not indices:
             return False
-        if not _same_text(plain_text(result), self.expected):
-            if not _same_text(result.chain[indices[-1]].text or "", self.expected):
-                return False
-            indices = indices[-1:]
-        first = indices[0]
-        replaced = set(indices)
-        chain = [part for i, part in enumerate(result.chain) if i not in replaced]
-        if self.body:
-            chain.insert(first, Plain(self.body))
-        result.chain = [*chain, *self.extra]
+        start = self._suffix([result.chain[i].text or "" for i in indices])
+        if start is None:
+            return False
+        first, end = indices[start], indices[-1] + 1
+        source = self.held_chain or result.chain[first:end]
+        attachments = [part for part in source if not isinstance(part, Plain)]
+        replacement = ([Plain(self.body)] if self.body else []) + attachments
+        if self.body and attachments:
+            # An adapter can concatenate the parts verbatim. Reuse their
+            # positions only if that would deliver the exact selected text.
+            _, cleaned = clean_chain(source)
+            if plain_text(cleaned) == self.body:
+                replacement = cleaned
+        result.chain = result.chain[:first] + replacement + result.chain[end:]
         return True
+
+
+@dataclass(slots=True, weakref_slot=True, repr=False)
+class ReplyState:
+    """One event owns its decision, answer and at most one voice attempt."""
+
+    # Request eligibility. Probability is evaluated later, on the single speech attempt.
+    voice: VoiceSnapshot | None = None
+    mode: str = ""
+    decision: str = ""
+    threshold: int | None = None
+    blocked: str = ""
+    skip: str = ""
+
+    # Native agent and presenter run concurrently.
+    native: VoiceTurn | None = None
+    other_tools: bool = False
+    unfinished_tool: bool = False
+    tool_running: bool = False
+    completed: bool = False
+    final: FinalBody | None = None
+    answer: ReplyText | None = None
+
+    # Delivery. Take pending speech before awaiting the adapter.
+    attempted: bool = False
+    tool_sent: bool = False
+    pending: DeferredSpeech | None = None
+    receipt: BodyReceipt | None = None
+    send_unknown: bool = False
+    receipt_detail: str = ""
+    join: Event | None = None
+
+    # Diagnostics live only as long as the event or its bounded log entry.
+    deciding: float | None = None
+    model_start: float | None = None
+    log: dict | None = None
+
+    def take_pending(self):
+        speech, self.pending = self.pending, None
+        if self.voice and speech and speech.after_body:
+            self.voice.on_revoke = None
+        return speech
+
+
+def existing_reply(event) -> ReplyState | None:
+    return getattr(event, "_btts_reply", None)
+
+
+def voice_allowed(event, plans) -> bool:
+    """Apply the same live grant to queue admission, synthesis and platform submission."""
+    state = existing_reply(event)
+    native = state.native if state else None
+    stopped = getattr(event, "is_stopped", None)
+    # AstrBot's /stop can leave the presenter running after the agent finished.
+    get_extra = getattr(event, "get_extra", None)
+    return (
+        not plans.closing and plans.still_allowed(event)
+        and not (stopped and stopped())
+        and not (get_extra and get_extra("agent_stop_requested"))
+        and not (native and native.turn.cancellation_requested)
+    )
+
+
+def reply_state(event) -> ReplyState:
+    state = existing_reply(event)
+    if state is None:
+        event._btts_reply = state = ReplyState()
+    return state

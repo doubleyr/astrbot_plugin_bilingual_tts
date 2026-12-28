@@ -1,0 +1,109 @@
+.runtime {
+  margin-top: 22px; overflow-wrap: anywhere; padding: 18px 20px; border-radius: var(--r-lg);
+  border: 1px solid var(--border); background: var(--paper);
+  font-variant-numeric: tabular-nums; box-shadow: var(--shadow-sm);
+}
+.runtime .heading { gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
+.runtime [role=status] { margin-left: auto; }
+.runtime h3, .runtime h4 { margin: 0; }
+.runtime h3 { font-size: 17px; }
+.runtime .btn { min-height: 34px; padding: 5px 13px; color: var(--strong); }
+.runtimeValues, .distributions { display: grid; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.runtimeValues > div { padding: 12px; background: var(--field); border-radius: var(--r-md); }
+.runtimeValues strong { display: block; font-size: 19px; margin-top: 4px; overflow-wrap: anywhere; }
+.runtimeValues > div:first-child { background: var(--tint); color: var(--strong); }
+.runtime small, .runtime p { color: var(--dim); font-size: 12px; line-height: 1.65; font-weight: 400; }
+.distributions { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; margin: 20px 0 14px; }
+.dist h4 { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 14px; margin-bottom: 8px; }
+.distRow { display: grid; align-items: center; gap: 10px; margin-top: 8px; font-size: 13px;
+  grid-template-columns: 7em 1fr minmax(2em, auto); }
+.distRow b { text-align: right; font-weight: 550; }
+.distRow span:nth-child(2), .distRow i { display: block; height: 6px; border-radius: 5px; background: var(--line); }
+.distRow i { background: var(--brand); }
+.dist:last-child i { background: var(--chat); }
+
+.runtime .logActions, .runtime .logDebug, .runtime .logLimit {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0 6px;
+}
+.runtime .logActions h4 { margin-right: auto; }
+.runtime .logFilters {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 12px 0 4px;
+}
+.runtime .logFilters select { font-size: 13px; height: 36px; text-overflow: ellipsis; }
+.runtime [data-sensitive], .runtime .env-warning, .runtime summary b { color: var(--warn); }
+.runtime ol {
+  margin: 8px 0; padding: 0; list-style: none; max-height: clamp(300px, 54dvh, 640px);
+  overflow-y: auto; scrollbar-gutter: stable;
+}
+.runtime li { font-size: 13px; padding: 2px 0; }
+.runtime li + li, .runtime [data-panel] { border-top: 1px solid var(--line); }
+.runtime summary { cursor: pointer; color: var(--strong); font-size: 14px; padding: 14px 0; }
+.runtime summary:focus-visible { outline-offset: -2px; }
+.runtime summary b { font-size: 12px; margin-left: 10px; }
+.runtime li summary {
+  display: grid; align-items: center; grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 14px; padding: 12px 6px 12px 2px; color: var(--ink); font-size: 13px; line-height: 1.65;
+}
+.runtime li summary::-webkit-details-marker { display: none; }
+.runtime .turn-time, .runtime .turn-duration, .runtime .turn-info { display: grid; min-width: 0; }
+.runtime .turn-duration { text-align: right; min-width: 6.5em; }
+.runtime .turn-phase { display: inline-block; margin-left: 10px; }
+.runtime .turn-reference { color: var(--strong); }
+.turn-latency { width: 100%; border-collapse: collapse; font-size: 13px; margin: 0 0 6px; }
+.turn-latency caption, .runtime [data-panel=stats] > h4 {
+  font-size: 14px; text-align: left; font-weight: 600; margin: 0 0 8px;
+}
+.runtime [data-panel=stats] > h4 { margin-top: 18px; }
+.turn-latency th, .turn-latency td { padding: 7px 4px; text-align: right; border-bottom: 1px solid var(--line); }
+.turn-latency th:first-child { text-align: left; }
+.turn-latency thead th { font-weight: 500; color: var(--dim); background: var(--field); }
+.turn-context { display: flex; gap: 10px; color: var(--dim); min-width: 0; }
+.turn-context strong { color: var(--ink); font-weight: 600; }
+.turn-context small { margin-left: auto; flex: none; }
+.turn-info { gap: 4px; }
+.turn-result { overflow-wrap: anywhere; }
+.runtime .turn-result b {
+  display: inline-block; margin: 0 8px 0 0; padding: 0 7px; border-radius: 6px;
+  color: var(--dim); background: color-mix(in srgb, currentColor 9%, var(--paper)); font-weight: 550;
+}
+.runtime b[data-group=returned] { color: var(--chat); }
+.runtime b[data-group=progress] { color: var(--strong); }
+.runtime b[data-group=attention] { color: var(--warn); }
+.runtime b[data-group=error] { color: var(--danger); }
+.turn-more { color: var(--strong); font-size: 12px; }
+.turn-more::after { content: ''; display: inline-block; margin: 0 2px 3px 7px; width: 5px; height: 5px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.runtime li [open] .turn-more::after { transform: rotate(225deg); margin-bottom: 0; }
+.runtime pre { white-space: pre-wrap; font: 12px/1.8 monospace; user-select: text; color: var(--ink);
+  margin: 0 0 8px; padding: 12px; background: var(--field); border-radius: var(--r-md); }
+.runtime li .btn { margin-bottom: 12px; }
+.runtime .copy-buffer { position: fixed; top: 0; left: 0; width: 1px; height: 1px; padding: 0;
+  opacity: 0; pointer-events: none; font-size: 16px; }
+.runtime .turn-copy { display: grid; gap: 8px; justify-items: start; }
+.runtime .turn-copy textarea { font-size: 16px; user-select: text; -webkit-user-select: text; }
+.runtime [data-panel] > :last-child { margin-bottom: 16px; }
+.runtime .logDebug { font-size: 13px; cursor: pointer; flex-wrap: nowrap; }
+.runtime .logDebug input { width: 16px; height: 16px; flex: none; }
+.runtime .logLimit input[type=number] { width: 80px; }
+.runtime [data-clear] { display: block; color: var(--danger); margin-top: 10px; }
+@media (max-width: 680px) {
+  .runtime { padding: 14px; }
+  .runtime .heading { gap: 7px; }
+  .runtime .logFilters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .runtime .logFilters select { padding: 0 6px; }
+  .runtime li summary {
+    grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; padding-right: 4px;
+    grid-template-areas: 'time duration more' 'info info info';
+  }
+  .runtime .turn-time { grid-area: time; display: flex; gap: 6px; align-items: center; }
+  .runtime .turn-duration { grid-area: duration; font-size: 12px; color: var(--dim); }
+  .runtime .turn-phase { display: block; margin-left: 0; }
+  .runtime .turn-info { grid-area: info; }
+  .turn-context { display: grid; gap: 0 8px; grid-template-columns: minmax(0, 1fr) auto; }
+  .turn-context span { grid-area: 2 / 1 / auto / -1; }
+  .turn-more { grid-area: more; }
+  .runtimeValues { grid-template-columns: 1fr; }
+  .runtimeValues > div { padding: 10px; }
+  .runtimeValues strong { font-size: 17px; }
+  .distributions { grid-template-columns: 1fr; gap: 18px; }
+}

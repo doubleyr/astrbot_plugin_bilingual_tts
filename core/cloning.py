@@ -3,25 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import copy
-import json
 import sqlite3
 
+import aiohttp
 from astrbot.api import AstrBotConfig
 
-from ..compat import (
-    aiohttp,
-    error_response,
-    json_response,
-    web_request,
-)
-from ..defaults import (
-    COSYVOICE_MODEL,
-)
-from ..providers import codec, effective_profile, endpoint
-from .cache import AudioCache
-from .catalog import ProviderCatalog
+from ..compat import error_response, json_response, web_request
+from ..providers import codec, effective_profile, endpoint, minimax
+from ..providers.common import response_object
+from .catalog import ProviderCatalog, connection_identity, hosted_model
 from .http import Transport
 from .library import VoiceLibrary
 from .plans import VoicePlans
@@ -35,7 +26,6 @@ class VoiceManager:
         self,
         *,
         config: AstrBotConfig,
-        cache: AudioCache,
         catalog: ProviderCatalog,
         http: Transport,
         library: VoiceLibrary,
@@ -43,7 +33,6 @@ class VoiceManager:
         settings: Settings,
     ):
         self.config = config
-        self.cache = cache
         self.catalog = catalog
         self.http = http
         self.library = library
@@ -52,7 +41,19 @@ class VoiceManager:
         self.discovery = VoiceDiscovery(http=http)
         self._clone_busy = False
 
-    def _library_connection(self, source):
+    def _clone_model(self, host, default, req):
+        preset_id = req.get("preset_id")
+        if preset_id and not any(
+            v.get("id") == preset_id and v.get("tts_provider_id") == host
+            for v in self.config["voice_presets"]
+        ):
+            raise ValueError("声音或语音服务已变更，请重新选择声音")
+        model = hosted_model(self.config, host, default)
+        if req.get("target_model", model) != model:
+            raise ValueError("语音模型已变更，请重新选择声音")
+        return model
+
+    def _library_connection(self, source, *, clone=None):
         if isinstance(source, str) and len(source) > 2:
             if source.startswith("m:"):
                 model = self.plans.get_active_custom_tts_model(source[2:])
@@ -61,26 +62,23 @@ class VoiceManager:
             elif source.startswith("p:"):
                 provider = self.catalog.connected_provider(source[2:])
                 if provider is not None:
-                    model_id = next(
-                        (
-                            r.get("model")
-                            for r in self.config.get("provider_models") or []
-                            if isinstance(r, dict) and r.get("id") == source[2:]
-                        ),
-                        "",
-                    )
+                    host = source[2:]
+                    if clone is not None:
+                        model_id = self._clone_model(host, self.catalog.provider_model_name(provider), clone)
+                    else:
+                        model_id = hosted_model(self.config, host, "")
                     return self.catalog.connection_request(provider, {"model_id": model_id})
         raise ValueError("请先保存并启用语音服务")
 
-    async def _voice_api(self, cfg, operation, *, fields=None, body=None):
+    async def _voice_api(self, cfg, operation, *, before_send, fields=None, body=None):
         # URL 和凭据只取已保存的连接，不跟随跳转，不将第三方原始响应写入日志。
         proto = cfg["protocol"]
         url = endpoint(cfg["base_url"], proto)
         suffix = codec(proto).PATH
         url = url.removesuffix(suffix) + "/" + operation.lstrip("/")
+        if not cfg.get("api_key"):
+            raise ValueError("请检查语音服务密钥")
         session = self.http.get_http_session()
-        if not session or not cfg.get("api_key"):
-            raise ValueError("请检查 aiohttp 和语音服务密钥")
         kwargs = {}
         if fields:
             form = aiohttp.FormData()
@@ -106,28 +104,20 @@ class VoiceManager:
             timeout=aiohttp.ClientTimeout(total=45),
             allow_redirects=False,
             proxy=proxy,
+            trace_request_ctx=before_send,
             **kwargs,
         ) as resp:
             if not 200 <= resp.status < 300:
                 raise ValueError(f"语音服务返回 HTTP {resp.status}，请检查接口、权限和音频要求")
             raw = await self.http.read_aiohttp_bytes_limited(resp, 2 * 1024 * 1024)
-        try:
-            result = json.loads(raw)
-        except ValueError:
-            raise ValueError("语音服务未返回 JSON 数据") from None
-        if not isinstance(result, dict):
-            raise ValueError("语音服务响应格式错误")
+        result = response_object(raw)
         if proto == "minimax":
-            status = (result.get("base_resp") or {}).get("status_code")
-            if type(status) is not int:
-                raise ValueError("MiniMax 未返回有效状态码，请检查服务商后台")
-            if status != 0:
-                raise ValueError(f"MiniMax 请求失败（状态码 {status}），请检查克隆权限、音频时长和格式")
+            minimax.check_status(result, required=True)
         return result
 
     async def _create_cloud_voice(self, req):
         source = req.get("source")
-        cfg = self._library_connection(source)
+        cfg = self._library_connection(source, clone=req)
         proto = cfg["protocol"]
         profile = effective_profile(proto, cfg.get("model") or "")
         if (
@@ -138,16 +128,41 @@ class VoiceManager:
             raise ValueError("请检查语音服务、协议和模型是否支持云端创建")
         if not isinstance(req.get("name", ""), str) or len(req.get("name", "")) > 80:
             raise ValueError("名称最多 80 字")
-        clip = await asyncio.to_thread(self.library.execute, {"action": "read", "id": req.get("id")})
-        sample = (base64.b64decode(clip["audio"]), clip["mime"])
-        name = req.get("name", "").strip() or clip["name"]
-        voice = await codec(proto).create_voice(
-            self._voice_api, cfg, req, name, sample, self.library.decode_clip
-        )
+        destination = connection_identity(cfg)
+        sample_id = req.get("id")
+        revision = self.library.deletion_revision
+        filename, mime, data = await asyncio.to_thread(self.library.read_clip, sample_id)
+        sample = (data, mime)
+        name = req.get("name", "").strip() or filename
+
+        def current():
+            try:
+                return connection_identity(self._library_connection(source, clone=req)) == destination
+            except ValueError:
+                return False
+
+        async def check():
+            nonlocal revision
+            revision = await self.library.ensure_available(sample_id, revision)
+            if not current():
+                raise ValueError("语音服务已停用或变更，请重新选择服务")
+
+        async def post(service, operation, **kwargs):
+            await check()
+            return await self._voice_api(service, operation, before_send=check, **kwargs)
+
+        voice = await codec(proto).create_voice(post, cfg, req, name, sample, self.library.decode_clip)
+        if isinstance(voice, dict) and voice.get("pending"):
+            return voice
+        if not current():
+            return {"voice": voice, "pending": True, "saved": False}
+        return await self._save_cloud_voice(source, name, voice)
+
+    async def _save_cloud_voice(self, source, name, voice):
+        # A successful cloud operation must not be repeated after a local save failure.
+        preset = {"action": "preset", "source": source, "name": name or voice, "voice": voice}
         try:
-            saved = await asyncio.to_thread(
-                self.library.execute, dict(action="preset", source=source, name=name, voice=voice)
-            )
+            saved = await asyncio.to_thread(self.library.execute, preset)
         except (OSError, sqlite3.Error, ValueError):
             return {"voice": voice, "unsaved": True}
         return {**saved, "voice": voice}
@@ -167,10 +182,9 @@ class VoiceManager:
                 v.pop("sample_id", None)
                 v.pop("sample_text", None)
                 v.update(tone_missing=True, voice_id="")
-            if not self.settings.command_update(self.config, voice_presets=presets):
+            if not self.settings.save_detached_presets(presets):
                 raise ValueError("无法保存声音设置，录音已保留。请检查磁盘空间。")
         revision = self.settings.revision()
-        self.cache.evict_sample(key)
         self.library.deletion_revision += 1
         self.library.deleting_samples.add(key)
         try:
@@ -198,13 +212,7 @@ class VoiceManager:
             ),
             25,
         )
-        try:
-            saved = await asyncio.to_thread(
-                self.library.execute, dict(action="preset", source=source, name=name or voice, voice=voice)
-            )
-        except (OSError, sqlite3.Error, ValueError):
-            return {"voice": voice, "unsaved": True}
-        return {**saved, "voice": voice}
+        return await self._save_cloud_voice(source, name, voice)
 
     async def api_library(self):
         req = await web_request.json(default=None)
@@ -233,7 +241,7 @@ class VoiceManager:
                     return error_response("已有云端音色正在创建，请等待结果，勿重复提交", status_code=409)
                 self._clone_busy = True
                 try:
-                    # Isolate slow file uploads from the four slots reserved for speech.
+                    # Keep slow file uploads outside the speech queue.
                     return json_response(await asyncio.wait_for(self._create_cloud_voice(req), 95))
                 except ValueError:
                     raise
@@ -244,6 +252,8 @@ class VoiceManager:
             return json_response(await asyncio.to_thread(self.library.execute, req))
         except asyncio.TimeoutError:
             return error_response("在线请求超时，请检查网络连接或代理设置", status_code=504)
+        except aiohttp.InvalidURL:
+            return error_response("语音服务地址无效，请检查连接设置", status_code=400)
         except ValueError as exc:
             return error_response(str(exc), status_code=400)
         except (OSError, sqlite3.Error):

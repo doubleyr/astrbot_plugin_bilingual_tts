@@ -1,0 +1,35 @@
+/* One compact result. Detailed comparison players remain available on demand. */
+#takeHistory { min-width: 0; border-top: 1px solid var(--line); }
+#takeHistory #toggleTakes {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  font-size: 13px;
+  font-weight: 600;
+}
+#toggleTakes svg { width: 15px; height: 15px; }
+#toggleTakes[aria-expanded=true] svg { transform: rotate(180deg); }
+#resultDownload { height: 32px; padding: 0 10px; font-size: 12px; text-decoration: none; }
+#takeHint { display: block; padding-bottom: 6px; }
+#dialogHint {
+  display: block;
+  margin: 9px 0 3px;
+  color: var(--dim);
+  line-height: 1.5;
+}
+.preview-regenerate { margin-top: 5px; }
+.preview-regenerate summary {
+  width: fit-content;
+  padding: 5px 0;
+  color: var(--strong);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.preview-regenerate > div { display: grid; gap: 8px; padding: 5px 0 8px; }
+.preview-regenerate .btn { justify-self: start; font-size: 13px; height: 34px; }
+#dockToggle:disabled { visibility: hidden; width: 0; padding: 0; }
+@media (max-width: 860px) {
+  #takeHistory .take-heading { padding: 5px 0; }
+  #takeHistory .preview-regenerate { margin: 0; }
+}

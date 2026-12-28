@@ -1,0 +1,291 @@
+// Run alongside the preview tests with node --test tests/*.test.mjs.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  addSession, connectionKey, controlsFor, fresh, hasTargets, makePlan, mergeTargets, selectSession, serviceLabel, serviceProfile,
+  audioValues, broadensTargets, clipText, effectiveProfile, sameKeyTarget,
+  CTTS_PRESETS, missingFields, outputs, serializePlan, sharedModel, suggestPreviewLanguage,
+} from '../views/settings/models.js';
+import { loadState, targetIndex } from '../views/settings/store.js';
+import { builtinVoiceName, builtinVoicesFor } from '../views/settings/presets.js';
+
+function savedPlan() {
+  loadState({ voices: [{ id: 'voice' }], rules: [{ id: 'rule' }] });
+  return {
+    name: '会话方案', plan_id: 'plan-1', status: 'enabled',
+    preset_id: 'voice', rule_id: 'rule',
+    personas: ['qq:GroupMessage:12', '旧人格'], sessions: ['qq:GroupMessage:12'],
+    users: ['@qq/123'], all_sessions: false, settings: fresh(),
+  };
+}
+
+test('one status field represents drafts, enabled and disabled plans even when missing a voice', () => {
+  for (const status of ['draft', 'enabled', 'disabled']) {
+    const row = { ...savedPlan(), status, preset_id: '' };
+    const plan = makePlan(row, 9);
+    assert.equal(plan.status, status);
+    assert.deepEqual(missingFields(plan), ['声音']);
+    assert.deepEqual(serializePlan(plan), row);
+  }
+});
+
+test('readiness checks service, exactly one usable tone, a target and a rule', () => {
+  const row = savedPlan();
+  const v = { id: row.preset_id, active_custom_tts_id: 'fish', voice_id: '   ' };
+  loadState({
+    voices: [v], rules: [{ id: row.rule_id }], models: [{ id: 'fish', protocol: 'fish_audio', model: 's1' }],
+    library: [{ id: 'live', mime: 'audio/wav' }, { id: 'lost' }], audioProfiles: { fish_audio: { cloning: 'instant' } },
+  });
+  const plan = makePlan(row, 0);
+  assert.deepEqual(missingFields(plan), ['音色']);
+  v.use_default_tone = true;
+  assert.deepEqual(missingFields(plan), []);
+  v.sample_id = 'live';
+  assert.deepEqual(missingFields(plan), ['音色']);
+  delete v.use_default_tone;
+  assert.deepEqual(missingFields(plan), ['音色']);
+  v.sample_text = '晚安';
+  assert.deepEqual(missingFields(plan), []);
+  v.sample_id = 'lost';
+  assert.deepEqual(missingFields(plan), ['音色']);
+  delete v.sample_id;
+  v.voice_id = 'v';
+  assert.deepEqual(missingFields(plan), []);
+  v.tone_missing = true;
+  assert.deepEqual(missingFields(plan), ['音色']);
+  v.active_custom_tts_id = 'gone';
+  Object.assign(plan, { personas: [], sessions: [], users: [], ruleId: '' });
+  assert.deepEqual(missingFields(plan), ['目标', '语音服务', '规则']);
+});
+
+test('an inherited model change marks the saved recording unavailable without removing it', () => {
+  const row = savedPlan();
+  const host = { id: 'host', protocol: 'openai', model: 'cosy' };
+  const v = { id: row.preset_id, tts_provider_id: host.id, sample_id: 'live', sample_text: '晚安' };
+  loadState({
+    voices: [v], rules: [{ id: row.rule_id }], models: [], providers: [host], hostModels: new Map(),
+    library: [{ id: 'live', mime: 'audio/wav' }], audioProfiles: { openai: { cloning: 'cloud' } },
+    audioOverrides: [{ protocol: 'openai', pattern: /^cosy$/, values: { cloning: 'instant' } }],
+  });
+  const plan = makePlan(row, 0);
+  assert.deepEqual(missingFields(plan), []);
+  host.model = 'tts-1';
+  assert.deepEqual(missingFields(plan), ['音色']);
+  host.model = 'cosy';
+  assert.deepEqual(missingFields(plan), []);
+});
+
+test('audience expansion uses AND across groups and OR within a group', () => {
+  const none = { personas: [], sessions: [], users: [] };
+  const all = { ...none, sessions: [''] };
+  const scoped = { personas: ['A'], sessions: ['chat'], users: ['@a/1'] };
+  for (const group of ['personas', 'sessions', 'users']) {
+    const added = { ...scoped, [group]: [...scoped[group], 'another'] };
+    const replaced = { ...scoped, [group]: ['another'] };
+    const cleared = { ...scoped, [group]: [] };
+    assert.ok(broadensTargets(scoped, added), group);
+    assert.ok(broadensTargets(scoped, replaced), group);
+    assert.ok(broadensTargets(scoped, cleared), group);
+    assert.ok(!broadensTargets(added, scoped), group);
+    assert.ok(!broadensTargets(cleared, scoped), group);
+    assert.ok(!broadensTargets(added, { ...added, [group]: added[group].toReversed() }), group);
+  }
+  assert.ok(!broadensTargets(scoped, none));
+  assert.ok(!broadensTargets(all, scoped));
+  assert.ok(broadensTargets(none, all));
+  assert.ok(broadensTargets(scoped, { ...scoped, sessions: [''] }));
+  assert.ok(!broadensTargets({ ...scoped, sessions: [] }, { ...scoped, sessions: [''] }));
+  // In a specific chat an unscoped sender can newly match outside OneBot.
+  assert.ok(broadensTargets({ ...none, users: ['123'] }, { ...none, users: ['123'], sessions: ['chat'] }));
+  assert.ok(!broadensTargets(all, { ...none, users: ['123'], sessions: ['chat'] }));
+});
+
+test('refresh and renamed groups keep the original targets, even with overlapping IDs', () => {
+  const row = savedPlan();
+  mergeTargets({
+    personas: ['qq:GroupMessage:12'],
+    sessions: [{ umo: 'qq:GroupMessage:123_12', group_id: '12', name: '朋友群' }],
+  }, [row]);
+  const plan = makePlan(row, 0);
+  assert.equal(targetIndex.sessions.get('qq:GroupMessage:12').label, '朋友群');
+  assert.equal(targetIndex.personas.get('qq:GroupMessage:12').label, 'qq:GroupMessage:12');
+  assert.match(targetIndex.personas.get('旧人格').label, /未找到/);
+  addSession('qq:GroupMessage:12');
+  mergeTargets({ personas: ['新人格', '旧人格'], sessions: [] });
+  assert.equal(targetIndex.personas.get('旧人格').label, '旧人格');
+  assert.equal(targetIndex.sessions.get('qq:GroupMessage:12').label, '朋友群');
+  assert.deepEqual(serializePlan(plan), row);
+});
+
+test('a specific conversation and all conversations cannot be newly selected together', () => {
+  const plan = makePlan({ ...savedPlan(), all_sessions: true, personas: [], sessions: [], users: [] }, 0);
+  assert.ok(hasTargets(plan));
+  const selected = new Set(plan.sessions);
+  selectSession(selected, 'qq:GroupMessage:1');
+  selectSession(selected, 'qq:GroupMessage:2');
+  plan.sessions = [...selected];
+  assert.equal(serializePlan(plan).all_sessions, false);
+  assert.deepEqual(serializePlan(plan).sessions, ['qq:GroupMessage:1', 'qq:GroupMessage:2']);
+  selectSession(selected, '');
+  plan.sessions = [...selected];
+  assert.equal(serializePlan(plan).all_sessions, true);
+  assert.deepEqual(serializePlan(plan).sessions, []);
+  plan.sessions = [];
+  assert.equal(hasTargets(plan), false);
+});
+
+test('an unassigned plan keeps its scope and needs a voice in every output mode', () => {
+  const row = { ...savedPlan(), preset_id: '' };
+  assert.deepEqual(Object.keys(outputs), ['text_then_voice', 'voice_then_text', 'text_async_voice', 'voice_only']);
+  assert.deepEqual(Object.values(outputs).map(mode => mode.label), ['文字优先', '语音优先', '独立发送', '仅发语音']);
+  for (const output_mode of Object.keys(outputs)) {
+    row.settings.output_mode = output_mode;
+    const plan = makePlan(row, 0);
+    assert.equal(plan.out, output_mode);
+    assert.deepEqual(missingFields(plan), ['声音']);
+    assert.deepEqual(serializePlan(plan), row);
+  }
+});
+
+test('plans contain only local choices, with independent score threshold and probability', () => {
+  assert.deepEqual(fresh(), {
+    voice_language: '中文', output_mode: 'text_then_voice', threshold: 3,
+    speak_probability: 50, enable_smart_judge: true, enable_advanced_tts: true,
+    max_voice_length: 200, group_cooldown: 0,
+  });
+  for (const threshold of [5, 4, 3, 2, 1]) for (const speak_probability of [0, 37, 100]) {
+    const row = savedPlan();
+    Object.assign(row.settings, { threshold, speak_probability, enable_smart_judge: false });
+    const plan = makePlan(row, 0);
+    plan.smart = true;
+    assert.deepEqual(serializePlan(plan).settings, { ...row.settings, enable_smart_judge: true });
+    assert.equal(serializePlan(plan).rule_id, 'rule');
+  }
+});
+
+test('a clip can use its own transcript or the current voice text without borrowing from another voice', () => {
+  loadState({ voices: [{ sample_id: 'clip', sample_text: '别的声音' }] });
+  const draft = { sample_id: 'clip', sample_text: '当前声音' };
+  assert.equal(clipText({ id: 'clip' }, {}), '');
+  assert.equal(clipText({ id: 'clip' }, draft), draft.sample_text);
+  assert.equal(clipText({ id: 'clip', transcript: '' }, draft), '');
+  assert.equal(clipText({ id: 'clip', transcript: '库内原文' }, draft), '库内原文');
+});
+
+test('preview examples follow the plan until the user edits a script or chooses a language', () => {
+  const draft = { language: '日语', words: '' };
+  loadState({ test: draft });
+  suggestPreviewLanguage('中文');
+  assert.equal(draft.language, '中文');
+  draft.script = { rows: [{ language: '中文', text: '' }] };
+  suggestPreviewLanguage('英语');
+  assert.equal(draft.script.rows[0].language, '英语');
+  draft.script.rows[0].text = 'Keep me';
+  suggestPreviewLanguage('日语');
+  assert.deepEqual(draft.script.rows[0], { language: '英语', text: 'Keep me' });
+  draft.script.rows[0].text = '';
+  draft.languageChosen = true;
+  suggestPreviewLanguage('中文');
+  assert.equal(draft.language, '英语');
+});
+
+test('voice search uses the catalog of the selected service, model and region', () => {
+  for (const [protocol, model, url] of [
+    ['edge_tts', 'edge-tts'], ['stepfun', 'stepaudio-3-tts'],
+    ['openai', 'tts-1'], ['minimax', 'speech-2.8-hd', 'https://api.minimax.io'],
+    ['volcengine', 'seed-tts-2.0'], ['dashscope', 'cosyvoice-v3-flash'],
+  ]) {
+    const voices = builtinVoicesFor(protocol, model, url);
+    assert.ok(voices.length > 0);
+    for (const { voice, name } of voices) {
+      assert.equal(builtinVoiceName(protocol, model, voice, url), name);
+    }
+  }
+});
+
+test('CosyVoice2 model spelling does not change the catalog or the exact voice IDs', () => {
+  const { protocol, model } = CTTS_PRESETS.siliconflow;
+  const expected = builtinVoicesFor(protocol, model);
+  assert.equal(expected.length, 8);
+  assert.equal(expected[0].voice, model + ':alex');
+  for (const id of [model.toLowerCase(), model.toUpperCase(), '  ' + model + '  ']) {
+    assert.deepEqual(builtinVoicesFor(protocol, id), expected);
+    for (const { voice, name } of expected)
+      assert.equal(builtinVoiceName(protocol, id, voice), name);
+  }
+  for (const id of [model + '-other', 'my/' + model, model.replace('.', 'x'), 'tts-1']) {
+    assert.equal(builtinVoiceName(protocol, id, expected[0].voice), '');
+  }
+});
+
+test('a hosted connection uses its actual model unless the user chose a different one', () => {
+  const provider = { id: 'host', protocol: 'openai', model: 'tts-1' };
+  const voice = { tts_provider_id: provider.id };
+  const hostModels = new Map();
+  loadState({ providers: [provider], models: [], voices: [voice], hostModels });
+  assert.equal(sharedModel(voice), 'tts-1');
+  assert.equal(hostModels.size, 0);
+  delete provider.model;
+  assert.equal(sharedModel(voice), '');
+  hostModels.set(provider.id, 'gpt-4o-mini-tts');
+  assert.equal(sharedModel(voice), 'gpt-4o-mini-tts');
+});
+
+test('switching a hosted model projects its format without erasing saved or draft preferences', () => {
+  const host = { id: 'host', protocol: 'dashscope', model: 'cosyvoice-v3-flash' };
+  const voice = { tts_provider_id: host.id, format: 'mp3', sample_rate: 22050 };
+  const unrelated = { ...voice, tts_provider_id: 'other' };
+  const draft = { ...voice, format: 'wav', sample_rate: 24000 };
+  const audioProfiles = { dashscope: { formats: ['mp3', 'wav'], rates: [16000, 22050, 24000] } };
+  const hostModels = new Map();
+  loadState({ providers: [host], models: [], voices: [voice, unrelated], hostModels, audioProfiles,
+    audioOverrides: [{ protocol: 'dashscope', pattern: /^qwen(?!-audio)/i, values: { formats: ['wav'], rates: [0] } }],
+  });
+  hostModels.set(host.id, 'qwen3-tts-flash');
+  for (const v of [voice, draft]) {
+    assert.deepEqual(audioValues(effectiveProfile(v), v), { format: 'wav', sample_rate: 0 });
+  }
+  assert.equal(sharedModel(voice), 'qwen3-tts-flash');
+  hostModels.set(host.id, 'cosyvoice-v3-plus');
+  assert.deepEqual(audioValues(effectiveProfile(voice), voice), { format: 'mp3', sample_rate: 22050 });
+  assert.deepEqual(audioValues(effectiveProfile(draft), draft), { format: 'wav', sample_rate: 24000 });
+  assert.equal(unrelated.format, 'mp3');
+  assert.equal(unrelated.sample_rate, 22050);
+});
+
+test('an open connection editor cannot reuse a pending key at another target', () => {
+  const original = { protocol: 'openai', base_url: 'http://one.invalid', api_key: 'pending' };
+  const target = { protocol: original.protocol, base_url: original.base_url };
+  assert.equal(connectionKey(original, target, '', false).api_key, 'pending');
+  for (const change of [{ protocol: 'mimo' }, { base_url: 'https://two.invalid' }, { proxy: 'http://proxy.invalid' }]) {
+    const next = { ...target, ...change };
+    assert.equal(sameKeyTarget(original, next), false);
+    assert.equal(connectionKey(original, next, '', false).api_key, '');
+    assert.equal(connectionKey(original, next, 'fresh', false).api_key, 'fresh');
+  }
+  Object.assign(original, { api_key: '', has_api_key: true });
+  assert.deepEqual(connectionKey(original, target, '', false), { api_key: '', has_api_key: true });
+  assert.equal(connectionKey(original, target, 'newer', false).api_key, 'newer');
+  assert.deepEqual(connectionKey(original, target, 'newer', true), { api_key: '', has_api_key: false });
+});
+
+test('model capabilities follow the server table without changing other models', () => {
+  loadState({ audioProfiles: { openai: { speed: true, cloning: 'none' }, another: { speed: true } },
+    audioOverrides: [{ protocol: 'openai', pattern: /^future-model$/i, values: { speed: false, cloning: 'instant' } }],
+  });
+  assert.deepEqual(serviceProfile('openai', ' Future-Model '), { speed: false, cloning: 'instant' });
+  assert.deepEqual(serviceProfile('openai', 'future-model-2'), { speed: true, cloning: 'none' });
+  assert.deepEqual(serviceProfile('another', 'future-model'), { speed: true });
+});
+
+test('unknown services stay editable without enabling preview or erasing their settings', () => {
+  const model = { id: 'old', protocol: 'other', name: '待检查服务' };
+  const voice = { active_custom_tts_id: model.id };
+  loadState({ models: [model], voices: [voice], audioProfiles: { edge_tts: {} } });
+  const before = { ...model };
+  assert.deepEqual(model, before);
+  assert.equal(controlsFor(voice), null);
+  assert.equal(serviceLabel(voice), '待检查服务');
+  model.protocol = 'edge_tts';
+  assert.equal(controlsFor(voice), model);
+});

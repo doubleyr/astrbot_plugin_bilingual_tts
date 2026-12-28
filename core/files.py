@@ -6,8 +6,8 @@ import asyncio
 import os
 import tempfile
 import time
+from contextvars import Context
 from pathlib import Path
-from typing import Any
 
 from astrbot.api import AstrBotConfig, logger
 
@@ -28,28 +28,28 @@ class AudioFiles:
     def __init__(self, *, config: AstrBotConfig):
         self.config = config
         self._closed = False
-        self.pending_cleanup_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._timers: dict[str, asyncio.TimerHandle] = {}
+        self._removing: set[asyncio.Future] = set()
+
+    @staticmethod
+    def _data_dir() -> Path:
+        if callable(get_astrbot_data_path):
+            try:
+                return Path(get_astrbot_data_path())
+            except (TypeError, ValueError, OSError, RuntimeError):
+                return Path("data")
+        return Path("data")
 
     def get_plugin_data_dir(self) -> Path:
         if callable(get_astrbot_plugin_data_path):
             try:
                 return Path(get_astrbot_plugin_data_path()) / PLUGIN_NAME
-            except Exception:
+            except (TypeError, ValueError, OSError, RuntimeError):
                 pass
-        if callable(get_astrbot_data_path):
-            try:
-                return Path(get_astrbot_data_path()) / "plugin_data" / PLUGIN_NAME
-            except Exception:
-                pass
-        return Path("data/plugin_data") / PLUGIN_NAME
+        return self._data_dir() / "plugin_data" / PLUGIN_NAME
 
     def _get_temp_dir(self) -> Path:
-        if callable(get_astrbot_data_path):
-            try:
-                return Path(get_astrbot_data_path()) / "temp"
-            except Exception:
-                pass
-        return Path("data/temp")
+        return self._data_dir() / "temp"
 
     def _get_plugin_temp_dir(self) -> Path:
         return self._get_temp_dir() / "btts"
@@ -58,12 +58,18 @@ class AudioFiles:
         return self.get_plugin_data_dir() / "known_sessions.json"
 
     def write_temp_audio_sync(self, audio_bytes: bytes, ext: str) -> str:
+        if self._closed:
+            raise RuntimeError("插件已卸载")
+        if f".{ext.lower()}" not in AUDIO_CACHE_EXTS:
+            raise ValueError("不支持的音频格式")
         temp_dir = self._get_plugin_temp_dir()
         temp_dir.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(dir=temp_dir, prefix="btts_custom_", suffix=f".{ext}")
         try:
             with os.fdopen(fd, "wb") as fp:
                 fp.write(audio_bytes)
+            if self._closed:
+                raise RuntimeError("插件已卸载")
             return name
         except BaseException:
             try:
@@ -89,7 +95,7 @@ class AudioFiles:
                     Path(tempfile.gettempdir()).resolve(),
                 )
             )
-        except Exception:
+        except (TypeError, ValueError, OSError, RuntimeError):
             return False
 
     def safe_remove_file_sync(self, path_str: str):
@@ -99,81 +105,72 @@ class AudioFiles:
             p = Path(path_str)
             if p.is_file():
                 p.unlink()
-        except Exception:
-            pass
+        except OSError:
+            # Locked platform copies are retried by the next startup sweep.
+            return
 
     def remove_audio_files_sync(self, paths: list[str]):
         for p in paths:
             self.safe_remove_file_sync(p)
 
     def _cleanup_stale_audio_cache_sync(self) -> int:
-        now = time.time()
+        cutoff = time.time() - STALE_CACHE_AGE_SEC
         removed = 0
         for directory in (self._get_plugin_temp_dir(), self._get_temp_dir()):
-            if not directory.is_dir() or directory.is_symlink():
+            if directory.is_symlink():
                 continue
             try:
-                for item in directory.iterdir():
-                    if not item.is_file() or item.suffix.lower() not in AUDIO_CACHE_EXTS:
-                        continue
-                    if item.is_symlink() or not item.name.startswith("btts_"):
-                        continue
-                    try:
-                        if (now - item.stat().st_mtime) > STALE_CACHE_AGE_SEC:
-                            item.unlink()
-                            removed += 1
-                    except Exception:
-                        pass
-            except Exception:
-                pass
+                with os.scandir(directory) as entries:
+                    for item in entries:
+                        if not item.name.startswith("btts_") or Path(item.name).suffix.lower() not in AUDIO_CACHE_EXTS:
+                            continue
+                        try:
+                            if item.is_file(follow_symlinks=False) and item.stat(follow_symlinks=False).st_mtime < cutoff:
+                                os.unlink(item.path)
+                                removed += 1
+                        except OSError:
+                            continue
+            except OSError:
+                continue
         return removed
 
     async def cleanup_stale_audio_cache_async(self):
         removed = await asyncio.to_thread(self._cleanup_stale_audio_cache_sync)
         if removed:
-            logger.info(f"[{PLUGIN_DISPLAY_NAME}] 启动清理了 {removed} 个陈旧 TTS 音频缓存。")
+            logger.info(f"[{PLUGIN_DISPLAY_NAME}] 启动清理了 {removed} 个过期的 TTS 临时文件。")
 
-    async def _delayed_remove_file(self, path_str: str, delay: float):
-        try:
-            await asyncio.sleep(delay)
-            await asyncio.to_thread(self.safe_remove_file_sync, path_str)
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            pass
-        finally:
-            current = asyncio.current_task()
-            if self.pending_cleanup_tasks.get(path_str) is current:
-                self.pending_cleanup_tasks.pop(path_str, None)
+    def _remove_due(self, path: str, on_expire=None):
+        self._timers.pop(path, None)
+        job = asyncio.get_running_loop().run_in_executor(None, self.safe_remove_file_sync, path)
+        self._removing.add(job)
+        job.add_done_callback(self._removing.discard)
+        if on_expire is not None:
+            on_expire()
 
-    def schedule_cache_cleanup(self, path_str: str, delay: float = CACHE_DELETE_DELAY_SEC):
-        if self._closed or not path_str:
+    def schedule_cache_cleanup(self, path_str: str, delay: float = CACHE_DELETE_DELAY_SEC, *, on_expire=None):
+        if not path_str or not Path(path_str).name.startswith("btts_"):
             return
-        if not self._is_safe_temp_audio_path(path_str):
+        if self._closed:
+            self.safe_remove_file_sync(path_str)
             return
-        # 若同一路径已有更晚的兜底任务，取消旧任务避免重复挂起
-        prev_task = self.pending_cleanup_tasks.get(path_str)
-        if prev_task and not prev_task.done():
-            prev_task.cancel()
-        try:
-            task = asyncio.create_task(self._delayed_remove_file(path_str, delay=delay))
-            self.pending_cleanup_tasks[path_str] = task
-        except RuntimeError:
-            pass
+        self.cancel_cache_cleanup(path_str)
+        # A ten-minute fallback timer must not retain the chat, its credentials
+        # or an idle coroutine. The worker verifies path ownership before deleting.
+        self._timers[path_str] = asyncio.get_running_loop().call_later(
+            delay, self._remove_due, path_str, on_expire, context=Context()
+        )
 
     def cancel_cache_cleanup(self, path_str: str):
-        if not path_str:
-            return
-        prev_task = self.pending_cleanup_tasks.pop(path_str, None)
-        if prev_task and not prev_task.done():
-            prev_task.cancel()
+        timer = self._timers.pop(path_str, None)
+        if timer is not None:
+            timer.cancel()
 
     async def close(self):
         self._closed = True
-        pending = dict(self.pending_cleanup_tasks)
-        for task in pending.values():
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending.values(), return_exceptions=True)
-            await asyncio.to_thread(self.remove_audio_files_sync, list(pending))
-        self.pending_cleanup_tasks.clear()
+        timers, self._timers = self._timers, {}
+        for timer in timers.values():
+            timer.cancel()
+        if self._removing:
+            await asyncio.gather(*self._removing, return_exceptions=True)
+        if timers:
+            await asyncio.to_thread(self.remove_audio_files_sync, list(timers))

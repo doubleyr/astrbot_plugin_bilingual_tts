@@ -1,13 +1,6 @@
 import { icon, opt } from './components.js';
+import { audioValues, ratesFor } from './models.js';
 
-const ratesFor = (profile, format) =>
-  profile.format_rates?.[format] ?? (profile.fixed?.includes(format) ? [0] : profile.rates);
-export function audioValues(profile, v) {
-  if (!profile) return {};
-  const format = profile.formats.includes(v.format) ? v.format : profile.formats[0];
-  const rates = ratesFor(profile, format);
-  return { format, sample_rate: rates.includes(v.sample_rate) ? v.sample_rate : rates[0] };
-}
 export function audioFields(profile, v) {
   const { format } = audioValues(profile, v);
   const formats = profile.formats

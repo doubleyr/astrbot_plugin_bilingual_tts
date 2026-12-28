@@ -1,0 +1,451 @@
+// The panel runs against a local, simulated AstrBot API. No provider calls.
+const assert = require('node:assert/strict');
+const { existsSync } = require('node:fs');
+const { basename, join } = require('node:path');
+const test = require('node:test');
+const { chromium } = require('playwright');
+const root = join(__dirname, '../views/settings');
+
+async function openDiagnostics(t, mobile = false) {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    reducedMotion: 'reduce',
+    ...(mobile ? { viewport: { width: 320, height: 700 }, colorScheme: 'dark' } : {}),
+  });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.stack));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    const path = join(root, basename(url.pathname));
+    return url.origin === 'https://ui.invalid' && existsSync(path) ? route.fulfill({ path }) : route.abort();
+  });
+  await page.addInitScript(() => {
+    const config = {
+      version: 'test', revision: { body: 'same', access: 'on' },
+      config: { config_version: 4, enable: true, custom_tts_models: [], tts_concurrency: 3 },
+      routing: { voice_rules: [], rule_template: {}, voice_plans: [], voice_presets: [] },
+      audio_profiles: {}, audio_overrides: [], preview_samples: { 日语: 'テスト' }, tts_providers: [],
+      personas: [], sessions: [{ umo: 'native:GroupMessage:123', name: '工作群' }], users: [],
+    };
+    const recent = ['sent', 'score', 'score', 'unknown', 'long', 'synthesis', 'pending'].map((status, i) => ({
+      status, content_enabled: i === 3, id: 9 - i, at: Date.now() - i * 10000, ms: i ? 32 : 2205,
+      chat: i ? '朋友群' : 'native:GroupMessage:123', bot: '机器人', persona: '助手', plan: '历史方案',
+      preset: 'one', preset_name: '小雪', mode: 'simple', output: 'text_then_voice', tier: '日常',
+      steps: [
+        { stage: 'decision', status: 'eligible', at: 1, threshold: 3 },
+        { stage: 'mode', status: 'simple', at: 2, score: i === 1 ? 2 : null },
+      ],
+    }));
+    recent[0].steps.push({ stage: 'synthesis', status: 'ready', at: 2050, ms: 2000 });
+    recent[0].steps.push({ stage: 'send', status: 'receipt', at: 2205, message_id: '123' });
+    recent[3].content = { body: '隐私正文' };
+    recent[4].steps.push({ stage: 'clean', status: 'changed', at: 4, before: 211, after: 156, max_length: 100 });
+    recent[5].steps.push({ stage: 'delivery', status: 'synthesis', at: 7, detail: '鉴权失败，请检查密钥。' });
+    recent[6].chat = '<img src=x onerror="window.leaked=true">' + 'A'.repeat(150);
+    const data = {
+      recent, counts: { sent: 1 }, debug: false,
+      environment: { ffmpeg: true, silk: false, warnings: ['缺少 SILK 编码器。'] },
+    };
+    window.snapshot = data;
+    window.saves = [];
+    window.AstrBotPluginView = {
+      ready: async () => {},
+      apiGet: async path => structuredClone(path === 'diagnostics' ? data : config),
+      apiPost: async (path, body) => {
+        if (path === 'config/save') {
+          saves.push(body);
+          return { saved: true, revision: config.revision, access: { enable: true } };
+        }
+        if (path !== 'diagnostics') throw Error(path);
+        if (body.clear) data.recent = [];
+        if ('debug' in body) {
+          data.debug = body.debug;
+          if (body.debug) throw Error('模拟回执丢失');
+        }
+        return structuredClone(data);
+      },
+    };
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async s => { window.copied = s; } } });
+    HTMLAnchorElement.prototype.click = async function () {
+      if (this.download.endsWith('.txt')) {
+        window.savedTurn = { name: this.download, text: await (await fetch(this.href)).text() };
+        return;
+      }
+      window.downloads = (window.downloads || 0) + 1;
+      window.downloaded = await (await fetch(this.href)).json();
+    };
+  });
+  await page.goto('https://ui.invalid/index.html#/general');
+  await page.waitForSelector('.runtime li summary');
+  return page;
+}
+
+test('turn list shows evidence and result first, with expandable detail and scoped export', async t => {
+  const page = await openDiagnostics(t);
+  const rows = page.locator('.runtime li');
+  assert.equal(await rows.count(), 7);
+  assert.equal(await page.isHidden('.runtime .runtimeValues'), true);
+  assert.equal(await page.isHidden('.runtime input[type=number]'), true);
+  assert.equal(await page.locator('.runtime pre').count(), 0);
+  const first = await rows.first().innerText();
+  for (const part of ['工作群', '助手', '历史方案', '小雪', '已取得语音消息编号', '合成 2.00 秒'])
+    assert.ok(first.includes(part), part);
+  assert.match(await page.innerText('[data-filter=chat]'), /工作群.*native:GroupMessage:123/);
+  assert.match(await rows.nth(1).innerText(), /未达到「日常」/);
+  assert.match(await rows.nth(2).innerText(), /没有提供有效评分/);
+  assert.match(await rows.nth(3).innerText(), /没有重发/);
+  assert.match(await rows.nth(4).innerText(), /156 字.*100 字/);
+  assert.match(await rows.nth(5).innerText(), /鉴权失败/);
+  assert.match(await rows.nth(6).innerText(), /处理中/);
+  assert.equal(await page.locator('.runtime img').count(), 0);
+  assert.ok(!await page.evaluate(() => window.leaked));
+  assert.doesNotMatch(await page.innerText('.runtime'), /隐私正文/);
+  await page.selectOption('[data-filter=status]', 'group-skipped');
+  assert.equal(await rows.count(), 1);
+  await rows.first().locator('summary').click();
+  await rows.first().locator('button').click();
+  assert.match(await page.evaluate(() => window.copied), /门槛 3[\s\S]*评分 2/);
+  await page.click('[data-export]');
+  await page.waitForFunction(() => window.downloaded);
+  assert.deepEqual(await page.evaluate(() => window.downloaded.recent.map(r => r.id)), [8]);
+  await page.click('[aria-label=刷新运行诊断]');
+  assert.equal(await rows.count(), 1);
+  await page.selectOption('[data-filter=status]', 'unknown');
+  assert.equal(await page.isVisible('[data-sensitive]'), true);
+  await rows.first().locator('summary').click();
+  assert.match(await rows.first().locator('pre').innerText(), /隐私正文/);
+  await page.selectOption('[data-filter=status]', '');
+  await page.click('[data-export]');
+  await page.waitForFunction(() => window.downloaded.recent.length === 7);
+  assert.equal(await page.evaluate(() => window.downloaded.counts.sent), 1);
+  assert.deepEqual(await page.evaluate(() => downloaded.latency), {
+    text: { count: 0 }, voice: { count: 1, median: 2205, p95: 2205 },
+  });
+});
+
+test('probability follows submission in the details and misses count as pre-synthesis skips', async t => {
+  const page = await openDiagnostics(t);
+  await page.evaluate(() => {
+    snapshot.decisions = { eligible: 3 };
+    snapshot.skips = { probability: 2 };
+    snapshot.recent = [0, 37, 100].map((probability, i) => ({
+      ...snapshot.recent[i], tier: '', status: i === 2 ? 'sent' : 'probability',
+      steps: [
+        { stage: 'decision', status: 'eligible', probability, at: 0 },
+        { stage: 'model', status: 'returned', at: 11 },
+        { stage: 'mode', status: 'simple', at: 12 },
+        { stage: 'probability', status: i === 2 ? 'selected' : 'missed', draw: i === 1 ? 0.7 : null, at: 12 },
+        i === 2 ? { stage: 'send', status: 'receipt', at: 30 } : { stage: 'skip', status: 'probability', at: 12 },
+      ],
+    }));
+  });
+  await page.click('[aria-label=刷新运行诊断]');
+  const rows = page.locator('.runtime li');
+  await rows.first().getByText(/已收到台词.*0%/).waitFor();
+  const details = [];
+  for (const row of await rows.all()) {
+    await row.locator('summary').click();
+    details.push(await row.locator('pre').textContent());
+  }
+  assert.match(details[0], /发声概率 0%[\s\S]*简单模式[\s\S]*概率判断\s+未通过/);
+  assert.match(details[1], /发声概率 37%[\s\S]*概率判断\s+未通过\s+抽样值 0\.7000[\s\S]*跳过\s+发声概率未命中/);
+  assert.match(details[2], /发声概率 100%[\s\S]*简单模式[\s\S]*概率判断\s+通过/);
+  assert.doesNotMatch(details[0] + details[2], /抽样值/);
+  await page.click('[data-panel=stats] summary');
+  const stats = page.locator('.distributions .dist');
+  assert.doesNotMatch(await stats.first().innerText(), /未命中/);
+  assert.match(await stats.last().innerText(), /发声概率未命中\s*2/);
+});
+
+test('timing, callback gaps and quote provenance stay accurate on mobile and through filtering', async t => {
+  const page = await openDiagnostics(t, true);
+  await page.evaluate(() => {
+    const base = snapshot.recent[0];
+    snapshot.recent = [
+      { ...base, id: 12, status: 'no_tool', ms: 4000, steps: [
+        { stage: 'quote', status: 'matched', source_turn: 10, at: 0 },
+        { stage: 'body', status: 'returned', parts: 1, required: 1, at: 1200, complete: true, ms: 400 },
+        { stage: 'body', status: 'confirmed', at: 4000, ms: 3200 },
+      ] },
+      { ...base, id: 10, status: 'sent', ms: 7200, steps: [
+        { stage: 'send', status: 'receipt', at: 2300 },
+        { stage: 'body', status: 'returned', at: 3800, complete: true },
+      ] },
+    ];
+  });
+  await page.click('[aria-label=刷新运行诊断]');
+  await page.waitForSelector('.turn-reference');
+  const rows = page.locator('.runtime li');
+  assert.match(await rows.first().innerText(), /引用了第 10 轮语音[\s\S]*文字 1.20 秒/);
+  assert.doesNotMatch(await rows.first().innerText(), /3\.20 秒|4\.00 秒/);
+  assert.match(await rows.last().innerText(), /语音 2.30 秒[\s\S]*文字 3.80 秒/);
+  await rows.first().locator('summary').click();
+  await rows.first().locator('button').click();
+  assert.match(await page.evaluate(() => window.copied),
+    /记录时长 4.00 秒[\s\S]*引用了第 10 轮语音[\s\S]*距文字接口返回 2.80 秒/);
+  await page.click('[data-panel=stats] summary');
+  const cells = () => page.locator('.turn-latency td').allTextContents();
+  assert.deepEqual(await cells(), ['2', '2.50 秒', '3.80 秒', '1', '2.30 秒', '2.30 秒']);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+    [...document.querySelectorAll('.runtime li, .runtime pre, .turn-latency')]
+      .every(el => el.scrollWidth <= el.clientWidth + 1)));
+  await page.selectOption('[data-filter=status]', 'group-text');
+  assert.deepEqual(await cells(), ['1', '1.20 秒', '1.20 秒', '0', '—', '—']);
+  await page.click('[data-export]');
+  await page.waitForFunction(() => window.downloaded);
+  assert.deepEqual(await page.evaluate(() => downloaded.recent.map(r => r.id)), [12]);
+  assert.equal(await page.evaluate(() => downloaded.recent[0].steps[0].source_turn), 10);
+  assert.deepEqual(await page.evaluate(() => downloaded.latency), {
+    text: { count: 1, median: 1200, p95: 1200 }, voice: { count: 0 },
+  });
+  await page.selectOption('[data-filter=status]', '');
+  await page.click('[data-export]');
+  // The click is counted before the mock finishes reading the new JSON.
+  await page.waitForFunction(() => window.downloaded?.recent.length === 2);
+  assert.equal(await page.evaluate(() => window.downloads), 2);
+  assert.deepEqual(await page.evaluate(() => downloaded.latency), {
+    text: { count: 2, median: 2500, p95: 3800 }, voice: { count: 1, median: 2300, p95: 2300 },
+  });
+});
+
+test('mobile copy uses a user gesture and falls back to the selected turn after clipboard denial', async t => {
+  const page = await openDiagnostics(t, true);
+  const rows = page.locator('.runtime li details');
+  const first = rows.first(), other = rows.nth(3);
+  await page.evaluate(() => {
+    window.attempts = [];
+    navigator.clipboard.writeText = async text => {
+      attempts.push(['writeText', navigator.userActivation.isActive, text]);
+      if (window.deny) throw new DOMException('blocked', 'NotAllowedError');
+    };
+    document.execCommand = command => {
+      const input = document.activeElement;
+      input.dispatchEvent(new ClipboardEvent(command, { bubbles: true }));
+      attempts.push([command, navigator.userActivation.isActive, input.readOnly,
+        input.value.slice(input.selectionStart, input.selectionEnd)]);
+      return true;
+    };
+  });
+  await first.locator('summary').click();
+  await first.getByRole('button', { name: '复制本轮' }).click();
+  await first.getByText('已复制', { exact: true }).waitFor();
+  const text = await first.locator('pre').textContent();
+  assert.match(text, /^#9 [\s\S]*消息编号 123/);
+  assert.doesNotMatch(text, /隐私正文/);
+  assert.deepEqual(await page.evaluate(() => attempts), [['writeText', true, text]]);
+  await page.evaluate(() => { window.deny = true; });
+  await other.locator('summary').click();
+  await other.getByRole('button', { name: '复制本轮' }).click();
+  await other.getByText('已复制', { exact: true }).waitFor();
+  const privateText = await other.locator('pre').textContent();
+  assert.match(privateText, /^#6 [\s\S]*隐私正文$/);
+  assert.deepEqual(await page.evaluate(() => attempts.slice(1)),
+    [['writeText', true, privateText], ['copy', true, true, privateText]]);
+  assert.equal(await page.locator('.runtime textarea:visible').count(), 0);
+});
+
+test('a delayed clipboard denial cannot overwrite a newer copy or claim success on retry', async t => {
+  const page = await openDiagnostics(t, true);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = text => text.startsWith('#6 ')
+      ? new Promise((_, reject) => { window.denyOldCopy = reject; })
+      : Promise.resolve();
+    document.execCommand = () => { window.usedLegacy = true; return false; };
+  });
+  const rows = page.locator('.runtime li details');
+  const first = rows.first(), old = rows.nth(3);
+  await old.locator('summary').click();
+  await old.locator('button').click();
+  await first.locator('summary').click();
+  await first.locator('button').click();
+  await first.getByText('已复制', { exact: true }).waitFor();
+  await page.evaluate(() => denyOldCopy(new Error('late denial')));
+  assert.equal(await page.evaluate(() => window.usedLegacy), undefined);
+  assert.equal(await old.locator('textarea').count(), 0);
+  await page.evaluate(() => { navigator.clipboard.writeText = undefined; });
+  await first.locator('button').click();
+  await first.locator('textarea').waitFor();
+  assert.doesNotMatch(await page.innerText('.runtime'), /已复制/);
+});
+
+test('manual copy and cut supersede a pending private turn copy', async t => {
+  const page = await openDiagnostics(t);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = () => new Promise((_, reject) => {
+      window.deny = () => reject(new Error('late denial'));
+    });
+    window.actions = [];
+    for (const type of ['copy', 'cut']) document.addEventListener(type, event => {
+      event.preventDefault(); // Keep the test off the system clipboard.
+      actions.push(type);
+    });
+  });
+  const rows = page.locator('.runtime li details');
+  const first = rows.first(), old = rows.nth(3);
+  await first.locator('summary').click();
+  await old.locator('summary').click();
+  await old.locator('button').click();
+  await first.locator('pre').evaluate(pre => getSelection().selectAllChildren(pre));
+  await page.keyboard.press('Control+c');
+  assert.deepEqual(await page.evaluate(() => actions), ['copy']);
+  await page.evaluate(() => deny());
+  assert.deepEqual(await page.evaluate(() => actions), ['copy']);
+  assert.equal(await old.locator('textarea').count(), 0);
+  assert.doesNotMatch(await page.innerText('.runtime'), /已复制/);
+
+  await old.locator('button').click();
+  await page.evaluate(() => {
+    const field = document.createElement('input');
+    field.value = '手动剪切';
+    document.body.append(field);
+    field.select();
+  });
+  await page.keyboard.press('Control+x');
+  assert.deepEqual(await page.evaluate(() => actions), ['copy', 'cut']);
+  await page.evaluate(() => deny());
+  assert.deepEqual(await page.evaluate(() => actions), ['copy', 'cut']);
+  assert.equal(await old.locator('textarea').count(), 0);
+  assert.doesNotMatch(await page.innerText('.runtime'), /已复制/);
+});
+
+test('mobile copy failure exposes the full selected turn for manual copy and text download', async t => {
+  const page = await openDiagnostics(t, true);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = undefined;
+    document.execCommand = command => { window.command = command; return false; };
+    snapshot.recent[3].content = { body: '隐私正文\n' + '长'.repeat(9000), script: '原台词', spoken: '最后一行' };
+  });
+  await page.click('[aria-label=刷新运行诊断]');
+  await page.selectOption('[data-filter=status]', 'unknown');
+  const row = page.locator('.runtime li details');
+  await row.locator('summary').click();
+  const text = await row.locator('pre').textContent();
+  assert.match(text, /^#6 [\s\S]*隐私正文\n长{9000}[\s\S]*最后一行$/);
+  assert.doesNotMatch(text, /消息编号 123/);
+  await row.getByRole('button', { name: '复制本轮' }).click();
+  const input = row.locator('textarea[readonly]');
+  await input.waitFor();
+  assert.equal(await page.evaluate(() => window.command), 'copy');
+  assert.doesNotMatch(await page.innerText('.runtime'), /已复制/);
+  assert.equal(await input.inputValue(), text);
+  await input.evaluate(el => el.setSelectionRange(0, 0));
+  await input.click();
+  assert.deepEqual(await input.evaluate(el => [el.selectionStart, el.selectionEnd]), [0, text.length]);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await row.getByRole('button', { name: '保存本轮' }).click();
+  await page.waitForFunction(() => window.savedTurn);
+  assert.equal(await page.evaluate(() => savedTurn.text), text);
+  assert.equal(await page.evaluate(() => window.downloads), undefined);
+});
+
+test('small screens, privacy recovery and advanced controls remain separate from browsing', async t => {
+  const page = await openDiagnostics(t, true);
+  for (const panel of ['stats', 'environment', 'settings'])
+    await page.click(`[data-panel=${panel}] summary`);
+  await page.locator('.runtime li summary').last().click();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.ok(await page.evaluate(() => [...document.querySelectorAll('.runtime ol,.runtime li,.runtime pre')]
+    .every(el => el.scrollWidth <= el.clientWidth + 1)));
+  assert.ok(await page.isVisible('.env-warning'));
+  assert.equal(await page.isChecked('.logDebug input'), false);
+  await page.check('.logDebug input');
+  await page.waitForSelector('[data-panel=settings][open] b');
+  assert.equal(await page.isChecked('.logDebug input'), true);
+  assert.equal(await page.evaluate(() => saves.length), 0);
+  await page.fill('.logLimit input', '7');
+  await page.press('.logLimit input', 'Tab');
+  await page.waitForFunction(() => saves.length === 1);
+  assert.equal(await page.evaluate(() => saves[0].tts_concurrency), 7);
+  await page.click('[data-clear]');
+  await page.waitForSelector('.runtime li summary', { state: 'detached' });
+  assert.match(await page.innerText('.runtime ol'), /还没有/);
+  await page.click('[data-page=plans]');
+  await page.click('[data-page=general]');
+  await page.waitForSelector('.runtime ol');
+  assert.equal(await page.isVisible('.logLimit input'), false);
+  assert.match(await page.innerText('.runtime'), /正在记录正文/);
+});
+
+test('export refreshes text-only rows, preserving the selection even if it no longer matches', async t => {
+  const page = await openDiagnostics(t, true);
+  const rows = page.locator('.runtime li');
+  await page.click('[data-panel=settings] summary');
+  await page.check('.logDebug input');
+  await page.waitForSelector('[data-panel=settings][open] b');
+  await page.evaluate(() => {
+    const turn = {
+      ...snapshot.recent[0], status: 'no_tool', mode: 'tool',
+      steps: [{ stage: 'decision', status: 'eligible', threshold: 3, at: 0 },
+        { stage: 'skip', status: 'no_tool', at: 10 }],
+    };
+    snapshot.recent.unshift(
+      { ...turn, id: 12, content_enabled: true, content: { body: '只有文字' } },
+      { ...turn, id: 11, content_enabled: true, content: {} },
+      { ...turn, id: 10, content_enabled: false }
+    );
+  });
+  await page.click('[data-export]');
+  await page.waitForFunction(() => window.downloaded?.recent.length === 10);
+  assert.deepEqual(await page.evaluate(() => downloaded.recent.slice(0, 3).map(r => r.content_enabled)), [true, true, false]);
+  await page.selectOption('[data-filter=status]', 'group-text');
+  assert.equal(await rows.count(), 3);
+  assert.match(await rows.first().innerText(), /已记录正文[\s\S]*仅文字.*无评分/);
+  assert.match(await rows.nth(1).innerText(), /记录已开，暂无内容/);
+  assert.match(await rows.nth(2).innerText(), /本轮未开启记录/);
+  assert.doesNotMatch(await page.innerText('.runtime ol'), /只有文字/);
+  await page.uncheck('.logDebug input');
+  await page.waitForSelector('[data-panel=settings] b', { state: 'detached' });
+  assert.ok(await page.isVisible('[data-sensitive]'));
+  await rows.first().locator('summary').click();
+  await rows.first().locator('button').click();
+  assert.match(await page.evaluate(() => window.copied), /已记录正文[\s\S]*正文  只有文字/);
+  assert.ok(await page.evaluate(() => [...document.querySelectorAll('.runtime ol,.runtime li,.runtime pre')]
+    .every(el => el.scrollWidth <= el.clientWidth + 1)));
+  await page.selectOption('[data-filter=chat]', 'native:GroupMessage:123');
+  await page.evaluate(() => {
+    snapshot.recent.unshift({ ...snapshot.recent[2], id: 13 }, { ...snapshot.recent[0], id: 14, chat: '其他' });
+  });
+  await page.click('[data-export]');
+  await page.waitForFunction(() => window.downloaded.recent.length === 4);
+  assert.deepEqual(await page.evaluate(() => downloaded.recent.map(r => r.id)), [13, 12, 11, 10]);
+  assert.deepEqual(await page.evaluate(() => Object.keys(downloaded).sort()), ['latency', 'recent']);
+  assert.deepEqual(await page.evaluate(() => downloaded.latency), { text: { count: 0 }, voice: { count: 0 } });
+  await page.evaluate(() => { snapshot.recent = snapshot.recent.filter(row => row.chat === '朋友群'); });
+  await page.click('[data-export]');
+  await page.waitForSelector('.runtime [role=status]:has-text("未导出")');
+  assert.equal(await page.inputValue('[data-filter=status]'), 'group-text');
+  assert.equal(await page.inputValue('[data-filter=chat]'), 'native:GroupMessage:123');
+  assert.match(await page.innerText('[data-filter=chat]'), /无匹配/);
+  assert.equal(await page.locator('.runtime li summary').count(), 0);
+  assert.equal(await page.evaluate(() => window.downloads), 2);
+});
+
+test('failed or abandoned export never downloads a stale or unrelated snapshot', async t => {
+  const page = await openDiagnostics(t);
+  await page.evaluate(() => {
+    const bridge = window.AstrBotPluginView;
+    const get = bridge.apiGet;
+    bridge.apiGet = async path => {
+      if (path !== 'diagnostics') return get(path);
+      if (!window.delay) throw Error('offline');
+      await new Promise(resolve => { window.release = resolve; });
+      return get(path);
+    };
+  });
+  await page.click('[data-export]');
+  await page.waitForSelector('.runtime [role=status]:has-text("无法导出")');
+  assert.equal(await page.evaluate(() => window.downloads), undefined);
+  await page.evaluate(() => { window.delay = true; });
+  await page.click('[data-export]');
+  assert.ok(await page.isDisabled('[aria-label=刷新运行诊断]'));
+  await page.click('[data-page=plans]');
+  await page.waitForSelector('.runtimeBody [data-export]', { state: 'detached' });
+  await page.click('[data-page=general]');
+  await page.waitForSelector('#general');
+  await page.evaluate(() => window.release());
+  await page.waitForSelector('.runtime li summary');
+  assert.equal(await page.evaluate(() => window.downloads), undefined);
+});

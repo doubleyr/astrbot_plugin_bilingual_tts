@@ -2,15 +2,32 @@
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
+import asyncio
+import json
 import re
 import shutil
+from copy import copy
 from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlsplit
 
 from astrbot.api.message_components import Record
 
 from ..defaults import PLATFORM_UPLOAD_SEND_TIMEOUT_SEC, VOICE_SEND_TIMEOUT_SEC
+from .outbound import OBSERVED_SENDERS, DeliveryBlocked, is_stock_webchat, rejected, send_observed, send_webchat
+from .platform_receipts import (
+    DeliveryUnknown,
+    _record_send,
+    line_route,
+    native_sender,
+    normalized_message_id,
+    satori_route,
+    send_line,
+    send_satori,
+)
+from .turn import existing_reply, reply_state
 
 # Exact official adapter IDs from AstrBot v4.30.5 ADAPTER_NAME_2_TYPE.
 PLATFORM_LABELS: dict[str, str] = {
@@ -260,21 +277,12 @@ def _inspect_qq_official(platform: str, event: Any) -> PlatformCapabilities:
     )
 
 
-def _line_route(event):
-    raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
-    token = str(raw.get("replyToken") or "").strip() if isinstance(raw, dict) else ""
-    api = getattr(event, "line_api", None)
-    if token and not getattr(event, "_has_send_oper", False):
-        return getattr(api, "reply_message", None), token
-    source = raw.get("source") if isinstance(raw, dict) else None
-    if isinstance(source, dict):
-        key = {"group": "groupId", "room": "roomId", "user": "userId"}.get(source.get("type"))
-        target = str(source.get(key) or "").strip() if key else ""
-    else:
-        group = getattr(event, "get_group_id", None)
-        sender = getattr(event, "get_sender_id", None)
-        target = (group() if callable(group) else None) or (sender() if callable(sender) else None)
-    return getattr(api, "push_message", None), target
+def _sender(event):
+    sender = getattr(event, "send", None)
+    state = existing_reply(event)
+    if state and state.receipt and sender is state.receipt.observe:
+        return state.receipt.original
+    return sender
 
 
 def inspect_event_platform(event: Any) -> PlatformCapabilities:
@@ -318,10 +326,14 @@ def inspect_event_platform(event: Any) -> PlatformCapabilities:
         getattr(event, "client", None), "enable_file_upload", None
     ) is not True:
         return blocked("no_upload", "Misskey 未启用文件上传")
+    if platform == "satori" and native_sender(_sender(event)) == "satori" and not satori_route(event):
+        return blocked("no_route", "Satori 缺少明确的频道或登录账号")
     if platform == "line":
         if not line_base() or not has_ffmpeg():
             return blocked("no_media", "LINE 需要 HTTPS callback_api_base 和 ffmpeg")
-        send, target = _line_route(event)
+        # Never synthesize on the strength of a one-shot reply token alone.
+        # A separate body, voice or text fallback may need to use push.
+        send, target, _ = line_route(event, push=True)
         if not target or not callable(send) or not callable(getattr(event, "build_line_messages", None)):
             return blocked("no_route", "LINE 缺少有效收件目标或发送接口")
 
@@ -345,8 +357,8 @@ def inspect_event_platform(event: Any) -> PlatformCapabilities:
     )
 
 
-def check_delivery_allowed(event: Any, output_mode: str) -> tuple[bool, str, PlatformCapabilities]:
-    """Check whether voice delivery is viable for this event and output mode."""
+def check_delivery_allowed(event: Any) -> tuple[bool, str, PlatformCapabilities]:
+    """Check whether voice delivery is viable for this event."""
     caps = inspect_event_platform(event)
     if not caps.voice_supported:
         return False, caps.unsupported_reason or f"{caps.label}暂不支持发送语音消息", caps
@@ -362,8 +374,7 @@ def build_voice_record(audio_path: str, speech_text: str = "") -> Record:
     """Create a Record component with optional fallback caption text.
 
     Telegram uses ``Record.text`` as caption on Voice_messages_forbidden document
-    fallback, KOOK uses it as the audio card title, and Slack uses it as fallback
-    text if upload fails.
+    fallback and KOOK uses it as the audio card title.
     """
     caption = str(speech_text or "").strip() or None
     if caption is not None:
@@ -391,56 +402,300 @@ def line_base() -> str:
     return ""
 
 
-async def send_record(event, record, files):
+async def _discord_record(event, chain, check):
+    # The stock send() swallows conversion and attachment failures. Retain
+    # its WAV conversion and destination selection, but observe the actual send.
+    _, files, *_ = await event._parse_to_discord(chain)
+    if not files:
+        return False
+    webhook = event.interaction_followup_webhook
+    target = webhook or await event._get_channel()
+    if not target:
+        return False
+    check()
+    result = await target.send(files=files, **({"wait": True} if webhook else {}))
+    if result is None:
+        reply_state(event).send_unknown = True
+        raise RuntimeError("Discord 未返回消息")
+    return result
+
+
+class _CheckedClient:
+    """Bind a single record's permission to the API calls made by the host parser."""
+
+    def __init__(self, client, check):
+        self.client = client
+        self.check = check
+        self.response = False
+
+    def __getattr__(self, name):
+        async def call(*args, **kwargs):
+            self.check()
+            self.response = await getattr(self.client, name)(*args, **kwargs)
+            return self.response
+        return call
+
+
+async def _slack_record(event, record, check):
+    # Slack's parser swallows every exception (including cancellation of the
+    # grant) and substitutes caption text. Observe the upload itself instead.
+    client = event.web_client
+    channel = event.get_group_id() or event.get_sender_id()
+    if not channel:
+        return False
+    path = Path(await record.convert_to_file_path())
+    if channel.startswith(("U", "W")):
+        channel = (await client.conversations_open(users=channel))["channel"]["id"]
+    data = await asyncio.to_thread(path.read_bytes)
+    check()
+    response = await client.files_upload_v2(file=data, filename=path.name, channel=channel)
+    if response is False:
+        return False
+    if response is None or "ok" not in response:
+        raise DeliveryUnknown
+    return response["ok"] is True
+
+
+async def _kook_record(event, record, check):
+    from astrbot.core.platform.message_type import MessageType
+    from astrbot.core.platform.sources.kook.kook_client import KookApiPaths, KookClient
+
+    # Calling send() would convert an upload exception into a text message.
+    local = copy(event)
+    local.client = _CheckedClient(event.client, check)
+    item = await local._wrap_message(0, record)
+    check()
+    if getattr(event.client.send_text, "__func__", None) is not KookClient.send_text:
+        return await event.client.send_text(event.channel_id, item.text, event.astrbot_message_type, item.type, "")
+    # KookClient.send_text catches transport errors and returns None on both paths.
+    direct = event.astrbot_message_type == MessageType.FRIEND_MESSAGE
+    route = KookApiPaths.DIRECT_MESSAGE_CREATE if direct else KookApiPaths.CHANNEL_MESSAGE_CREATE
+    payload = {"target_id": event.channel_id, "content": item.text, "type": item.type}
+    async with event.client._http_client.post(route, json=payload) as response:
+        if response.status != 200:
+            if 400 <= response.status < 500 and response.status != 408:
+                return False
+            raise DeliveryUnknown
+        receipt = await response.json()
+    if not isinstance(receipt, dict) or "code" not in receipt:
+        raise DeliveryUnknown
+    return receipt["code"] == 0
+
+
+async def _onebot_record(event, sender, chain, check):
+    """Keep the real send chain, observing only this Record's native OneBot call.
+
+    AstrBot's send() and send_message() both discard the API return. Even an
+    instance-specific sender can delegate to them. Never replace the shared
+    bot or the adapter class, or observe another message as this one's receipt.
+    """
+    dispatch = getattr(event, "send_message", None)
+    observed = None
+    record = chain.chain[0]
+
+    async def observe(*args, **kwargs):
+        nonlocal observed
+        parts = getattr(kwargs.get("message_chain"), "chain", ())
+        if (not args and len(parts) == 1 and parts[0] is record
+                and kwargs.get("bot") is event.bot
+                and kwargs.get("event") is getattr(event.message_obj, "raw_message", None)
+                and kwargs.get("is_group") is bool(event.get_group_id())
+                and kwargs.get("session_id") == (event.get_group_id() or event.get_sender_id())):
+            if observed is not None:
+                raise DeliveryUnknown
+            observed = _CheckedClient(event.bot, check)
+            kwargs["bot"] = observed
+        return await dispatch(*args, **kwargs)
+
+    # The verified adapter passes all five arguments by name. Other transports
+    # own their protocol and can provide an explicit receipt themselves.
+    stock = native_sender(dispatch, "send_message") == "aiocqhttp" and "send_message" not in vars(event)
+    if stock:
+        event.send_message = observe
+    try:
+        result = await sender(chain)
+    finally:
+        if stock and getattr(event, "send_message", None) is observe:
+            del event.send_message
+
+    if rejected(result):
+        return False
+    if observed is not None:
+        result = observed.response
+        if rejected(result):
+            return False
+        if not result:
+            raise DeliveryUnknown
+        source = "OneBot 原生接口" if native_sender(sender) == "aiocqhttp" else "经转发的 OneBot 原生接口"
+    else:
+        source = "OneBot 自定义发送接口"
+
+    return _onebot_receipt(event, result, source)
+
+
+def _onebot_receipt(event, result, source):
+    """Accept aiocqhttp's data object or a successful OneBot v11 envelope."""
+    data = result
+    if isinstance(result, dict) and ("status" in result or "retcode" in result):
+        if result.get("status", "ok") != "ok" or type(result.get("retcode", 0)) not in (str, int):
+            raise DeliveryUnknown
+        data = result.get("data", result)
+        if rejected(data):
+            return False
+    # Only message_id identifies the posted message. Never use echo or event IDs.
+    mid = data.get("message_id") if isinstance(data, dict) else getattr(data, "message_id", None)
+    if normalized_message_id(mid):
+        return {"message_id": mid}
+
+    if result is None:
+        detail = "未返回回执"
+    elif mid is None:
+        detail = "回执中没有消息编号"
+    else:
+        detail = "返回的消息编号无效"
+    reply_state(event).receipt_detail = source + detail
+    return True if result is True else None
+
+
+async def _stock_send(event, chain, platform, check):
+    """Keep custom senders intact. Observe native calls before the host discards the result."""
+    sender = _sender(event)
+    if platform == "aiocqhttp":
+        return await _onebot_record(event, sender, chain, check)
+    if platform == "webchat" and is_stock_webchat(sender):
+        return await send_webchat(event, chain, check=check)
+    if native_sender(sender) != platform:
+        response = await sender(chain)
+        if platform == "satori" and not response and response is not False:
+            raise DeliveryUnknown
+        return response
+
+    if platform == "satori":
+        return await send_satori(event, chain, check)
+    if platform in OBSERVED_SENDERS:
+        return await send_observed(platform, event, chain, check)
+    if platform == "telegram":
+        client = _CheckedClient(event.client, check)
+        await event.send_with_client(client, chain, event.get_group_id() or event.get_sender_id())
+        response = client.response
+    elif platform == "mattermost":
+        client = copy(event.client)
+        checked = _CheckedClient(event.client, check)
+        client.upload_file = checked.upload_file
+        client.create_post = checked.create_post
+        response = await client.send_message_chain(event.get_session_id(), chain)
+    elif platform == "discord":
+        response = await _discord_record(event, chain, check)
+    elif platform == "slack":
+        response = await _slack_record(event, chain.chain[0], check)
+    elif platform == "kook":
+        response = await _kook_record(event, chain.chain[0], check)
+    else:
+        return await sender(chain)
+    if rejected(response):
+        return False
+    if not response:
+        raise DeliveryUnknown
+    await _record_send(event, chain)
+    return response
+
+
+async def _qq_record(event, chain, check):
+    """Keep the host's conversion, upload and routing. Only post this voice once."""
+    method = getattr(event._post_send_one, "__func__", None)
+    if not (getattr(method, "__module__", "") or "").endswith(".qqofficial_message_event"):
+        return await event._post_send_one(chain)
+    from aiohttp import ClientError
+    from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
+        QQOfficialMessageEvent,
+    )
+    from botpy.api import BotAPI
+    from botpy.errors import ServerError
+    from botpy.http import BotHttp
+
+    request = getattr(getattr(event.bot.api, "_http", None), "request", None)
+    if method is not QQOfficialMessageEvent._post_send_one or not callable(request):
+        return await event._post_send_one(chain)
+
+    async def post_once(route, **kwargs):
+        check()
+        if not kwargs["json"].get("media"):
+            raise RuntimeError("QQ 官方语音上传失败")
+        if getattr(request, "__func__", None) is BotHttp.request:
+            # botpy 1.2.1 retries connection resets up to retry_time=2.
+            kwargs["retry_time"] = 2
+        try:
+            result = await request(route, **kwargs)
+        except (OSError, ClientError, RuntimeError) as exc:
+            # AstrBot retries transport and QQ API exceptions, sometimes even
+            # posting proactively. A plain RuntimeError stops both retry paths.
+            if isinstance(exc, (OSError, ClientError, ServerError)):
+                reply_state(event).send_unknown = True
+            raise RuntimeError("QQ 官方语音发送失败") from exc
+        if isinstance(result, str):
+            try:
+                result = json.loads(result)
+            except ValueError:
+                result = None
+        if not isinstance(result, dict) or not result:
+            reply_state(event).send_unknown = True
+            raise RuntimeError("QQ 官方语音无发送结果")
+        return result
+
+    # Scope this transport to one final message. Native uploads and concurrent
+    # text sends keep the original client, including its retry settings.
+    outgoing = copy(event)
+    outgoing.bot = SimpleNamespace(api=BotAPI(SimpleNamespace(request=post_once)))
+    outgoing.upload_group_and_c2c_media = _CheckedClient(event, check).upload_group_and_c2c_media
+    result = await outgoing._post_send_one(chain)
+    if result is not None and not rejected(result):
+        event._has_send_oper = True
+    return result
+
+
+async def send_record(event, record, files, *, can_deliver=None, independent=False):
     """Send a single record without mutating the adapter's streaming buffer."""
     from astrbot.api.event import MessageChain
 
-    ok, reason, caps = check_delivery_allowed(event, "voice_only")
+    def check():
+        if can_deliver is not None and not can_deliver(event):
+            raise DeliveryBlocked
+
+    check()
+    ok, reason, caps = check_delivery_allowed(event)
     if not ok:
         raise RuntimeError(reason)
     chain = MessageChain([record])
     if needs_silk(caps.platform):
         # 4.30.5 send() discards the response. This method still performs all
         # adapter parsing, upload, routing and base-event bookkeeping.
-        response = await event._post_send_one(chain)
+        response = await _qq_record(event, chain, check)
         if response is None:
             raise RuntimeError("QQ 官方语音转码失败或无发送结果")
         return response
     if caps.platform == "line":
-        from astrbot.api import logger
-        from astrbot.api.event import AstrMessageEvent
         from astrbot.core import file_token_service
         from astrbot.core.utils.media_utils import convert_audio_format
         # LINE fetches the URL later. Only this independent copy outlives fast cleanup.
         path = files.write_temp_audio_sync(b"", "m4a")
         try:
             await convert_audio_format(record.path, "m4a", path, channels=1)
+            check()
             token = await file_token_service.register_file(path, timeout=300, single_use=False)
             base = line_base()
             if not base:
                 raise RuntimeError("LINE 文件服务不可用")
             record.url = f"{base}/api/file/{token}"
+            messages = await event.build_line_messages(chain)
+            if not messages:
+                raise RuntimeError("LINE 未生成语音消息")
+            check()
         except BaseException:
             files.safe_remove_file_sync(path)
             raise
         files.schedule_cache_cleanup(path, delay=310)
-        # AstrBot 4.30.5 LineMessageEvent.send discards both API results.
-        messages = await event.build_line_messages(chain)
-        if not messages:
-            raise RuntimeError("LINE 未生成语音消息")
-        send, target = _line_route(event)
-        # False also covers network timeouts. Never replay an uncertain reply via push.
-        if not target or not callable(send):
-            raise RuntimeError("LINE 缺少有效收件目标或发送接口")
-        if await send(target, messages) is not True:
-            event._btts_send_unknown = True
-            raise RuntimeError("LINE 未确认语音发送成功")
-        try:
-            await AstrMessageEvent.send(event, chain)
-        except Exception:
-            logger.warning("LINE 已接受语音，但宿主发送记录更新失败。")
-        return None
-    return await event.send(chain)
+        return await send_line(event, chain, messages, independent=independent)
+    return await _stock_send(event, chain, caps.platform, check)
 
 
 def has_ffmpeg() -> bool:

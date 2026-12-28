@@ -40,11 +40,6 @@ except ImportError:
         get_astrbot_plugin_data_path = None
 
 try:
-    import aiohttp
-except ImportError:
-    aiohttp = None
-
-try:
     from astrbot.api.web import error_response, json_response
     from astrbot.api.web import request as web_request
 

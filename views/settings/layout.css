@@ -75,16 +75,13 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
   .select { padding: 0 10px; gap: 7px; font-size: 13px; }
   .select small { display: none; }
   .sound .listen { width: 38px; }
-  .pair { gap: 10px; margin-bottom: 14px; }
+  .delivery { gap: 10px; border-top: 1px solid var(--line); padding-top: 16px; }
   .delivery:has(.language-edit) { flex-direction: column; align-items: stretch; }
-  .switches { padding: 12px; margin-bottom: 14px; }
+  .switches, .limits-card { padding: 12px; }
   .foot { padding: 8px 0; }
 
   /* Studio mobile */
   .audition-hero .ribbon .wave-canvas { height: 88px; }
-  .stage-bar { padding: 11px 14px 6px; }
-  .stage-script { padding: 4px 14px 14px; gap: 9px; }
-  .audition-hero #words { height: 66px; min-height: 58px; }
   .tuner-head { padding: 12px 14px; }
   .tuner-body { padding: 14px 14px 8px; }
   #previewSlot .voice-actions { padding: 11px 14px max(11px, env(safe-area-inset-bottom)); }

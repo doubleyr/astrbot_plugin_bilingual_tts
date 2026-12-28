@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from ..defaults import COSYVOICE_MODEL
+import re
+
 from . import (
     azure,
     dashscope,
@@ -39,6 +40,8 @@ _CODECS = {
 
 # The first format and rate are the recommendations shown in the editor.
 # Zero means the service chooses the rate and the wire field is omitted.
+# Volume defaults to -20..20 dB. For linear gain controls, the panel can
+# compare round(volume_scale * 10 ** (dB / 20)) to reuse equivalent previews.
 AUDIO_PROFILES = {
     "minimax": dict(
         formats=["mp3", "wav", "flac"],
@@ -47,8 +50,8 @@ AUDIO_PROFILES = {
         speed_min=0.5,
         speed_max=2.0,
         volume=True,
+        volume_scale=100,
         pitch=True,
-        emotion=True,
         cloning="cloud",
     ),
     "fish_audio": dict(
@@ -60,7 +63,6 @@ AUDIO_PROFILES = {
         speed_max=2.0,
         volume=True,
         pitch=False,
-        emotion=True,
         cloning="instant",
     ),
     "openai": dict(
@@ -71,7 +73,6 @@ AUDIO_PROFILES = {
         speed_max=2.0,
         volume=False,
         pitch=False,
-        emotion=True,
         cloning="cloud",
     ),
     "mimo": dict(
@@ -80,7 +81,6 @@ AUDIO_PROFILES = {
         speed=False,
         volume=False,
         pitch=False,
-        emotion=True,
         cloning="instant",
     ),
     "elevenlabs": dict(
@@ -98,7 +98,6 @@ AUDIO_PROFILES = {
         speed_max=1.2,
         volume=False,
         pitch=False,
-        emotion=True,
         cloning="cloud",
     ),
     "volcengine": dict(
@@ -108,8 +107,10 @@ AUDIO_PROFILES = {
         speed_min=0.5,
         speed_max=2.0,
         volume=True,
+        volume_min=-6,
+        volume_max=6,
+        volume_scale=100,
         pitch=False,
-        emotion=True,
         cloning="none",
     ),
     "dashscope": dict(
@@ -120,8 +121,9 @@ AUDIO_PROFILES = {
         speed_min=0.5,
         speed_max=2.0,
         volume=True,
+        volume_max=6,
+        volume_scale=50,
         pitch=True,
-        emotion=True,
         cloning="cloud",
     ),
     "gpt_sovits": dict(
@@ -132,7 +134,6 @@ AUDIO_PROFILES = {
         speed_max=2.0,
         volume=False,
         pitch=False,
-        emotion=False,
         no_api_key=True,
         cloning="instant",
     ),
@@ -143,8 +144,9 @@ AUDIO_PROFILES = {
         speed_min=0.5,
         speed_max=2.0,
         volume=True,
+        volume_max=6,
+        volume_scale=100,
         pitch=True,
-        emotion=False,
         no_api_key=True,
         cloning="none",
     ),
@@ -162,7 +164,6 @@ AUDIO_PROFILES = {
         speed_max=2.0,
         volume=True,
         pitch=True,
-        emotion=True,
         cloning="none",
     ),
     "gemini": dict(
@@ -171,7 +172,6 @@ AUDIO_PROFILES = {
         speed=False,
         volume=False,
         pitch=False,
-        emotion=True,
         cloning="none",
     ),
     "stepfun": dict(
@@ -181,8 +181,9 @@ AUDIO_PROFILES = {
         speed_min=0.5,
         speed_max=2.0,
         volume=True,
+        volume_max=6,
+        volume_scale=100,
         pitch=False,
-        emotion=True,
         cloning="cloud",
     ),
     "deepseek": dict(
@@ -191,43 +192,41 @@ AUDIO_PROFILES = {
         speed=False,
         volume=False,
         pitch=False,
-        emotion=False,
         cloning="none",
     ),
 }
 
 
+# Sent to the panel together with AUDIO_PROFILES. Patterns use syntax
+# common to Python and JavaScript, in first-match order.
+AUDIO_OVERRIDES = [
+    dict(protocol="openai", pattern=openai.COSYVOICE_PATTERN.pattern, values={"cloning": "instant"}),
+    dict(protocol="elevenlabs", pattern="^eleven_v4", values={"speed": False}),
+    dict(protocol="dashscope", pattern="^qwen(?!-audio)", values=dict(
+        formats=["wav"], rates=[0], format_rates={}, fixed=[], speed=False,
+        volume=False, pitch=False, cloning="none", qwen_multimodal=True,
+    )),
+]
+
+
 def effective_profile(protocol: str, model: str = "") -> dict:
-    """Return AUDIO_PROFILES entry with model-specific capability overrides."""
-    proto = "mimo" if protocol == "nimo" else protocol
-    base = AUDIO_PROFILES.get(proto)
-    if not base:
-        return {}
-    prof = dict(base)
-    low = (model or "").strip().lower()
-    if proto == "openai":
-        if model == COSYVOICE_MODEL:
-            prof["cloning"] = "instant"
-        elif low.startswith("tts-1"):
-            prof["emotion"] = False
-    elif proto == "elevenlabs":
-        if low.startswith("eleven_v4"):
-            prof["speed"] = False
-        elif low and not low.startswith(("eleven_v3", "eleven_v4")):
-            prof["emotion"] = False
-    elif proto == "dashscope" and dashscope.is_qwen_multimodal(low):
-        prof.update(
-            formats=["wav"],
-            rates=[0],
-            format_rates={},
-            fixed=[],
-            speed=False,
-            volume=False,
-            pitch=False,
-            emotion=False,
-            cloning="none",
-        )
-    return prof
+    base = AUDIO_PROFILES.get(protocol, {})
+    for rule in AUDIO_OVERRIDES:
+        if rule["protocol"] == protocol and re.search(rule["pattern"], (model or "").strip(), re.I):
+            return {**base, **rule["values"]}
+    return dict(base)
+
+
+def volume_bounds(profile):
+    return profile.get("volume_min", -20), profile.get("volume_max", 20)
+
+
+def playback_volume(profile, value):
+    """Limit the effective dB value without rewriting a saved preference."""
+    if not profile.get("volume") or value is None:
+        return 0.0
+    low, high = volume_bounds(profile)
+    return min(max(float(value), low), high)
 
 
 def audio_options(protocol, opts, model: str = ""):
@@ -248,7 +247,7 @@ def audio_options(protocol, opts, model: str = ""):
 
 def codec(protocol):
     try:
-        return _CODECS["mimo" if protocol == "nimo" else protocol]
+        return _CODECS[protocol]
     except KeyError:
         raise ValueError("不支持的语音协议，请重新选择连接") from None
 
@@ -328,7 +327,6 @@ EXTRA_SCHEMAS: dict[str, list[dict]] = {
         dict(key="proxy", label="代理地址 (proxy)", type="text", max_len=256, placeholder="如 http://127.0.0.1:7890（留空沿用服务代理或系统代理）"),
     ],
     "azure": [
-        dict(key="styledegree", label="情绪强度 (styledegree)", type="float", min=0.01, max=2.0, step=0.05, placeholder="1.0", hint="触发情绪时生效，留空由情绪演绎控制"),
         dict(key="role", label="角色扮演 (role)", type="select", options=[["", "默认"], ["Girl", "Girl（女孩）"], ["Boy", "Boy（男孩）"], ["YoungAdultFemale", "YoungAdultFemale（青年女性）"], ["YoungAdultMale", "YoungAdultMale（青年男性）"], ["OlderAdultFemale", "OlderAdultFemale（中年女性）"], ["OlderAdultMale", "OlderAdultMale（中年男性）"], ["SeniorFemale", "SeniorFemale（老年女性）"], ["SeniorMale", "SeniorMale（老年男性）"]]),
         dict(key="raw_ssml", label="允许内层自定义 SSML 标签", type="bool", hint="开启后文本中的 <break>/<phoneme> 不再转义"),
     ],
@@ -342,7 +340,7 @@ EXTRA_SCHEMAS: dict[str, list[dict]] = {
         dict(key="markdown_filter", label="Markdown 过滤", type="bool"),
         dict(key="timestamp", label="词级时间戳 (timestamp)", type="bool", hint="开启后自动附带 return_url=true 下载音频"),
         dict(key="voice_label_language", label="方言/语种标签 (voice_label.language)", type="select", options=[["", "默认"], ["粤语", "粤语"], ["四川话", "四川话"], ["日语", "日语"]], hint="仅 step-tts-2/mini 支持，与情绪/风格互斥", exclude_prefixes=["stepaudio-"]),
-        dict(key="voice_label_style", label="演绎风格标签 (voice_label.style)", type="text", max_len=64, placeholder="如 温柔 / 叙事", hint="仅 step-tts-2/mini 支持，与情绪/语种互斥", exclude_prefixes=["stepaudio-"]),
+        dict(key="voice_label_style", label="风格标签 (voice_label.style)", type="text", max_len=64, placeholder="如 温柔 / 叙事", hint="仅 step-tts-2/mini 支持，与情绪/语种互斥", exclude_prefixes=["stepaudio-"]),
     ],
     "deepseek": [
         dict(key="filter_markdown", label="Markdown 过滤 (filter_markdown)", type="bool", hint="官方默认开启"),
@@ -352,7 +350,7 @@ EXTRA_SCHEMAS: dict[str, list[dict]] = {
 
 def sanitize_extra(protocol: str, raw: object) -> dict:
     """Validate and normalize protocol-specific extra parameters. Drops empty/default entries."""
-    schema = EXTRA_SCHEMAS.get("mimo" if protocol == "nimo" else protocol)
+    schema = EXTRA_SCHEMAS.get(protocol)
     if not schema or not isinstance(raw, dict):
         return {}
     clean: dict = {}

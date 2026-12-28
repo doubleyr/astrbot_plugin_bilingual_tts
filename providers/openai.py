@@ -13,18 +13,18 @@ DISPLAY_NAME = "OpenAI 兼容直连"
 SAMPLE_MODEL = None
 NEEDS_TRANSCRIPT = True
 SUPPORTS_PITCH = False
+COSYVOICE_PATTERN = re.compile("^" + re.escape(COSYVOICE_MODEL) + "$", re.I)
 
 
 def supports_sample(model: str) -> bool:
-    return model == COSYVOICE_MODEL
+    return COSYVOICE_PATTERN.fullmatch(model.strip()) is not None
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
-    cosy = req.model == COSYVOICE_MODEL
+    cosy = supports_sample(req.model)
     text = req.text
     transcript = req.transcript
     speed = req.speed
-    emo = req.emotion
     voice_id = req.voice
     model_name = req.model
     fmt = req.format
@@ -48,10 +48,6 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
             ]
         elif not voice_id:
             body.pop("voice")
-        if emo:
-            body["input"] = emo + "<|endofprompt|>" + text
-    elif emo and not body["model"].startswith("tts-1"):
-        body["instructions"] = emo
     return encode_json(body, out_ext)
 
 
@@ -69,13 +65,13 @@ async def create_voice(post, cfg, req, name, sample, decode_clip):
             raise ValueError("请分别提供声明录音和参考音频")
         info = await post(
             cfg,
-            "voice_consents",
+            "audio/voice_consents",
             fields={"name": name, "language": language, "recording": recording},
         )
         consent = info.get("id")
     if not isinstance(consent, str) or not re.fullmatch(r"[A-Za-z0-9_-]{4,200}", consent):
         raise ValueError("需要有效的 OpenAI 声明录音 ID")
-    result = await post(cfg, "voices", fields={"name": name, "audio_sample": sample, "consent": consent})
+    result = await post(cfg, "audio/voices", fields={"name": name, "audio_sample": sample, "consent": consent})
     voice = result.get("id")
     if not isinstance(voice, str) or not re.fullmatch(r"voice_[a-zA-Z0-9_-]{1,194}", voice):
         raise ValueError("未收到有效的自定义音色 ID，请先检查 OpenAI 后台")
