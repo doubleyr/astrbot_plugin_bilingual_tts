@@ -1,6 +1,7 @@
 """Exercise turn evidence from the same selection and cleaning code used in chat."""
 import json
 import unittest
+from itertools import product
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
@@ -143,6 +144,49 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("content", old)
         rhythm.logs.clear()
         self.assertEqual(list(rhythm.logs.export()), [])
+
+    async def test_empty_tool_script_is_not_an_ordinary_low_score(self):
+        _, rhythm, prompts, tool, delivery, event = reply_cases.ProductTests().stack(smart=True)
+        await prompts.inject_voice_prompt_scoped(event, NS(system_prompt="", extra_user_content_parts=[]))
+        await tool.send_voice_message_tool_scoped(event, "  ", "已经确认了。", score=2)
+        row, = rhythm.logs.export()
+        self.assertEqual(row["status"], "short")
+        delivery.synthesis.provider_audio.assert_not_awaited()
+
+    async def test_low_score_records_the_submission_without_starting_synthesis(self):
+        plans, rhythm, prompts, tool, delivery, _ = reply_cases.ProductTests().stack(smart=True)
+        body, script = "已经确认了。", "確認しました。"
+        for advanced, record in product((True, False), repeat=2):
+            with self.subTest(advanced=advanced, record=record):
+                plans.get_enable_advanced_tts.return_value = advanced
+                event = plan_cases.event()
+                result = NS(chain=[reply_cases.Plain(body)], result_content_type="llm")
+                event.get_result = lambda: result
+                event.send = AsyncMock()
+                rhythm.logs.debug = record
+                rhythm.logs.begin(event, plans)
+                await prompts.inject_voice_prompt_scoped(event, NS(system_prompt="", extra_user_content_parts=[]))
+                rhythm.logs.debug = not record
+                if advanced:
+                    await tool.send_voice_message_tool_scoped(event, script, body, score=2)
+                else:
+                    result.chain.append(reply_cases.Plain(f'<voice score="2">{script}</voice>'))
+                await delivery.handle_bilingual_tts(event)
+                self.assertEqual(result.chain, [reply_cases.Plain(body)])
+                row = next(rhythm.logs.export())
+                self.assertEqual(row["status"], "score")
+                steps = {s["stage"]: s for s in row["steps"]}
+                self.assertEqual(steps["decision"]["threshold"], 3)
+                self.assertEqual(steps["mode"]["score"], 2)
+                self.assertFalse({"queue", "synthesis", "request", "send"} & steps.keys())
+                delivery.synthesis.provider_audio.assert_not_awaited()
+                if record:
+                    self.assertEqual(row["content"], {"body": body, "script": script})
+                else:
+                    self.assertNotIn("content", row)
+                    exported = json.dumps(row, ensure_ascii=False)
+                    self.assertNotIn(body, exported)
+                    self.assertNotIn(script, exported)
 
     async def test_plain_replies_use_their_own_recording_permission_despite_later_switches(self):
         plans, rhythm, prompts, _, delivery, _ = reply_cases.ProductTests().stack(smart=True)

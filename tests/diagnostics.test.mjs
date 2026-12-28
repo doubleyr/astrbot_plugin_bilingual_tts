@@ -76,7 +76,7 @@ test('skip, attention, failed delivery and in-flight reports are distinct', () =
   assert.match(pending.reason, /等待语音发送接口/);
 });
 
-test('a plain reply has no inferred score or fault, but explicit delivery failures take priority', () => {
+test('a missing submission has no inferred score and only eligible turns expect a script', () => {
   for (const status of ['no_tool', 'no_tag']) {
     const steps = [{ stage: 'decision', threshold: 3 }, { stage: 'skip', status }];
     const plain = turnReport({ status, steps });
@@ -84,6 +84,9 @@ test('a plain reply has no inferred score or fault, but explicit delivery failur
     assert.equal(plain.reason, status === 'no_tool' ? '未调用语音工具，无评分' : '未提供有效语音标签，无评分');
     assert.doesNotMatch(plain.reason, /未达到|低于|失败/);
     assert.equal(plain.hint, '');
+    const missing = turnReport({ status, steps: [{ ...steps[0], status: 'eligible' }, steps[1]] });
+    assert.equal(missing.group, 'text');
+    assert.match(missing.hint, /要求提交台词/);
     const random = turnReport({ status, steps: [{ stage: 'decision', probability: 100 }] });
     assert.doesNotMatch(random.reason, /评分|抽中/);
     for (const result of ['failed', 'unknown', 'rejected', 'unconfirmed']) {
@@ -111,12 +114,18 @@ test('do not confuse missing model evidence with an ordinary skip', () => {
     status: 'score', tier: '日常',
     steps: [{ stage: 'decision', threshold }, { stage: 'mode', score }],
   });
-  assert.match(score(2, 3).reason, /未达到「日常」/);
+  assert.match(score(2, 3).reason, /2 分.*未达到「日常」.*3 分.*未请求合成/);
   assert.equal(score(2, 3).group, 'skipped');
   assert.equal(score(2, null).group, 'attention');
   assert.equal(score(null, 3).group, 'attention');
   assert.match(score(null, 3).reason, /有效评分/);
   assert.doesNotMatch(score(null, 3).reason, /未达到/);
+  const afterQuery = turnReport({ status: 'score', steps: [
+    { stage: 'decision', threshold: 3 }, { stage: 'mode', status: 'unfinished' },
+    { stage: 'mode', status: 'tool', score: 2 },
+  ] });
+  assert.equal(afterQuery.group, 'skipped');
+  assert.match(afterQuery.reason, /2 分.*3 分/);
 });
 
 test('reasons use the turn evidence even at 0% or where a measurement is unavailable', () => {

@@ -1380,6 +1380,13 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                 req = NS(system_prompt="", extra_user_content_parts=[], func_tool=shared if advanced else None)
                 await prompts.inject_voice_prompt_scoped(event, req)
                 message = req.system_prompt
+                instruction = req.extra_user_content_parts[-1].text
+                self.assertIn("必须同时提交完整正文", instruction)
+                self.assertEqual("低分也要提交" in instruction, smart)
+                self.assertEqual("评分" in instruction, smart)
+                self.assertNotRegex(message + instruction, r"适合发声|适合朗读|门槛|[1-5]/5")
+                self.assertIn("先等其他工具完成", message)
+                self.assertIn("最终答复", message)
                 if advanced:
                     schema = req.func_tool.tools[0].parameters
                     fields = {"reply_text", "text"} | ({"score"} if smart else set())
@@ -1389,9 +1396,10 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(hint, message)
                     self.assertNotIn("最多", hint)
                     self.assertNotIn("空字符串", str(schema))
-                    self.assertIn("先等其他工具完成", message)
+                    self.assertIn("必须调用一次 `send_voice_message`", message)
                     self.assertNotIn("短语音", req.func_tool.tools[0].description)
                 else:
+                    self.assertIn("正文末尾另起一行附一次", message)
                     self.assertEqual("score=" in message, smart)
                     self.assertNotIn("不要在正文中另附台词", message)
                     example = next(s for s in message.split("`") if s.startswith("<voice"))
@@ -1817,25 +1825,30 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(rhythm.is_group_in_cooldown(event))
         self.assertIsNone(rhythm.match_quote(event))
 
-    async def test_static_tool_prompt_under_reentry_and_cooldown(self):
-        variants = []
+    async def test_smart_threshold_is_local_even_under_reentry_and_cooldown(self):
+        prefixes, instructions = {}, {}
         params = {"properties": {"text": {}, "reply_text": {}}}
         shared = NS(tools=[NS(name="send_voice_message", parameters=params)])
         scenarios = (("晚安", False), ("只发文字", False), ("晚安", True))
-        for tier, (text, cooldown) in product(range(1, 6), scenarios):
+        for advanced, tier, (text, cooldown) in product((False, True), range(1, 6), scenarios):
             plans, rhythm, prompts, _, _, event = self.stack(smart=True)
+            plans.get_enable_advanced_tts.return_value = advanced
             plans.get_speak_tendency.return_value = tier
             event.message_str = text
             rhythm.is_group_in_cooldown = lambda _: cooldown
-            req = NS(system_prompt="原始", extra_user_content_parts=[], func_tool=shared)
+            req = NS(system_prompt="原始", extra_user_content_parts=[], func_tool=shared if advanced else None)
             for _ in range(2):
                 await prompts.inject_voice_prompt_scoped(event, req)
-                variants.append((req.system_prompt, json.dumps(req.func_tool.tools[0].parameters)))
-            self.assertEqual(len(req.extra_user_content_parts), 1)
-            dynamic = req.extra_user_content_parts[0].text
-            self.assertIn("冷却" if cooldown else f"达到 {tier}/5", dynamic)
+                part, = req.extra_user_content_parts
+                schema = json.dumps(vars(req.func_tool.tools[0])) if advanced else None
+                prefixes.setdefault(advanced, set()).add((req.system_prompt, schema))
+                instructions.setdefault((advanced, cooldown), set()).add(part.text)
+                self.assertIn("冷却" if cooldown else "低分也要提交", part.text)
+            if not cooldown:
+                self.assertEqual(reply_state(event).threshold, tier)
             self.assertEqual(sum(rhythm.decisions.values()), 1)
-        self.assertEqual(len(set(variants)), 1)
+        for variants in (*prefixes.values(), *instructions.values()):
+            self.assertEqual(len(variants), 1)
         self.assertEqual(params, {"properties": {"text": {}, "reply_text": {}}})
 
     async def test_reentry_replaces_only_our_own_quote_and_instruction(self):
@@ -1848,7 +1861,7 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(req.extra_user_content_parts), 2)
         temp = req.extra_user_content_parts[-1].text
         self.assertIn("早安", temp)
-        self.assertIn("达到 3/5", temp)
+        self.assertIn("低分也要提交", temp)
         other = NS(text=temp)
         req.extra_user_content_parts.append(other)
         req.system_prompt = "前缀" + req.system_prompt + "附加"
@@ -1861,7 +1874,7 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         reply_state(event).tool_sent = True
         await prompts.inject_voice_prompt_scoped(event, req)
         self.assertIn("不要重复", req.extra_user_content_parts[1].text)
-        self.assertNotIn("达到", req.extra_user_content_parts[1].text)
+        self.assertNotIn("低分也要提交", req.extra_user_content_parts[1].text)
         self.assertEqual(req.system_prompt, before)
         self.assertEqual(sum(rhythm.decisions.values()), 1)
         plans.still_allowed.return_value = False
@@ -1875,11 +1888,12 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         for _ in range(3):
             await prompts.inject_voice_prompt_scoped(event, req)
         self.assertEqual(req.system_prompt.count("[语音工具调用规则]"), 1)
-        self.assertEqual(req.system_prompt.count("达到 3/5"), 1)
+        self.assertEqual(req.system_prompt.count("低分也要提交"), 1)
+        self.assertNotIn("3/5", req.system_prompt)
         self.assertEqual(sum(rhythm.decisions.values()), 1)
         reply_state(event).attempted = True
         await prompts.inject_voice_prompt_scoped(event, req)
-        self.assertNotIn("达到 3/5", req.system_prompt)
+        self.assertNotIn("低分也要提交", req.system_prompt)
         self.assertIn("本轮只回文字", req.system_prompt)
 
     async def test_score_at_and_below_each_threshold(self):
@@ -1941,6 +1955,9 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                             variants.add((req.system_prompt, schema))
                         self.assertEqual(random.call_count, int(0 < rate < 100))
                     self.assertEqual(sum(rhythm.decisions.values()), 1)
+                    part, = req.extra_user_content_parts
+                    self.assertIn("必须同时提交" if allowed else "只回文字", part.text)
+                    self.assertNotIn("评分", part.text)
                     if not allowed:
                         self.assertEqual(reply_state(event).decision, "probability")
                     with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)) as send:

@@ -255,11 +255,12 @@ class ReplyDelivery:
         if not check_delivery_allowed(event)[0]:
             self.rhythm.skip(event, "unsupported_platform")
             return ""
-        if smart and (score is None or state.threshold is None or score < state.threshold):
-            self.rhythm.skip(event, "score")
-            return ""
         if not text:
             self.rhythm.skip(event, "short")
+            return ""
+        content(event, "script", text)
+        if smart and (score is None or state.threshold is None or score < state.threshold):
+            self.rhythm.skip(event, "score")
             return ""
         return self.clean_line(event, text)
 
@@ -271,7 +272,6 @@ class ReplyDelivery:
             step(event, "clean", "failed", start=start, error=type(exc).__name__)
             self.rhythm.skip(event, "invalid_rule")
             return ""
-        content(event, "script", text)
         content(event, "spoken", line)
         max_length = self.plans.get_max_voice_length()
         step(event, "clean", "changed" if line != text else "unchanged", start=start,

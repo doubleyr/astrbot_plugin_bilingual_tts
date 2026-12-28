@@ -120,12 +120,12 @@ VOICE_ONLY_SCRIPT = (
 
 SIMPLE_PROMPT_TEMPLATE = """
 [语音轨道输出规则]
-用原有语言和人设写完整正文。仅当本轮允许且适合发声时，在末尾另起一行附一次隐藏标签 {tag}
+先等其他工具完成，用原有语言和人设写完整正文。本轮要求提交台词时，必须在最终答复的正文末尾另起一行附一次隐藏标签 {tag}
 """.strip()
 
 TOOL_CALLING_PROMPT_TEMPLATE = """
 [语音工具调用规则]
-仅当本轮允许且适合发声时调用一次 `send_voice_message`，否则只回文字。先等其他工具完成。
+先等其他工具完成。本轮要求提交台词时，必须调用一次 `send_voice_message` 提交最终答复。
 不写过场白或语音标签。用原有聊天语言把完整答复合并到 `reply_text`，台词只填 `text`。{score}
 """.strip()
 

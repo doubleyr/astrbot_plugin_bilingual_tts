@@ -113,7 +113,7 @@ class PromptBuilder:
             local_tool.parameters = {
                 "type": "object", "properties": props, "required": list(props), "additionalProperties": False,
             }
-            local_tool.description = "在本轮允许时，一次提交完整正文和语音台词。"
+            local_tool.description = "一次提交完整正文和台词，由插件决定是否合成语音。"
             local_set = copy.copy(tool_set)
             local_set.tools = list(tools)
             local_set.tools[index] = local_tool
@@ -211,8 +211,9 @@ class PromptBuilder:
         if state.blocked:
             hint = f"[语音状态] 本轮只回文字（{state.blocked}），不要调用语音工具或附加语音标签。"
         else:
-            hint = (f"[语音指令] 达到 {state.threshold}/5 且适合朗读时才可发声。"
-                    if smart else "[语音指令] 本轮允许发声，不适合朗读时只回文字。")
+            # Only the plugin applies the threshold, after receiving the complete reply.
+            hint = ("[语音指令] 本轮必须同时提交完整正文、台词和评分，低分也要提交。由插件决定是否发声。"
+                    if smart else "[语音指令] 本轮必须同时提交完整正文和台词。")
         quote = self.rhythm.match_quote(event)
         if quote:
             hint = f"[引用语音上下文] 用户正在回复你发送的语音，原台词为：「{quote.text}」\n{hint}"
