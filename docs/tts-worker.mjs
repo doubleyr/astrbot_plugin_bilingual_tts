@@ -37,7 +37,7 @@ async function sampleResponse(service, raw) {
 
 // The API and its audio storage do not share a hostname. Preserve signed URLs verbatim.
 async function relayCatalog(response, service, prefix) {
-  if (response.status !== 200) return response;
+  if (response.status !== 200 || !response.body) return response;
   const limit = 4 * 1024 * 1024;
   let size = 0;
   const chunks = [];
@@ -50,13 +50,13 @@ async function relayCatalog(response, service, prefix) {
   const sample = raw => sampleAllowed(service, raw)
     ? prefix + '/__tts_sample?url=' + encodeURIComponent(raw) : raw;
   if (service === 'fish') {
-    for (const item of data.items ?? [data]) {
-      for (const row of item.samples ?? []) {
+    for (const item of Array.isArray(data?.items) ? data.items : [data]) {
+      for (const row of Array.isArray(item?.samples) ? item.samples : []) {
         if (row?.audio) row.audio = sample(row.audio);
       }
     }
   } else {
-    for (const row of data.voices ?? []) {
+    for (const row of Array.isArray(data?.voices) ? data.voices : []) {
       if (row?.preview_url) row.preview_url = sample(row.preview_url);
     }
   }

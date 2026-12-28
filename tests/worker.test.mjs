@@ -16,7 +16,7 @@ for (const [route, source] of [
     const fish = route.startsWith('/fish/');
     const key = fish ? 'authorization' : 'xi-api-key';
     const item = fish ? { samples: [{ audio: source }] } : { preview_url: source };
-    const catalog = fish ? (route.includes('/model/') ? item : { items: [item] }) : { voices: [item] };
+    const catalog = fish ? (route.includes('/model/') ? item : { items: [item, null, { samples: {} }] }) : { voices: [item] };
     const requests = [];
     t.mock.method(globalThis, 'fetch', async (url, init) => {
       const req = new Request(url, init);
