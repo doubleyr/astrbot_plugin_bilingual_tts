@@ -21,9 +21,9 @@ from ..defaults import (
 from ..providers import audio_options
 from .catalog import ProviderCatalog, connection_identity
 from .errors import SpeechQueueFull, preview_error
-from .http import HTTPStatusError, Transport
+from .http import HTTPStatusError, ServiceConnectionError, Transport
 from .plans import VoicePlans
-from .probe import catalog_request, catalog_result, preview_required
+from .probe import catalog_error, catalog_result, probe_request, reachable
 from .settings import Settings
 from .synthesis import Synthesizer
 from .validation import (
@@ -111,15 +111,10 @@ class Preview:
         service = ("host", hosted) if hosted else ("direct", model_cfg["id"])
         check_service = self._service_guard(service)
         try:
-            request = catalog_request(model_cfg)
+            request = probe_request(model_cfg)
         except ValueError:
-            if model_cfg["protocol"] == "minimax" and not model_cfg.get("api_key"):
-                return error_response("MiniMax 需要填写 API Key", status_code=400)
             return error_response("请检查语音服务地址和协议", status_code=400)
-        if request is None:
-            return json_response(preview_required("当前配置不支持单独查询目录，未发送请求"))
 
-        url, headers, data = request
         timeout = 10 if model_cfg["protocol"] == "minimax" else 5
         try:
             # Bound provider traffic using the same per-service queue as an
@@ -127,40 +122,42 @@ class Preview:
             async with self.synthesis.speech_slot(timeout, service=service) as remaining:
                 await check_service()
                 start = time.monotonic()
-                _, raw = await asyncio.wait_for(
-                    self.http.request(
-                        url, headers=headers, data=data, timeout=remaining, max_bytes=2 * 1024 * 1024,
-                        proxy=normalize_proxy_url(model_cfg.get("proxy")), before_send=check_service,
-                    ),
-                    timeout=remaining,
-                )
+                try:
+                    status, raw = await asyncio.wait_for(
+                        self.http.request(
+                            request.url, headers=request.headers, data=request.data,
+                            head_only=bool(request.no_catalog), timeout=remaining, max_bytes=2 * 1024 * 1024,
+                            proxy=normalize_proxy_url(model_cfg.get("proxy")), before_send=check_service,
+                        ),
+                        timeout=remaining,
+                    )
+                except HTTPStatusError as exc:
+                    # An HTTP error still proves we reached the server.
+                    status, raw = exc.status, b""
                 await check_service()
                 latency_ms = int((time.monotonic() - start) * 1000)
         except SpeechQueueFull:
             return error_response("语音服务繁忙，请稍后再试", status_code=503)
         except asyncio.TimeoutError:
-            return error_response("目录查询超时，请检查接口地址、代理或网络", status_code=504)
+            return error_response("请求超时，请检查地址和网络。", status_code=504)
+        except ServiceConnectionError as exc:
+            return error_response(str(exc), status_code=502)
         except _ServiceChanged as exc:
             return error_response(str(exc), status_code=400)
-        except HTTPStatusError as exc:
-            if exc.status in (404, 405, 501):
-                return json_response(preview_required(f"目录接口不可用（HTTP {exc.status}），请检查地址"))
-            if exc.status in (401, 403):
-                if model_cfg["protocol"] == "edge_tts":
-                    return error_response("Edge TTS 音色目录访问受限，请检查网络和代理", status_code=400)
-                return error_response("目录鉴权失败或访问受限，请检查密钥和目录权限", status_code=400)
-            if 300 <= exc.status < 400 or exc.status == 429:
-                return error_response(preview_error(exc), status_code=400)
-            return error_response(f"目录查询失败（HTTP {exc.status}），请检查地址和协议或稍后重试", status_code=400)
         except Exception as exc:
             if model_cfg.get("proxy") or re.search(r"proxy|tunnel connection failed", str(exc), re.I):
-                return error_response("目录查询失败，请检查代理、接口地址及网络", status_code=500)
-            return error_response("目录查询失败，请检查网络、接口地址及协议", status_code=500)
+                return error_response("请检查代理、地址和网络。", status_code=500)
+            return error_response("请检查网络和服务地址。", status_code=500)
 
-        try:
-            result = catalog_result(model_cfg, raw)
-        except ValueError as exc:
-            return error_response(str(exc), status_code=400)
+        if request.no_catalog:
+            result = reachable(request.no_catalog)
+        elif not 200 <= status < 300:
+            result = catalog_error(status, model_cfg["protocol"])
+        else:
+            try:
+                result = catalog_result(model_cfg, raw)
+            except ValueError as exc:
+                result = reachable(str(exc))
         return json_response({**result, "latency_ms": latency_ms})
 
     async def api_preview_tts(self):

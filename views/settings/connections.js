@@ -213,12 +213,43 @@ function renderNoticeHtml(notice) {
   if (!notice) return '';
   return `<div class="conn-warn${notice.warn ? ' is-warn' : ''}" role="${notice.warn ? 'alert' : 'status'}"><strong>${esc(notice.title)}</strong><span>${esc(notice.body)}</span></div>`;
 }
-const probeHint = '测试只查询目录，不合成语音。音色是否可用请到「我的声音」试听。';
-export async function probeService(body) {
-  const result = await bounded(bridge.apiPost('tts/catalog', body), 52000);
-  if (!['models', 'voices', 'preview_required'].includes(result?.scope) || !result.detail)
-    throw Error('未取得可验证的目录结果，请刷新设置页。');
-  return result;
+const probeHint = '测试连接不合成语音。';
+export function bindProbe(btn, status, request, fill) {
+  let generation = 0;
+  const reset = () => {
+    generation++;
+    btn.disabled = false;
+    status.textContent = probeHint;
+    delete status.dataset.probeState;
+    fill?.();
+  };
+  btn.onclick = async () => {
+    const ticket = ++generation;
+    btn.disabled = true;
+    status.hidden = false;
+    status.textContent = '正在测试连接…';
+    delete status.dataset.probeState;
+    try {
+      const result = await bounded(bridge.apiPost('tts/catalog', request()), 52000);
+      if (!btn.isConnected || ticket !== generation) return;
+      if (!result?.ok || !['models', 'voices', 'reachable'].includes(result.scope) || !result.detail)
+        throw Error(result?.error?.message || result?.message || '未收到有效结果，请刷新设置页。');
+      fill?.(result.scope === 'models' ? result.models : []);
+      status.dataset.probeState = result.scope === 'reachable' ? 'warning' : 'success';
+      status.textContent = result.detail;
+    } catch (err) {
+      if (!btn.isConnected || ticket !== generation) return;
+      fill?.();
+      status.dataset.probeState = 'error';
+      status.textContent = '连接失败。' + (err?.response?.data?.message || err?.message || '请检查服务地址和网络。');
+    } finally {
+      if (ticket === generation && btn.isConnected) {
+        btn.disabled = false;
+        status.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  };
+  return reset;
 }
 function modelFields(value = '') {
   return `<div class="field" id="modelField"><label for="catalog">语音模型</label>
@@ -228,10 +259,7 @@ function modelFields(value = '') {
 }
 function bindCatalog(protocol, request) {
   const picker = $('#catalog'),
-    input = $('#modelId'),
-    status = $('#probeStatus'),
-    btn = $('#ping');
-  let generation = 0;
+    input = $('#modelId');
   function fill(ids = []) {
     const choices = [...new Set([...ids, ...(knownModels[protocol()] || [])])];
     const custom = !choices.includes(input.value);
@@ -246,41 +274,14 @@ function bindCatalog(protocol, request) {
     input.value = picker.value;
     if (!input.hidden) input.focus();
   };
-  const reset = () => {
-    generation++;
-    btn.disabled = false;
-    status.textContent = probeHint;
-    status.classList.remove('danger');
-    fill();
-  };
+  const reset = bindProbe($('#ping'), $('#probeStatus'), () => {
+    $('#error').textContent = '';
+    return request();
+  }, fill);
   for (const el of dialog.querySelectorAll('#url,#key,#proxy,#preset,#protocol,#clearKey')) {
     el.addEventListener('input', reset);
     el.addEventListener('change', reset);
   }
-  btn.onclick = async () => {
-    const body = request();
-    if (!body) return;
-    const ticket = ++generation;
-    btn.disabled = true;
-    status.textContent = '正在查询服务目录…';
-    status.classList.remove('danger');
-    $('#error').textContent = '';
-    try {
-      const result = await probeService(body);
-      if (!btn.isConnected || ticket !== generation) return;
-      if (result.scope === 'models') fill(result.models || []);
-      status.textContent = result.detail;
-      status.scrollIntoView({ block: 'nearest' });
-    } catch (err) {
-      if (ticket === generation && status.isConnected) {
-        status.classList.add('danger');
-        status.textContent = err.message || '查询失败';
-        status.scrollIntoView({ block: 'nearest' });
-      }
-    } finally {
-      if (ticket === generation) btn.disabled = false;
-    }
-  };
   reset();
 }
 // Never transfer a recording or a service-specific voice to a different endpoint.
@@ -501,29 +502,31 @@ function editModel(existing, done, back, draft) {
       model: $('#modelId').value.trim(),
     };
   };
-  const valid = (o) => {
-    if (!supportedService(o)) return warn('请选择支持的协议。');
+  const validationError = (o) => {
+    if (!supportedService(o)) return '请选择支持的协议。';
     if (o.protocol === 'edge_tts' && hasKey && !$('#clearKey')?.checked)
-      return warn('Edge TTS 无需密钥。请确认清除原服务的密钥后再切换。');
+      return 'Edge TTS 无需密钥。请确认清除原服务的密钥后再切换。';
     if (hasKey && !$('#clearKey')?.checked && !o.api_key && !sameKeyTarget(m, o))
-      return warn('地址、协议或明文 HTTP 代理已更改，请重新填写密钥，或选择清除已保存的密钥。');
-    if (!o.name) return warn('请填写服务名称');
+      return '地址、协议或明文 HTTP 代理已更改，请重新填写密钥，或选择清除已保存的密钥。';
+    if (!o.name) return '请填写服务名称';
     if (o.protocol !== 'edge_tts' && !/^https?:\/\/[^/\s]+/i.test(o.base_url))
-      return warn('请填写有效的 API 地址');
+      return '请填写有效的 API 地址';
     if (o.proxy && !/^https?:\/\/[^/\s]+/i.test(o.proxy))
-      return warn('代理地址格式无效，请以 http:// 或 https:// 开头');
-    return true;
+      return '代理地址格式无效，请以 http:// 或 https:// 开头';
   };
   bindCatalog(
     () => $('#protocol').value,
     () => {
       const o = read();
-      return valid(o) ? { custom_tts_model: o } : null;
+      const error = validationError(o);
+      if (error) throw Error(error);
+      return { custom_tts_model: o };
     }
   );
   dialog.querySelector('[data-a=ok]').onclick = () => {
     const o = read();
-    if (!valid(o)) return;
+    const error = validationError(o);
+    if (error) return warn(error);
     if (!o.model) return warn('请选择模型或输入模型 ID');
     if (existing) {
       const endpointChanged =

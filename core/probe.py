@@ -1,40 +1,71 @@
-"""A connection test can only query a catalog. Only an explicit audition may synthesize."""
+"""Test connectivity with a directory lookup or a credential-free HEAD request."""
 
 from __future__ import annotations
 
 import json
 import re
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from ..providers import endpoint, minimax
 from .voice_discovery import EDGE_VOICES_URL
 
 
-def preview_required(reason):
+class ProbeRequest(NamedTuple):
+    url: str
+    headers: dict[str, str]
+    data: bytes | None = None
+    no_catalog: str = ""
+
+
+def reachable(reason):
     return {
-        "ok": False, "scope": "preview_required", "models": [],
-        "detail": f"{reason}。未验证语音合成，请选用声音后主动试听，可能产生费用。",
+        "ok": True, "scope": "reachable", "models": [],
+        "detail": f"连接成功，未获取目录。{reason}。",
     }
 
 
-def catalog_request(cfg):
-    """Build a read-only request from the service, never from the audition payload."""
+def catalog_error(status, protocol):
+    if 300 <= status < 400:
+        reason = "服务要求跳转，请填写最终接口地址"
+    elif status in (401, 403):
+        reason = "音色目录访问受限" if protocol == "edge_tts" else "请检查密钥和目录访问权限"
+    elif status in (404, 405, 501):
+        reason = "目录接口不可用，请检查地址"
+    elif status == 429:
+        reason = "请求受限，请稍后再试"
+    elif status >= 500:
+        reason = "服务异常，请稍后再试"
+    else:
+        reason = "目录查询失败，请检查地址和协议"
+    return reachable(f"{reason}（HTTP {status}）")
+
+
+def probe_request(cfg):
+    """Choose one request. Never send text, recordings or a synthesis payload."""
     protocol, key = cfg["protocol"], cfg.get("api_key")
     headers = {"Accept": "application/json"}
     if protocol == "edge_tts":
-        return EDGE_VOICES_URL, headers, None
+        return ProbeRequest(EDGE_VOICES_URL, headers)
 
     address = endpoint(cfg["base_url"], protocol)
     parsed = urlsplit(address)
-    if not parsed.hostname:
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("请检查语音服务地址")
-    # A gateway with query parameters or a fragment may route to the original
-    # synthesis path regardless of the suffix. Never probe that path.
+
+    # A custom path or query can route to synthesis. Test only the origin
+    # without URL credentials, service keys, query parameters or redirects.
+    def head(reason):
+        origin = f"{parsed.scheme}://{parsed.netloc.rsplit('@', 1)[-1]}/"
+        return ProbeRequest(origin, {}, no_catalog=reason)
+
     if parsed.query or parsed.fragment:
-        return None
+        return head("当前地址不支持查询目录")
     if protocol == "minimax":
+        if not key:
+            return head("查询 MiniMax 音色需要填写密钥")
         # get_voice is a read-only POST. Its body only contains the voice type.
-        return minimax.ping_params(cfg)
+        return ProbeRequest(*minimax.ping_params(cfg))
     if protocol in ("openai", "mimo", "stepfun", "deepseek"):
         url = address.rsplit("/", 2)[0] + "/models"
         if key:
@@ -47,7 +78,7 @@ def catalog_request(cfg):
             headers["xi-api-key"] = key
     elif protocol == "gemini":
         if ":generateContent" in address and "/models/" not in parsed.path:
-            return None
+            return head("当前地址不支持查询目录")
         url = address.rsplit("/models/", 1)[0] + "/models" if ":generateContent" in address else address
         if key:
             headers["x-goog-api-key"] = key
@@ -60,8 +91,8 @@ def catalog_request(cfg):
         if key:
             headers["Authorization"] = "Bearer " + key
     else:
-        return None
-    return url, headers, None
+        return head("当前服务不支持查询目录")
+    return ProbeRequest(url, headers)
 
 
 def _models(rows, cfg):
@@ -99,31 +130,37 @@ def catalog_result(cfg, raw):
         raise ValueError("服务拒绝查询目录，请检查密钥和目录访问权限")
     models = []
     scope = "voices"
+    detail = ""
     if protocol == "minimax":
         if not isinstance(data, dict) or any(
             data.get(k) is not None and not isinstance(data[k], list) for k in ("system_voice", "voice_cloning")
         ):
             raise ValueError("MiniMax 未返回有效音色目录")
         detail = minimax.ping_result(data)["detail"]
+        if not data.get("system_voice") and not data.get("voice_cloning"):
+            return reachable("未找到可用音色")
     elif protocol in ("edge_tts", "azure"):
+        if data == []:
+            return reachable("未找到可用音色")
         if not isinstance(data, list) or not any(
             isinstance(row, dict) and isinstance(row.get("ShortName"), str) and row["ShortName"].strip()
             for row in data
         ):
             raise ValueError("服务未返回有效音色目录")
-        detail = "已读取音色目录"
     elif protocol == "fish_audio":
         if not isinstance(data, dict) or not isinstance(data.get("items"), list):
             raise ValueError("Fish Audio 未返回有效音色目录")
-        detail = "已读取账号音色目录"
+        if not data["items"]:
+            return reachable("未找到可用音色")
     else:
         rows = data.get("data", data.get("models")) if isinstance(data, dict) else data
         if not isinstance(rows, list):
             raise ValueError("服务未返回有效模型目录，请检查接口地址和协议")
         scope = "models"
         models = _models(rows, cfg)
-        detail = f"已读取模型目录，列出 {len(models)} 个模型" if models else "已读取模型目录，未找到可列出的模型"
+        if not models:
+            return reachable("未找到可列出的语音模型")
     return {
         "ok": True, "scope": scope, "models": models,
-        "detail": detail + "。尚未验证语音合成，请选用声音后试听，可能产生费用。",
+        "detail": "连接成功，已获取目录。" + detail,
     }
