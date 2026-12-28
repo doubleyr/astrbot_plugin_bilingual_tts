@@ -71,6 +71,19 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
         delivery.synthesis.provider_audio = AsyncMock(return_value=__file__)
         return rhythm, delivery, event
 
+    async def test_cancellation_before_synthesis_task_runs_does_not_consume_interval(self):
+        rhythm, delivery, event = self.service_stack(1)
+        work = asyncio.create_task(delivery.speak(event, Speech("取消")))
+        await asyncio.sleep(0)
+        self.assertTrue(delivery._synthesizing)
+        work.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await work
+        delivery.synthesis.provider_audio.assert_not_awaited()
+        self.assertFalse(rhythm.is_group_in_cooldown(event))
+        self.assertFalse(delivery.synthesis._slots)
+        self.assertFalse(delivery._synthesizing)
+
     async def test_concurrent_waiters_check_the_interval_when_service_slots_open(self):
         rhythm, delivery, first = self.service_stack(2)
         second = NS(get_self_id=first.get_self_id, is_stopped=lambda: False)

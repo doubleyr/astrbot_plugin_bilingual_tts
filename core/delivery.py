@@ -330,32 +330,36 @@ class ReplyDelivery:
     async def _synthesize(self, event, speech, queued) -> str | None:
         async with self.synthesis.speech_slot(TTS_TIMEOUT_SEC, event, queued=queued) as remaining:
             self.queue.waiting_for_slot.discard(id(event))
-            if not self._can_deliver(event):
-                raise RuntimeError("语音权限已变更")
-            direct = self.plans.uses_direct_model()
-            service = (self.plans.get_active_custom_tts_model() if direct
-                       else self.catalog.connected_provider(self.plans.voice.get("tts_provider_id")))
-            if not service:
-                raise RuntimeError("语音服务不可用")
-            if not self.rhythm.try_start_synthesis(event):
-                return None
-            start = time.monotonic()
-            step(event, "synthesis", "started", budget=TTS_TIMEOUT_SEC)
+            task = asyncio.create_task(self._run_synthesis(event, speech, remaining))
+            self._synthesizing.add(task)
             try:
-                synthesize = self.synthesis.synthesize_with_custom_tts if direct else self.synthesis.provider_audio
-                task = asyncio.create_task(synthesize(service, speech.text, total_timeout=remaining))
-                self._synthesizing.add(task)
-                try:
-                    path = await asyncio.wait_for(task, remaining)
-                finally:
-                    self._synthesizing.discard(task)
-                if not path:
-                    raise RuntimeError("空音频")
-            except BaseException as exc:
-                step(event, "synthesis", "failed", start=start, error=type(exc).__name__)
-                raise
-            step(event, "synthesis", "ready", start=start)
-            return path
+                return await asyncio.wait_for(task, remaining)
+            finally:
+                self._synthesizing.discard(task)
+
+    async def _run_synthesis(self, event, speech, remaining) -> str | None:
+        # Cancellation before this task runs must not start the group interval.
+        if not self._can_deliver(event):
+            raise RuntimeError("语音权限已变更")
+        direct = self.plans.uses_direct_model()
+        service = (self.plans.get_active_custom_tts_model() if direct
+                   else self.catalog.connected_provider(self.plans.voice.get("tts_provider_id")))
+        if not service:
+            raise RuntimeError("语音服务不可用")
+        if not self.rhythm.try_start_synthesis(event):
+            return None
+        start = time.monotonic()
+        step(event, "synthesis", "started", budget=TTS_TIMEOUT_SEC)
+        try:
+            synthesize = self.synthesis.synthesize_with_custom_tts if direct else self.synthesis.provider_audio
+            path = await synthesize(service, speech.text, total_timeout=remaining)
+            if not path:
+                raise RuntimeError("空音频")
+        except BaseException as exc:
+            step(event, "synthesis", "failed", start=start, error=type(exc).__name__)
+            raise
+        step(event, "synthesis", "ready", start=start)
+        return path
 
     def _outcome(self, event, status, start=None, detail=""):
         if not self.plans.closing:
