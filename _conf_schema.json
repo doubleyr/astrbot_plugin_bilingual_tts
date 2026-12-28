@@ -15,7 +15,7 @@
   },
   "tts_concurrency": {
     "description": "每个语音连接的并发上限",
-    "hint": "每个连接独立排队，支持 1 到 32，已有队列清空后生效。",
+    "hint": "每个连接独立排队，支持 1 到 32。修改后下次有任务加入或结束时生效。",
     "invisible": true,
     "type": "int",
     "default": 4

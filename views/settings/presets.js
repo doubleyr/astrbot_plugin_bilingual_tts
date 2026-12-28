@@ -79,24 +79,24 @@ const AZURE_VOICES = [
 ];
 
 const OPENAI_ALL_VOICES = [
-  ["marin", "Marin · 官方最佳推荐（默认）", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "**不支持 `tts-1`/`tts-1-hd`**；Realtime 默认音色", "4o,rt"],
+  ["marin", "Marin · 官方推荐", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "不支持 tts-1 和 tts-1-hd", "4o,rt"],
   ["cedar", "Cedar · 官方最佳推荐", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "**不支持 `tts-1`/`tts-1-hd`**；支持 Realtime API", "4o,rt"],
   ["coral", "Coral · 官方示例音色", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
-  ["alloy", "Alloy · 全模型通用音色", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
+  ["alloy", "Alloy · 全模型通用音色（直连默认）", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
   ["ash", "Ash · 全模型通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
-  ["ballad", "Ballad · 新代通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "**不支持 `tts-1`/`tts-1-hd`**；支持 `instructions`", "4o,rt"],
+  ["ballad", "Ballad · 新代通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "不支持 tts-1 和 tts-1-hd", "4o,rt"],
   ["echo", "Echo · 全模型通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
   ["fable", "Fable · 旧代兼容音色", "配音有声", 0, "多语种（英语优化） 配音有声 英语 多语种", "**不支持 Realtime API**，迁移前须更换", "tts1,4o"],
   ["nova", "Nova · 旧代兼容音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "**不支持 Realtime API**，迁移前须更换", "tts1,4o"],
   ["onyx", "Onyx · 旧代兼容音色", "新闻播报", 0, "多语种（英语优化） 新闻播报 英语 多语种", "**不支持 Realtime API**，迁移前须更换", "tts1,4o"],
   ["sage", "Sage · 全模型通用音色", "客服教育", 0, "多语种（英语优化） 通用 客服教育 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
   ["shimmer", "Shimmer · 全模型通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
-  ["verse", "Verse · 新代通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "**不支持 `tts-1`/`tts-1-hd`**；支持 `instructions`", "4o,rt"],
+  ["verse", "Verse · 新代通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "不支持 tts-1 和 tts-1-hd", "4o,rt"],
 ];
 
 const SILICONFLOW_COSY_VOICES = [
   ["FunAudioLLM/CosyVoice2-0.5B:alex", "Alex · 沉稳男声（默认）", "男声", 1, "男声 多语种（中/英/日/韩/方言） 通用 多语种", "官方文档示例默认音色（Steady Male Voice）"],
-  ["FunAudioLLM/CosyVoice2-0.5B:benjamin", "Benjamin · 低沉男声", "男声", 0, "男声 多语种（中/英/日/韩/方言） 通用 多语种", "Deep Male Voice；支持 `<"],
+  ["FunAudioLLM/CosyVoice2-0.5B:benjamin", "Benjamin · 低沉男声", "男声", 0, "男声 多语种（中/英/日/韩/方言） 通用 多语种", "Deep Male Voice"],
   ["FunAudioLLM/CosyVoice2-0.5B:charles", "Charles · 磁性男声", "男声", 0, "男声 多语种（中/英/日/韩/方言） 通用 配音有声 多语种", "Magnetic Male Voice"],
   ["FunAudioLLM/CosyVoice2-0.5B:david", "David · 欢快男声", "男声", 0, "男声 多语种（中/英/日/韩/方言） 通用 多语种", "Cheerful Male Voice"],
   ["FunAudioLLM/CosyVoice2-0.5B:anna", "Anna · 沉稳女声", "女声", 1, "女声 多语种（中/英/日/韩/方言） 通用 多语种", "Steady Female Voice"],
