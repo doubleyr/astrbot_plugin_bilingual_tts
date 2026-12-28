@@ -85,11 +85,12 @@ export function turnReport(row) {
     }
     case 'no_tool':
     case 'no_tag': {
-      // Both prompts allow a plain reply. There is no submitted score
-      // from which to infer that the model fell below the threshold.
-      const smart = Number.isFinite(step('decision')?.threshold) || row.tier;
+      // A missing submission has no score. Only an eligible turn requested a script.
+      const decision = step('decision');
+      const smart = Number.isFinite(decision?.threshold) || row.tier;
       const reason = row.status === 'no_tool' ? '未调用语音工具' : '未提供有效语音标签';
-      result = ['text', smart ? reason + '，无评分' : reason];
+      const hint = decision?.status === 'eligible' ? '本轮要求提交台词，请检查模型是否按指定模式输出。' : '';
+      result = ['text', smart ? reason + '，无评分' : reason, hint];
       break;
     }
     case 'probability': {
@@ -105,7 +106,7 @@ export function turnReport(row) {
         result = ['attention', '模型没有提供有效评分', '检查聊天模型是否按语音规则提交评分。'];
       } else if (Number.isFinite(threshold) && score < threshold) {
         const tier = row.tier ? `「${row.tier}」` : '智能判断';
-        result = ['skipped', `本轮评分未达到${tier}的发声要求`];
+        result = ['skipped', `本轮 ${score} 分，未达到${tier}的 ${threshold} 分，未请求合成`];
       } else {
         result = ['attention', '无法确认本轮评分要求', '展开查看评分记录。'];
       }

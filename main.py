@@ -247,7 +247,7 @@ class BetterTTSPlugin(Star):
         reply_text: str = "",
         score: int | None = None,
     ) -> str | None:
-        """遵守本轮发声指令，向当前会话发送一条口语语音，同时填写完整正文。
+        """按本轮指令一次提交完整正文和台词，由插件决定是否合成语音。
 
         Args:
             text(string): 要朗读的纯口语台词内容，不要包含星号动作描写、代码块或链接。
