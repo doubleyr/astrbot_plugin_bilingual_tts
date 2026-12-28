@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import re
+from typing import Literal
 
 
-class SpeechQueueFull(RuntimeError):
+class SpeechQueueError(RuntimeError):
     """Queue admission failed before contacting any provider."""
+
+    def __init__(self, status: Literal["busy", "expired"]):
+        super().__init__("排队已满" if status == "busy" else "排队超时")
+        self.status = status
 
 
 def preview_error(exc, sample=False):
     """Classify upstream errors without echoing request data or provider responses."""
-    if isinstance(exc, SpeechQueueFull):
+    if isinstance(exc, SpeechQueueError):
         return "语音服务繁忙，请稍后再试。"
     reason = str(exc).lower()
     match = re.search(r"\bhttp (\d{3})\b", reason)

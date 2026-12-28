@@ -261,9 +261,10 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
     async def test_expired_wait_never_starts(self):
         async with self.syn.speech_slot():
             for queued in (30, 29.995):
-                with self.assertRaises(speech.SpeechQueueFull):
+                with self.assertRaises(speech.SpeechQueueError) as error:
                     async with self.syn.speech_slot(queued=queued):
                         self.fail()
+                self.assertEqual(error.exception.status, "expired")
         self.assertFalse(self.syn._slots)
 
     async def test_preview_and_ping_do_not_write_output_files(self):
