@@ -4,8 +4,6 @@
 
 # 更好的TTS
 
-**独立重构分支 · 待审核**（沿用 v1.7.1 版本号，尚未发布）
-
 **单轮双语直出 · 智能发声 · 多方案管理 · 音频克隆 · KV 缓存保护**
 
 同一轮聊天里，机器人可以用中文回「晚安，明天见」，再用日语说「おやすみ、また明日」。只需一个聊天模型和一个语音服务。
@@ -19,11 +17,13 @@
 
 </div>
 
-> **仅支持全新配置（格式 4，不自动迁移）。** 安装前先备份并移走旧配置；需保留录音或回退时一并备份插件数据目录。
+> **升级前请先备份。** v2.0.0 使用配置格式 4，不会自动迁移旧配置。请先停用插件，备份并移走旧配置，安装后重新创建方案。早期重构测试包也要重新配置。
 >
-> 使用前先关闭 AstrBot「配置 → AI → 语音回复」，否则会发两条语音。
->
-> 当前为待审 `refactor` 测试分支，正式使用请安装[已发布版本](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases/latest)。
+> 默认配置文件为 `data/config/astrbot_plugin_bilingual_tts_config.json`。如需保留录音或回退，请一并备份 `data/plugin_data/astrbot_plugin_bilingual_tts/`。
+
+**[下载 v2.0.0 安装包（ZIP）](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases/download/v2.0.0/astrbot_plugin_bilingual_tts-v2.0.0.zip)** · [发布说明](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases/latest) · [旧版 v1.7.1](https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases/tag/v1.7.1)
+
+在 AstrBot 插件管理页上传下载的 ZIP，无需解压。使用前请关闭 AstrBot「配置 → AI → 语音回复」，避免重复发送语音。
 
 ---
 

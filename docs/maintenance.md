@@ -46,7 +46,7 @@
 
 1. 从最新的 `origin/refactor` 创建临时分支，例如 `fix/voice-order`。在临时分支提交并推送，PR 的目标分支选 `refactor`。按 `.github/PULL_REQUEST_TEMPLATE/refactor.md` 填写变更、文案同步、测试和回退说明。
 2. 审查最新差异和测试结果，处理阻塞意见。确认目标分支没有更新，最新一次 `Refactor CI` 中的 `refactor-check` 通过，再用 **Squash and merge** 合并。缺少检查时不要合并。若更换了 PR 的目标分支，重新打开 PR 或推送新提交来触发检查。
-3. 合并后再次检查 `refactor` 提交对应的工作流。进入该次运行的 **Artifacts** 下载 `tts-refactor-短提交号.zip`，SHA-256 见运行摘要。PR 中的包对应临时合并提交。交付使用合并后生成的包，保留 14 天。工作流不会发布版本。
+3. 合并后再次检查 `refactor` 提交对应的工作流。进入该次运行的 **Artifacts** 下载 `tts-refactor-短提交号.zip`，SHA-256 见运行摘要。PR 中的包对应临时合并提交。交付使用合并后生成的包，保留 14 天。目标为 `main` 的 PR 及合入 `main` 后也会运行相同的安装和离线测试，README 变更检查仅针对合入 `refactor` 的 PR。工作流不会发布版本。
 4. 合入 `refactor` 后，`Refactor branch cleanup` 自动删除本仓库中以 `fix/`、`feat/`、`ci/` 或 `rework/` 开头的临时源分支。分支有新提交时会拒绝删除。关闭未合并的 PR 或从外部仓库提交 PR 时不清理。一个临时分支只用于一个 PR。
 
 ## 本地检查

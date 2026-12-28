@@ -2,10 +2,10 @@ name: Refactor CI
 
 on:
   pull_request:
-    branches: [refactor]
+    branches: [refactor, main]
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [refactor]
+    branches: [refactor, main]
 
 permissions:
   contents: read
@@ -31,7 +31,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Check README update
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.base_ref == 'refactor'
         shell: python
         run: |
           from pathlib import Path
