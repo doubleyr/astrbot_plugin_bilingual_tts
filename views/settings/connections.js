@@ -507,7 +507,7 @@ function editModel(existing, done, back, draft) {
     if (o.protocol === 'edge_tts' && hasKey && !$('#clearKey')?.checked)
       return 'Edge TTS 无需密钥。请确认清除原服务的密钥后再切换。';
     if (hasKey && !$('#clearKey')?.checked && !o.api_key && !sameKeyTarget(m, o))
-      return '地址、协议或代理已改，请重填密钥或勾选「清除原密钥」。';
+      return '地址、协议或 HTTP 服务的代理已改，请重填密钥或勾选「清除原密钥」。';
     if (!o.name) return '请填写服务名称';
     if (o.protocol !== 'edge_tts' && !/^https?:\/\/[^/\s]+/i.test(o.base_url))
       return '请填写有效的 API 地址';
