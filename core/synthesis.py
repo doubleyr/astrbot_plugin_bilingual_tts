@@ -33,7 +33,7 @@ from ..providers.common import (
 )
 from .catalog import ProviderCatalog
 from .diagnostics import current_speech, step
-from .errors import SpeechQueueFull
+from .errors import SpeechQueueError
 from .files import AudioFiles
 from .http import HTTPStatusError, SendCheck, Transport
 from .library import VoiceLibrary
@@ -117,9 +117,13 @@ class Synthesizer:
         """One FIFO per connection. Waiting never spends the synthesis budget."""
         self._check_open()
         start = time.monotonic() - queued
+
+        def queue_error(status):
+            step(event, "queue", status, start=start)
+            return SpeechQueueError(status)
+
         if queued >= TTS_QUEUE_SEC:
-            step(event, "queue", "expired", start=start)
-            raise SpeechQueueFull("排队超时")
+            raise queue_error("expired")
         if service is None:
             voice = self.plans.voice
             direct = voice.get("active_custom_tts_id")
@@ -130,14 +134,12 @@ class Synthesizer:
         try:
             limit = self._admit(line)
             if len(line) > limit + 64:
-                step(event, "queue", "busy", start=start)
-                raise SpeechQueueFull("排队已满")
+                raise queue_error("busy")
             if not ticket.done():
                 try:
                     limit = await asyncio.wait_for(ticket, TTS_QUEUE_SEC - queued)
                 except asyncio.TimeoutError:
-                    step(event, "queue", "expired", start=start)
-                    raise SpeechQueueFull("排队超时") from None
+                    raise queue_error("expired") from None
             self._check_open()
             if event is not None and not voice_allowed(event, self.plans):
                 raise RuntimeError("语音权限已变更")

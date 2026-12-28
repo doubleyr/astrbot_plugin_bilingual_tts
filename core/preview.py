@@ -20,7 +20,7 @@ from ..defaults import (
 )
 from ..providers import audio_options
 from .catalog import ProviderCatalog, connection_identity
-from .errors import SpeechQueueFull, preview_error
+from .errors import SpeechQueueError, preview_error
 from .http import PROXY_AUTH_FAILED, HTTPStatusError, ServiceConnectionError, Transport
 from .plans import VoicePlans
 from .probe import catalog_error, catalog_result, probe_request, reachable
@@ -135,7 +135,7 @@ class Preview:
                     status, raw = exc.status, b""
                 await check_service()
                 latency_ms = int((time.monotonic() - start) * 1000)
-        except SpeechQueueFull:
+        except SpeechQueueError:
             return error_response("语音服务繁忙，请稍后再试", status_code=503)
         except asyncio.TimeoutError:
             return error_response("请求超时，请检查地址和网络。", status_code=504)
@@ -202,7 +202,7 @@ class Preview:
                 "audio_base64": base64.b64encode(audio).decode("ascii"),
                 "text_used": speech_text,
             })
-        except SpeechQueueFull:
+        except SpeechQueueError:
             return error_response("语音服务繁忙，请稍后再试", status_code=503)
         except asyncio.TimeoutError:
             return error_response("试听合成超时，请检查语音服务", status_code=504)
