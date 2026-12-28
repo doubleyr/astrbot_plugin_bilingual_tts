@@ -255,12 +255,12 @@ class ReplyDelivery:
         if not check_delivery_allowed(event)[0]:
             self.rhythm.skip(event, "unsupported_platform")
             return ""
+        if not text:
+            self.rhythm.skip(event, "short")
+            return ""
         content(event, "script", text)
         if smart and (score is None or state.threshold is None or score < state.threshold):
             self.rhythm.skip(event, "score")
-            return ""
-        if not text:
-            self.rhythm.skip(event, "short")
             return ""
         return self.clean_line(event, text)
 

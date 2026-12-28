@@ -120,6 +120,12 @@ test('do not confuse missing model evidence with an ordinary skip', () => {
   assert.equal(score(null, 3).group, 'attention');
   assert.match(score(null, 3).reason, /有效评分/);
   assert.doesNotMatch(score(null, 3).reason, /未达到/);
+  const afterQuery = turnReport({ status: 'score', steps: [
+    { stage: 'decision', threshold: 3 }, { stage: 'mode', status: 'unfinished' },
+    { stage: 'mode', status: 'tool', score: 2 },
+  ] });
+  assert.equal(afterQuery.group, 'skipped');
+  assert.match(afterQuery.reason, /2 分.*3 分/);
 });
 
 test('reasons use the turn evidence even at 0% or where a measurement is unavailable', () => {

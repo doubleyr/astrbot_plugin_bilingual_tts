@@ -1385,6 +1385,8 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual("低分也要提交" in instruction, smart)
                 self.assertEqual("评分" in instruction, smart)
                 self.assertNotRegex(message + instruction, r"适合发声|适合朗读|门槛|[1-5]/5")
+                self.assertIn("先等其他工具完成", message)
+                self.assertIn("最终答复", message)
                 if advanced:
                     schema = req.func_tool.tools[0].parameters
                     fields = {"reply_text", "text"} | ({"score"} if smart else set())
@@ -1394,11 +1396,10 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(hint, message)
                     self.assertNotIn("最多", hint)
                     self.assertNotIn("空字符串", str(schema))
-                    self.assertIn("先等其他工具完成", message)
                     self.assertIn("必须调用一次 `send_voice_message`", message)
                     self.assertNotIn("短语音", req.func_tool.tools[0].description)
                 else:
-                    self.assertIn("必须在正文末尾", message)
+                    self.assertIn("正文末尾另起一行附一次", message)
                     self.assertEqual("score=" in message, smart)
                     self.assertNotIn("不要在正文中另附台词", message)
                     example = next(s for s in message.split("`") if s.startswith("<voice"))

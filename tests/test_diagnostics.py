@@ -145,6 +145,14 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         rhythm.logs.clear()
         self.assertEqual(list(rhythm.logs.export()), [])
 
+    async def test_empty_tool_script_is_not_an_ordinary_low_score(self):
+        _, rhythm, prompts, tool, delivery, event = reply_cases.ProductTests().stack(smart=True)
+        await prompts.inject_voice_prompt_scoped(event, NS(system_prompt="", extra_user_content_parts=[]))
+        await tool.send_voice_message_tool_scoped(event, "  ", "已经确认了。", score=2)
+        row, = rhythm.logs.export()
+        self.assertEqual(row["status"], "short")
+        delivery.synthesis.provider_audio.assert_not_awaited()
+
     async def test_low_score_records_the_submission_without_starting_synthesis(self):
         plans, rhythm, prompts, tool, delivery, _ = reply_cases.ProductTests().stack(smart=True)
         body, script = "已经确认了。", "確認しました。"

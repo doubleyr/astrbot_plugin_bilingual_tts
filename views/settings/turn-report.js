@@ -101,7 +101,9 @@ export function turnReport(row) {
       break;
     }
     case 'score': {
-      const score = step('mode')?.score, threshold = step('decision')?.threshold;
+      // A preliminary tool call can log an unfinished reply before the final submission.
+      const score = row.steps.findLast(s => s.stage === 'mode')?.score;
+      const threshold = step('decision')?.threshold;
       if (!Number.isFinite(score)) {
         result = ['attention', '模型没有提供有效评分', '检查聊天模型是否按语音规则提交评分。'];
       } else if (Number.isFinite(threshold) && score < threshold) {

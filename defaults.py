@@ -120,7 +120,7 @@ VOICE_ONLY_SCRIPT = (
 
 SIMPLE_PROMPT_TEMPLATE = """
 [语音轨道输出规则]
-用原有语言和人设写完整正文。本轮要求提交台词时，必须在正文末尾另起一行附一次隐藏标签 {tag}
+先等其他工具完成，用原有语言和人设写完整正文。本轮要求提交台词时，必须在最终答复的正文末尾另起一行附一次隐藏标签 {tag}
 """.strip()
 
 TOOL_CALLING_PROMPT_TEMPLATE = """
