@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { responseStats, turnReport } from '../views/settings/turn-report.js';
+import { responseStats, toolEvidence, turnReport } from '../views/settings/turn-report.js';
+
+test('host tool lists explain omissions without claiming the provider received a tool', () => {
+  const row = { mode: 'tool', status: 'no_tool', steps: [
+    { stage: 'decision', status: 'eligible', threshold: 3 }, { stage: 'skip', status: 'no_tool' },
+  ] };
+  assert.equal(toolEvidence(row), '');
+  assert.match(turnReport(row).hint, /未记录工具是否可用/);
+  row.request_tool = 'disabled';
+  assert.match(turnReport(row).hint, /已停用/);
+  row.agent_tool = 'listed';
+  assert.match(turnReport(row).hint, /无法确认模型是否收到/);
+  assert.equal(toolEvidence(row), '准备请求时已停用，启动运行器时在列');
+  row.agent_tool = 'missing';
+  assert.match(turnReport(row).hint, /工具列表中没有/);
+  assert.equal(turnReport(row).reason, '未调用语音工具，无评分');
+  assert.equal(toolEvidence({ ...row, mode: 'simple' }), '');
+  assert.equal(toolEvidence({ ...row, request_tool: 'constructor', agent_tool: 'unknown' }), '');
+});
 
 test('response times come from the last required text and the actual voice interface', () => {
   const part = { stage: 'body', status: 'returned', at: 250, complete: false };
