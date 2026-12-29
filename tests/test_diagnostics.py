@@ -10,6 +10,63 @@ import test_sent_body as reply_cases
 
 
 class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_voice_tool_snapshots_follow_the_latest_request_and_its_own_agent(self):
+        _, rhythm, prompts, tool, _, event = reply_cases.ProductTests().stack()
+        voice = NS(name="send_voice_message", active=True)
+        other = NS(name="private_lookup")
+        shared = NS(tools=[voice, other])
+        req = NS(system_prompt="", func_tool=shared)
+        turn = NS(input=NS(event=event), emit=lambda _: None)
+        run = NS(context=NS(_output_turn=turn, send_to_user=True), messages=[], run_end_reason="",
+                 tools=NS(tools=[other]))
+        await prompts.inject_voice_prompt_scoped(event, req)
+        await tool.begin_voice_turn(event, run)
+        row, = rhythm.logs.export()
+        self.assertEqual((row["request_tool"], row["agent_tool"]), ("listed", "missing"))
+        self.assertNotIn("private_lookup", json.dumps(row))
+        self.assertIs(shared.tools[0], voice)
+
+        req.func_tool = None
+        await prompts.inject_voice_prompt_scoped(event, req)
+        run.context.send_to_user = False
+        await tool.begin_voice_turn(event, run)
+        run.context.send_to_user = True
+        turn.input.event = NS()
+        await tool.begin_voice_turn(event, run)
+        row, = rhythm.logs.export()
+        self.assertEqual(row["request_tool"], "missing")
+        self.assertIsNone(req.func_tool)
+        self.assertNotIn("agent_tool", row)
+
+        turn.input.event = event
+        req.func_tool = NS(tools=[NS(name=voice.name, active=False)])
+        run.tools = None
+        await prompts.inject_voice_prompt_scoped(event, req)
+        await tool.begin_voice_turn(event, run)
+        row, = rhythm.logs.export()
+        self.assertEqual((row["request_tool"], row["agent_tool"]), ("disabled", "missing"))
+        self.assertFalse(req.func_tool.tools[0].active)
+
+        # An older host with no observable tool set must not inherit earlier evidence.
+        del req.func_tool
+        run.tools = NS(tools=["unknown"])
+        await prompts.inject_voice_prompt_scoped(event, req)
+        await tool.begin_voice_turn(event, run)
+        row, = rhythm.logs.export()
+        self.assertNotIn("request_tool", row)
+        self.assertNotIn("agent_tool", row)
+        self.assertEqual(rhythm.decisions, {"eligible": 1})
+
+    async def test_no_tool_inventory_for_simple_or_blocked_turns(self):
+        for advanced in (False, True):
+            plans, rhythm, prompts, _, _, event = reply_cases.ProductTests().stack()
+            plans.get_enable_advanced_tts.return_value = advanced
+            rhythm.is_group_in_cooldown = lambda _: advanced
+            await prompts.inject_voice_prompt_scoped(event, NS(system_prompt="", func_tool=None))
+            row, = rhythm.logs.export()
+            self.assertNotIn("request_tool", row)
+            self.assertNotIn("agent_tool", row)
+
     async def test_text_completion_counts_only_the_required_parts_once_before_the_hook(self):
         _, rhythm, _, _, delivery, event = reply_cases.ProductTests().stack()
         first = reply_cases.Plain("第一段")

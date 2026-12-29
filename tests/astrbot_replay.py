@@ -187,6 +187,9 @@ async def replay(
         assert set(schema["properties"]) == set(schema["required"]) == fields
         assert ("独立、完整" in schema["properties"]["text"]["description"]) == (mode == "voice_only")
     assert ("独立、完整" in req.system_prompt) == (mode == "voice_only")
+    if problem == "tool_removed":
+        # Another host hook can remove the tool before the native runner starts.
+        req.func_tool.remove_tool("send_voice_message")
 
     expected_queries = 2 if problem == "query" or tool_body == "placeholder" else 1
 
@@ -203,7 +206,7 @@ async def replay(
             )
         if queries > expected_queries:
             raise AssertionError("extra model request")
-        if problem in ("text", "record_text", "record_mid_turn"):
+        if problem in ("text", "record_text", "record_mid_turn", "tool_removed"):
             return LLMResponse(role="assistant", completion_text=body)
         if fragmented and not tool:
             return LLMResponse(
@@ -448,6 +451,13 @@ async def replay(
     if problem == "stop_command":
         assert event.get_extra("agent_stop_requested") and not event.is_stopped(), label
     assert timeline.count("model") == expected_queries, label
+    if tool:
+        assert row["request_tool"] == "listed", label
+        assert row["agent_tool"] == ("missing" if problem == "tool_removed" else "listed"), label
+        if problem in ("text", "record_text", "record_mid_turn", "tool_removed", "fallback"):
+            assert row["status"] == "no_tool", (label, row)
+    else:
+        assert "request_tool" not in row and "agent_tool" not in row, label
     if problem in ("zero_probability", "full_probability"):
         selected = problem == "full_probability"
         steps = [s for s in row["steps"] if s["stage"] in ("decision", "mode", "probability")]
@@ -460,7 +470,7 @@ async def replay(
         assert row["status"] == ("sent" if selected else "probability"), (label, row)
     assert delivered_images == ([image] if image else []), (label, delivered_images)
     silent = problem in ("low_score", "missing_score", "zero_probability", "text", "missing_script", "code_only")
-    silent |= problem in ("record_text", "record_mid_turn")
+    silent |= problem in ("record_text", "record_mid_turn", "tool_removed")
     silent |= tool and problem == "fallback"
     assert timeline.count("synth") == int(not silent), label
     assert spoken == ([] if silent else [script]), (label, spoken)
@@ -572,7 +582,8 @@ async def check_settings():
 
 async def main():
     await check_settings()
-    cases = 0
+    await replay("text_then_voice", tool=True, buffer=False, problem="tool_removed")
+    cases = 1
     for mode in ("text_then_voice", "voice_then_text", "voice_only", "text_async_voice"):
         for tool in (True, False):
             for buffer in (False, True):

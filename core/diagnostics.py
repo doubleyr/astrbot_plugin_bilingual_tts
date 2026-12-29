@@ -42,6 +42,32 @@ def content(event, key, text):
         row["content"][key] = str(text)[:10000] + ("…（已截断）" if len(str(text)) > 10000 else "")
 
 
+def record_voice_tool(state, source, *, agent=False):
+    """Observe host tool lists only. Providers may still filter tools later."""
+    row = state.log
+    if row is None or state.mode != "tool" or state.decision != "eligible" or state.attempted:
+        return
+    # A later request can replace both observations before the final reply.
+    row.pop("agent_tool", None)
+    if not agent:
+        row.pop("request_tool", None)
+    key = "agent_tool" if agent else "request_tool"
+    tool_set = getattr(source, "tools" if agent else "func_tool", ...)
+    # An explicit None means no tools. Absent fields and unfamiliar formats
+    # give no evidence about whether the voice tool was available.
+    tools = [] if tool_set is None else getattr(tool_set, "tools", None)
+    if not isinstance(tools, list):
+        return
+    for tool in tools:
+        name = getattr(tool, "name", None)
+        if not isinstance(name, str):
+            return
+        if name == "send_voice_message":
+            row[key] = "listed" if getattr(tool, "active", True) else "disabled"
+            return
+    row[key] = "missing"
+
+
 def quote_matched(event, source_turn):
     """A turn may prepare multiple model requests for the same reply."""
     state = existing_reply(event)

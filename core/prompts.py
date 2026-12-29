@@ -17,7 +17,7 @@ from ..defaults import (
     VOICE_ONLY_SCRIPT,
     VOICE_RUBRIC,
 )
-from .diagnostics import quote_matched, step
+from .diagnostics import quote_matched, record_voice_tool, step
 from .plans import VoicePlans
 from .platforms import check_delivery_allowed
 from .rhythm import ConversationRhythm
@@ -112,7 +112,7 @@ class PromptBuilder:
             local_tool.parameters = {
                 "type": "object", "properties": props, "required": list(props), "additionalProperties": False,
             }
-            local_tool.description = "一次提交完整正文和台词，由插件决定是否合成语音。"
+            local_tool.description = "每轮最终答复的提交工具。按本轮指令一次提交完整正文和台词，由插件决定是否发声。"
             local_set = copy.copy(tool_set)
             local_set.tools = list(tools)
             local_set.tools[index] = local_tool
@@ -125,6 +125,7 @@ class PromptBuilder:
         split = plans.is_split_language_mode()
         lang = plans.get_target_language() if split else "与正文相同的语言"
         hint, guidance = VOICE_ONLY_SCRIPT if plans.get_output_mode() == "voice_only" else COMPANION_SCRIPT
+        # Only exceptional turn state and actual quotes need temporary context.
         if tool:
             try:
                 self._configure_voice_tool(req, smart=smart, script_hint=hint)
@@ -136,9 +137,6 @@ class PromptBuilder:
             tag = ('`<voice score="3">台词</voice>`。3 是问候示例，按实际场景填 1–5 的整数。'
                    if smart else '`<voice>台词</voice>`。')
             prompt = SIMPLE_PROMPT_TEMPLATE.format(tag=tag)
-        # Keep normal submission instructions in the stable system prefix. Only
-        # exceptional turn state and actual quotes need temporary context.
-        prompt += "\n[语音指令] 除非插件另有本轮语音状态限制，必须同时提交完整正文和台词。由插件决定是否发声。"
         if smart:
             prompt += "同时提交评分，低分也要提交。\n" + VOICE_RUBRIC
             if plans.get_enable_custom_judge() and (rule := plans.get_custom_judge_rules()):
@@ -205,6 +203,7 @@ class PromptBuilder:
             return
 
         self._check_eligibility(event, state, smart)
+        record_voice_tool(state, req)
         context = []
         quote = self.rhythm.match_quote(event)
         if quote:

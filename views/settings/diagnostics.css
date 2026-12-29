@@ -26,6 +26,24 @@
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0 6px;
 }
 .runtime .logActions h4 { margin-right: auto; }
+.runtime [data-filter-toggle], .runtime [data-collapse] { display: none; }
+.runtime [data-more] { width: 100%; margin: 0 0 16px; }
+.log-notices { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; }
+.filter-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.filter-summary:not(:empty) { margin: 8px 0; }
+.filter-summary button {
+  color: var(--strong); background: var(--tint); border-radius: var(--r-md);
+  max-width: 100%; min-height: 36px; padding: 6px 12px; font-size: 13px;
+}
+.filter-summary button[data-no-tool] { color: var(--warn); background: var(--warn-bg); }
+.filter-summary svg { width: 15px; height: 15px; }
+.tool-evidence { color: var(--dim); line-height: 1.6; }
+.tool-evidence strong { color: var(--ink); margin-right: 4px; }
+.turn-text { margin: 0 0 8px; padding: 0 12px; border-radius: var(--r-md); background: var(--field); }
+.turn-text dl { margin: 0; padding-bottom: 12px; }
+.turn-text dt { color: var(--dim); font-size: 13px; margin-bottom: 4px; }
+.turn-text dd { margin: 0; white-space: pre-wrap; line-height: 1.65; user-select: text; }
+.turn-text dd + dt { margin-top: 12px; }
 .runtime .logFilters {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 12px 0 4px;
 }
@@ -132,39 +150,81 @@
 .runtime .logDebug input { width: 16px; height: 16px; flex: none; }
 .runtime .logLimit input[type=number] { width: 80px; }
 .runtime [data-clear] { display: block; color: var(--danger); margin-top: 10px; }
-@media (max-width: 680px) {
-  .runtime { padding: 14px; }
-  .runtime .heading { gap: 7px; }
+@media (max-width: 940px) {
+  .runtime { padding: 0; margin: 0; background: none; border: 0; box-shadow: none; }
+  .runtime .heading { gap: 6px; margin-bottom: 8px; }
+  .runtime .heading h3 { font-size: 18px; }
+  .runtime :is(.btn, .filter-summary button, .logFilters select) { min-height: 44px; font-size: 14px; }
+  .runtime .btn { padding-inline: 10px; }
+  .runtime .logActions { margin: 0 0 4px; gap: 6px; }
+  .runtime .logActions h4 { font-size: 14px; }
+  .runtime .log-info span { display: none; }
+  .runtime [data-sensitive] { display: block; }
+  .runtime [data-filter-toggle], .runtime [data-collapse] { display: inline-flex; }
+  .runtime [data-collapse] { margin-left: 6px; }
+  .runtime [data-filter-toggle][aria-expanded=true] { background: var(--tint); border-color: var(--edge); }
+  .logActions:has([data-filter-toggle][aria-expanded=false]) ~ .logFilters { display: none; }
   .runtime .logFilters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .runtime .logFilters select { padding: 0 6px; }
-  .runtime li > details > summary {
-    grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; padding-right: 4px;
-    grid-template-areas: 'time duration more' 'info info info';
+  .runtime .logFilters select { padding: 0 8px; font-size: 16px; }
+  .runtime ol { overflow: visible; max-height: none; scrollbar-gutter: auto; margin-top: 0; }
+  .runtime li {
+    background: var(--paper); border: 1px solid var(--border); border-radius: var(--r-lg);
+    padding: 0 12px; margin-bottom: 10px; font-size: 14px; box-shadow: var(--shadow-sm);
   }
-  .runtime .turn-time { grid-area: time; display: flex; gap: 6px; align-items: center; }
-  .runtime .turn-duration { grid-area: duration; font-size: 12px; color: var(--dim); }
+  .runtime li:has(> details[open]) { border-color: var(--edge); }
+  .runtime li:not(:has(details)) { padding-block: 16px; }
+  .runtime li > details > summary {
+    grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; padding: 12px 0;
+    grid-template-areas: 'time duration more' 'info info info'; font-size: 14px; scroll-margin-top: 116px;
+  }
+  .runtime .turn-time { grid-area: time; display: flex; gap: 6px; align-items: center; font-size: 13px; }
+  .runtime .turn-time small { color: var(--strong); font-weight: 600; order: -1; }
+  .runtime .turn-duration {
+    grid-area: duration; display: flex; justify-content: flex-end; flex-wrap: wrap;
+    gap: 0 8px; font-size: 12px; color: var(--dim); min-width: 0;
+  }
   .runtime .turn-phase { display: block; margin-left: 0; }
   .runtime .turn-info { grid-area: info; }
-  .turn-context { display: grid; gap: 0 8px; grid-template-columns: minmax(0, 1fr) auto; }
+  .runtime .turn-result { order: -1; font-weight: 550; }
+  .runtime .turn-result b { font-size: 13px; }
+  .runtime li > details:not([open]) :is(.turn-hint, .turn-phase, .turn-context span) { display: none; }
+  .turn-context { display: grid; gap: 0 8px; grid-template-columns: minmax(0, 1fr) auto; font-size: 13px; }
+  .turn-context strong { font-weight: 400; color: var(--dim); }
   .turn-context span { grid-area: 2 / 1 / auto / -1; }
   .turn-more { grid-area: more; }
-  .turn-strip { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
-  .turn-strip button { min-height: 46px; }
+  .turn-more span { display: none; }
+  .turn-more::after { width: 7px; height: 7px; margin-left: 3px; }
+  .turn-keys { margin-top: 10px; }
+  .turn-strip { grid-template-columns: repeat(min(6, var(--turns)), minmax(0, 1fr)); gap: 4px; }
+  .turn-strip button { min-height: 44px; font-size: 13px; }
+  .runtime [data-panel] > summary { font-size: 15px; }
   .runtime [data-panel=scores] summary small { display: block; margin: 2px 0 0 16px; }
   .score-table th:first-child { width: 3em; }
   .score-table th:last-child, .score-table td:last-child { width: 5em; }
   .score-row td div { grid-template-columns: 1fr 2.2em; }
-  .turn-detail { margin-right: 0; }
+  .turn-detail { margin-inline: 0; border-top: 1px solid var(--line); padding-top: 10px; }
+  .runtime .turn-log summary { padding: 12px 0; font-size: 14px; }
+  .turn-text dd { font-size: 15px; }
+  .runtime .turn-text summary { padding: 12px 0; }
+  .runtime pre { font-size: 14px; padding: 10px; }
+  .runtime :is(.turn-hint, .turn-flow small, .tool-evidence) { font-size: 13px; }
+  .tool-evidence { margin-bottom: 6px; }
   .turn-flow { grid-template-columns: 1fr; gap: 10px; padding: 6px 0 14px; }
   .turn-flow > div { grid-template-columns: 28px auto 1fr; gap: 9px; justify-items: start; text-align: left; }
   .turn-flow > div:not(:last-child)::after { top: calc(50% + 16px); left: 13px; width: 2px; height: calc(100% - 22px); }
   .turn-spans { padding: 10px; }
-  .turn-spans [data-span], .span-axis { grid-template-columns: 5em 1fr 5em; gap: 4px; }
+  .turn-spans [data-span], .span-axis { grid-template-columns: 6em minmax(0, 1fr) 5em; gap: 4px; }
   .runtimeValues { grid-template-columns: 1fr; }
   .runtimeValues > div { padding: 10px; }
   .runtimeValues strong { font-size: 17px; }
   .distributions { grid-template-columns: 1fr; gap: 18px; }
 }
 @media (max-width: 380px) {
-  .turn-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .turn-strip { grid-template-columns: repeat(min(4, var(--turns)), minmax(0, 1fr)); }
+  .runtime .btn { padding-inline: 7px; }
+  .runtime .logActions svg { display: none; }
+}
+@media (max-width: 940px) and (max-height: 500px) {
+  main:has(#general:not([hidden])) > header { position: static; }
+  .runtime li > details > summary { scroll-margin-top: 10px; }
 }

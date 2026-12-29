@@ -11,6 +11,28 @@ export const groups = {
 
 export const validRating = n => Number.isInteger(n) && n >= 1 && n <= 5;
 
+// These are host-side observations. Providers can still omit tools later.
+const toolStates = { listed: '在列', missing: '未在列', disabled: '已停用' };
+export function toolEvidence(row) {
+  if (row.mode !== 'tool') return '';
+  const checkpoints = [['准备请求', row.request_tool], ['启动运行器', row.agent_tool]];
+  return checkpoints.filter(([, state]) => Object.hasOwn(toolStates, state))
+    .map(([name, state]) => name + '时' + toolStates[state]).join('，');
+}
+
+function missingToolHint(row) {
+  switch (row.agent_tool ?? row.request_tool) {
+    case 'disabled':
+      return '语音工具已停用。检查 AstrBot 工具开关和当前人格的工具权限。';
+    case 'missing':
+      return '工具列表中没有语音工具。检查 AstrBot 插件开关和当前人格的工具权限。';
+    case 'listed':
+      return '宿主列出了语音工具，无法确认模型是否收到。请检查模型的工具调用能力及 AstrBot 的 full 模式。';
+    default:
+      return '本轮要求提交台词，未记录工具是否可用。请检查当前人格的工具权限和模型的工具调用能力。';
+  }
+}
+
 // Read the final submission even when a snapshot still carries the outcome of
 // an earlier tool call. An explicit skip or delivery result takes precedence.
 export function submission({ steps, status }) {
@@ -115,7 +137,8 @@ export function turnReport(row) {
       const decision = step('decision');
       const smart = Number.isFinite(decision?.threshold) || row.tier;
       const reason = row.status === 'no_tool' ? '未调用语音工具' : '未提供有效语音标签';
-      const hint = decision?.status === 'eligible' ? '本轮要求提交台词，请检查模型是否按指定模式输出。' : '';
+      const hint = decision?.status !== 'eligible' ? '' : status === 'no_tool'
+        ? missingToolHint(row) : '本轮要求提交台词，请检查模型是否按指定模式输出。';
       result = ['text', smart ? reason + '，无评分' : reason, hint];
       break;
     }

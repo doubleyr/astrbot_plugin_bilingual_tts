@@ -1,7 +1,7 @@
-import { groups, responseStats, turnReport } from './turn-report.js';
+import { groups, responseStats, toolEvidence, turnReport } from './turn-report.js';
 import { phaseSpans, scoreStats, turnFlow } from './turn-visuals.js';
 import { outputs, tendencies } from './models.js';
-import { copyFieldSelection, esc } from './components.js';
+import { copyFieldSelection, esc, icon, mobile } from './components.js';
 import { state, targetIndex } from './store.js';
 import { flushChanges } from './sync.js';
 import { bridge, bounded } from './bridge.js';
@@ -57,6 +57,8 @@ const fields = {
   parts: '本次文字段数', required: '总段数', error: '异常', detail: '详情',
 };
 const label = key => Object.hasOwn(labels, key) ? labels[key] : key;
+const pageSize = 12;
+const transcripts = [['body', '正文'], ['script', '原台词'], ['spoken', '朗读内容']];
 function recording(row) {
   if (!row.content_enabled) return '本轮未开启记录';
   const { body, script, spoken } = row.content || {};
@@ -70,12 +72,14 @@ function milestones({ text, voice }) {
 }
 function describe(row, report) {
   const times = milestones(report.times);
+  const evidence = toolEvidence(row);
   const lines = [
     '#' + row.id + '  ' + new Date(row.at).toLocaleString() + '  ' + groups[report.group] + '  记录时长 ' + duration(row.ms),
     report.reason,
     ...(times.length ? ['接口返回  ' + times.join('  ')] : []),
     ['Bot ' + row.bot, row.chat, row.persona, row.plan, row.preset_name, row.preset,
       label(row.mode), row.tier, label(row.output)].filter(Boolean).join(' · '),
+    ...(evidence ? ['语音工具  ' + evidence] : []),
     '正文与台词  ' + recording(row),
   ];
   for (const s of row.steps) {
@@ -96,7 +100,7 @@ function describe(row, report) {
     lines.push(['+' + s.at + ' ms', stages[s.stage], status, elapsed,
       ...values].filter(Boolean).join('  '));
   }
-  for (const [k, title] of [['body', '正文'], ['script', '原台词'], ['spoken', '朗读内容']]) {
+  for (const [k, title] of transcripts) {
     if (row.content?.[k]) lines.push(title + '  ' + row.content[k]);
   }
   if (row.status === 'sent') lines.push('客户端是否收到或播放，需在聊天端核对。');
@@ -130,7 +134,7 @@ const markers = {
   returned: '✓', skipped: '–', text: 'T', progress: '…', attention: '!', error: '×', unknown: '?',
 };
 function recentStrip(rows, reports) {
-  const recent = rows.slice(0, 12);
+  const recent = rows.slice(0, pageSize);
   if (!recent.length) return '';
   const counts = new Map();
   const buttons = recent.map((row, index) => {
@@ -145,7 +149,7 @@ function recentStrip(rows, reports) {
   const legend = [...counts].map(([kind, count]) =>
     `<span data-group="${kind}"><b aria-hidden="true">${markers[kind]}</b>${groups[kind] || results[kind]} ${count}</span>`);
   return `<div class="turn-keys"><strong>最近 ${recent.length} 轮</strong>${legend.join('')}</div>
-    <div class="turn-strip" role="group" aria-label="从旧到新，选择轮次查看详情">${buttons.reverse().join('')}</div>`;
+    <div class="turn-strip" style="--turns:${recent.length}" role="group" aria-label="从旧到新，选择轮次查看详情">${buttons.reverse().join('')}</div>`;
 }
 
 function scorePanel(rows) {
@@ -171,10 +175,12 @@ function scorePanel(rows) {
 
 const symbols = { ok: '✓', warn: '?', error: '!', skip: '–', pending: '…', idle: '·' };
 function turnVisuals(row, report) {
+  const evidence = toolEvidence(row);
   const nodes = turnFlow(row).map(({ label, value, state }) =>
     `<div data-state="${state}"><span aria-hidden="true">${symbols[state]}</span>
       <strong>${esc(label)}</strong><small>${esc(value)}</small></div>`);
-  const flow = `<div class="turn-flow">${nodes.join('')}</div>`;
+  const flow = (evidence ? `<div class="tool-evidence"><strong>语音工具</strong> ${esc(evidence)}</div>` : '')
+    + `<div class="turn-flow">${nodes.join('')}</div>`;
   const { spans } = report;
   if (!spans.length) return flow;
   const end = row.steps.reduce((max, step) => Math.max(max, number(step.at)), number(row.ms));
@@ -186,6 +192,17 @@ function turnVisuals(row, report) {
   const output = outputs[row.output]?.label;
   return flow + `<div class="turn-spans"><h4>阶段耗时 <small>${output ? esc(output) + ' · ' : ''}从本轮开始计时</small></h4>${bars.join('')}
     <div class="span-axis"><div><span>0 ms</span><span>${duration(end)}</span></div></div></div>`;
+}
+
+function recordedText(row) {
+  if (!row.content_enabled || !row.content) return '';
+  const parts = transcripts.filter(([key]) => row.content[key]);
+  if (!parts.length) return '';
+  const lines = parts.map(([key, name]) => {
+    const text = key === 'spoken' && row.content.spoken === row.content.script ? '同原台词' : row.content[key];
+    return `<dt>${name}</dt><dd>${esc(text)}</dd>`;
+  });
+  return `<details class="turn-text"><summary>${recording(row)}</summary><dl>${lines.join('')}</dl></details>`;
 }
 
 const chatName = id => (id && targetIndex.sessions.get(id)?.label) || id;
@@ -206,11 +223,12 @@ function turnHtml(row, index, report) {
       <span class="turn-result"><b data-group="${group}">${groups[group]}</b>${esc(reason)}${phase
         ? `<small class="turn-phase">最久 · ${phase}</small>` : ''}</span>
       ${report.reference ? `<small class="turn-reference">${esc(report.reference)}</small>` : ''}
-      ${hint ? `<small>${esc(hint)}</small>` : ''}
+      ${hint ? `<small class="turn-hint">${esc(hint)}</small>` : ''}
     </span>
     <span class="turn-duration">${times.length ? times.map(t => `<span>${t}</span>`).join('') : '记录 ' + duration(row.ms)}</span>
-    <span class="turn-more">详情</span>
-    </summary><button class="btn soft" type="button">复制本轮</button></details></li>`;
+    <span class="turn-more"><span>详情</span></span>
+    </summary><button class="btn soft" type="button" data-copy-turn>复制本轮</button>
+    <button class="btn" type="button" data-collapse>收起本轮 ${icon('up')}</button></details></li>`;
 }
 function latencyTable(latency) {
   const rows = [['text', '文字'], ['voice', '语音']].map(([channel, name]) => {
@@ -235,7 +253,7 @@ function panels(data) {
     <div class="distributions">${distribution('模型回复前检查', decisions, data.decisions)}
       ${distribution('语音处理', results, data.counts)}
       ${distribution('合成前跳过', { ...decisions, ...skips, blocked: results.blocked }, data.skips)}</div>
-    <p>本次加载以来的累计数据不受筛选影响。</p>
+    <p>本次加载以来的累计数据不受筛选影响。仅保留最近 200 轮，重载清空。导出前自动刷新。</p>
     </details>
     <details data-panel="environment"><summary>环境检查${warnings.length ? `<b>${warnings.length} 项提醒</b>` : ''}</summary>
       ${environmentHtml(data.environment)}
@@ -323,6 +341,7 @@ export function mountDiagnostics(parent) {
   const status = section.querySelector('[role=status]');
   const filters = { bot: '全部 Bot', chat: '全部会话', plan: '全部方案', status: '全部结果' };
   const selected = {};
+  let filtersOpen = false;
   function render(data) {
     const rows = data.recent;
     const reports = new Map(rows.map(row => {
@@ -352,13 +371,14 @@ export function mountDiagnostics(parent) {
         ${missing ? option(value, previous + '（无匹配）') : ''}${choices}</select>`;
     });
     root.innerHTML = `<div class="logActions"><h4>最近对话 <small data-count></small></h4>
-      <button class="btn soft" data-export>导出全部日志</button></div>
-      <small>用时算到接口返回，送达以聊天端为准。留最近 200 轮，重载清空，导出前自动刷新。${data.debug ? '正在记录正文和台词。' : ''}</small>
-      <div class="logFilters">${selects.join('')}</div>
-      <small data-sensitive hidden>当前记录含正文或台词。</small>
+      <button type="button" class="btn" data-filter-toggle aria-controls="turn-filters" aria-expanded="${filtersOpen}">${icon('sliders')}筛选</button>
+      <button type="button" class="btn soft" data-export>导出全部日志</button></div>
+      <small class="log-info">用时算到接口返回，送达以聊天端为准。<span>留最近 200 轮，重载清空，导出前自动刷新。</span></small>
+      <div class="logFilters" id="turn-filters">${selects.join('')}</div>
+      <div class="log-notices"><div class="filter-summary"></div><small data-sensitive hidden></small></div>
       <div class="recent-turns"></div>
       <details data-panel="scores"></details>
-      <ol></ol>${panels(data)}`;
+      <ol></ol><button class="btn" data-more hidden></button>${panels(data)}`;
     for (const el of root.querySelectorAll('[data-panel]')) el.open = open.includes(el.dataset.panel);
     root.querySelector('input[type=number]').onchange = e => {
       const n = e.target.valueAsNumber;
@@ -374,6 +394,13 @@ export function mountDiagnostics(parent) {
     const recent = root.querySelector('.recent-turns');
     const scores = root.querySelector('[data-panel=scores]');
     const exportButton = root.querySelector('[data-export]');
+    const filterToggle = root.querySelector('[data-filter-toggle]');
+    const summary = root.querySelector('.filter-summary');
+    const more = root.querySelector('[data-more]');
+    filterToggle.onclick = () => {
+      filtersOpen = !filtersOpen;
+      filterToggle.setAttribute('aria-expanded', String(filtersOpen));
+    };
     let shown, filtered, latency;
     // Expanded debug records may contain 30,000 characters each. Materialize
     // one at a time. Copy and export always use the complete record.
@@ -383,33 +410,77 @@ export function mountDiagnostics(parent) {
       const row = shown[item.dataset.index];
       const detail = document.createElement('div');
       detail.className = 'turn-detail';
-      detail.innerHTML = turnVisuals(row, reports.get(row)) + '<details class="turn-log"><summary>本轮日志</summary><pre></pre></details>';
+      detail.innerHTML = recordedText(row) + turnVisuals(row, reports.get(row))
+        + '<details class="turn-log"><summary>本轮日志</summary><pre></pre></details>';
       const pre = detail.querySelector('pre');
       pre.textContent = describe(row, reports.get(row));
-      item.querySelector('button').before(detail);
+      item.querySelector('[data-copy-turn]').before(detail);
       return pre;
     }
     list.addEventListener('toggle', e => {
       const item = e.target;
       if (!item.matches('details[data-index]')) return;
-      if (item.open) detailFor(item);
+      if (item.open) {
+        detailFor(item);
+        if (mobile.matches) item.querySelector('summary').scrollIntoView({ block: 'start' });
+      } else {
+        for (const inner of item.querySelectorAll('details[open]')) inner.open = false;
+      }
       recent.querySelector(`[data-index="${item.dataset.index}"]`)?.setAttribute('aria-expanded', String(item.open));
     }, true);
     recent.onclick = e => {
       const button = e.target.closest('button[data-index]');
       if (!button) return;
       const item = list.children[button.dataset.index].firstElementChild;
+      const wasOpen = item.open;
       item.open = true;
-      detailFor(item);
-      const summary = item.querySelector('summary');
-      summary.focus({ preventScroll: true });
-      list.scrollTop += summary.getBoundingClientRect().top - list.getBoundingClientRect().top;
-      list.scrollIntoView({ block: 'nearest' });
+      const target = item.querySelector('summary');
+      target.focus({ preventScroll: true });
+      if (mobile.matches) {
+        if (wasOpen) target.scrollIntoView({ block: 'start' });
+      } else {
+        detailFor(item);
+        list.scrollTop += target.getBoundingClientRect().top - list.getBoundingClientRect().top;
+        list.scrollIntoView({ block: 'nearest' });
+      }
+    };
+    // Only the visible list is paged. Export, scores and timings always use
+    // the entire selection, including turns the user hasn't scrolled to yet.
+    function showMore() {
+      const start = list.children.length;
+      const batch = start || mobile.matches ? pageSize : shown.length;
+      list.insertAdjacentHTML('beforeend', shown.slice(start, start + batch).map((row, i) =>
+        turnHtml(row, start + i, reports.get(row))).join(''));
+      const left = shown.length - list.children.length;
+      more.hidden = !left;
+      more.textContent = `再显示 ${Math.min(pageSize, left)} 轮（剩余 ${left} 轮）`;
+    }
+    more.onclick = () => {
+      const start = list.children.length;
+      showMore();
+      list.children[start].querySelector('summary').focus({ preventScroll: true });
+    };
+    summary.onclick = e => {
+      const button = e.target.closest('button');
+      if (!button) return;
+      const key = button.dataset.remove || 'status';
+      selected[key] = button.hasAttribute('data-remove') ? '' : 'no_tool';
+      root.querySelector(`[data-filter="${key}"]`).value = selected[key];
+      filter();
     };
     function filter() {
-      filtered = Object.values(selected).some(Boolean);
-      shown = rows.filter(row => Object.entries(selected).every(([k, v]) =>
-        !v || filterValue(row, k) === v || (k === 'status' && v === 'group-' + reports.get(row).group)));
+      const active = Object.keys(selected).filter(k => selected[k]);
+      filtered = active.length > 0;
+      const scope = rows.filter(row => active.every(k => k === 'status' || row[k] === selected[k]));
+      shown = scope.filter(row => !selected.status || filterValue(row, 'status') === selected.status ||
+        selected.status === 'group-' + reports.get(row).group);
+      const missing = scope.filter(row => filterValue(row, 'status') === 'no_tool').length;
+      const chips = active.map(k => {
+        const name = root.querySelector(`[data-filter="${k}"]`).selectedOptions[0].textContent;
+        return `<button type="button" data-remove="${k}" aria-label="取消筛选 ${esc(name)}"><span class="cut">${esc(name)}</span>${icon('x')}</button>`;
+      });
+      if (missing && !selected.status) chips.push(`<button type="button" data-no-tool>未调用语音工具 ${missing} 轮 ${icon('right')}</button>`);
+      summary.innerHTML = chips.join('');
       exportButton.textContent = filtered ? '导出筛选记录' : '导出全部日志';
       root.querySelector('[data-count]').textContent = shown.length + ' 轮';
       const visible = shown.map(row => reports.get(row));
@@ -418,9 +489,13 @@ export function mountDiagnostics(parent) {
       scores.hidden = !scores.firstElementChild;
       latency = { text: responseStats(visible, 'text'), voice: responseStats(visible, 'voice') };
       root.querySelector('.turn-latency').innerHTML = latencyTable(latency);
-      root.querySelector('[data-sensitive]').hidden = !shown.some(row => row.content && Object.keys(row.content).length);
-      list.innerHTML = shown.map((row, i) => turnHtml(row, i, reports.get(row))).join('')
-        || `<li>${rows.length ? '暂无匹配记录。' : '还没有对话记录。发送消息后，点刷新查看。'}</li>`;
+      const sensitive = root.querySelector('[data-sensitive]');
+      const hasContent = shown.some(row => row.content && Object.keys(row.content).length);
+      sensitive.hidden = !hasContent && !data.debug;
+      sensitive.textContent = data.debug ? '正在记录正文和台词。' : '当前记录含正文或台词。';
+      list.replaceChildren();
+      showMore();
+      if (!shown.length) list.innerHTML = `<li>${rows.length ? '暂无匹配记录。' : '还没有对话记录。发送消息后，点刷新查看。'}</li>`;
       list.scrollTop = 0;
     }
     filter();
@@ -436,6 +511,13 @@ export function mountDiagnostics(parent) {
       const button = e.target.closest('button');
       if (!button) return;
       const item = button.closest('details');
+      if (button.hasAttribute('data-collapse')) {
+        item.open = false;
+        const target = item.querySelector('summary');
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: 'start' });
+        return;
+      }
       const text = detailFor(item).textContent;
       if (button.hasAttribute('data-save-turn')) {
         saveFile('tts-turn-' + shown[item.dataset.index].id + '.txt', text, 'text/plain;charset=utf-8');
