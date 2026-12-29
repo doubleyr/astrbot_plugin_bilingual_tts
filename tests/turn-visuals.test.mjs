@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { phaseSpans, scoreStats, turnFlow } from '../views/settings/turn-visuals.js';
+import { phaseSpans, ratingFor, scoreStats, turnFlow } from '../views/settings/turn-visuals.js';
 import { turnReport } from '../views/settings/turn-report.js';
 
 const decision = { stage: 'decision', status: 'eligible', threshold: 3, probability: null };
@@ -24,14 +24,38 @@ test('one score per eligible smart submission, including low scores and later de
     { status: 'disabled', steps: [{ ...decision, status: 'disabled' }, mode(1)] },
     { status: 'no_tag', steps: [{ ...decision, threshold: null, probability: 0 }, skip('no_tag')] },
   ];
-  assert.deepEqual(scoreStats(rows), { counts: [1, 1, 1, 1, 2], missing: 2, invalid: 1 });
-  assert.deepEqual(scoreStats([]), { counts: [0, 0, 0, 0, 0], missing: 0, invalid: 0 });
+  assert.deepEqual(scoreStats(rows), { counts: [1, 1, 1, 1, 2], passed: 4, failed: 2, missing: 2, invalid: 1 });
+  assert.deepEqual(scoreStats([]), { counts: [0, 0, 0, 0, 0], passed: 0, failed: 0, missing: 0, invalid: 0 });
   for (const value of [0, 6, 2.5, '3', false, null]) {
     const invalid = turn('score', mode(value), skip('score'));
+    assert.equal(ratingFor(invalid), null);
     assert.equal(turnReport(invalid).group, 'attention');
     assert.equal(scoreStats([invalid]).invalid, 1);
     assert.match(turnFlow(invalid)[2].value, /无有效评分/);
   }
+});
+
+test('score totals and drill-down use each turn’s own threshold and last submission', () => {
+  const rows = [
+    { status: 'score', steps: [{ ...decision, threshold: 4 }, mode(3), skip('score')] },
+    turn('synthesis', mode(1, 'unfinished'), mode(3), { stage: 'synthesis', status: 'failed' }),
+    { status: 'sent', steps: [{ ...decision, threshold: 1 }, mode(3, 'simple')] },
+    turn('blocked', mode(5), { stage: 'delivery', status: 'blocked' }),
+  ];
+  assert.deepEqual(rows.map(ratingFor), [
+    { score: 3, met: false }, { score: 3, met: true }, { score: 3, met: true }, { score: 5, met: true },
+  ]);
+  assert.deepEqual(scoreStats(rows), { counts: [0, 0, 3, 0, 1], passed: 3, failed: 1, missing: 0, invalid: 0 });
+  for (const row of [
+    ...[0, 6, 2.5, '3', null].map(threshold => ({ status: 'sent', steps: [{ ...decision, threshold }, mode(5)] })),
+    { status: 'sent', steps: [{ ...decision, probability: 0 }, mode(5)] },
+    turn('blocked', mode(4), skip('blocked')), turn('unsupported_platform', mode(4), skip('unsupported_platform')),
+    turn('unfinished', mode(4, 'unfinished')),
+  ]) {
+    assert.equal(ratingFor(row), null);
+    assert.deepEqual(scoreStats([row]), scoreStats([]));
+  }
+  assert.equal(ratingFor(turn('no_tool', skip('no_tool'))), null);
 });
 
 test('only a later submission resumes an unfinished turn, until a final outcome is recorded', () => {
@@ -63,7 +87,9 @@ test('a blank script is missing even with a score, while a cleaned-away script k
   assert.equal(turnReport(cleaned).group, 'attention');
   const rows = [blank, turn('short', mode(null), skip('short')), cleaned,
     { ...blank, steps: [random, mode(null), skip('short')] }];
-  assert.deepEqual(scoreStats(rows), { counts: [0, 0, 0, 1, 0], missing: 2, invalid: 0 });
+  assert.equal(ratingFor(blank), null);
+  assert.deepEqual(ratingFor(cleaned), { score: 4, met: true });
+  assert.deepEqual(scoreStats(rows), { counts: [0, 0, 0, 1, 0], passed: 1, failed: 0, missing: 2, invalid: 0 });
 });
 
 test('flow separates an absent submission from a legitimate low score without reading private content', () => {

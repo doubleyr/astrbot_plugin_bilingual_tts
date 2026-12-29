@@ -1,13 +1,27 @@
 import { submission, turnReport, validRating } from './turn-report.js';
 
+// Use the threshold from this turn. A later synthesis or delivery failure
+// does not undo the score, but a pre-scoring rejection never reached it.
+function rating({ smart, submitted, skip, mode, decision }) {
+  if (!smart || !submitted || skip === 'blocked' || skip === 'unsupported_platform' || !validRating(mode.score)) return null;
+  return { score: mode.score, met: mode.score >= decision.threshold };
+}
+
+export function ratingFor(row) {
+  return rating(submission(row));
+}
+
 export function scoreStats(rows) {
-  const stats = { counts: [0, 0, 0, 0, 0], missing: 0, invalid: 0 };
+  const stats = { counts: [0, 0, 0, 0, 0], passed: 0, failed: 0, missing: 0, invalid: 0 };
   for (const row of rows) {
-    const { mode, smart, skip, missing, submitted } = submission(row);
-    if (!smart) continue;
-    if (missing) stats.missing++;
-    else if (submitted && validRating(mode.score)) stats.counts[mode.score - 1]++;
-    else if (submitted && skip === 'score') stats.invalid++;
+    const info = submission(row);
+    if (!info.smart) continue;
+    const result = rating(info);
+    if (result) {
+      stats.counts[result.score - 1]++;
+      stats[result.met ? 'passed' : 'failed']++;
+    } else if (info.missing) stats.missing++;
+    else if (info.submitted && info.skip === 'score') stats.invalid++;
   }
   return stats;
 }
@@ -35,15 +49,16 @@ function modelNode({ decision, mode, skip, eligible, missing, empty, submitted }
   return eligible && pending ? ['等待提交', 'pending'] : unknown;
 }
 
-function judgmentNode({ decision, mode, skip, eligible, smart, missing, submitted }, probability) {
+function judgmentNode(info, probability) {
+  const { decision, skip, eligible, smart, missing, submitted } = info;
   if (!Object.hasOwn(checks, decision?.status)) return unknown;
   if (missing || !eligible) return idle;
   if (skip === 'blocked' || skip === 'unsupported_platform') return ['检查未通过', 'warn'];
   if (smart) {
     if (!submitted) return idle;
-    if (!validRating(mode.score)) return skip === 'score' ? ['无有效评分', 'warn'] : unknown;
-    const low = mode.score < decision.threshold;
-    return [`${mode.score} 分${low ? '低于' : '达到'}门槛 ${decision.threshold} 分`, low ? 'skip' : 'ok'];
+    const result = rating(info);
+    if (!result) return skip === 'score' ? ['无有效评分', 'warn'] : unknown;
+    return [`${result.score} 分${result.met ? '达到' : '低于'}门槛 ${decision.threshold} 分`, result.met ? 'ok' : 'skip'];
   }
   const chance = decision.probability;
   if (!Number.isFinite(chance)) return unknown;
