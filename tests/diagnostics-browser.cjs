@@ -467,6 +467,7 @@ test('recent turns open the right filtered record on a narrow screen and clear o
     }));
   });
   await page.click('[aria-label=刷新运行诊断]');
+  await page.click('[data-map-toggle]');
   await page.waitForSelector('.turn-strip [data-turn-id="24"]');
   const turns = () => page.locator('.turn-strip button[data-turn-id]').evaluateAll(
     buttons => buttons.map(b => Number(b.dataset.turnId)));
@@ -535,6 +536,7 @@ test('score counts and threshold totals follow the filtered turns through an exp
     ];
   });
   await page.click('[aria-label=刷新运行诊断]');
+  await page.click('[data-map-toggle]');
   await page.waitForSelector('.turn-strip [data-turn-id="16"]');
   await page.click('[data-panel=scores] summary');
   const scores = () => page.locator('.score-row[data-score]').evaluateAll(rows => rows.map(row => [
@@ -646,6 +648,7 @@ test('mobile tool shortcut, sticky header and collapse keep the selected turn in
   await page.click('[data-export]');
   await page.waitForFunction(() => window.downloaded);
   assert.deepEqual(await page.evaluate(() => downloaded.recent.map(r => r.id)), [4, 1]);
+  await page.click('[data-map-toggle]');
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 680 });
     await page.click('[data-turn-id="1"]');
@@ -734,4 +737,81 @@ test('recorded text needs an explicit tap and is readable without opening the ra
   await summary.click();
   assert.ok(await text.locator('dd').first().isHidden());
   assert.doesNotMatch(await first.innerText(), /只作文本|晚安/);
+});
+
+test('mobile turn controls follow filtered records across batches and stop at each end', async t => {
+  const page = await openDiagnostics(t, true);
+  await page.evaluate(() => {
+    const base = snapshot.recent[0];
+    snapshot.recent = Array.from({ length: 15 }, (_, i) => ({
+      ...base, id: 15 - i, chat: i === 12 ? '其他会话' : base.chat,
+    }));
+  });
+  await page.click('[aria-label=刷新运行诊断]');
+  await page.click('[data-filter-toggle]');
+  await page.selectOption('[data-filter=chat]', 'native:GroupMessage:123');
+  await page.click('[data-filter-toggle]');
+  const rows = page.locator('.runtime li > details[data-index]');
+  const open = page.locator('.runtime li > details[data-index][open]');
+  const nav = open.locator('.turn-nav');
+  async function checkTurn(id) {
+    await nav.waitFor();
+    assert.deepEqual(await open.locator('.turn-time small').allTextContents(), ['#' + id]);
+    assert.equal(await nav.locator('[data-newer]').isDisabled(), id === 15);
+    assert.equal(await nav.locator('[data-older]').isDisabled(), id === 1);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  assert.equal(await rows.count(), 12);
+  const expand = rows.first().locator('.turn-more');
+  const box = await expand.boundingBox();
+  assert.ok(box.width >= 44 && box.height >= 44);
+  await expand.click();
+  await checkTurn(15);
+  await open.locator('[data-collapse]').click();
+  await rows.nth(11).locator(':scope > summary').click();
+  await checkTurn(4);
+  await nav.locator('[data-older]').click();
+  await checkTurn(2);
+  assert.equal(await rows.count(), 14);
+  await nav.locator('[data-older]').click();
+  await checkTurn(1);
+  await nav.locator('[data-newer]').click();
+  await checkTurn(2);
+  await nav.locator('[data-newer]').click();
+  await checkTurn(4);
+});
+
+test('overview counts whole turns, scopes by chat and toggles a result without shrinking the chart', async t => {
+  const page = await openDiagnostics(t, true);
+  const ring = page.locator('.outcome-ring');
+  const total = ring.locator('strong');
+  const rows = page.locator('.runtime li > details');
+  const key = page.locator('[data-outcome=group-attention]');
+  assert.equal(await total.innerText(), '7');
+  assert.ok(await ring.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  assert.match(await ring.evaluate(el => getComputedStyle(el, '::after').backgroundImage), /linear-gradient/);
+  assert.equal(await key.locator('strong').innerText(), '3');
+  await key.click();
+  assert.equal(await key.getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.inputValue('[data-filter=status]'), 'group-attention');
+  assert.equal(await total.innerText(), '7');
+  assert.equal(await rows.count(), 3);
+  await page.click('[data-export]');
+  await page.waitForFunction(() => window.downloaded);
+  assert.deepEqual(await page.evaluate(() => downloaded.recent.map(r => r.id)), [7, 6, 5]);
+  await key.click();
+  assert.equal(await rows.count(), 7);
+  await page.click('[data-filter-toggle]');
+  await page.selectOption('[data-filter=chat]', 'native:GroupMessage:123');
+  assert.equal(await total.innerText(), '1');
+  assert.equal(await page.locator('[data-outcome=group-returned] small').innerText(), '100%');
+  assert.match(await ring.evaluate(el => getComputedStyle(el).backgroundImage), /conic-gradient/);
+  await page.click('[data-remove=chat]');
+  assert.equal(await total.innerText(), '7');
+  await page.evaluate(() => { snapshot.recent = []; });
+  await page.click('[aria-label=刷新运行诊断]');
+  await page.waitForSelector('.outcome-keys button', { state: 'detached' });
+  assert.equal(await total.innerText(), '0');
+  assert.ok(await page.isDisabled('[data-map-toggle]'));
+  assert.doesNotMatch(await page.innerText('.run-overview'), /NaN|Infinity/);
 });
