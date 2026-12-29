@@ -26,6 +26,39 @@ export function scoreStats(rows) {
   return stats;
 }
 
+const validProbability = n => Number.isInteger(n) && n >= 0 && n <= 100;
+
+// prepare_line makes at most one decision per turn. The recorded outcome
+// survives later failures, including cleaning, synthesis and delivery.
+function drawOutcome(steps) {
+  return steps.find(s => s.stage === 'probability' && (s.status === 'selected' || s.status === 'missed'))?.status;
+}
+
+export function probabilityFor(row) {
+  const { decision, eligible, missing, skip } = submission(row);
+  if (!eligible || !validProbability(decision.probability)) return null;
+  const value = decision.probability;
+  if (missing) return { value, outcome: 'missing' };
+  if (skip === 'blocked' || skip === 'unsupported_platform') return { value, outcome: 'other' };
+  return { value, outcome: drawOutcome(row.steps) ?? 'other' };
+}
+
+export function probabilityStats(rows) {
+  const counts = () => ({ total: 0, selected: 0, missed: 0, missing: 0, other: 0 });
+  const stats = counts(), groups = new Map();
+  for (const row of rows) {
+    const result = probabilityFor(row);
+    if (!result) continue;
+    const { value, outcome } = result;
+    if (!groups.has(value)) groups.set(value, { value, ...counts() });
+    for (const bucket of [stats, groups.get(value)]) {
+      bucket.total++;
+      bucket[outcome]++;
+    }
+  }
+  return { ...stats, groups: [...groups.values()].sort((a, b) => a.value - b.value) };
+}
+
 const checks = {
   eligible: ['已通过', 'ok'],
   disabled: ['语音已关闭', 'skip'],
@@ -61,7 +94,7 @@ function judgmentNode(info, probability) {
     return [`${result.score} 分${result.met ? '达到' : '低于'}门槛 ${decision.threshold} 分`, result.met ? 'ok' : 'skip'];
   }
   const chance = decision.probability;
-  if (!Number.isFinite(chance)) return unknown;
+  if (!validProbability(chance)) return unknown;
   if (probability === 'missed') return [chance === 0 ? '0% · 跳过' : chance + '% · 未抽中', 'skip'];
   if (probability === 'selected') return [chance === 100 ? '100% · 通过' : chance + '% · 抽中', 'ok'];
   return submitted ? unknown : idle;
@@ -111,7 +144,7 @@ export function turnFlow(row) {
   const info = submission(row);
   const pending = info.status === 'pending' || info.status === 'waiting_body';
   const check = info.decision?.status;
-  const probability = row.steps.find(s => s.stage === 'probability')?.status;
+  const probability = drawOutcome(row.steps);
   const synthesis = synthesisNode(row, info.skip, pending);
   const sending = sendNode(row, pending, synthesis[1] === 'ok');
   const progressed = synthesis !== idle || sending !== idle || probability != null;

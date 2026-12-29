@@ -2,18 +2,31 @@ import { esc, icon } from './components.js';
 import { groups } from './turn-report.js';
 
 const fields = {
-  bot: 'Bot', chat: '会话', plan: '方案', status: '结果', rating: '评分', content: '内容',
+  bot: 'Bot', chat: '会话', plan: '方案', status: '结果', rating: '发声判断', content: '内容',
 };
 const ratings = {
   passed: '评分达标', failed: '评分未达标', low: '1～2 分', high: '4～5 分',
   1: '1 分', 2: '2 分', 3: '3 分', 4: '4 分', 5: '5 分',
+};
+const chanceLabels = {
+  'chance-participated': '参与判断', 'chance-selected': '抽中', 'chance-missed': '未抽中',
+  'chance-missing': '漏交台词', 'chance-other': '其他未判断',
 };
 const contents = { yes: '含正文或台词', no: '无正文和台词' };
 const quick = {
   returned: '已返回', text: '仅文字', skipped: '跳过', attention: '需关注', error: '错误', progress: '处理中',
 };
 
-function matchesRating(result, value) {
+function participated(chance) {
+  return chance?.outcome === 'selected' || chance?.outcome === 'missed';
+}
+
+function matchesJudgment({ rating: result, chance }, value) {
+  if (value.startsWith('chance-')) {
+    if (!chance) return false;
+    if (value === 'chance-' + chance.outcome) return true;
+    return participated(chance) && (value === 'chance-participated' || value === 'chance-' + chance.value);
+  }
   if (!result) return false;
   if (value === 'passed') return result.met;
   if (value === 'failed') return !result.met;
@@ -28,7 +41,7 @@ export function filterTurns(rows, reports, { bot, chat, plan, status, rating, co
     const report = reports.get(row);
     return (!bot || row.bot === bot) && (!chat || row.chat === chat) && (!plan || row.plan === plan)
       && (!status || status === report.status || status === 'group-' + report.group)
-      && (!rating || matchesRating(report.rating, rating))
+      && (!rating || matchesJudgment(report, rating))
       && (!content || report.hasContent === (content === 'yes'));
   });
 }
@@ -59,7 +72,8 @@ export function filterControls(root, rows, reports, chatName, label, apply) {
   function describe(key, value) {
     if (key === 'chat' && chatName(value) !== value) return chatName(value) + ' · ' + value;
     if (key === 'status') return value.startsWith('group-') ? groups[value.slice(6)] : label(value);
-    if (key === 'rating') return ratings[value];
+    if (key === 'rating') return ratings[value] || (chanceLabels[value]
+      ? '概率 · ' + chanceLabels[value] : `设定 ${value.slice(7)}% · 已参与判断`);
     if (key === 'content') return contents[value];
     return value;
   }
@@ -67,7 +81,17 @@ export function filterControls(root, rows, reports, chatName, label, apply) {
   // Bot → conversation → plan. Only explicit edits can clear dependent
   // choices. A rolling-window refresh must never broaden an export.
   function options(key, draft) {
-    if (key === 'rating') return ['passed', 'failed', '1', '2', '3', '4', '5', 'low', 'high'];
+    if (key === 'rating') {
+      const scope = filterTurns(rows, reports, { bot: draft.bot, chat: draft.chat, plan: draft.plan });
+      const choices = scope.some(row => reports.get(row).rating)
+        ? ['passed', 'failed', '1', '2', '3', '4', '5', 'low', 'high'] : [];
+      const chances = scope.map(row => reports.get(row).chance).filter(Boolean);
+      if (chances.length) {
+        const values = [...new Set(chances.filter(participated).map(c => c.value))].sort((a, b) => a - b);
+        choices.push(...Object.keys(chanceLabels), ...values.map(v => 'chance-' + v));
+      }
+      return choices;
+    }
     if (key === 'content') return Object.keys(contents);
     const candidates = [];
     if (key === 'status' && draft.status?.startsWith('group-')) candidates.push(draft.status);
@@ -96,9 +120,16 @@ export function filterControls(root, rows, reports, chatName, label, apply) {
         const value = draft[key];
         const option = (v, text) => `<option value="${esc(v)}">${esc(text)}</option>`;
         const missing = value && !choices.includes(value);
-        select.innerHTML = option('', select.getAttribute('aria-label'))
+        const group = (title, values, name) => values.length
+          ? `<optgroup label="${title}">${values.map(v => option(v, name(v))).join('')}</optgroup>` : '';
+        const items = key === 'rating'
+          ? group('智能评分', choices.filter(v => ratings[v]), v => ratings[v])
+            + group('概率发声', choices.filter(v => chanceLabels[v]), v => chanceLabels[v])
+            + group('按设定查看已参与的轮次', choices.filter(v => /^chance-\d+$/.test(v)), v => v.slice(7) + '% 组')
+          : choices.map(v => option(v, describe(key, v))).join('');
+        select.innerHTML = option('', key === 'rating' ? '全部判断' : select.getAttribute('aria-label'))
           + (missing ? option(value, describe(key, value) + '（无匹配）') : '')
-          + choices.map(v => option(v, describe(key, v))).join('');
+          + items;
         select.value = value || '';
       }
       const count = filterTurns(rows, reports, draft).length;
