@@ -6,7 +6,7 @@ const test = require('node:test');
 const { chromium } = require('playwright');
 const root = join(__dirname, '../views/settings');
 
-async function openDiagnostics(t, mobile = false) {
+async function openDiagnostics(t, mobile = false, view = 'records') {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   t.after(() => browser.close());
   const page = await browser.newPage({
@@ -79,9 +79,52 @@ async function openDiagnostics(t, mobile = false) {
     };
   });
   await page.goto('https://ui.invalid/index.html#/general');
-  await page.waitForSelector('.runtime li summary');
+  await page.waitForSelector('.runtime li summary', { state: 'attached' });
+  if (view === 'records') await page.click('[data-view=records]');
   return page;
 }
+
+test('the dashboard opens first and switching to records keeps the current selection and details', async t => {
+  const page = await openDiagnostics(t, true, 'dashboard');
+  const dashboard = page.locator('[data-view=dashboard]');
+  const records = page.locator('[data-view=records]');
+  assert.equal(await dashboard.getAttribute('aria-pressed'), 'true');
+  assert.equal(await records.getAttribute('aria-pressed'), 'false');
+  for (const panel of ['.run-overview', '.rating-bars', '.turn-latency'])
+    assert.ok(await page.isVisible(panel), panel);
+  assert.ok(await page.isHidden('.runtime ol'));
+  assert.ok(await page.isHidden('[data-map-toggle]'));
+  assert.ok(await page.isHidden('.logFilters'));
+  assert.doesNotMatch(await page.innerText('.runtime'), /隐私正文/);
+  for (const width of [320, 390, 1024]) {
+    await page.setViewportSize({ width, height: 760 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+      [...document.querySelectorAll('.run-overview, .rating-bars, .turn-latency')]
+        .every(el => el.scrollWidth <= el.clientWidth + 1)));
+  }
+  await page.setViewportSize({ width: 390, height: 760 });
+  await page.click('[data-filter-toggle]');
+  await page.selectOption('[data-filter=chat]', '朋友群');
+  await page.click('[data-filter-toggle]');
+  assert.equal(await page.innerText('.outcome-ring strong'), '5');
+  await records.click();
+  assert.equal(await records.getAttribute('aria-pressed'), 'true');
+  assert.equal(await dashboard.getAttribute('aria-pressed'), 'false');
+  assert.ok(await page.isVisible('[data-map-toggle]'));
+  assert.ok(await page.isHidden('.run-overview'));
+  assert.ok(await page.isHidden('.rating-bars'));
+  assert.equal(await page.inputValue('[data-filter=chat]'), '朋友群');
+  assert.equal(await page.locator('.runtime li').count(), 5);
+  await page.locator('.runtime li summary').first().click();
+  const expanded = page.locator('.runtime li > details[open] .turn-flow');
+  await expanded.waitFor();
+  await dashboard.click();
+  assert.ok(await expanded.isHidden());
+  assert.equal(await page.innerText('.outcome-ring strong'), '5');
+  await records.click();
+  assert.ok(await expanded.isVisible());
+  assert.equal(await page.innerText('.runtime li > details[open] .turn-time small'), '#8');
+});
 
 test('turn list shows evidence and result first, with expandable detail and scoped export', async t => {
   const page = await openDiagnostics(t);
@@ -93,6 +136,7 @@ test('turn list shows evidence and result first, with expandable detail and scop
   const first = await rows.first().innerText();
   for (const part of ['工作群', '助手', '历史方案', '小雪', '已取得语音消息编号', '合成 2.00 秒'])
     assert.ok(first.includes(part), part);
+  await page.click('[data-filter-toggle]');
   assert.match(await page.innerText('[data-filter=chat]'), /工作群.*native:GroupMessage:123/);
   assert.match(await rows.nth(1).innerText(), /未达到「日常」/);
   assert.match(await rows.nth(2).innerText(), /没有提供有效评分/);
@@ -157,6 +201,7 @@ test('probability follows submission in the details and misses count as pre-synt
   assert.match(details[1], /发声概率 37%[\s\S]*概率判断\s+未通过\s+抽样值 0\.7000[\s\S]*跳过\s+发声概率未命中/);
   assert.match(details[2], /发声概率 100%[\s\S]*简单模式[\s\S]*概率判断\s+通过/);
   assert.doesNotMatch(details[0] + details[2], /抽样值/);
+  await page.click('[data-view=dashboard]');
   await page.click('[data-panel=stats] summary');
   const stats = page.locator('.distributions .dist');
   assert.doesNotMatch(await stats.first().innerText(), /未命中/);
@@ -189,11 +234,14 @@ test('timing, callback gaps and quote provenance stay accurate on mobile and thr
   await rows.first().locator('[data-copy-turn]').click();
   assert.match(await page.evaluate(() => window.copied),
     /记录时长 4.00 秒[\s\S]*引用了第 10 轮语音[\s\S]*距文字接口返回 2.80 秒/);
-  await page.click('[data-panel=stats] summary');
+  assert.ok(await page.evaluate(() => [...document.querySelectorAll('.runtime li, .runtime pre')]
+    .every(el => el.scrollWidth <= el.clientWidth + 1)));
+  await page.click('[data-view=dashboard]');
+  assert.ok(await page.isVisible('.turn-latency'));
   const cells = () => page.locator('.turn-latency td').allTextContents();
   assert.deepEqual(await cells(), ['2', '2.50 秒', '3.80 秒', '1', '2.30 秒', '2.30 秒']);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
-    [...document.querySelectorAll('.runtime li, .runtime pre, .turn-latency')]
+    [...document.querySelectorAll('.turn-latency')]
       .every(el => el.scrollWidth <= el.clientWidth + 1)));
   await page.click('[data-filter-toggle]');
   await page.selectOption('[data-filter=status]', 'group-text');
@@ -348,13 +396,16 @@ test('mobile copy failure exposes the full selected turn for manual copy and tex
 });
 
 test('small screens, privacy recovery and advanced controls remain separate from browsing', async t => {
-  const page = await openDiagnostics(t, true);
+  const page = await openDiagnostics(t, true, 'dashboard');
   for (const panel of ['stats', 'environment', 'settings'])
     await page.click(`[data-panel=${panel}] summary`);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.click('[data-view=records]');
   await page.locator('.runtime li summary').last().click();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.ok(await page.evaluate(() => [...document.querySelectorAll('.runtime ol,.runtime li,.runtime pre')]
     .every(el => el.scrollWidth <= el.clientWidth + 1)));
+  await page.click('[data-view=dashboard]');
   assert.ok(await page.isVisible('.env-warning'));
   assert.equal(await page.isChecked('.logDebug input'), false);
   await page.check('.logDebug input');
@@ -367,16 +418,18 @@ test('small screens, privacy recovery and advanced controls remain separate from
   assert.equal(await page.evaluate(() => saves[0].tts_concurrency), 7);
   await page.click('[data-clear]');
   await page.waitForSelector('.runtime li summary', { state: 'detached' });
+  await page.click('[data-view=records]');
   assert.match(await page.innerText('.runtime ol'), /还没有/);
   await page.click('[data-page=plans]');
   await page.click('[data-page=general]');
-  await page.waitForSelector('.runtime ol');
+  await page.waitForSelector('.runtime ol', { state: 'attached' });
+  assert.ok(await page.isVisible('.run-overview'));
   assert.equal(await page.isVisible('.logLimit input'), false);
   assert.match(await page.innerText('.runtime'), /正在记录正文/);
 });
 
 test('export refreshes text-only rows, preserving the selection even if it no longer matches', async t => {
-  const page = await openDiagnostics(t, true);
+  const page = await openDiagnostics(t, true, 'dashboard');
   const rows = page.locator('.runtime li');
   await page.click('[data-panel=settings] summary');
   await page.check('.logDebug input');
@@ -398,14 +451,17 @@ test('export refreshes text-only rows, preserving the selection even if it no lo
   assert.deepEqual(await page.evaluate(() => downloaded.recent.slice(0, 3).map(r => r.content_enabled)), [true, true, false]);
   await page.click('[data-filter-toggle]');
   await page.selectOption('[data-filter=status]', 'group-text');
+  await page.click('[data-view=records]');
   assert.equal(await rows.count(), 3);
   assert.match(await rows.first().innerText(), /已记录正文[\s\S]*仅文字.*无评分/);
   assert.match(await rows.nth(1).innerText(), /记录已开，暂无内容/);
   assert.match(await rows.nth(2).innerText(), /本轮未开启记录/);
   assert.doesNotMatch(await page.innerText('.runtime ol'), /只有文字/);
+  await page.click('[data-view=dashboard]');
   await page.uncheck('.logDebug input');
   await page.waitForSelector('[data-panel=settings] b', { state: 'detached' });
   assert.ok(await page.isVisible('[data-sensitive]'));
+  await page.click('[data-view=records]');
   await rows.first().locator('summary').click();
   await rows.first().locator('[data-copy-turn]').click();
   assert.match(await page.evaluate(() => window.copied), /已记录正文[\s\S]*正文  只有文字/);
@@ -453,7 +509,8 @@ test('failed or abandoned export never downloads a stale or unrelated snapshot',
   await page.click('[data-page=general]');
   await page.waitForSelector('#general');
   await page.evaluate(() => window.release());
-  await page.waitForSelector('.runtime li summary');
+  await page.waitForSelector('.runtime li summary', { state: 'attached' });
+  assert.ok(await page.isVisible('.run-overview'));
   assert.equal(await page.evaluate(() => window.downloads), undefined);
 });
 
@@ -505,6 +562,7 @@ test('overlapping text and synthesis spans use the greater of the record length 
     }));
   });
   await page.click('[aria-label=刷新运行诊断]');
+  await page.click('[data-map-toggle]');
   await page.waitForSelector('.turn-strip [data-turn-id="12"]');
   for (const [index, scale] of [1, 0.5].entries()) {
     const row = page.locator('.runtime li > details[data-index]').nth(index);
@@ -519,7 +577,7 @@ test('overlapping text and synthesis spans use the greater of the record length 
 });
 
 test('score counts and threshold totals follow the filtered turns through an export refresh', async t => {
-  const page = await openDiagnostics(t, true);
+  const page = await openDiagnostics(t, true, 'dashboard');
   await page.evaluate(() => {
     const base = snapshot.recent[0];
     const turn = (id, score, decision = { threshold: 3, status: 'eligible' }) => ({
@@ -536,8 +594,12 @@ test('score counts and threshold totals follow the filtered turns through an exp
     ];
   });
   await page.click('[aria-label=刷新运行诊断]');
-  await page.click('[data-map-toggle]');
-  await page.waitForSelector('.turn-strip [data-turn-id="16"]');
+  await page.waitForSelector('.turn-strip [data-turn-id="16"]', { state: 'attached' });
+  const bars = () => page.locator('.rating-bars [data-rating]').evaluateAll(items => items.map(item =>
+    [Number(item.dataset.rating), Number(item.querySelector('b').textContent)]));
+  assert.ok(await page.isVisible('.rating-bars'));
+  assert.deepEqual(await bars(), [[1, 1], [2, 0], [3, 2], [4, 0], [5, 1]]);
+  assert.ok(await page.isHidden('.score-table'));
   await page.click('[data-panel=scores] summary');
   const scores = () => page.locator('.score-row[data-score]').evaluateAll(rows => rows.map(row => [
     Number(row.dataset.score), Number(row.querySelector('.score-count').textContent),
@@ -549,14 +611,19 @@ test('score counts and threshold totals follow the filtered turns through an exp
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.click('[data-filter-toggle]');
   await page.selectOption('[data-filter=status]', 'sent');
+  assert.ok(await page.isVisible('.score-table'));
+  assert.deepEqual(await bars(), [[1, 0], [2, 0], [3, 2], [4, 0], [5, 1]]);
   assert.deepEqual(await scores(), [[1, 0, 3], [2, 0, 3], [3, 2, 3], [4, 0, 1], [5, 1, 1]]);
   await page.evaluate(() => snapshot.recent.shift());
   await page.click('[data-export]');
   await page.waitForFunction(() => window.downloaded);
   assert.deepEqual(await page.evaluate(() => downloaded.recent.map(r => r.id)), [15, 14]);
+  assert.ok(await page.isVisible('.score-table'));
+  assert.deepEqual(await bars(), [[1, 0], [2, 0], [3, 2], [4, 0], [5, 0]]);
   assert.deepEqual(await scores(), [[1, 0, 2], [2, 0, 2], [3, 2, 2], [4, 0, 0], [5, 0, 0]]);
   await page.selectOption('[data-filter=status]', 'probability');
   assert.equal(await page.isVisible('[data-panel=scores]'), false);
+  assert.deepEqual(await bars(), []);
   assert.deepEqual(await scores(), []);
 });
 
@@ -575,9 +642,11 @@ test('a later tool submission moves only the resumed turn into both in-progress 
     ] }, waiting];
   });
   await page.click('[aria-label=刷新运行诊断]');
+  await page.click('[data-map-toggle]');
   await page.waitForSelector('.turn-strip [data-turn-id="12"]');
   const rows = page.locator('.runtime li > details > summary');
   assert.match(await rows.first().innerText(), /处理中[\s\S]*正在合成语音/);
+  await page.click('[data-filter-toggle]');
   for (const [group, status, id, flow] of [
     ['group-progress', 'pending', '12', /已调用语音工具[\s\S]*合成中/],
     ['group-attention', 'unfinished', '11', /提交未完成/],
@@ -592,7 +661,7 @@ test('a later tool submission moves only the resumed turn into both in-progress 
 });
 
 test('short tool turns count as missing scripts only when already empty before cleaning', async t => {
-  const page = await openDiagnostics(t);
+  const page = await openDiagnostics(t, false, 'dashboard');
   await page.evaluate(() => {
     const base = { ...snapshot.recent[0], mode: 'tool', status: 'short' };
     const submitted = [
@@ -607,19 +676,20 @@ test('short tool turns count as missing scripts only when already empty before c
     ];
   });
   await page.click('[aria-label=刷新运行诊断]');
-  await page.waitForSelector('.turn-strip [data-turn-id="12"]');
+  await page.waitForSelector('.turn-strip [data-turn-id="12"]', { state: 'attached' });
+  await page.click('[data-filter-toggle]');
   await page.selectOption('[data-filter=chat]', '空台词');
   const panel = page.locator('[data-panel=scores]');
-  assert.match(await panel.locator('summary').innerText(), /有效 0 轮.*漏交台词 1 轮/);
+  assert.match(await panel.locator('.score-summary').innerText(), /有效 0 轮.*漏交台词 1 轮/);
   assert.equal(await panel.locator('.score-row').count(), 0);
   await page.selectOption('[data-filter=chat]', '清洗后为空');
-  assert.match(await panel.locator('summary').innerText(), /有效 1 轮.*漏交台词 0 轮/);
+  assert.match(await panel.locator('.score-summary').innerText(), /有效 1 轮.*漏交台词 0 轮/);
   await panel.locator('summary').click();
   assert.equal(await panel.locator('[data-score="4"] .score-count').innerText(), '1');
 });
 
 test('mobile tool shortcut, sticky header and collapse keep the selected turn in reach', async t => {
-  const page = await openDiagnostics(t, true);
+  const page = await openDiagnostics(t, true, 'dashboard');
   await page.evaluate(() => {
     const base = snapshot.recent[0];
     snapshot.recent = [4, 3, 2, 1].map(id => {
@@ -641,8 +711,9 @@ test('mobile tool shortcut, sticky header and collapse keep the selected turn in
   assert.match(await shortcut.innerText(), /未调用语音工具 2 轮/);
   assert.ok(await page.isHidden('.logFilters'));
   assert.equal(await rows.count(), 4);
-  assert.match(await page.innerText('[data-panel=scores] summary'), /有效 2 轮.*漏交台词 2 轮/);
+  assert.match(await page.innerText('.score-summary'), /有效 2 轮.*漏交台词 2 轮/);
   await shortcut.click();
+  assert.ok(await page.isVisible('.runtime ol'));
   assert.deepEqual(await rows.locator('.turn-time small').allTextContents(), ['#4', '#1']);
   assert.equal(await page.inputValue('[data-filter=status]'), 'no_tool');
   await page.click('[data-export]');
@@ -670,6 +741,7 @@ test('mobile tool shortcut, sticky header and collapse keep the selected turn in
   }
   await page.click('[data-remove="status"]');
   assert.equal(await rows.count(), 4);
+  assert.ok(await shortcut.isVisible());
   await page.click('[data-turn-id="4"]');
   assert.match(await rows.first().innerText(), /无法确认模型是否收到/);
 });
@@ -690,7 +762,9 @@ test('loading older turns on mobile keeps scores and export scoped to all matche
   const rows = page.locator('.runtime li');
   const more = page.locator('[data-more]');
   assert.equal(await rows.count(), 12);
-  assert.match(await page.innerText('[data-panel=scores] summary'), /有效 25 轮/);
+  await page.click('[data-view=dashboard]');
+  assert.match(await page.innerText('.score-summary'), /有效 25 轮/);
+  await page.click('[data-view=records]');
   assert.match(await more.innerText(), /剩余 13 轮/);
   await more.click();
   assert.equal(await rows.count(), 24);
@@ -782,25 +856,32 @@ test('mobile turn controls follow filtered records across batches and stop at ea
 });
 
 test('overview counts whole turns, scopes by chat and toggles a result without shrinking the chart', async t => {
-  const page = await openDiagnostics(t, true);
+  const page = await openDiagnostics(t, true, 'dashboard');
   const ring = page.locator('.outcome-ring');
   const total = ring.locator('strong');
   const rows = page.locator('.runtime li > details');
   const key = page.locator('[data-outcome=group-attention]');
   assert.equal(await total.innerText(), '7');
   assert.ok(await ring.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
-  assert.match(await ring.evaluate(el => getComputedStyle(el, '::after').backgroundImage), /linear-gradient/);
+  assert.match(await ring.evaluate(el => getComputedStyle(el).backgroundImage), /conic-gradient/);
   assert.equal(await key.locator('strong').innerText(), '3');
+  await page.click('[data-filter-toggle]');
   await key.click();
-  assert.equal(await key.getAttribute('aria-pressed'), 'true');
+  assert.ok(await page.isHidden('.logFilters'));
+  assert.ok(await page.isVisible('.runtime ol'));
+  assert.ok(await ring.isHidden());
   assert.equal(await page.inputValue('[data-filter=status]'), 'group-attention');
-  assert.equal(await total.innerText(), '7');
   assert.equal(await rows.count(), 3);
   await page.click('[data-export]');
   await page.waitForFunction(() => window.downloaded);
   assert.deepEqual(await page.evaluate(() => downloaded.recent.map(r => r.id)), [7, 6, 5]);
+  await page.click('[data-view=dashboard]');
+  assert.equal(await key.getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.innerText('.run-overview [data-scope]'), '含全部结果');
+  assert.equal(await total.innerText(), '7');
   await key.click();
   assert.equal(await rows.count(), 7);
+  await page.click('[data-view=dashboard]');
   await page.click('[data-filter-toggle]');
   await page.selectOption('[data-filter=chat]', 'native:GroupMessage:123');
   assert.equal(await total.innerText(), '1');
@@ -812,6 +893,7 @@ test('overview counts whole turns, scopes by chat and toggles a result without s
   await page.click('[aria-label=刷新运行诊断]');
   await page.waitForSelector('.outcome-keys button', { state: 'detached' });
   assert.equal(await total.innerText(), '0');
-  assert.ok(await page.isDisabled('[data-map-toggle]'));
   assert.doesNotMatch(await page.innerText('.run-overview'), /NaN|Infinity/);
+  await page.click('[data-view=records]');
+  assert.ok(await page.isDisabled('[data-map-toggle]'));
 });
