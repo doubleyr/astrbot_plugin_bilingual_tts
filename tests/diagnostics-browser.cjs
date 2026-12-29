@@ -552,3 +552,61 @@ test('score counts and threshold totals follow the filtered turns through an exp
   assert.equal(await page.isVisible('[data-panel=scores]'), false);
   assert.deepEqual(await scores(), []);
 });
+
+test('a later tool submission moves only the resumed turn into both in-progress filters', async t => {
+  const page = await openDiagnostics(t);
+  await page.evaluate(() => {
+    const waiting = { ...snapshot.recent[0], id: 11, mode: 'tool', status: 'unfinished', steps: [
+      { stage: 'decision', status: 'eligible', threshold: 3, at: 0 },
+      { stage: 'mode', status: 'unfinished', at: 10 },
+    ] };
+    snapshot.recent = [{ ...waiting, id: 12, steps: [
+      ...waiting.steps,
+      { stage: 'mode', status: 'tool', score: 4, at: 20 },
+      { stage: 'clean', status: 'unchanged', before: 3, after: 3, at: 21 },
+      { stage: 'synthesis', status: 'started', at: 23 },
+    ] }, waiting];
+  });
+  await page.click('[aria-label=刷新运行诊断]');
+  await page.waitForSelector('.turn-strip [data-turn-id="12"]');
+  const rows = page.locator('.runtime li > details > summary');
+  assert.match(await rows.first().innerText(), /处理中[\s\S]*正在合成语音/);
+  for (const [group, status, id, flow] of [
+    ['group-progress', 'pending', '12', /已调用语音工具[\s\S]*合成中/],
+    ['group-attention', 'unfinished', '11', /提交未完成/],
+  ]) {
+    for (const filter of [group, status]) {
+      await page.selectOption('[data-filter=status]', filter);
+      assert.deepEqual(await rows.locator('.turn-time small').allTextContents(), ['#' + id]);
+    }
+    await page.click(`.turn-strip [data-turn-id="${id}"]`);
+    assert.match(await page.innerText('.runtime li > details[open] .turn-flow'), flow);
+  }
+});
+
+test('short tool turns count as missing scripts only when already empty before cleaning', async t => {
+  const page = await openDiagnostics(t);
+  await page.evaluate(() => {
+    const base = { ...snapshot.recent[0], mode: 'tool', status: 'short' };
+    const submitted = [
+      { stage: 'decision', status: 'eligible', threshold: 3, at: 0 },
+      { stage: 'mode', status: 'tool', score: 4, at: 10 },
+    ];
+    const skip = { stage: 'skip', status: 'short', at: 12 };
+    snapshot.recent = [
+      { ...base, id: 12, chat: '空台词', steps: [...submitted, skip] },
+      { ...base, id: 11, chat: '清洗后为空', steps: [...submitted,
+        { stage: 'clean', status: 'changed', before: 3, after: 0, at: 11 }, skip] },
+    ];
+  });
+  await page.click('[aria-label=刷新运行诊断]');
+  await page.waitForSelector('.turn-strip [data-turn-id="12"]');
+  await page.selectOption('[data-filter=chat]', '空台词');
+  const panel = page.locator('[data-panel=scores]');
+  assert.match(await panel.locator('summary').innerText(), /有效 0 轮.*漏交台词 1 轮/);
+  assert.equal(await panel.locator('.score-row').count(), 0);
+  await page.selectOption('[data-filter=chat]', '清洗后为空');
+  assert.match(await panel.locator('summary').innerText(), /有效 1 轮.*漏交台词 0 轮/);
+  await panel.locator('summary').click();
+  assert.equal(await panel.locator('[data-score="4"] .score-count').innerText(), '1');
+});

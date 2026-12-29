@@ -329,9 +329,10 @@ export function mountDiagnostics(parent) {
       const report = turnReport(row);
       return [row, { ...report, spans: phaseSpans(row, report.times) }];
     }));
+    const filterValue = (row, key) => key === 'status' ? reports.get(row).status : row[key];
     const open = [...root.querySelectorAll('[data-panel][open]')].map(el => el.dataset.panel);
     const selects = Object.entries(filters).map(([key, title]) => {
-      const values = [...new Set(rows.map(r => r[key]).filter(Boolean))];
+      const values = [...new Set(rows.map(r => filterValue(r, key)).filter(Boolean))];
       const option = (value, text) => `<option value="${esc(value)}" ${selected[key] === value ? 'selected' : ''}>${esc(text)}</option>`;
       const reasons = values.map(v => {
         if (key === 'chat' && chatName(v) !== v) return option(v, chatName(v) + ' · ' + v);
@@ -408,7 +409,7 @@ export function mountDiagnostics(parent) {
     function filter() {
       filtered = Object.values(selected).some(Boolean);
       shown = rows.filter(row => Object.entries(selected).every(([k, v]) =>
-        !v || row[k] === v || (k === 'status' && v === 'group-' + reports.get(row).group)));
+        !v || filterValue(row, k) === v || (k === 'status' && v === 'group-' + reports.get(row).group)));
       exportButton.textContent = filtered ? '导出筛选记录' : '导出全部日志';
       root.querySelector('[data-count]').textContent = shown.length + ' 轮';
       const visible = shown.map(row => reports.get(row));

@@ -145,6 +145,26 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         rhythm.logs.clear()
         self.assertEqual(list(rhythm.logs.export()), [])
 
+    async def test_resubmission_clears_the_provisional_outcome_while_synthesizing(self):
+        _, rhythm, prompts, tool, delivery, event = reply_cases.ProductTests().stack(smart=True)
+        await prompts.inject_voice_prompt_scoped(event, NS(system_prompt="", extra_user_content_parts=[]))
+        await tool.send_voice_message_tool_scoped(event, "正在查询", "", score=4)
+        self.assertEqual(next(rhythm.logs.export())["status"], "unfinished")
+        snapshots = []
+
+        async def capture(*args, **kwargs):
+            snapshots.append(next(rhythm.logs.export())["status"])
+            return "test.wav"
+
+        delivery.synthesis.provider_audio.side_effect = capture
+        with patch.object(reply_cases.delivery_module, "send_record", AsyncMock(return_value=True)) as send:
+            await tool.send_voice_message_tool_scoped(event, "確認しました。", "已经确认了。", score=4)
+        send.assert_awaited_once()
+        self.assertEqual(snapshots, ["pending"])
+        row, = rhythm.logs.export()
+        self.assertEqual([s["status"] for s in row["steps"] if s["stage"] == "mode"], ["unfinished", "tool"])
+        self.assertEqual(row["status"], "sent")
+
     async def test_empty_tool_script_is_not_a_low_score_or_probability_miss(self):
         for smart in (True, False):
             plans, rhythm, prompts, tool, delivery, event = reply_cases.ProductTests().stack(smart=smart)

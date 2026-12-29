@@ -11,6 +11,25 @@ export const groups = {
 
 export const validRating = n => Number.isInteger(n) && n >= 1 && n <= 5;
 
+// Read the final submission even when a snapshot still carries the outcome of
+// an earlier tool call. An explicit skip or delivery result takes precedence.
+export function submission({ steps, status }) {
+  const decision = steps.find(s => s.stage === 'decision');
+  const mode = steps.findLast(s => s.stage === 'mode');
+  const skipped = steps.find(s => s.stage === 'skip');
+  const eligible = decision?.status === 'eligible';
+  const smart = eligible && validRating(decision.threshold) && decision.probability == null;
+  const attempted = mode?.status === 'tool' || mode?.status === 'simple';
+  if (status === 'unfinished' && attempted && !skipped) status = 'pending';
+  // delivery.blocked can follow a successful decision or synthesis.
+  const skip = skipped?.status ?? (status === 'blocked' ? null : status);
+  // prepare_line rejects an empty script before scoring. clean_line can also
+  // produce 'short', but only after the model submitted a nonempty script.
+  const empty = attempted && skip === 'short' && !steps.some(s => s.stage === 'clean');
+  const missing = empty || skip === 'no_tool' || skip === 'no_tag';
+  return { status, decision, mode, skip, eligible, smart, missing, empty, submitted: attempted && !missing };
+}
+
 const progress = {
   'decision.eligible': '正在等待模型回复',
   'queue.submitted': '语音已进入队列',
@@ -74,17 +93,22 @@ export function responseStats(reports, channel) {
 
 export function turnReport(row) {
   const step = stage => row.steps.find(s => s.stage === stage);
-  let result = Object.hasOwn(outcomes, row.status)
-    ? outcomes[row.status] : ['attention', '暂无明确结果', '展开查看本轮记录。'];
-  switch (row.status) {
+  const { status, mode, empty } = submission(row);
+  let result = Object.hasOwn(outcomes, status)
+    ? outcomes[status] : ['attention', '暂无明确结果', '展开查看本轮记录。'];
+  switch (status) {
     case 'pending':
     case 'waiting_body': {
       // A body callback can arrive in the middle of a speech request.
       const last = row.steps.findLast(s => s.stage !== 'body');
-      const fallback = row.status === 'waiting_body' ? '正在等正文发送确认' : '本轮尚未结束';
+      const fallback = status === 'waiting_body' ? '正在等正文发送确认' : '本轮尚未结束';
       result = ['progress', progress[last?.stage + '.' + last?.status] || fallback];
       break;
     }
+    case 'short':
+      if (empty) result = ['text', '模型提交的台词为空'];
+      else if (step('clean')) result = ['attention', '清洗后没有可朗读内容', outcomes.short[2]];
+      break;
     case 'no_tool':
     case 'no_tag': {
       // A missing submission has no score. Only an eligible turn requested a script.
@@ -103,8 +127,7 @@ export function turnReport(row) {
       break;
     }
     case 'score': {
-      // A preliminary tool call can log an unfinished reply before the final submission.
-      const score = row.steps.findLast(s => s.stage === 'mode')?.score;
+      const score = mode?.score;
       const threshold = step('decision')?.threshold;
       if (!validRating(score)) {
         result = ['attention', '模型没有提供有效评分', '检查聊天模型是否按语音规则提交评分。'];
@@ -148,5 +171,5 @@ export function turnReport(row) {
   const quote = row.steps.find(s => s.stage === 'quote' && s.status === 'matched');
   const reference = !quote ? '' : Number.isSafeInteger(quote.source_turn) && quote.source_turn > 0
     ? '引用了第 ' + quote.source_turn + ' 轮语音' : '已匹配引用语音';
-  return { group, reason, hint, reference, times: responseTimes(row.steps) };
+  return { status, group, reason, hint, reference, times: responseTimes(row.steps) };
 }

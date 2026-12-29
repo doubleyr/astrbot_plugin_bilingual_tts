@@ -1,19 +1,4 @@
-import { turnReport, validRating } from './turn-report.js';
-
-// An unfinished query can precede the actual submission. prepare_line also
-// records mode before checking permission and rejecting an empty script.
-function submission({ steps, status }) {
-  const decision = steps.find(s => s.stage === 'decision');
-  const mode = steps.findLast(s => s.stage === 'mode');
-  // A delivery.blocked can follow a successful decision or synthesis.
-  const skip = steps.find(s => s.stage === 'skip')?.status ?? (status === 'blocked' ? null : status);
-  const eligible = decision?.status === 'eligible';
-  const smart = eligible && validRating(decision.threshold) && decision.probability == null;
-  const missing = skip === 'no_tool' || skip === 'no_tag';
-  const empty = skip === 'short' && !steps.some(s => s.stage === 'clean');
-  const submitted = (mode?.status === 'tool' || mode?.status === 'simple') && !empty;
-  return { decision, mode, skip, eligible, smart, missing, empty, submitted };
-}
+import { submission, turnReport, validRating } from './turn-report.js';
 
 export function scoreStats(rows) {
   const stats = { counts: [0, 0, 0, 0, 0], missing: 0, invalid: 0 };
@@ -41,8 +26,8 @@ const idle = ['未触发', 'idle'];
 
 function modelNode({ decision, mode, skip, eligible, missing, empty, submitted }, pending) {
   if (!eligible && Object.hasOwn(checks, decision?.status)) return ['未要求', 'idle'];
-  if (missing) return [skip === 'no_tool' ? '未调用语音工具' : '缺少有效语音标签', 'warn'];
   if (empty) return ['台词为空', 'warn'];
+  if (missing) return [skip === 'no_tool' ? '未调用语音工具' : '缺少有效语音标签', 'warn'];
   if (submitted) return [mode.status === 'tool' ? '已调用语音工具' : '已提交语音标签', 'ok'];
   if (skip === 'conflicting_voice') return ['语音参数冲突', 'warn'];
   if (mode?.status === 'unfinished' || skip === 'unfinished') return ['提交未完成', 'warn'];
@@ -109,8 +94,7 @@ function sendNode({ steps, status }, pending, ready) {
 
 export function turnFlow(row) {
   const info = submission(row);
-  const pending = row.status === 'pending' || row.status === 'waiting_body'
-    || (row.status === 'unfinished' && info.submitted);
+  const pending = info.status === 'pending' || info.status === 'waiting_body';
   const check = info.decision?.status;
   const probability = row.steps.find(s => s.stage === 'probability')?.status;
   const synthesis = synthesisNode(row, info.skip, pending);

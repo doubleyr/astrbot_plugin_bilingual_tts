@@ -20,7 +20,6 @@ test('one score per eligible smart submission, including low scores and later de
     turn('no_tool', skip('no_tool')), turn('no_tag', skip('no_tag')),
     turn('score', mode(null, 'simple'), skip('score')),
     turn('pending'), turn('unfinished', query), turn('incomplete_turn'),
-    turn('short', mode(4), skip('short')),
     { status: 'sent', tier: '日常', steps: [mode(5)] },
     { status: 'disabled', steps: [{ ...decision, status: 'disabled' }, mode(1)] },
     { status: 'no_tag', steps: [{ ...decision, threshold: null, probability: 0 }, skip('no_tag')] },
@@ -33,6 +32,38 @@ test('one score per eligible smart submission, including low scores and later de
     assert.equal(scoreStats([invalid]).invalid, 1);
     assert.match(turnFlow(invalid)[2].value, /无有效评分/);
   }
+});
+
+test('only a later submission resumes an unfinished turn, until a final outcome is recorded', () => {
+  const query = mode(null, 'unfinished'), started = { stage: 'synthesis', status: 'started' };
+  const steps = [query, mode(4), { stage: 'clean', status: 'unchanged' }, started];
+  const resumed = turn('unfinished', ...steps, { stage: 'body', status: 'confirmed' });
+  const report = turnReport(resumed);
+  assert.equal(report.group, 'progress');
+  assert.match(report.reason, /正在合成/);
+  assert.equal(turnFlow(resumed)[3].value, '合成中');
+  assert.equal(resumed.status, 'unfinished');
+  for (const row of [turn('unfinished', query), turn('unfinished', query, query),
+    turn('unfinished', skip('unfinished'))]) {
+    assert.equal(turnReport(row).group, 'attention');
+    assert.equal(turnFlow(row)[1].value, '提交未完成');
+  }
+  assert.equal(turnReport(turn('score', query, mode(2), skip('score'))).group, 'skipped');
+  assert.equal(turnReport(turn('synthesis', ...steps, { stage: 'synthesis', status: 'failed' })).group, 'error');
+  assert.equal(turnReport(turn('sent', ...steps, ready, { stage: 'send', status: 'receipt' })).group, 'returned');
+});
+
+test('a blank script is missing even with a score, while a cleaned-away script keeps its score', () => {
+  const blank = turn('short', mode(4), skip('short'));
+  const cleaned = turn('short', mode(4), { stage: 'clean', status: 'changed', after: 0 }, skip('short'));
+  const random = { ...decision, threshold: null, probability: 50 };
+  assert.equal(turnFlow(blank)[1].value, '台词为空');
+  assert.equal(turnFlow(cleaned)[3].value, '无可读内容');
+  assert.equal(turnReport(blank).group, 'text');
+  assert.equal(turnReport(cleaned).group, 'attention');
+  const rows = [blank, turn('short', mode(null), skip('short')), cleaned,
+    { ...blank, steps: [random, mode(null), skip('short')] }];
+  assert.deepEqual(scoreStats(rows), { counts: [0, 0, 0, 1, 0], missing: 2, invalid: 0 });
 });
 
 test('flow separates an absent submission from a legitimate low score without reading private content', () => {
