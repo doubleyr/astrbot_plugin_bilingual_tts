@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { phaseSpans, ratingFor, scoreStats, turnFlow } from '../views/settings/turn-visuals.js';
+import {
+  phaseSpans, probabilityFor, probabilityStats, ratingFor, scoreStats, turnFlow,
+} from '../views/settings/turn-visuals.js';
 import { turnReport } from '../views/settings/turn-report.js';
 
 const decision = { stage: 'decision', status: 'eligible', threshold: 3, probability: null };
@@ -127,6 +129,61 @@ test('probability is shown only when the decision ran, even at zero or 100 perce
     assert.deepEqual(scoreStats([row]), scoreStats([]));
     assert.equal(turnFlow({ status: 'no_tool', steps: [check, skip('no_tool')] })[2].state, 'idle');
   }
+});
+
+const draw = status => ({ stage: 'probability', status });
+const chance = (probability, status, ...steps) => ({
+  status, steps: [{ ...decision, threshold: null, probability }, ...steps],
+});
+
+test('probability groups count actual decisions separately from missing and undecided turns', () => {
+  const rows = [
+    chance(100, 'send', mode(null), draw('selected'), { stage: 'send', status: 'send' }),
+    chance(0, 'probability', mode(null), draw('missed'), skip('probability')),
+    chance(37, 'synthesis', mode(null), draw('selected'), { stage: 'synthesis', status: 'failed' }),
+    chance(37, 'short', mode(null), draw('selected'), { stage: 'clean', status: 'changed' }, skip('short')),
+    chance(37, 'probability', mode(null, 'simple'), draw('missed'), skip('probability')),
+    chance(37, 'short', mode(null), skip('short')),
+    chance(37, 'blocked', mode(null), skip('blocked')),
+    chance(9, 'no_tag', skip('no_tag')), chance(9, 'no_tool', skip('no_tool')),
+    chance(50, 'pending'), chance(50, 'unfinished', mode(null, 'unfinished')),
+  ];
+  Object.defineProperty(rows[0], 'content', { get() { throw Error('private'); } });
+  assert.deepEqual(rows.map(row => probabilityFor(row).outcome), [
+    'selected', 'missed', 'selected', 'selected', 'missed', 'missing', 'other',
+    'missing', 'missing', 'other', 'other',
+  ]);
+  assert.deepEqual(scoreStats(rows), scoreStats([]));
+  assert.deepEqual(probabilityStats([...rows, turn('sent', mode(4)), turn('no_tool', skip('no_tool'))]), {
+    total: 11, selected: 3, missed: 2, missing: 3, other: 3,
+    groups: [
+      { value: 0, total: 1, selected: 0, missed: 1, missing: 0, other: 0 },
+      { value: 9, total: 2, selected: 0, missed: 0, missing: 2, other: 0 },
+      { value: 37, total: 5, selected: 2, missed: 1, missing: 1, other: 1 },
+      { value: 50, total: 2, selected: 0, missed: 0, missing: 0, other: 2 },
+      { value: 100, total: 1, selected: 1, missed: 0, missing: 0, other: 0 },
+    ],
+  });
+});
+
+test('probability needs an eligible recorded percentage and a single explicit draw to count participation', () => {
+  const empty = { total: 0, selected: 0, missed: 0, missing: 0, other: 0, groups: [] };
+  assert.deepEqual(probabilityStats([]), empty);
+  for (const row of [
+    ...[-1, 101, 2.5, '30', null, false, NaN, Infinity, undefined].map(value => chance(value, 'sent', draw('selected'))),
+    { status: 'disabled', steps: [{ ...decision, status: 'disabled', probability: 50 }, draw('selected')] },
+    { status: 'sent', steps: [mode(null), draw('selected')] },
+  ]) {
+    assert.equal(probabilityFor(row), null);
+    assert.deepEqual(probabilityStats([row]), empty);
+  }
+  assert.deepEqual(probabilityFor(chance(0, 'probability', skip('probability'))), { value: 0, outcome: 'other' });
+  assert.deepEqual(probabilityFor(chance(100, 'sent', mode(null))), { value: 100, outcome: 'other' });
+  assert.deepEqual(probabilityFor(chance(50, 'pending', draw('unknown'))), { value: 50, outcome: 'other' });
+  const duplicate = chance(50, 'pending', draw('unknown'), draw('selected'), draw('selected'), draw('missed'));
+  assert.deepEqual(probabilityFor(duplicate), { value: 50, outcome: 'selected' });
+  assert.equal(probabilityStats([duplicate]).total, 1);
+  assert.match(turnFlow(duplicate)[2].value, /50%.*抽中/);
 });
 
 test('queue, synthesis, callback and sending are separate, even after a preliminary query', () => {

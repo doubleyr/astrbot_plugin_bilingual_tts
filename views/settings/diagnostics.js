@@ -1,6 +1,7 @@
 import { groups, responseStats, toolEvidence, turnReport } from './turn-report.js';
 import { filterControls, filterTurns, quickFilters } from './turn-filters.js';
-import { phaseSpans, ratingFor, scoreStats, turnFlow } from './turn-visuals.js';
+import { renderDecision } from './decision-panel.js';
+import { phaseSpans, probabilityFor, ratingFor, turnFlow } from './turn-visuals.js';
 import { outputs } from './models.js';
 import { copyFieldSelection, esc, icon, mobile } from './components.js';
 import { state, targetIndex } from './store.js';
@@ -185,29 +186,6 @@ function recentStrip(rows, reports) {
     <div class="turn-strip" style="--turns:${recent.length}" role="group" aria-label="从旧到新，选择轮次查看详情">${buttons.reverse().join('')}</div>`;
 }
 
-function scorePanel(rows) {
-  const { counts, passed, failed, missing, invalid } = scoreStats(rows);
-  const total = passed + failed;
-  if (!total && !missing && !invalid) return '';
-  const peak = Math.max(...counts);
-  const average = counts.reduce((n, count, i) => n + count * (i + 1), 0) / (total || 1);
-  const summary = `<div class="chart-heading"><h4>智能评分</h4>
-      ${total ? `<span>平均 <strong>${average.toFixed(1)}</strong> 分</span>` : ''}</div>
-    <small class="score-summary">有效 ${total} 轮 · 漏交台词 ${missing} 轮 · 评分无效 ${invalid} 轮</small>`;
-  const distribution = total ? counts.map((count, i) =>
-    `<button type="button" data-rating="${i + 1}" aria-label="${i + 1} 分，${count} 轮" ${count ? '' : 'disabled'}>
-      <span><b>${count}</b><i style="height:${100 * count / peak}%"></i></span>
-      <span>${i + 1} 分</span></button>`).join('') : '';
-  const outcome = (value, name, count) =>
-    `<button type="button" data-met="${value}" ${count ? '' : 'disabled'}>
-      <i></i>${name}<strong>${count}</strong>轮 ${icon('right')}</button>`;
-  const chart = total ? `<div class="rating-bars" role="group" aria-label="各分数的轮数">${distribution}</div>`
-    : '<p>当前记录中没有有效评分。</p>';
-  return summary + chart + `<div class="rating-results" role="group" aria-label="按每轮当时的评分门槛统计">
-      ${outcome('passed', '达标', passed)}${outcome('failed', '未达标', failed)}
-    </div>`;
-}
-
 const symbols = { ok: '✓', warn: '?', error: '!', skip: '–', pending: '…', idle: '·' };
 function turnVisuals(row, report) {
   const evidence = toolEvidence(row);
@@ -378,7 +356,7 @@ export function mountDiagnostics(parent) {
   let range = {}, records = {}, drill = null;
   let mapOpen = false, drillMapOpen = false;
   let dashboardScroll = 0;
-  let view = 'dashboard';
+  let view = 'dashboard', decisionMode = 'smart';
   function render(data) {
     if (!root.firstElementChild) {
       view = 'dashboard';
@@ -389,7 +367,7 @@ export function mountDiagnostics(parent) {
     const reports = new Map(rows.map(row => {
       const report = turnReport(row);
       return [row, { ...report, spans: phaseSpans(row, report.times),
-        rating: ratingFor(row), hasContent: transcripts.some(([key]) => !!row.content?.[key]) }];
+        rating: ratingFor(row), chance: probabilityFor(row), hasContent: transcripts.some(([key]) => !!row.content?.[key]) }];
     }));
     const open = [...root.querySelectorAll('details[data-panel][open]')].map(el => el.dataset.panel);
     const updated = clock.format(Date.now());
@@ -415,7 +393,7 @@ export function mountDiagnostics(parent) {
           <div class="outcome-chart"></div>
           <div class="overview-foot"></div>
         </div>
-        <section class="diag-card" data-panel="scores"></section>
+        <section class="diag-card decision-card" aria-label="发声判断"></section>
         <section class="timing-card diag-card">
           <table class="turn-latency"></table>
           <small>从本轮开始计时，深色为中位数，浅色为 P95。送达以聊天端为准。</small>
@@ -445,7 +423,7 @@ export function mountDiagnostics(parent) {
     };
     const list = root.querySelector('ol');
     const recent = root.querySelector('.recent-turns');
-    const scores = root.querySelector('[data-panel=scores]');
+    const decision = root.querySelector('.decision-card');
     const exportButton = root.querySelector('[data-export]');
     const mapToggle = root.querySelector('[data-map-toggle]');
     const chart = root.querySelector('.outcome-chart');
@@ -469,8 +447,7 @@ export function mountDiagnostics(parent) {
       const caption = scope.length === rows.length ? `最近 ${rows.length} 轮` : `已选 ${scope.length} / ${rows.length} 轮`;
       root.querySelector('[data-scope]').textContent = `${caption} · ${updated} 更新`;
       chart.innerHTML = overview(scope, reports);
-      scores.innerHTML = scorePanel(scope);
-      scores.hidden = !scores.firstElementChild;
+      renderDecision(decision, scope, decisionMode);
       root.querySelector('.turn-latency').innerHTML = latencyTable(latencyFor(scope));
     }
 
@@ -540,11 +517,19 @@ export function mountDiagnostics(parent) {
       const button = e.target.closest('[data-quick]');
       if (button) apply({ ...recordFilters(), status: button.dataset.quick });
     };
-    chart.onclick = scores.onclick = missingButton.onclick = e => {
+    chart.onclick = decision.onclick = missingButton.onclick = e => {
       const button = e.target.closest('button');
-      if (!button) return;
-      const { outcome, rating, met } = button.dataset;
-      const condition = rating || met ? { rating: rating || met } : { status: outcome || 'no_tool' };
+      if (!button || button.disabled) return;
+      const { outcome, rating, met, chance, probability, decision: mode } = button.dataset;
+      if (mode) {
+        if (mode === decisionMode) return;
+        decisionMode = mode;
+        renderDecision(decision, scope, decisionMode);
+        decision.querySelector('[aria-pressed=true]').focus({ preventScroll: true });
+        return;
+      }
+      const judgment = chance || probability ? 'chance-' + (chance || probability) : rating || met;
+      const condition = judgment ? { rating: judgment } : { status: outcome || 'no_tool' };
       if (view === 'records') {
         apply({ ...recordFilters(), ...condition });
         return;

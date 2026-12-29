@@ -262,6 +262,154 @@ test('probability follows submission in the details and misses count as pre-synt
   assert.match(await stats.last().innerText(), /发声概率未命中\s*2/);
 });
 
+async function probabilityDashboard(t, mixed = false) {
+  const page = await openDiagnostics(t, true, 'dashboard');
+  await page.evaluate(mixed => {
+    const [base, smart] = snapshot.recent;
+    const turn = (id, probability, status) => {
+      const steps = [{ stage: 'decision', status: 'eligible', at: 0, probability }];
+      if (status === 'no_tool') steps.push({ stage: 'skip', status, at: 1 });
+      else if (status !== 'pending') {
+        const missed = status === 'probability';
+        steps.push({ stage: 'mode', status: 'tool', at: 1 },
+          { stage: 'probability', status: missed ? 'missed' : 'selected', at: 2 });
+        if (missed) steps.push({ stage: 'skip', status, at: 2 });
+        if (status === 'synthesis') steps.push({ stage: 'synthesis', status: 'failed', at: 3 });
+        if (status === 'sent') steps.push({ stage: 'send', status: 'receipt', at: 4 });
+      }
+      return { ...base, id, steps, status, mode: 'tool', tier: '', chat: '概率组' };
+    };
+    snapshot.recent = [
+      turn(8, 100, 'sent'), turn(7, 35, 'synthesis'), turn(6, 35, 'probability'),
+      turn(5, 35, 'probability'), turn(4, 0, 'probability'), turn(3, 0, 'probability'),
+      turn(2, 35, 'no_tool'), turn(1, 35, 'pending'),
+    ];
+    if (mixed) snapshot.recent.push({ ...smart, id: 9, chat: '评分组' });
+  }, mixed);
+  await page.click('[data-refresh]');
+  await page.waitForSelector(mixed ? '[data-decision=smart]' : '[data-panel=probability]');
+  return page;
+}
+
+test('probability counts link to the exact draws including zero, certainty and later failures', async t => {
+  const page = await probabilityDashboard(t);
+  assert.ok(await page.isHidden('[data-panel=scores]'));
+  assert.ok(await page.isHidden('[data-decision=probability]'));
+  assert.match(await page.innerText('[data-rate]'), /33\.3%/);
+  const ids = () => page.locator('.runtime li .turn-time small').allTextContents();
+  for (const [outcome, expected] of [
+    ['selected', ['#8', '#7']], ['missed', ['#6', '#5', '#4', '#3']],
+    ['participated', ['#8', '#7', '#6', '#5', '#4', '#3']], ['missing', ['#2']],
+  ]) {
+    await page.click(`[data-chance="${outcome}"]`);
+    assert.deepEqual(await ids(), expected);
+    await page.click('.runtime [data-back]');
+  }
+  await page.click('[data-probability="35"]');
+  assert.deepEqual(await ids(), ['#7', '#6', '#5']);
+  await page.click('[data-export]');
+  await page.waitForFunction(() => window.downloaded);
+  assert.deepEqual(await page.evaluate(() => downloaded.recent.map(row => row.id)), [7, 6, 5]);
+  await page.evaluate(() => { snapshot.recent = snapshot.recent.filter(row => row.id === 8 || row.id <= 2); });
+  await page.click('[data-export]');
+  await page.waitForSelector('.runtime [role=status]:has-text("未导出")');
+  assert.equal(await page.evaluate(() => downloads), 1);
+  assert.deepEqual(await ids(), []);
+});
+
+test('probability groups expand on mobile and link to the same draws as the records filter', async t => {
+  const page = await probabilityDashboard(t);
+  await page.evaluate(() => { snapshot.recent[1].steps[0].probability = 80; });
+  await page.click('[data-refresh]');
+  const more = page.locator('.chance-more summary');
+  await more.waitFor();
+  assert.ok(await page.isHidden('[data-probability="100"]'));
+  await more.click();
+  await page.click('[data-probability="100"]');
+  const ids = () => page.locator('.runtime li .turn-time small').allTextContents();
+  assert.deepEqual(await ids(), ['#8']);
+  await page.click('.runtime [data-back]');
+  await page.click('[data-probability="0"]');
+  assert.deepEqual(await ids(), ['#4', '#3']);
+  await applyFilters(page, { rating: 'chance-100' });
+  assert.deepEqual(await ids(), ['#8']);
+  await applyFilters(page, { rating: 'chance-other' });
+  assert.deepEqual(await ids(), ['#1']);
+});
+
+test('mixed judgment tabs follow dashboard scope and preserve the choice across refresh and record inspection', async t => {
+  const page = await probabilityDashboard(t, true);
+  const active = async mode => {
+    assert.equal(await page.getAttribute('[data-decision=smart]', 'aria-pressed'), String(mode === 'smart'));
+    assert.equal(await page.getAttribute('[data-decision=probability]', 'aria-pressed'), String(mode === 'probability'));
+    assert.equal(await page.isVisible('[data-panel=scores]'), mode === 'smart');
+    assert.equal(await page.isVisible('[data-panel=probability]'), mode === 'probability');
+  };
+  await active('smart');
+  await page.click('[data-view=records]');
+  await applyFilters(page, { chat: '评分组' });
+  await page.click('[data-view=dashboard]');
+  await page.setViewportSize({ width: 390, height: 760 });
+  const overview = await page.innerText('.outcome-chart');
+  const timing = await page.innerText('.turn-latency');
+  await page.click('[data-decision=probability]');
+  await active('probability');
+  for (const width of [320, 390, 1024]) {
+    await page.setViewportSize({ width, height: 760 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+      [...document.querySelectorAll('[data-panel=probability], [data-decision], [data-probability]')]
+        .every(el => el.scrollWidth <= el.clientWidth + 1)));
+  }
+  await page.setViewportSize({ width: 390, height: 760 });
+  assert.equal(await page.innerText('.outcome-chart'), overview);
+  assert.equal(await page.innerText('.turn-latency'), timing);
+  await page.click('[data-refresh]');
+  await page.waitForSelector('[data-refresh]:enabled');
+  await active('probability');
+  await page.click('[data-chance=selected]');
+  assert.equal(await page.locator('.runtime li').count(), 2);
+  await page.click('.runtime [data-back]');
+  await active('probability');
+  await applyFilters(page, { chat: '评分组' });
+  assert.ok(await page.isVisible('[data-panel=scores]'));
+  assert.ok(await page.isHidden('[data-decision=smart]'));
+  assert.ok(await page.isHidden('[data-panel=probability]'));
+  await page.click('[data-remove=chat]');
+  await active('probability');
+  await page.click('[data-decision=smart]');
+  await active('smart');
+  await page.click('[data-view=records]');
+  assert.deepEqual(await page.locator('.runtime li .turn-time small').allTextContents(), ['#9']);
+  assert.equal(await page.evaluate(() => saves.length), 0);
+});
+
+test('probability with missing or pending submissions distinguishes no draws from zero hits', async t => {
+  const page = await probabilityDashboard(t);
+  await page.evaluate(() => { snapshot.recent = snapshot.recent.filter(row => row.id <= 2); });
+  await page.click('[data-refresh]');
+  await page.waitForSelector('[data-rate]:has-text("—")');
+  assert.doesNotMatch(await page.innerText('[data-panel=probability]'), /NaN|Infinity/);
+  await page.click('[data-chance=missing]');
+  assert.deepEqual(await page.locator('.runtime li .turn-time small').allTextContents(), ['#2']);
+  await page.click('.runtime [data-back]');
+  await page.evaluate(() => {
+    const row = snapshot.recent[1];
+    row.status = 'probability';
+    row.steps.push({ stage: 'mode', status: 'tool', at: 1 },
+      { stage: 'probability', status: 'missed', at: 2 }, { stage: 'skip', status: 'probability', at: 2 });
+  });
+  await page.click('[data-refresh]');
+  await page.waitForSelector('[data-rate]:has-text("0%")');
+  await page.click('[data-chance=missed]');
+  assert.deepEqual(await page.locator('.runtime li .turn-time small').allTextContents(), ['#1']);
+  await page.click('.runtime [data-back]');
+  await page.evaluate(() => { snapshot.recent = []; });
+  await page.click('[data-refresh]');
+  await page.waitForSelector('[data-panel=probability]', { state: 'hidden' });
+  assert.ok(await page.isHidden('[data-panel=scores]'));
+  assert.ok(await page.isHidden('[data-decision=smart]'));
+});
+
 test('timing, callback gaps and quote provenance stay accurate on mobile and through filtering', async t => {
   const page = await openDiagnostics(t, true);
   await page.evaluate(() => {
