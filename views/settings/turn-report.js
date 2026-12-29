@@ -9,6 +9,8 @@ export const groups = {
   progress: '处理中',
 };
 
+export const validRating = n => Number.isInteger(n) && n >= 1 && n <= 5;
+
 const progress = {
   'decision.eligible': '正在等待模型回复',
   'queue.submitted': '语音已进入队列',
@@ -104,9 +106,9 @@ export function turnReport(row) {
       // A preliminary tool call can log an unfinished reply before the final submission.
       const score = row.steps.findLast(s => s.stage === 'mode')?.score;
       const threshold = step('decision')?.threshold;
-      if (!Number.isFinite(score)) {
+      if (!validRating(score)) {
         result = ['attention', '模型没有提供有效评分', '检查聊天模型是否按语音规则提交评分。'];
-      } else if (Number.isFinite(threshold) && score < threshold) {
+      } else if (validRating(threshold) && score < threshold) {
         const tier = row.tier ? `「${row.tier}」` : '智能判断';
         result = ['skipped', `本轮 ${score} 分，未达到${tier}的 ${threshold} 分，未请求合成`];
       } else {
