@@ -22,11 +22,37 @@
 .distRow i { background: var(--brand); }
 .dist:last-child i { background: var(--chat); }
 
+.run-overview { padding: 14px 18px; border-radius: var(--r-lg); background: var(--field); }
+.run-summary { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.outcome-chart { display: grid; grid-template-columns: auto 1fr; gap: 24px; align-items: center; margin-top: 12px; }
+.outcome-ring {
+  width: 106px; aspect-ratio: 1; padding: 11px; border-radius: 50%; background: conic-gradient(var(--slices));
+}
+.outcome-ring div {
+  display: grid; align-content: center; justify-items: center; height: 100%;
+  border-radius: 50%; background: var(--field);
+}
+.outcome-ring strong { font-size: 26px; line-height: 1.25; }
+.outcome-keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 204px), 1fr)); gap: 4px 16px; }
+.outcome-keys button {
+  justify-content: start; gap: 8px; padding: 6px 8px; border-radius: var(--r-md); font-size: 14px; min-height: 44px;
+}
+.outcome-keys button:hover, .outcome-keys button[aria-pressed=true] { background: color-mix(in srgb, var(--tone) 9%, transparent); }
+.outcome-keys button[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--tone); }
+.outcome-keys span {
+  width: 28px; height: 28px; display: grid; place-items: center; border-radius: 9px;
+  background: color-mix(in srgb, var(--tone) 11%, transparent); color: var(--tone);
+}
+.outcome-keys strong { margin-left: auto; font-size: 16px; }
+.outcome-keys small { min-width: 3em; text-align: right; }
 .runtime .logActions, .runtime .logDebug, .runtime .logLimit {
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0 6px;
 }
-.runtime .logActions h4 { margin-right: auto; }
-.runtime [data-filter-toggle], .runtime [data-collapse] { display: none; }
+.runtime .logActions { justify-content: flex-end; }
+.runtime .turn-heading { margin: 14px 0 8px; }
+.runtime .turn-heading small { margin-left: 5px; }
+.runtime [data-filter-toggle], .runtime [data-map-toggle], .runtime [data-collapse] { display: none; }
+.turn-nav { display: none; }
 .runtime [data-more] { width: 100%; margin: 0 0 16px; }
 .log-notices { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; }
 .filter-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
@@ -47,7 +73,10 @@
 .runtime .logFilters {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 12px 0 4px;
 }
-.runtime .logFilters select { font-size: 13px; height: 36px; text-overflow: ellipsis; }
+.logFilters > div { position: relative; }
+.logFilters svg { position: absolute; right: 10px; top: calc(50% - 8px); width: 16px; height: 16px; pointer-events: none; color: var(--dim); }
+.runtime .logFilters select { appearance: none; font-size: 13px; height: 40px; padding-right: 32px; text-overflow: ellipsis; }
+.logFilters select:has(option:checked:not([value=""])) { border-color: var(--edge); color: var(--strong); }
 .runtime [data-sensitive], .runtime .env-warning, .runtime summary b { color: var(--warn); }
 .runtime ol {
   margin: 8px 0; padding: 0; list-style: none; max-height: clamp(300px, 54dvh, 640px);
@@ -156,16 +185,30 @@
   .runtime .heading h3 { font-size: 18px; }
   .runtime :is(.btn, .filter-summary button, .logFilters select) { min-height: 44px; font-size: 14px; }
   .runtime .btn { padding-inline: 10px; }
-  .runtime .logActions { margin: 0 0 4px; gap: 6px; }
-  .runtime .logActions h4 { font-size: 14px; }
-  .runtime .log-info span { display: none; }
+  .run-overview { background: var(--paper); padding: 14px; border: 1px solid var(--border); box-shadow: var(--shadow-sm); }
+  .outcome-chart { gap: clamp(10px, 4vw, 22px); }
+  .outcome-ring { width: clamp(86px, 26vw, 110px); padding: 10px; }
+  .outcome-ring div { background: var(--paper); }
+  .outcome-keys button { padding: 4px; gap: 5px; }
+  .runtime .logActions { margin: 12px 0 6px; gap: 6px; }
+  .runtime .logActions .btn { border-radius: 22px; gap: 5px; padding: 0 12px; }
+  .runtime .logActions .btn[aria-expanded] svg:last-child { width: 13px; }
+  .runtime .logActions .btn[aria-expanded=true] { background: var(--brand-solid); border-color: transparent; color: white; }
+  .runtime .logActions .btn[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+  .runtime .logActions [data-export] { margin-left: auto; }
+  .runtime .log-info { display: none; }
+  .runtime .turn-heading { margin-top: 10px; font-size: 15px; }
   .runtime [data-sensitive] { display: block; }
-  .runtime [data-filter-toggle], .runtime [data-collapse] { display: inline-flex; }
+  .runtime [data-filter-toggle], .runtime [data-map-toggle], .runtime [data-collapse] { display: inline-flex; }
   .runtime [data-collapse] { margin-left: 6px; }
-  .runtime [data-filter-toggle][aria-expanded=true] { background: var(--tint); border-color: var(--edge); }
-  .logActions:has([data-filter-toggle][aria-expanded=false]) ~ .logFilters { display: none; }
-  .runtime .logFilters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .runtime .logFilters select { padding: 0 8px; font-size: 16px; }
+  .logActions:has([data-filter-toggle][aria-expanded=false]) ~ .logFilters,
+  .logActions:has([data-map-toggle][aria-expanded=false]) ~ .recent-turns { display: none; }
+  .runtime .logFilters {
+    grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px; background: var(--paper);
+    border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow-sm);
+  }
+  .runtime .logFilters select { padding: 0 28px 0 10px; font-size: 16px; background: var(--field); border-radius: 12px; }
+  .filter-summary button { border-radius: 22px; }
   .runtime ol { overflow: visible; max-height: none; scrollbar-gutter: auto; margin-top: 0; }
   .runtime li {
     background: var(--paper); border: 1px solid var(--border); border-radius: var(--r-lg);
@@ -174,8 +217,8 @@
   .runtime li:has(> details[open]) { border-color: var(--edge); }
   .runtime li:not(:has(details)) { padding-block: 16px; }
   .runtime li > details > summary {
-    grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; padding: 12px 0;
-    grid-template-areas: 'time duration more' 'info info info'; font-size: 14px; scroll-margin-top: 116px;
+    grid-template-columns: auto minmax(0, 1fr) 44px; gap: 6px; padding: 12px 0;
+    grid-template-areas: 'time duration more' 'info info more'; font-size: 14px; scroll-margin-top: 116px;
   }
   .runtime .turn-time { grid-area: time; display: flex; gap: 6px; align-items: center; font-size: 13px; }
   .runtime .turn-time small { color: var(--strong); font-weight: 600; order: -1; }
@@ -191,9 +234,14 @@
   .turn-context { display: grid; gap: 0 8px; grid-template-columns: minmax(0, 1fr) auto; font-size: 13px; }
   .turn-context strong { font-weight: 400; color: var(--dim); }
   .turn-context span { grid-area: 2 / 1 / auto / -1; }
-  .turn-more { grid-area: more; }
+  .turn-more {
+    grid-area: more; width: 44px; height: 44px; display: grid; place-items: center;
+    border-radius: 50%; background: var(--tint);
+  }
   .turn-more span { display: none; }
-  .turn-more::after { width: 7px; height: 7px; margin-left: 3px; }
+  .turn-more::after { width: 10px; height: 10px; margin: 0 0 4px; border-width: 0 2px 2px 0; }
+  .runtime li [open] .turn-more { color: white; background: var(--brand-solid); }
+  .runtime li [open] .turn-more::after { margin: 4px 0 0; }
   .turn-keys { margin-top: 10px; }
   .turn-strip { grid-template-columns: repeat(min(6, var(--turns)), minmax(0, 1fr)); gap: 4px; }
   .turn-strip button { min-height: 44px; font-size: 13px; }
@@ -202,7 +250,16 @@
   .score-table th:first-child { width: 3em; }
   .score-table th:last-child, .score-table td:last-child { width: 5em; }
   .score-row td div { grid-template-columns: 1fr 2.2em; }
-  .turn-detail { margin-inline: 0; border-top: 1px solid var(--line); padding-top: 10px; }
+  .turn-detail { margin-inline: 0; border-top: 1px solid var(--line); }
+  .turn-nav {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px;
+    position: sticky; top: 98px; z-index: 2; padding: 6px 0; margin-bottom: 6px;
+    background: var(--paper); color: var(--dim); font-size: 13px;
+  }
+  .turn-nav button {
+    color: var(--strong); font-size: 14px; background: var(--tint); border-radius: 22px;
+    min-height: 44px; padding: 0 12px; gap: 2px;
+  }
   .runtime .turn-log summary { padding: 12px 0; font-size: 14px; }
   .turn-text dd { font-size: 15px; }
   .runtime .turn-text summary { padding: 12px 0; }
@@ -219,12 +276,36 @@
   .runtimeValues strong { font-size: 17px; }
   .distributions { grid-template-columns: 1fr; gap: 18px; }
 }
+@media (max-width: 600px) {
+  /* Many categories fit in three rows with a single proportional bar. */
+  .outcome-chart:has(button:nth-child(4)) { display: block; margin-top: 8px; }
+  .outcome-chart:has(button:nth-child(4)) .outcome-ring {
+    display: flex; align-items: center; gap: 10px; width: 100%; padding: 0; background: none; aspect-ratio: auto;
+  }
+  .outcome-chart:has(button:nth-child(4)) .outcome-ring::after {
+    content: ''; flex: 1; height: 10px; border-radius: 5px; background: linear-gradient(to right, var(--slices));
+  }
+  .outcome-chart:has(button:nth-child(4)) .outcome-ring div { display: flex; align-items: baseline; gap: 4px; }
+  .outcome-chart:has(button:nth-child(4)) .outcome-ring strong { font-size: 18px; }
+  .outcome-keys:has(button:nth-child(4)) { grid-template-columns: 1fr 1fr; gap: 0 8px; margin-top: 4px; }
+  .outcome-keys:has(button:nth-child(4)) small { display: none; }
+}
 @media (max-width: 380px) {
   .turn-strip { grid-template-columns: repeat(min(4, var(--turns)), minmax(0, 1fr)); }
   .runtime .btn { padding-inline: 7px; }
-  .runtime .logActions svg { display: none; }
+  .runtime .logActions .btn { padding-inline: 8px; gap: 4px; font-size: 13px; }
+  .runtime .logActions .btn[aria-expanded] svg:last-child { display: none; }
+  .outcome-keys button { font-size: 13px; gap: 4px; }
+  .outcome-keys span { width: 22px; height: 24px; }
+  .outcome-keys small { min-width: 0; }
+  .outcome-keys:has(button:nth-child(4)) button { padding-inline: 1px; }
+  .outcome-keys:has(button:nth-child(4)) strong { font-size: 14px; }
+  .outcome-ring { width: 80px; padding: 8px; }
+  .turn-nav button { padding: 0 7px; }
 }
+@media (min-width: 761px) and (max-width: 940px) { .turn-nav { top: 106px; } }
 @media (max-width: 940px) and (max-height: 500px) {
   main:has(#general:not([hidden])) > header { position: static; }
   .runtime li > details > summary { scroll-margin-top: 10px; }
+  .turn-nav { top: 0; }
 }
