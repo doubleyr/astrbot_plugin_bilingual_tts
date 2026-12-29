@@ -17,7 +17,7 @@ from ..compat import (
     content_from_chain,
 )
 from ..defaults import PLUGIN_DISPLAY_NAME
-from .diagnostics import content, model_done, step
+from .diagnostics import content, model_done, record_voice_tool, step
 from .synthesis import DeferredSpeech
 from .tags import tool_script
 from .turn import (
@@ -54,6 +54,7 @@ class SpeechTool:
             and isinstance(getattr(run_context, "messages", None), list)
         ):
             reply.native = VoiceTurn(run_context, turn, tool_timeout=getattr(run_context, "tool_call_timeout", None))
+            record_voice_tool(reply, run_context, agent=True)
 
     @staticmethod
     def before_tool(event, tool):

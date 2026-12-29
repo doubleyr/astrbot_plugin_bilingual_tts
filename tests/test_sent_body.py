@@ -1395,6 +1395,11 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("最多", hint)
                     self.assertNotIn("空字符串", str(schema))
                     self.assertIn("必须调用一次 `send_voice_message`", message)
+                    self.assertIn("每轮最终答复", req.func_tool.tools[0].description)
+                    self.assertIn("简短问候或确认", message)
+                    self.assertIn("不要直接用文字结束", message)
+                    self.assertIn("不模拟调用", message)
+                    self.assertNotIn("本轮要求提交台词时", message)
                     self.assertNotIn("短语音", req.func_tool.tools[0].description)
                 else:
                     self.assertIn("正文末尾另起一行附一次", message)
