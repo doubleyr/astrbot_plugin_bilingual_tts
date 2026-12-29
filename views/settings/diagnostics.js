@@ -133,9 +133,9 @@ const clock = new Intl.DateTimeFormat('zh-CN', { hour12: false, timeStyle: 'medi
 const markers = {
   returned: '✓', skipped: '–', text: 'T', progress: '…', attention: '!', error: '×', unknown: '?',
 };
-const outcomeIcons = {
-  returned: ['wave', 'chat'], text: ['chat', 'brand'], skipped: ['pause', 'dim'],
-  attention: ['question', 'warn'], error: ['x', 'danger'], progress: ['wave3', 'strong'],
+const outcomeColors = {
+  returned: 'var(--chat)', text: 'var(--brand)', skipped: 'var(--dim)',
+  attention: 'var(--warn)', error: 'var(--danger)', progress: 'var(--sky)',
 };
 
 // Keep the whole breakdown visible when selecting a slice. The same Bot,
@@ -148,16 +148,19 @@ function overview(rows, reports, status) {
   }
   let end = 0;
   const stops = [], keys = [];
-  for (const [group, [symbol, color]] of Object.entries(outcomeIcons)) {
+  for (const [group, color] of Object.entries(outcomeColors)) {
     const count = counts.get(group);
     if (!count) continue;
     const value = 'group-' + group;
     const start = end;
     end += count;
-    stops.push(`var(--${color}) ${100 * start / rows.length}% ${100 * end / rows.length}%`);
-    keys.push(`<button type="button" data-outcome="${value}" aria-pressed="${status === value}" style="--tone:var(--${color})">
-      <span>${icon(symbol)}</span>${groups[group]}<strong>${count}</strong>
-      <small>${Math.round(1000 * count / rows.length) / 10}%</small></button>`);
+    const from = 100 * start / rows.length, to = 100 * end / rows.length;
+    const gap = counts.size > 1 ? Math.min(0.6, (to - from) / 4) : 0;
+    stops.push(`${color} ${from}% ${to - gap}%`);
+    if (gap) stops.push(`var(--paper) ${to - gap}% ${to}%`);
+    keys.push(`<button type="button" data-outcome="${value}" aria-pressed="${status === value}" style="--tone:${color}">
+      <i></i><span>${groups[group]}</span><strong>${count}</strong>
+      <small>${Math.round(1000 * count / rows.length) / 10}%</small>${icon('right')}</button>`);
   }
   return `<div class="outcome-ring" style="--slices:${stops.join(',') || 'var(--line) 0% 100%'}">
     <div><strong>${rows.length}</strong><small>对话轮次</small></div></div>
@@ -183,12 +186,20 @@ function recentStrip(rows, reports) {
     <div class="turn-strip" style="--turns:${recent.length}" role="group" aria-label="从旧到新，选择轮次查看详情">${buttons.reverse().join('')}</div>`;
 }
 
-function scorePanel(rows) {
+function scorePanel(rows, expanded) {
   const { counts, missing, invalid } = scoreStats(rows);
   const total = counts.reduce((n, count) => n + count, 0);
   if (!total && !missing && !invalid) return '';
-  const summary = `<summary>智能评分与档位 <small>有效 ${total} 轮 · 漏交台词 ${missing} 轮 · 评分无效 ${invalid} 轮</small></summary>`;
-  if (!total) return summary + '<p>当前列表没有可统计的有效评分。</p>';
+  const peak = Math.max(...counts);
+  const average = counts.reduce((n, count, i) => n + count * (i + 1), 0) / (total || 1);
+  const summary = `<div class="chart-heading"><h4>智能评分</h4>
+      ${total ? `<span>平均 <strong>${average.toFixed(1)}</strong> 分</span>` : ''}</div>
+    <small class="score-summary">有效 ${total} 轮 · 漏交台词 ${missing} 轮 · 评分无效 ${invalid} 轮</small>`;
+  if (!total) return summary + '<p>当前记录中没有有效评分。</p>';
+  const distribution = counts.map((count, i) =>
+    `<div data-rating="${i + 1}" aria-label="${i + 1} 分，${count} 轮">
+      <div><b>${count}</b><i style="height:${100 * count / peak}%"></i></div>
+      <span>${i + 1} 分</span></div>`).join('');
   let passed = 0;
   const bars = tendencies.map(([name], i) => {
     const score = 5 - i, count = counts[score - 1];
@@ -199,9 +210,11 @@ function scorePanel(rows) {
         <span class="score-count">${count}</span></div></td>
       <td>${name}</td><td class="score-pass">${passed}</td></tr>`;
   });
-  return summary + `<table class="score-table"><thead><tr><th>评分</th><th>轮数</th><th>档位</th><th>达标轮数</th></tr></thead>
+  return summary + `<div class="rating-bars" role="group" aria-label="各分数的轮数">${distribution}</div>
+    <details class="rating-tiers" ${expanded ? 'open' : ''}><summary>各档位预计达标轮数 ${icon('down')}</summary>
+    <table class="score-table"><thead><tr><th>评分</th><th>轮数</th><th>档位</th><th>达标轮数</th></tr></thead>
     <tbody>${bars.join('')}</tbody></table>
-    <small>达标轮数按当前列表中达到或超过该分数的轮次估算，实际发声还受其他条件影响。</small>`;
+    <small>按当前列表中达到或超过该分数的轮次估算，实际发声还受其他条件影响。</small></details>`;
 }
 
 const symbols = { ok: '✓', warn: '?', error: '!', skip: '–', pending: '…', idle: '·' };
@@ -262,19 +275,20 @@ function turnHtml(row, index, report) {
     <button class="btn" type="button" data-collapse>收起本轮 ${icon('up')}</button></details></li>`;
 }
 function latencyTable(latency) {
+  const max = Math.max(latency.text.p95 || 0, latency.voice.p95 || 0, 1);
   const rows = [['text', '文字'], ['voice', '语音']].map(([channel, name]) => {
     const { count, median, p95 } = latency[channel];
-    return `<tr><th scope="row">${name}</th><td>${count}</td><td>${duration(median)}</td><td>${duration(p95)}</td></tr>`;
+    return `<tr data-channel="${channel}"><th scope="row">${name}</th><td>${count}</td><td>${duration(median)}</td><td>${duration(p95)}</td></tr>
+      <tr data-channel="${channel}" aria-hidden="true"><th colspan="4"><div class="latency-track"><i style="width:${100 * (p95 || 0) / max}%"></i>
+        <i style="width:${100 * (median || 0) / max}%"></i></div></th></tr>`;
   });
-  return `<caption>当前列表的接口返回用时</caption>
+  return `<caption>接口返回用时</caption>
     <thead><tr><th>接口</th><th>轮数</th><th>中位数</th><th>P95</th></tr></thead>
     <tbody>${rows.join('')}</tbody>`;
 }
 function panels(data) {
   const warnings = data.environment?.warnings || [];
-  return `<details data-panel="stats"><summary>运行统计</summary>
-    <table class="turn-latency"></table>
-    <small>从本轮开始计到正常返回；分段文字取末段，P95 为 95% 耗时上限。</small>
+  return `<details data-panel="stats"><summary>${icon('wave')}运行统计${icon('down')}</summary>
     <h4>本次加载以来</h4>
     <div class="runtimeValues">
       <div><small>后台处理 / 等候</small><strong>${number(data.active)} / ${number(data.waiting)}</strong></div>
@@ -286,11 +300,11 @@ function panels(data) {
       ${distribution('合成前跳过', { ...decisions, ...skips, blocked: results.blocked }, data.skips)}</div>
     <p>本次加载以来的累计数据不受筛选影响。仅保留最近 200 轮，重载清空。导出前自动刷新。</p>
     </details>
-    <details data-panel="environment"><summary>环境检查${warnings.length ? `<b>${warnings.length} 项提醒</b>` : ''}</summary>
+    <details data-panel="environment"><summary>${icon('server')}环境检查${warnings.length ? `<b>${warnings.length} 项提醒</b>` : ''}${icon('down')}</summary>
       ${environmentHtml(data.environment)}
       ${warnings.map(w => `<p class="env-warning">${esc(w)}</p>`).join('')}
     </details>
-    <details data-panel="settings"><summary>高级运行设置${data.debug ? '<b>正在记录正文和台词</b>' : ''}</summary>
+    <details data-panel="settings"><summary>${icon('sliders')}高级运行设置${data.debug ? '<b>正在记录正文和台词</b>' : ''}${icon('down')}</summary>
       <label class="logLimit">每个连接并发上限<input type="number" min="1" max="32" step="1"
         value="${number(state.cfg.tts_concurrency) || 4}" aria-label="每个连接并发上限"></label>
       <small>每连接独立排队，最长 30 秒。</small>
@@ -364,8 +378,8 @@ async function copyTurn(button, text, current, supersede) {
 export function mountDiagnostics(parent) {
   const section = document.createElement('section');
   section.className = 'runtime';
-  section.innerHTML = `<div class="heading"><h3>运行诊断</h3>
-    <small role="status"></small><button type="button" class="btn" aria-label="刷新运行诊断">${icon('reset')}刷新</button></div>
+  section.innerHTML = `<button type="button" class="diag-action" data-refresh aria-label="刷新运行诊断" title="刷新运行诊断">${icon('reset')}</button>
+    <small role="status"></small>
     <div class="runtimeBody"></div>`;
   parent.replaceChildren(section);
   const root = section.querySelector('.runtimeBody'), refresh = section.querySelector('button');
@@ -374,7 +388,9 @@ export function mountDiagnostics(parent) {
   const selected = {};
   let filtersOpen = false;
   let mapOpen = false;
+  let view = 'dashboard';
   function render(data) {
+    if (!root.firstElementChild) view = 'dashboard';
     const rows = data.recent;
     const reports = new Map(rows.map(row => {
       const report = turnReport(row);
@@ -382,6 +398,7 @@ export function mountDiagnostics(parent) {
     }));
     const filterValue = (row, key) => key === 'status' ? reports.get(row).status : row[key];
     const open = [...root.querySelectorAll('[data-panel][open]')].map(el => el.dataset.panel);
+    const tiersOpen = root.querySelector('.rating-tiers')?.open;
     const selects = Object.entries(filters).map(([key, title]) => {
       const values = [...new Set(rows.map(r => filterValue(r, key)).filter(Boolean))];
       const option = (value, text) => `<option value="${esc(value)}" ${selected[key] === value ? 'selected' : ''}>${esc(text)}</option>`;
@@ -399,27 +416,45 @@ export function mountDiagnostics(parent) {
       const missing = value && !values.includes(value) && !categories.some(g => value === 'group-' + g);
       const previous = key === 'status' && value?.startsWith('group-') ? groups[value.slice(6)]
         : key === 'status' ? label(value) : value;
-      return `<div><select aria-label="${title}" data-filter="${key}"><option value="">${title}</option>
-        ${missing ? option(value, previous + '（无匹配）') : ''}${choices}</select>${icon('down')}</div>`;
+      return `<label><span>${title.slice(2).trim()}</span><select aria-label="${title}" data-filter="${key}"><option value="">${title}</option>
+        ${missing ? option(value, previous + '（无匹配）') : ''}${choices}</select>${icon('down')}</label>`;
     });
-    root.innerHTML = `<section class="run-overview" aria-label="运行概况">
-        <div class="run-summary"><h4>运行概况</h4>
-          <small>运行 ${Math.floor(number(data.uptime)/60)} 分钟 · 处理 ${number(data.active)} · 等候 ${number(data.waiting)}</small></div>
-        <div class="outcome-chart"></div>
-      </section>
-      <div class="logActions">
-        <button type="button" class="btn" data-filter-toggle aria-controls="turn-filters" aria-expanded="${filtersOpen}">${icon('sliders')}筛选${icon('down')}</button>
-        <button type="button" class="btn" data-map-toggle aria-controls="turn-map" aria-expanded="${mapOpen}">${icon('layers')}轮次${icon('down')}</button>
-        <button type="button" class="btn soft" data-export>${icon('download')}<span></span></button>
+    const updated = clock.format(Date.now());
+    root.innerHTML = `<div class="diag-bar">
+        <div class="diag-switch" role="group" aria-label="诊断视图">
+          <button type="button" data-view="dashboard" aria-controls="turn-dashboard">仪表盘</button>
+          <button type="button" data-view="records" aria-controls="turn-records">回复记录</button>
+        </div>
+        <button type="button" class="diag-action" data-filter-toggle aria-label="筛选" title="筛选" aria-controls="turn-filters" aria-expanded="${filtersOpen}">${icon('sliders')}<span>筛选</span></button>
+        <button type="button" class="diag-action" data-export>${icon('download')}<span></span></button>
       </div>
-      <small class="log-info">用时算到接口返回，送达以聊天端为准。<span>留最近 200 轮，重载清空，导出前自动刷新。</span></small>
-      <div class="logFilters" id="turn-filters">${selects.join('')}</div>
-      <div class="log-notices"><div class="filter-summary"></div><small data-sensitive hidden></small></div>
-      <div class="recent-turns" id="turn-map"></div>
-      <h4 class="turn-heading">最近对话 <small data-count></small></h4>
-      <details data-panel="scores"></details>
-      <ol></ol><button class="btn" data-more hidden></button>${panels(data)}`;
-    for (const el of root.querySelectorAll('[data-panel]')) el.open = open.includes(el.dataset.panel);
+      <div class="logFilters diag-card" id="turn-filters" ${filtersOpen ? '' : 'hidden'}>${selects.join('')}
+        <div><button type="button" data-reset>重置筛选</button><button type="button" class="btn primary" data-done>完成</button></div>
+      </div>
+      <div class="filter-summary"></div>
+      <section id="turn-dashboard" aria-label="仪表盘">
+        <div class="run-overview diag-card">
+          <div class="chart-heading"><h4>回复概况</h4><small data-scope></small></div>
+          <div class="outcome-chart"></div>
+          <div class="overview-foot"></div>
+        </div>
+        <section class="diag-card" data-panel="scores"></section>
+        <section class="timing-card diag-card">
+          <table class="turn-latency"></table>
+          <small>从本轮开始计时，深色为中位数，浅色为 P95。送达以聊天端为准。</small>
+        </section>
+        <section class="diag-card run-panels" aria-label="运行详情">${panels(data)}</section>
+      </section>
+      <section id="turn-records" aria-label="回复记录">
+        <div class="record-heading"><h4>最近对话 <small data-count></small></h4>
+          <button type="button" data-map-toggle aria-controls="turn-map" aria-expanded="${mapOpen}">${icon('layers')}轮次${icon('down')}</button>
+        </div>
+        <div class="recent-turns diag-card" id="turn-map"></div>
+        <div class="record-notice"></div>
+        <ol></ol><button class="btn" data-more hidden></button>
+      </section>
+      <div class="log-notices"><button type="button" data-no-tool></button><small data-sensitive hidden></small></div>`;
+    for (const el of root.querySelectorAll('details[data-panel]')) el.open = open.includes(el.dataset.panel);
     root.querySelector('input[type=number]').onchange = e => {
       const n = e.target.valueAsNumber;
       if (!Number.isInteger(n) || !e.target.validity.valid) {
@@ -439,13 +474,37 @@ export function mountDiagnostics(parent) {
     const chart = root.querySelector('.outcome-chart');
     const summary = root.querySelector('.filter-summary');
     const more = root.querySelector('[data-more]');
-    filterToggle.onclick = () => {
-      filtersOpen = !filtersOpen;
+    const notices = root.querySelector('.log-notices');
+    const missingButton = notices.querySelector('[data-no-tool]');
+    function showView(next) {
+      view = next;
+      for (const tab of root.querySelectorAll('[data-view]')) {
+        const active = tab.dataset.view === view;
+        tab.setAttribute('aria-pressed', String(active));
+        root.querySelector('#' + tab.getAttribute('aria-controls')).hidden = !active;
+      }
+      root.querySelector(view === 'dashboard' ? '.overview-foot' : '.record-notice').append(notices);
+    }
+    for (const tab of root.querySelectorAll('[data-view]')) tab.onclick = () => showView(tab.dataset.view);
+    showView(view);
+    function toggleFilters(next) {
+      filtersOpen = next;
       filterToggle.setAttribute('aria-expanded', String(filtersOpen));
+      root.querySelector('.logFilters').hidden = !filtersOpen;
+    }
+    filterToggle.onclick = () => toggleFilters(!filtersOpen);
+    root.querySelector('[data-done]').onclick = () => {
+      toggleFilters(false);
+      filterToggle.focus();
+    };
+    root.querySelector('[data-reset]').onclick = () => {
+      for (const select of root.querySelectorAll('[data-filter]')) selected[select.dataset.filter] = select.value = '';
+      filter();
     };
     mapToggle.onclick = () => {
       mapOpen = !mapOpen;
       mapToggle.setAttribute('aria-expanded', String(mapOpen));
+      recent.hidden = !mapOpen || !shown.length;
     };
     let shown, filtered, latency;
     // Expanded debug records may contain 30,000 characters each. Materialize
@@ -514,7 +573,7 @@ export function mountDiagnostics(parent) {
       showMore();
       list.children[start].querySelector('summary').focus({ preventScroll: true });
     };
-    chart.onclick = summary.onclick = e => {
+    chart.onclick = missingButton.onclick = summary.onclick = e => {
       const button = e.target.closest('button');
       if (!button) return;
       const key = button.dataset.remove || 'status';
@@ -523,12 +582,18 @@ export function mountDiagnostics(parent) {
         ? '' : outcome || 'no_tool';
       root.querySelector(`[data-filter="${key}"]`).value = selected[key];
       filter();
-      if (outcome) chart.querySelector(`[data-outcome="${outcome}"]`).focus({ preventScroll: true });
+      if (outcome || button === missingButton) {
+        toggleFilters(false);
+        showView('records');
+        root.querySelector('[data-view=records]').focus({ preventScroll: true });
+        section.scrollIntoView({ block: 'start' });
+      }
     };
     function filter() {
       const active = Object.keys(selected).filter(k => selected[k]);
       filtered = active.length > 0;
       const scope = rows.filter(row => active.every(k => k === 'status' || row[k] === selected[k]));
+      root.querySelector('[data-scope]').textContent = selected.status ? '含全部结果' : updated + ' 更新';
       chart.innerHTML = overview(scope, reports, selected.status);
       shown = scope.filter(row => !selected.status || filterValue(row, 'status') === selected.status ||
         selected.status === 'group-' + reports.get(row).group);
@@ -537,14 +602,19 @@ export function mountDiagnostics(parent) {
         const name = root.querySelector(`[data-filter="${k}"]`).selectedOptions[0].textContent;
         return `<button type="button" data-remove="${k}" aria-label="取消筛选 ${esc(name)}"><span class="cut">${esc(name)}</span>${icon('x')}</button>`;
       });
-      if (missing && !selected.status) chips.push(`<button type="button" data-no-tool>未调用语音工具 ${missing} 轮 ${icon('right')}</button>`);
+      missingButton.hidden = !missing || !!selected.status;
+      missingButton.innerHTML = `未调用语音工具 ${missing} 轮 ${icon('right')}`;
       summary.innerHTML = chips.join('');
-      exportButton.querySelector('span').textContent = filtered ? '导出筛选记录' : '导出全部日志';
+      filterToggle.classList.toggle('active', filtered);
+      exportButton.title = filtered ? '导出筛选记录' : '导出全部日志';
+      exportButton.setAttribute('aria-label', exportButton.title);
+      exportButton.querySelector('span').textContent = exportButton.title;
       root.querySelector('[data-count]').textContent = shown.length + ' 轮';
       const visible = shown.map(row => reports.get(row));
       recent.innerHTML = recentStrip(shown, reports);
+      recent.hidden = !mapOpen || !shown.length;
       mapToggle.disabled = !shown.length;
-      scores.innerHTML = scorePanel(shown);
+      scores.innerHTML = scorePanel(shown, scores.querySelector('.rating-tiers')?.open ?? tiersOpen);
       scores.hidden = !scores.firstElementChild;
       latency = { text: responseStats(visible, 'text'), voice: responseStats(visible, 'voice') };
       root.querySelector('.turn-latency').innerHTML = latencyTable(latency);
@@ -552,6 +622,7 @@ export function mountDiagnostics(parent) {
       const hasContent = shown.some(row => row.content && Object.keys(row.content).length);
       sensitive.hidden = !hasContent && !data.debug;
       sensitive.textContent = data.debug ? '正在记录正文和台词。' : '当前记录含正文或台词。';
+      notices.hidden = sensitive.hidden && missingButton.hidden;
       list.replaceChildren();
       showMore();
       if (!shown.length) list.innerHTML = `<li>${rows.length ? '暂无匹配记录。' : '还没有对话记录。发送消息后，点刷新查看。'}</li>`;
@@ -636,8 +707,7 @@ export function mountDiagnostics(parent) {
         saveFile('tts-' + Date.now() + '.json', JSON.stringify(snapshot, null, 2), 'application/json');
       }
       status.textContent = payload?.debug != null && payload.debug !== data.debug
-        ? '修改未生效，已显示当前记录状态，请重试。'
-        : '已更新 ' + clock.format(Date.now());
+        ? '修改未生效，已显示当前记录状态，请重试。' : '';
     } catch {
       if (payload?.debug != null) root.replaceChildren();
       status.textContent = payload?.debug != null
