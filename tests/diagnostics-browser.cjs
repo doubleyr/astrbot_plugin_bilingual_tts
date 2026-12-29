@@ -116,6 +116,9 @@ test('turn list shows evidence and result first, with expandable detail and scop
   await page.selectOption('[data-filter=status]', 'unknown');
   assert.equal(await page.isVisible('[data-sensitive]'), true);
   await rows.first().locator('summary').click();
+  await rows.first().locator('.turn-flow').waitFor();
+  assert.equal(await rows.first().locator('pre').isVisible(), false);
+  await rows.first().locator('.turn-log summary').click();
   assert.match(await rows.first().locator('pre').innerText(), /隐私正文/);
   await page.selectOption('[data-filter=status]', '');
   await page.click('[data-export]');
@@ -213,7 +216,7 @@ test('timing, callback gaps and quote provenance stay accurate on mobile and thr
 
 test('mobile copy uses a user gesture and falls back to the selected turn after clipboard denial', async t => {
   const page = await openDiagnostics(t, true);
-  const rows = page.locator('.runtime li details');
+  const rows = page.locator('.runtime li > details');
   const first = rows.first(), other = rows.nth(3);
   await page.evaluate(() => {
     window.attempts = [];
@@ -255,7 +258,7 @@ test('a delayed clipboard denial cannot overwrite a newer copy or claim success 
       : Promise.resolve();
     document.execCommand = () => { window.usedLegacy = true; return false; };
   });
-  const rows = page.locator('.runtime li details');
+  const rows = page.locator('.runtime li > details');
   const first = rows.first(), old = rows.nth(3);
   await old.locator('summary').click();
   await old.locator('button').click();
@@ -283,9 +286,10 @@ test('manual copy and cut supersede a pending private turn copy', async t => {
       actions.push(type);
     });
   });
-  const rows = page.locator('.runtime li details');
+  const rows = page.locator('.runtime li > details');
   const first = rows.first(), old = rows.nth(3);
   await first.locator('summary').click();
+  await first.locator('.turn-log summary').click();
   await old.locator('summary').click();
   await old.locator('button').click();
   await first.locator('pre').evaluate(pre => getSelection().selectAllChildren(pre));
@@ -320,7 +324,7 @@ test('mobile copy failure exposes the full selected turn for manual copy and tex
   });
   await page.click('[aria-label=刷新运行诊断]');
   await page.selectOption('[data-filter=status]', 'unknown');
-  const row = page.locator('.runtime li details');
+  const row = page.locator('.runtime li > details');
   await row.locator('summary').click();
   const text = await row.locator('pre').textContent();
   assert.match(text, /^#6 [\s\S]*隐私正文\n长{9000}[\s\S]*最后一行$/);
@@ -448,4 +452,161 @@ test('failed or abandoned export never downloads a stale or unrelated snapshot',
   await page.evaluate(() => window.release());
   await page.waitForSelector('.runtime li summary');
   assert.equal(await page.evaluate(() => window.downloads), undefined);
+});
+
+test('recent turns open the right filtered record on a narrow screen and clear on no matches', async t => {
+  const page = await openDiagnostics(t, true);
+  await page.evaluate(() => {
+    const base = snapshot.recent[0];
+    snapshot.recent = Array.from({ length: 14 }, (_, i) => ({
+      ...base, id: 24 - i, at: base.at - i * 10000,
+      chat: i % 2 ? '朋友群' : base.chat, status: i % 2 ? 'unknown' : 'sent',
+    }));
+  });
+  await page.click('[aria-label=刷新运行诊断]');
+  await page.waitForSelector('.turn-strip [data-turn-id="24"]');
+  const turns = () => page.locator('.turn-strip button[data-turn-id]').evaluateAll(
+    buttons => buttons.map(b => Number(b.dataset.turnId)));
+  assert.deepEqual(await turns(), Array.from({ length: 12 }, (_, i) => 13 + i));
+  await page.selectOption('[data-filter=chat]', 'native:GroupMessage:123');
+  assert.deepEqual(await turns(), [12, 14, 16, 18, 20, 22, 24]);
+  await page.click('.turn-strip [data-turn-id="14"]');
+  const selected = page.locator('.runtime li > details[data-index="5"][open]');
+  await selected.locator('.turn-flow').waitFor();
+  assert.match(await selected.locator(':scope > summary').innerText(), /#14\b/);
+  assert.equal(await selected.locator('.turn-flow > *').count(), 5);
+  await page.waitForFunction(() => {
+    const rect = document.querySelector('.runtime li > details[open] > summary').getBoundingClientRect();
+    return rect.top < innerHeight && rect.bottom > 0;
+  });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.selectOption('[data-filter=status]', 'unknown');
+  assert.deepEqual(await turns(), []);
+  assert.equal(await page.locator('.runtime li > details').count(), 0);
+});
+
+test('overlapping text and synthesis spans use the greater of the record length and last event', async t => {
+  const page = await openDiagnostics(t);
+  await page.evaluate(() => {
+    snapshot.recent = [1500, 4000].map((ms, i) => ({
+      ...snapshot.recent[i], id: 12 - i, status: 'sent', output: 'text_async_voice', ms,
+      steps: [
+        { stage: 'decision', status: 'eligible', threshold: 3, at: 0 },
+        { stage: 'mode', status: 'simple', score: 4, at: 250 },
+        { stage: 'body', status: 'returned', complete: true, at: 900, ms: 400 },
+        { stage: 'synthesis', status: 'ready', at: 1250, ms: 1000 },
+        { stage: 'send', status: 'receipt', at: 2000 },
+      ],
+    }));
+  });
+  await page.click('[aria-label=刷新运行诊断]');
+  await page.waitForSelector('.turn-strip [data-turn-id="12"]');
+  for (const [index, scale] of [1, 0.5].entries()) {
+    const row = page.locator('.runtime li > details[data-index]').nth(index);
+    await row.locator(':scope > summary').click();
+    const spans = row.locator('.turn-spans [data-span]');
+    for (const [label, left, width] of [['合成', 12.5, 50], ['400 ms', 25, 20]]) {
+      const bar = spans.filter({ hasText: label }).locator('i');
+      assert.deepEqual(await bar.evaluate(el => [el.style.left, el.style.width]),
+        [left * scale + '%', width * scale + '%']);
+    }
+  }
+});
+
+test('score counts and threshold totals follow the filtered turns through an export refresh', async t => {
+  const page = await openDiagnostics(t, true);
+  await page.evaluate(() => {
+    const base = snapshot.recent[0];
+    const turn = (id, score, decision = { threshold: 3, status: 'eligible' }) => ({
+      ...base, id, status: score < 3 ? 'score' : 'sent', tier: decision.threshold ? '日常' : '',
+      steps: [
+        { stage: 'decision', at: 0, ...decision },
+        { stage: 'mode', status: 'simple', at: 1, score },
+      ],
+    });
+    snapshot.recent = [
+      turn(16, 5), turn(15, 3), turn(14, 3), turn(13, 1), turn(12, null),
+      { ...turn(11, 4, { status: 'eligible', probability: 0 }), status: 'probability' },
+      { ...turn(10, 2, { status: 'disabled', threshold: 3 }), status: 'disabled' },
+    ];
+  });
+  await page.click('[aria-label=刷新运行诊断]');
+  await page.waitForSelector('.turn-strip [data-turn-id="16"]');
+  await page.click('[data-panel=scores] summary');
+  const scores = () => page.locator('.score-row[data-score]').evaluateAll(rows => rows.map(row => [
+    Number(row.dataset.score), Number(row.querySelector('.score-count').textContent),
+    Number(row.querySelector('.score-pass').textContent),
+  ]).sort(([a], [b]) => a - b));
+  assert.deepEqual(await scores(), [[1, 1, 4], [2, 0, 3], [3, 2, 3], [4, 0, 1], [5, 1, 1]]);
+  const headings = page.locator('.score-table th');
+  assert.ok(await headings.evaluateAll(cells => cells.every(cell => cell.scrollWidth <= cell.clientWidth + 1)));
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.selectOption('[data-filter=status]', 'sent');
+  assert.deepEqual(await scores(), [[1, 0, 3], [2, 0, 3], [3, 2, 3], [4, 0, 1], [5, 1, 1]]);
+  await page.evaluate(() => snapshot.recent.shift());
+  await page.click('[data-export]');
+  await page.waitForFunction(() => window.downloaded);
+  assert.deepEqual(await page.evaluate(() => downloaded.recent.map(r => r.id)), [15, 14]);
+  assert.deepEqual(await scores(), [[1, 0, 2], [2, 0, 2], [3, 2, 2], [4, 0, 0], [5, 0, 0]]);
+  await page.selectOption('[data-filter=status]', 'probability');
+  assert.equal(await page.isVisible('[data-panel=scores]'), false);
+  assert.deepEqual(await scores(), []);
+});
+
+test('a later tool submission moves only the resumed turn into both in-progress filters', async t => {
+  const page = await openDiagnostics(t);
+  await page.evaluate(() => {
+    const waiting = { ...snapshot.recent[0], id: 11, mode: 'tool', status: 'unfinished', steps: [
+      { stage: 'decision', status: 'eligible', threshold: 3, at: 0 },
+      { stage: 'mode', status: 'unfinished', at: 10 },
+    ] };
+    snapshot.recent = [{ ...waiting, id: 12, steps: [
+      ...waiting.steps,
+      { stage: 'mode', status: 'tool', score: 4, at: 20 },
+      { stage: 'clean', status: 'unchanged', before: 3, after: 3, at: 21 },
+      { stage: 'synthesis', status: 'started', at: 23 },
+    ] }, waiting];
+  });
+  await page.click('[aria-label=刷新运行诊断]');
+  await page.waitForSelector('.turn-strip [data-turn-id="12"]');
+  const rows = page.locator('.runtime li > details > summary');
+  assert.match(await rows.first().innerText(), /处理中[\s\S]*正在合成语音/);
+  for (const [group, status, id, flow] of [
+    ['group-progress', 'pending', '12', /已调用语音工具[\s\S]*合成中/],
+    ['group-attention', 'unfinished', '11', /提交未完成/],
+  ]) {
+    for (const filter of [group, status]) {
+      await page.selectOption('[data-filter=status]', filter);
+      assert.deepEqual(await rows.locator('.turn-time small').allTextContents(), ['#' + id]);
+    }
+    await page.click(`.turn-strip [data-turn-id="${id}"]`);
+    assert.match(await page.innerText('.runtime li > details[open] .turn-flow'), flow);
+  }
+});
+
+test('short tool turns count as missing scripts only when already empty before cleaning', async t => {
+  const page = await openDiagnostics(t);
+  await page.evaluate(() => {
+    const base = { ...snapshot.recent[0], mode: 'tool', status: 'short' };
+    const submitted = [
+      { stage: 'decision', status: 'eligible', threshold: 3, at: 0 },
+      { stage: 'mode', status: 'tool', score: 4, at: 10 },
+    ];
+    const skip = { stage: 'skip', status: 'short', at: 12 };
+    snapshot.recent = [
+      { ...base, id: 12, chat: '空台词', steps: [...submitted, skip] },
+      { ...base, id: 11, chat: '清洗后为空', steps: [...submitted,
+        { stage: 'clean', status: 'changed', before: 3, after: 0, at: 11 }, skip] },
+    ];
+  });
+  await page.click('[aria-label=刷新运行诊断]');
+  await page.waitForSelector('.turn-strip [data-turn-id="12"]');
+  await page.selectOption('[data-filter=chat]', '空台词');
+  const panel = page.locator('[data-panel=scores]');
+  assert.match(await panel.locator('summary').innerText(), /有效 0 轮.*漏交台词 1 轮/);
+  assert.equal(await panel.locator('.score-row').count(), 0);
+  await page.selectOption('[data-filter=chat]', '清洗后为空');
+  assert.match(await panel.locator('summary').innerText(), /有效 1 轮.*漏交台词 0 轮/);
+  await panel.locator('summary').click();
+  assert.equal(await panel.locator('[data-score="4"] .score-count').innerText(), '1');
 });

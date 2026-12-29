@@ -40,6 +40,14 @@ export function audioValues(profile, v) {
   }
   return { format, sample_rate: rates.includes(v.sample_rate) ? v.sample_rate : rates[0] };
 }
+// Plan editor and diagnostic thresholds follow SPEAK_TENDENCY_TIERS (5 to 1).
+export const tendencies = [
+  ['极少', '仅强烈情绪或撒娇。'],
+  ['偶尔', '明显情绪、关心、安慰或吐槽。'],
+  ['日常', '问候、闲聊或情绪交流。'],
+  ['主动', '含简短问答和确认的大多数对话。'],
+  ['频繁', '含信息说明和长回答的各类对话。'],
+];
 const outputs = {
   text_then_voice: { label: '文字优先', hint: '等语音合成后，先发文字，再发语音。' },
   voice_then_text: { label: '语音优先', hint: '等语音合成后，先发语音，再发文字。' },

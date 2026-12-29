@@ -36,6 +36,7 @@ import {
   mergeTargets,
   missingFields,
   outputs,
+  tendencies,
   ruleFor,
   serviceLabel,
   hasTargets,
@@ -43,14 +44,6 @@ import {
 import { pages, state, targetIndex } from './store.js';
 import { mountDiagnostics } from './diagnostics.js';
 import { bounded, bridge } from './bridge.js';
-// Same five levels as SPEAK_TENDENCY_TIERS, described through typical conversations.
-const tendencies = [
-  ['极少', '仅强烈情绪或撒娇。'],
-  ['偶尔', '明显情绪、关心、安慰或吐槽。'],
-  ['日常', '问候、闲聊或情绪交流。'],
-  ['主动', '含简短问答和确认的大多数对话。'],
-  ['频繁', '含信息说明和长回答的各类对话。'],
-];
 const probSnaps = [0, 25, 50, 75, 100];
 function snapProb(val) {
   const v = Math.max(0, Math.min(100, Math.round(Number(val))));

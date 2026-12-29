@@ -1,5 +1,6 @@
 import { groups, responseStats, turnReport } from './turn-report.js';
-import { outputs } from './models.js';
+import { phaseSpans, scoreStats, turnFlow } from './turn-visuals.js';
+import { outputs, tendencies } from './models.js';
 import { copyFieldSelection, esc } from './components.js';
 import { state, targetIndex } from './store.js';
 import { flushChanges } from './sync.js';
@@ -117,16 +118,76 @@ function environmentHtml(env) {
 
 // Compare measured phases, not nested service calls or the end-to-end
 // delivery timer. Parallel phases need not add up to the reported total.
-function longestPhase(steps) {
+function longestPhase(spans) {
   let longest;
-  for (const step of steps) {
-    if (step.stage === 'body' && ['confirmed', 'unconfirmed'].includes(step.status)) continue;
-    if (['model', 'clean', 'queue', 'synthesis', 'body', 'send'].includes(step.stage)
-        && step.ms >= 1000 && (!longest || step.ms > longest.ms)) longest = step;
+  for (const span of spans) {
+    if (span.stage !== 'callback' && span.ms >= 1000 && (!longest || span.ms > longest.ms)) longest = span;
   }
-  return longest ? `${stages[longest.stage]} ${duration(longest.ms)}` : '';
+  return longest ? `${longest.label} ${duration(longest.ms)}` : '';
 }
 const clock = new Intl.DateTimeFormat('zh-CN', { hour12: false, timeStyle: 'medium' });
+const markers = {
+  returned: '✓', skipped: '–', text: 'T', progress: '…', attention: '!', error: '×', unknown: '?',
+};
+function recentStrip(rows, reports) {
+  const recent = rows.slice(0, 12);
+  if (!recent.length) return '';
+  const counts = new Map();
+  const buttons = recent.map((row, index) => {
+    const report = reports.get(row);
+    const kind = row.status === 'unknown' ? 'unknown' : report.group;
+    const hint = '#' + row.id + ' · ' + clock.format(row.at) + ' · ' + report.reason;
+    counts.set(kind, (counts.get(kind) || 0) + 1);
+    return `<button type="button" data-turn-id="${esc(row.id)}" data-index="${index}" data-group="${kind}"
+      aria-expanded="false" aria-label="${esc(hint)}" title="${esc(hint)}">
+      <b aria-hidden="true">${markers[kind]}</b><span>#${esc(row.id)}</span></button>`;
+  });
+  const legend = [...counts].map(([kind, count]) =>
+    `<span data-group="${kind}"><b aria-hidden="true">${markers[kind]}</b>${groups[kind] || results[kind]} ${count}</span>`);
+  return `<div class="turn-keys"><strong>最近 ${recent.length} 轮</strong>${legend.join('')}</div>
+    <div class="turn-strip" role="group" aria-label="从旧到新，选择轮次查看详情">${buttons.reverse().join('')}</div>`;
+}
+
+function scorePanel(rows) {
+  const { counts, missing, invalid } = scoreStats(rows);
+  const total = counts.reduce((n, count) => n + count, 0);
+  if (!total && !missing && !invalid) return '';
+  const summary = `<summary>智能评分与档位 <small>有效 ${total} 轮 · 漏交台词 ${missing} 轮 · 评分无效 ${invalid} 轮</small></summary>`;
+  if (!total) return summary + '<p>当前列表没有可统计的有效评分。</p>';
+  let passed = 0;
+  const bars = tendencies.map(([name], i) => {
+    const score = 5 - i, count = counts[score - 1];
+    passed += count;
+    return `<tr class="score-row" data-score="${score}">
+      <th scope="row">${score} 分</th>
+      <td><div><span aria-hidden="true"><i style="width:${100 * count / total}%"></i></span>
+        <span class="score-count">${count}</span></div></td>
+      <td>${name}</td><td class="score-pass">${passed}</td></tr>`;
+  });
+  return summary + `<table class="score-table"><thead><tr><th>评分</th><th>轮数</th><th>档位</th><th>达标轮数</th></tr></thead>
+    <tbody>${bars.join('')}</tbody></table>
+    <small>达标轮数按当前列表中达到或超过该分数的轮次估算，实际发声还受其他条件影响。</small>`;
+}
+
+const symbols = { ok: '✓', warn: '?', error: '!', skip: '–', pending: '…', idle: '·' };
+function turnVisuals(row, report) {
+  const nodes = turnFlow(row).map(({ label, value, state }) =>
+    `<div data-state="${state}"><span aria-hidden="true">${symbols[state]}</span>
+      <strong>${esc(label)}</strong><small>${esc(value)}</small></div>`);
+  const flow = `<div class="turn-flow">${nodes.join('')}</div>`;
+  const { spans } = report;
+  if (!spans.length) return flow;
+  const end = row.steps.reduce((max, step) => Math.max(max, number(step.at)), number(row.ms));
+  const percent = ms => 100 * ms / (end || 1) + '%';
+  const bars = spans.map(span =>
+    `<div data-span="${esc(span.stage)}"><span>${esc(span.label)}</span>
+      <span class="span-track" title="${span.start} – ${span.end} ms"><i style="left:${percent(span.start)};width:${percent(span.end - span.start)}"></i></span>
+      <span>${duration(span.ms)}</span></div>`);
+  const output = outputs[row.output]?.label;
+  return flow + `<div class="turn-spans"><h4>阶段耗时 <small>${output ? esc(output) + ' · ' : ''}从本轮开始计时</small></h4>${bars.join('')}
+    <div class="span-axis"><div><span>0 ms</span><span>${duration(end)}</span></div></div></div>`;
+}
+
 const chatName = id => (id && targetIndex.sessions.get(id)?.label) || id;
 function turnHtml(row, index, report) {
   const { group, reason, hint } = report;
@@ -134,7 +195,7 @@ function turnHtml(row, index, report) {
   const persona = row.persona === 'default' ? '默认人格' : row.persona;
   const chat = [chatName(row.chat), persona].filter(Boolean).join(' · ') || '未记录会话';
   const selected = [row.plan, row.preset_name || row.preset].filter(Boolean).join(' · ');
-  const phase = longestPhase(row.steps);
+  const phase = longestPhase(report.spans);
   const times = milestones(report.times);
   return `<li><details data-index="${index}"><summary>
     <span class="turn-time"><time>${time}</time><small>#${esc(row.id)}</small></span>
@@ -174,7 +235,7 @@ function panels(data) {
     <div class="distributions">${distribution('模型回复前检查', decisions, data.decisions)}
       ${distribution('语音处理', results, data.counts)}
       ${distribution('合成前跳过', { ...decisions, ...skips, blocked: results.blocked }, data.skips)}</div>
-    <p>上方筛选仅影响对话列表与返回用时。</p>
+    <p>本次加载以来的累计数据不受筛选影响。</p>
     </details>
     <details data-panel="environment"><summary>环境检查${warnings.length ? `<b>${warnings.length} 项提醒</b>` : ''}</summary>
       ${environmentHtml(data.environment)}
@@ -264,10 +325,14 @@ export function mountDiagnostics(parent) {
   const selected = {};
   function render(data) {
     const rows = data.recent;
-    const reports = new Map(rows.map(row => [row, turnReport(row)]));
+    const reports = new Map(rows.map(row => {
+      const report = turnReport(row);
+      return [row, { ...report, spans: phaseSpans(row, report.times) }];
+    }));
+    const filterValue = (row, key) => key === 'status' ? reports.get(row).status : row[key];
     const open = [...root.querySelectorAll('[data-panel][open]')].map(el => el.dataset.panel);
     const selects = Object.entries(filters).map(([key, title]) => {
-      const values = [...new Set(rows.map(r => r[key]).filter(Boolean))];
+      const values = [...new Set(rows.map(r => filterValue(r, key)).filter(Boolean))];
       const option = (value, text) => `<option value="${esc(value)}" ${selected[key] === value ? 'selected' : ''}>${esc(text)}</option>`;
       const reasons = values.map(v => {
         if (key === 'chat' && chatName(v) !== v) return option(v, chatName(v) + ' · ' + v);
@@ -291,6 +356,8 @@ export function mountDiagnostics(parent) {
       <small>用时算到接口返回，送达以聊天端为准。留最近 200 轮，重载清空，导出前自动刷新。${data.debug ? '正在记录正文和台词。' : ''}</small>
       <div class="logFilters">${selects.join('')}</div>
       <small data-sensitive hidden>当前记录含正文或台词。</small>
+      <div class="recent-turns"></div>
+      <details data-panel="scores"></details>
       <ol></ol>${panels(data)}`;
     for (const el of root.querySelectorAll('[data-panel]')) el.open = open.includes(el.dataset.panel);
     root.querySelector('input[type=number]').onchange = e => {
@@ -304,6 +371,8 @@ export function mountDiagnostics(parent) {
       flushChanges();
     };
     const list = root.querySelector('ol');
+    const recent = root.querySelector('.recent-turns');
+    const scores = root.querySelector('[data-panel=scores]');
     const exportButton = root.querySelector('[data-export]');
     let shown, filtered, latency;
     // Expanded debug records may contain 30,000 characters each. Materialize
@@ -311,26 +380,48 @@ export function mountDiagnostics(parent) {
     function detailFor(item) {
       const existing = item.querySelector('pre');
       if (existing) return existing;
-      const pre = document.createElement('pre');
       const row = shown[item.dataset.index];
+      const detail = document.createElement('div');
+      detail.className = 'turn-detail';
+      detail.innerHTML = turnVisuals(row, reports.get(row)) + '<details class="turn-log"><summary>本轮日志</summary><pre></pre></details>';
+      const pre = detail.querySelector('pre');
       pre.textContent = describe(row, reports.get(row));
-      return item.insertBefore(pre, item.querySelector('button'));
+      item.querySelector('button').before(detail);
+      return pre;
     }
     list.addEventListener('toggle', e => {
-      if (e.target.open) detailFor(e.target);
+      const item = e.target;
+      if (!item.matches('details[data-index]')) return;
+      if (item.open) detailFor(item);
+      recent.querySelector(`[data-index="${item.dataset.index}"]`)?.setAttribute('aria-expanded', String(item.open));
     }, true);
+    recent.onclick = e => {
+      const button = e.target.closest('button[data-index]');
+      if (!button) return;
+      const item = list.children[button.dataset.index].firstElementChild;
+      item.open = true;
+      detailFor(item);
+      const summary = item.querySelector('summary');
+      summary.focus({ preventScroll: true });
+      list.scrollTop += summary.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      list.scrollIntoView({ block: 'nearest' });
+    };
     function filter() {
       filtered = Object.values(selected).some(Boolean);
       shown = rows.filter(row => Object.entries(selected).every(([k, v]) =>
-        !v || row[k] === v || (k === 'status' && v === 'group-' + reports.get(row).group)));
+        !v || filterValue(row, k) === v || (k === 'status' && v === 'group-' + reports.get(row).group)));
       exportButton.textContent = filtered ? '导出筛选记录' : '导出全部日志';
       root.querySelector('[data-count]').textContent = shown.length + ' 轮';
       const visible = shown.map(row => reports.get(row));
+      recent.innerHTML = recentStrip(shown, reports);
+      scores.innerHTML = scorePanel(shown);
+      scores.hidden = !scores.firstElementChild;
       latency = { text: responseStats(visible, 'text'), voice: responseStats(visible, 'voice') };
       root.querySelector('.turn-latency').innerHTML = latencyTable(latency);
       root.querySelector('[data-sensitive]').hidden = !shown.some(row => row.content && Object.keys(row.content).length);
       list.innerHTML = shown.map((row, i) => turnHtml(row, i, reports.get(row))).join('')
         || `<li>${rows.length ? '暂无匹配记录。' : '还没有对话记录。发送消息后，点刷新查看。'}</li>`;
+      list.scrollTop = 0;
     }
     filter();
     root.querySelectorAll('select').forEach(el => {

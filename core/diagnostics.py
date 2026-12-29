@@ -28,6 +28,9 @@ def step_state(state, stage, status, *, start=None, outcome=None, **fields):
         fields["ms"] = elapsed(start)
     if outcome:
         row["status"] = outcome
+    elif stage == "mode" and status in ("tool", "simple") and row["status"] == "unfinished":
+        # A new submission resumes the live timer. Keep the earlier attempt in steps.
+        row["status"] = "pending"
     row["ms"] = ms
     row["steps"].append(dict(at=ms, stage=stage, status=status, **fields))
 

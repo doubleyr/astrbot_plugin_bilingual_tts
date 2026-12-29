@@ -266,7 +266,13 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(native=native):
                 rhythm, tool, delivery, event, path = self.pending_stack()
                 state = chat.reply_state(event)
-                with patch.object(chat.delivery_module, "DEFERRED_CACHE_DELETE_DELAY_SEC", 0.05):
+                # Control both ends of the exact five-second cooldown. Adding 5
+                # to a real monotonic timestamp can round the interval down.
+                now = 100
+                with (
+                    patch.dict(rhythm.try_start_synthesis.__globals__, time=NS(monotonic=lambda: now)),
+                    patch.object(chat.delivery_module, "DEFERRED_CACHE_DELETE_DELAY_SEC", 0.05),
+                ):
                     if native:
                         turn = NS(input=NS(event=event, streaming=False), emit=lambda _: None,
                                   cancellation_requested=False)
@@ -282,9 +288,9 @@ class GroupDeliveryTests(unittest.IsolatedAsyncioTestCase):
                         await delivery.handle_bilingual_tts(event)
                         await event.send(event.result)
                     self.assertEqual(state.pending.audio_path, path)
-                self.assertTrue(rhythm.is_group_in_cooldown(event))
-                started_at, = rhythm.group_last_synthesis.values()
-                with patch.dict(rhythm.try_start_synthesis.__globals__, time=NS(monotonic=lambda: started_at + 5)):
+                    self.assertTrue(rhythm.is_group_in_cooldown(event))
+                    started_at, = rhythm.group_last_synthesis.values()
+                    now += 5
                     self.assertIsNotNone(state.pending)
                     self.assertTrue(rhythm.try_start_synthesis(event))
                 async with asyncio.timeout(2):
