@@ -72,7 +72,7 @@
   display: grid; grid-template-columns: 9px minmax(0, 1fr) auto 3.5em 14px; text-align: left;
   width: 100%; gap: 7px; font-size: 14px; min-height: 44px; border-radius: 9px; padding: 0 5px;
 }
-.outcome-keys button:hover, .outcome-keys button[aria-pressed=true] { background: color-mix(in srgb, var(--tone) 10%, transparent); }
+.outcome-keys button:hover { background: color-mix(in srgb, var(--tone) 10%, transparent); }
 .outcome-keys i { width: 9px; height: 9px; background: var(--tone); border-radius: 3px; }
 .outcome-keys svg { width: 14px; height: 14px; color: var(--dim); }
 .outcome-keys strong { font-size: 16px; font-weight: 620; }
@@ -105,16 +105,32 @@
 .turn-text dt { color: var(--dim); font-size: 13px; margin-bottom: 4px; }
 .turn-text dd { margin: 0; white-space: pre-wrap; line-height: 1.65; user-select: text; }
 .turn-text dd + dt { margin-top: 12px; }
-.runtime .logFilters {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; align-items: end;
-  gap: 12px; margin-bottom: 14px;
+.diag-switch:has([data-back]) { padding: 0; background: none; }
+.diag-switch [data-back] { padding: 0 6px 0 0; color: var(--strong); }
+.record-filters { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 0 0 10px; }
+.record-filters button {
+  font-size: 13px; gap: 5px; min-height: 44px; position: relative;
+  padding: 0 11px; border-radius: 12px; color: var(--dim); background: var(--field);
 }
-.logFilters label { position: relative; display: grid; gap: 6px; font-size: 13px; }
-.logFilters > div { display: flex; gap: 14px; justify-content: flex-end; }
-.logFilters [data-reset] { min-height: 44px; color: var(--dim); }
-.logFilters svg { position: absolute; right: 10px; bottom: 14px; width: 16px; height: 16px; pointer-events: none; color: var(--dim); }
-.runtime .logFilters select { appearance: none; font-size: 14px; height: 44px; padding-right: 32px; text-overflow: ellipsis; background: var(--field); }
+.record-filters b { font-size: 12px; font-weight: 550; }
+.record-filters button:hover { color: var(--strong); }
+.record-filters button[aria-pressed=true] { color: white; background: var(--brand-solid); }
+.logFilters .dialog-title { display: flex; justify-content: space-between; align-items: center; padding-block: 8px; }
+.logFilters h3 { font-size: 17px; }
+.logFilters [data-cancel] { width: 44px; height: 44px; border-radius: 50%; color: var(--dim); margin-right: -9px; }
+.logFilters [data-cancel]:hover { background: var(--field); }
+.logFilters .dialog-body { display: grid; gap: 16px 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.logFilters label { position: relative; display: grid; min-width: 0; gap: 6px; font-size: 13px; }
+.logFilters label:first-child:nth-last-child(3) { grid-column: 1 / -1; }
+.logFilters label svg { position: absolute; right: 10px; bottom: 14px; width: 16px; height: 16px; pointer-events: none; color: var(--dim); }
+.runtime .logFilters select {
+  appearance: none; font-size: 14px; width: 100%; min-width: 0;
+  height: 44px; padding-right: 32px; text-overflow: ellipsis; background: var(--field);
+}
 .logFilters select:has(option:checked:not([value=""])) { border-color: var(--edge); color: var(--strong); }
+.logFilters .action { display: flex; align-items: center; justify-content: space-between; }
+.logFilters [data-reset] { color: var(--dim); min-height: 44px; min-width: 50px; }
+.runtime .logFilters [data-done] { min-height: 44px; min-width: 48%; }
 .runtime [data-sensitive], .runtime .env-warning, .runtime summary b { color: var(--warn); }
 .runtime ol {
   margin: 8px 0; padding: 0; list-style: none; max-height: clamp(300px, 54dvh, 640px);
@@ -137,14 +153,14 @@
 .turn-latency { width: 100%; border-collapse: collapse; font-size: 13px; margin: 0 0 6px; }
 .turn-latency caption { text-align: left; margin-bottom: 14px; }
 .runtime .run-panels { padding-block: 0; }
-.run-panels summary, .rating-tiers summary {
+.run-panels summary {
   display: flex; align-items: center; gap: 10px; min-height: 54px; list-style: none;
 }
 .runtime .run-panels summary { color: var(--ink); font-size: 15px; font-weight: 550; }
-.run-panels summary::-webkit-details-marker, .rating-tiers summary::-webkit-details-marker { display: none; }
+.run-panels summary::-webkit-details-marker { display: none; }
 .run-panels summary svg:first-child { color: var(--strong); }
-.run-panels summary svg:last-child, .rating-tiers summary svg { margin-left: auto; color: var(--dim); width: 16px; height: 16px; }
-.run-panels [open] summary svg:last-child, .rating-tiers[open] summary svg { transform: rotate(180deg); }
+.run-panels summary svg:last-child { margin-left: auto; color: var(--dim); width: 16px; height: 16px; }
+.run-panels [open] summary svg:last-child { transform: rotate(180deg); }
 .runtime .run-panels h4 { margin: 8px 0; }
 .turn-latency th, .turn-latency td { padding: 6px 0; text-align: right; }
 .turn-latency th:first-child { text-align: left; }
@@ -185,25 +201,31 @@
   display: grid; flex: 1 0 auto; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px;
   padding-top: 22px; margin: 10px 0 14px; text-align: center;
 }
-.rating-bars [data-rating] { display: grid; grid-template-rows: minmax(76px, 1fr) auto; gap: 6px; color: var(--dim); font-size: 12px; }
-.rating-bars [data-rating] > div {
+.rating-bars [data-rating] {
+  display: grid; grid-template-rows: minmax(76px, 1fr) auto; gap: 6px; color: var(--dim); font-size: 12px;
+  justify-items: stretch; justify-content: stretch; align-items: stretch;
+}
+.rating-bars [data-rating]:not(:disabled):hover { background: var(--tint); border-radius: 6px; }
+.rating-bars [data-rating] > span:first-child {
   display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
   background: repeating-linear-gradient(to top, var(--line) 0 1px, transparent 1px 33.333%);
 }
 .rating-bars b { font-size: 13px; color: var(--ink); font-weight: 600; padding-bottom: 4px; }
 .rating-bars i { width: min(60%, 34px); background: linear-gradient(to top, var(--brand), color-mix(in srgb, var(--brand) 75%, white)); border-radius: 6px 6px 0 0; flex: none; }
-.rating-tiers { border-top: 1px solid var(--line); }
-.runtime .rating-tiers summary { min-height: 44px; padding: 8px 0; font-size: 13px; }
-.runtime [data-panel=scores] { padding-bottom: 6px; }
-.rating-tiers[open] { padding-bottom: 12px; }
-.score-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 8px; }
-.score-table th, .score-table td { text-align: right; font-weight: 500; padding: 5px 0; width: 16%; }
-.score-table th:first-child { width: 11%; text-align: left; }
-.score-table th:nth-child(2), .score-table td:nth-child(2) { width: auto; }
-.score-table thead { color: var(--dim); white-space: nowrap; }
-.score-row td div { display: grid; grid-template-columns: 1fr 3em; align-items: center; }
-.score-row td div > span:first-child, .score-row i { display: block; height: 7px; border-radius: 4px; background: var(--line); }
-.score-row i { background: var(--brand); }
+.runtime [data-panel=scores] { padding-bottom: 8px; }
+.runtime [data-panel=scores] p { flex: 1; }
+.rating-results { border-top: 1px solid var(--line); display: flex; padding-top: 6px; }
+.rating-results button {
+  flex: 1; min-height: 44px; border-radius: 9px; font-size: 13px;
+  color: var(--dim); gap: 5px; --tone: var(--chat);
+}
+.rating-results [data-met=failed] { --tone: var(--warn); }
+.rating-results i { width: 8px; height: 8px; background: var(--tone); border-radius: 3px; }
+.rating-results strong { font-size: 17px; color: var(--ink); }
+.rating-results svg { width: 14px; height: 14px; }
+.rating-results button:disabled, .rating-bars button:disabled { opacity: 1; cursor: default; }
+.rating-results button:disabled svg { visibility: hidden; }
+.rating-results button:hover:not(:disabled) { background: color-mix(in srgb, var(--tone) 9%, transparent); }
 .turn-detail { margin: 0 6px 10px 2px; }
 .turn-flow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; padding: 14px 0; }
 .turn-flow > div { position: relative; display: grid; place-items: center; align-content: start; gap: 4px; text-align: center; color: var(--dim); }
@@ -249,10 +271,13 @@
   .runtime :is(.btn, .filter-summary button, .logFilters select) { min-height: 44px; font-size: 14px; }
   .runtime .btn { padding-inline: 10px; }
   .diag-card { padding: 16px; }
-  .runtime .logFilters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .record-filters button:not([aria-pressed=true]) { background: var(--paper); box-shadow: inset 0 0 0 1px var(--border); }
+  .logFilters[open] {
+    width: 100%; max-width: 100%; margin: auto 0 0; border-width: 1px 0 0;
+    border-radius: 22px 22px 0 0; padding-bottom: env(safe-area-inset-bottom);
+  }
   .runtime .logFilters select { font-size: 16px; }
-  .logFilters > div { grid-column: 1 / -1; justify-content: space-between; }
-  .logFilters [data-done] { min-width: 94px; }
+
   .runtime [data-collapse] { display: inline-flex; margin-left: 6px; }
   #turn-records { padding: 0; border: 0; box-shadow: none; background: none; }
   .record-heading { margin: -6px 0 4px; }
@@ -299,9 +324,6 @@
   .turn-strip button { min-height: 44px; font-size: 13px; }
   .runtime [data-panel] > summary { font-size: 15px; }
 
-  .score-table th:first-child { width: 3em; }
-  .score-table th:last-child, .score-table td:last-child { width: 5em; }
-  .score-row td div { grid-template-columns: 1fr 2.2em; }
   .turn-detail { margin-inline: 0; border-top: 1px solid var(--line); }
   .turn-nav {
     display: flex; align-items: center; justify-content: space-between; gap: 4px;
@@ -331,6 +353,7 @@
 @media (max-width: 810px) {
   #turn-dashboard { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .diag-action span { display: none; }
+  .diag-bar:has([data-export][hidden]) [data-filter-toggle] span { display: inline; }
   .diag-switch button { min-width: 80px; }
   .outcome-ring { width: clamp(108px, 30vw, 140px); }
   .outcome-keys button { font-size: 14px; }
@@ -347,6 +370,8 @@
   .runtime .btn { padding-inline: 7px; }
   .diag-card { padding-inline: 13px; }
   .diag-switch button { padding-inline: 10px; }
+  .record-filters button { padding-inline: 9px; }
+  .runtime .diag-action { padding-inline: 8px; }
   .outcome-chart { gap: 12px; }
   .outcome-ring { width: 92px; padding: 10px; }
   .outcome-keys svg { display: none; }

@@ -1,6 +1,7 @@
 import { groups, responseStats, toolEvidence, turnReport } from './turn-report.js';
-import { phaseSpans, scoreStats, turnFlow } from './turn-visuals.js';
-import { outputs, tendencies } from './models.js';
+import { filterControls, filterTurns, quickFilters } from './turn-filters.js';
+import { phaseSpans, ratingFor, scoreStats, turnFlow } from './turn-visuals.js';
+import { outputs } from './models.js';
 import { copyFieldSelection, esc, icon, mobile } from './components.js';
 import { state, targetIndex } from './store.js';
 import { flushChanges } from './sync.js';
@@ -138,9 +139,7 @@ const outcomeColors = {
   attention: 'var(--warn)', error: 'var(--danger)', progress: 'var(--sky)',
 };
 
-// Keep the whole breakdown visible when selecting a slice. The same Bot,
-// conversation and plan scope applies to the chart and its result filters.
-function overview(rows, reports, status) {
+function overview(rows, reports) {
   const counts = new Map();
   for (const row of rows) {
     const { group } = reports.get(row);
@@ -158,7 +157,7 @@ function overview(rows, reports, status) {
     const gap = counts.size > 1 ? Math.min(0.6, (to - from) / 4) : 0;
     stops.push(`${color} ${from}% ${to - gap}%`);
     if (gap) stops.push(`var(--paper) ${to - gap}% ${to}%`);
-    keys.push(`<button type="button" data-outcome="${value}" aria-pressed="${status === value}" style="--tone:${color}">
+    keys.push(`<button type="button" data-outcome="${value}" style="--tone:${color}">
       <i></i><span>${groups[group]}</span><strong>${count}</strong>
       <small>${Math.round(1000 * count / rows.length) / 10}%</small>${icon('right')}</button>`);
   }
@@ -186,35 +185,27 @@ function recentStrip(rows, reports) {
     <div class="turn-strip" style="--turns:${recent.length}" role="group" aria-label="从旧到新，选择轮次查看详情">${buttons.reverse().join('')}</div>`;
 }
 
-function scorePanel(rows, expanded) {
-  const { counts, missing, invalid } = scoreStats(rows);
-  const total = counts.reduce((n, count) => n + count, 0);
+function scorePanel(rows) {
+  const { counts, passed, failed, missing, invalid } = scoreStats(rows);
+  const total = passed + failed;
   if (!total && !missing && !invalid) return '';
   const peak = Math.max(...counts);
   const average = counts.reduce((n, count, i) => n + count * (i + 1), 0) / (total || 1);
   const summary = `<div class="chart-heading"><h4>智能评分</h4>
       ${total ? `<span>平均 <strong>${average.toFixed(1)}</strong> 分</span>` : ''}</div>
     <small class="score-summary">有效 ${total} 轮 · 漏交台词 ${missing} 轮 · 评分无效 ${invalid} 轮</small>`;
-  if (!total) return summary + '<p>当前记录中没有有效评分。</p>';
-  const distribution = counts.map((count, i) =>
-    `<div data-rating="${i + 1}" aria-label="${i + 1} 分，${count} 轮">
-      <div><b>${count}</b><i style="height:${100 * count / peak}%"></i></div>
-      <span>${i + 1} 分</span></div>`).join('');
-  let passed = 0;
-  const bars = tendencies.map(([name], i) => {
-    const score = 5 - i, count = counts[score - 1];
-    passed += count;
-    return `<tr class="score-row" data-score="${score}">
-      <th scope="row">${score} 分</th>
-      <td><div><span aria-hidden="true"><i style="width:${100 * count / total}%"></i></span>
-        <span class="score-count">${count}</span></div></td>
-      <td>${name}</td><td class="score-pass">${passed}</td></tr>`;
-  });
-  return summary + `<div class="rating-bars" role="group" aria-label="各分数的轮数">${distribution}</div>
-    <details class="rating-tiers" ${expanded ? 'open' : ''}><summary>各档位预计达标轮数 ${icon('down')}</summary>
-    <table class="score-table"><thead><tr><th>评分</th><th>轮数</th><th>档位</th><th>达标轮数</th></tr></thead>
-    <tbody>${bars.join('')}</tbody></table>
-    <small>按当前列表中达到或超过该分数的轮次估算，实际发声还受其他条件影响。</small></details>`;
+  const distribution = total ? counts.map((count, i) =>
+    `<button type="button" data-rating="${i + 1}" aria-label="${i + 1} 分，${count} 轮" ${count ? '' : 'disabled'}>
+      <span><b>${count}</b><i style="height:${100 * count / peak}%"></i></span>
+      <span>${i + 1} 分</span></button>`).join('') : '';
+  const outcome = (value, name, count) =>
+    `<button type="button" data-met="${value}" ${count ? '' : 'disabled'}>
+      <i></i>${name}<strong>${count}</strong>轮 ${icon('right')}</button>`;
+  const chart = total ? `<div class="rating-bars" role="group" aria-label="各分数的轮数">${distribution}</div>`
+    : '<p>当前记录中没有有效评分。</p>';
+  return summary + chart + `<div class="rating-results" role="group" aria-label="按每轮当时的评分门槛统计">
+      ${outcome('passed', '达标', passed)}${outcome('failed', '未达标', failed)}
+    </div>`;
 }
 
 const symbols = { ok: '✓', warn: '?', error: '!', skip: '–', pending: '…', idle: '·' };
@@ -384,53 +375,39 @@ export function mountDiagnostics(parent) {
   parent.replaceChildren(section);
   const root = section.querySelector('.runtimeBody'), refresh = section.querySelector('button');
   const status = section.querySelector('[role=status]');
-  const filters = { bot: '全部 Bot', chat: '全部会话', plan: '全部方案', status: '全部结果' };
-  const selected = {};
-  let filtersOpen = false;
-  let mapOpen = false;
+  let range = {}, records = {}, drill = null;
+  let mapOpen = false, drillMapOpen = false;
+  let dashboardScroll = 0;
   let view = 'dashboard';
   function render(data) {
-    if (!root.firstElementChild) view = 'dashboard';
+    if (!root.firstElementChild) {
+      view = 'dashboard';
+      dashboardScroll = 0;
+      drill = null;
+    }
     const rows = data.recent;
     const reports = new Map(rows.map(row => {
       const report = turnReport(row);
-      return [row, { ...report, spans: phaseSpans(row, report.times) }];
+      return [row, { ...report, spans: phaseSpans(row, report.times),
+        rating: ratingFor(row), hasContent: transcripts.some(([key]) => !!row.content?.[key]) }];
     }));
-    const filterValue = (row, key) => key === 'status' ? reports.get(row).status : row[key];
-    const open = [...root.querySelectorAll('[data-panel][open]')].map(el => el.dataset.panel);
-    const tiersOpen = root.querySelector('.rating-tiers')?.open;
-    const selects = Object.entries(filters).map(([key, title]) => {
-      const values = [...new Set(rows.map(r => filterValue(r, key)).filter(Boolean))];
-      const option = (value, text) => `<option value="${esc(value)}" ${selected[key] === value ? 'selected' : ''}>${esc(text)}</option>`;
-      const reasons = values.map(v => {
-        if (key === 'chat' && chatName(v) !== v) return option(v, chatName(v) + ' · ' + v);
-        return option(v, key === 'status' ? label(v) : v);
-      }).join('');
-      const categories = key === 'status' ? [...new Set(rows.map(r => reports.get(r).group))] : [];
-      const choices = categories.length
-        ? `<optgroup label="按分类">${categories.map(g => option('group-' + g, groups[g])).join('')}</optgroup>
-           <optgroup label="按具体结果">${reasons}</optgroup>` : reasons;
-      // A selection may disappear from the rolling 200-turn window during
-      // refresh. Dropping it would silently export unrelated conversations.
-      const value = selected[key];
-      const missing = value && !values.includes(value) && !categories.some(g => value === 'group-' + g);
-      const previous = key === 'status' && value?.startsWith('group-') ? groups[value.slice(6)]
-        : key === 'status' ? label(value) : value;
-      return `<label><span>${title.slice(2).trim()}</span><select aria-label="${title}" data-filter="${key}"><option value="">${title}</option>
-        ${missing ? option(value, previous + '（无匹配）') : ''}${choices}</select>${icon('down')}</label>`;
-    });
+    const open = [...root.querySelectorAll('details[data-panel][open]')].map(el => el.dataset.panel);
     const updated = clock.format(Date.now());
     root.innerHTML = `<div class="diag-bar">
         <div class="diag-switch" role="group" aria-label="诊断视图">
           <button type="button" data-view="dashboard" aria-controls="turn-dashboard">仪表盘</button>
           <button type="button" data-view="records" aria-controls="turn-records">回复记录</button>
         </div>
-        <button type="button" class="diag-action" data-filter-toggle aria-label="筛选" title="筛选" aria-controls="turn-filters" aria-expanded="${filtersOpen}">${icon('sliders')}<span>筛选</span></button>
+        <button type="button" class="diag-action" data-filter-toggle aria-haspopup="dialog" aria-controls="turn-filters" aria-expanded="false">${icon('sliders')}<span></span></button>
         <button type="button" class="diag-action" data-export>${icon('download')}<span></span></button>
       </div>
-      <div class="logFilters diag-card" id="turn-filters" ${filtersOpen ? '' : 'hidden'}>${selects.join('')}
-        <div><button type="button" data-reset>重置筛选</button><button type="button" class="btn primary" data-done>完成</button></div>
-      </div>
+      <dialog class="logFilters" id="turn-filters" aria-labelledby="filter-title">
+        <div class="dialog-title"><h3 id="filter-title"></h3>
+          <button type="button" data-cancel aria-label="取消">${icon('x')}</button></div>
+        <div class="dialog-body"></div>
+        <div class="action"><button type="button" data-reset>重置</button>
+          <button type="button" class="btn primary" data-done></button></div>
+      </dialog>
       <div class="filter-summary"></div>
       <section id="turn-dashboard" aria-label="仪表盘">
         <div class="run-overview diag-card">
@@ -446,6 +423,7 @@ export function mountDiagnostics(parent) {
         <section class="diag-card run-panels" aria-label="运行详情">${panels(data)}</section>
       </section>
       <section id="turn-records" aria-label="回复记录">
+        <div class="record-filters" role="group" aria-label="按结果分类"></div>
         <div class="record-heading"><h4>最近对话 <small data-count></small></h4>
           <button type="button" data-map-toggle aria-controls="turn-map" aria-expanded="${mapOpen}">${icon('layers')}轮次${icon('down')}</button>
         </div>
@@ -469,44 +447,132 @@ export function mountDiagnostics(parent) {
     const recent = root.querySelector('.recent-turns');
     const scores = root.querySelector('[data-panel=scores]');
     const exportButton = root.querySelector('[data-export]');
-    const filterToggle = root.querySelector('[data-filter-toggle]');
     const mapToggle = root.querySelector('[data-map-toggle]');
     const chart = root.querySelector('.outcome-chart');
-    const summary = root.querySelector('.filter-summary');
+    const quick = root.querySelector('.record-filters');
     const more = root.querySelector('[data-more]');
     const notices = root.querySelector('.log-notices');
     const missingButton = notices.querySelector('[data-no-tool]');
-    function showView(next) {
-      view = next;
-      for (const tab of root.querySelectorAll('[data-view]')) {
-        const active = tab.dataset.view === view;
-        tab.setAttribute('aria-pressed', String(active));
-        root.querySelector('#' + tab.getAttribute('aria-controls')).hidden = !active;
+    const dashboardTab = root.querySelector('[data-view=dashboard]');
+    const recordTab = root.querySelector('[data-view=records]');
+    const controls = filterControls(root, rows, reports, chatName, label, apply);
+    const latencyFor = turns => {
+      const visible = turns.map(row => reports.get(row));
+      return { text: responseStats(visible, 'text'), voice: responseStats(visible, 'voice') };
+    };
+    let scope, shown, savedList, returnTo;
+    let recordScroll = 0, listScroll = 0;
+    const recordFilters = () => drill ?? records;
+
+    function renderDashboard() {
+      scope = filterTurns(rows, reports, range);
+      const caption = scope.length === rows.length ? `最近 ${rows.length} 轮` : `已选 ${scope.length} / ${rows.length} 轮`;
+      root.querySelector('[data-scope]').textContent = `${caption} · ${updated} 更新`;
+      chart.innerHTML = overview(scope, reports);
+      scores.innerHTML = scorePanel(scope);
+      scores.hidden = !scores.firstElementChild;
+      root.querySelector('.turn-latency').innerHTML = latencyTable(latencyFor(scope));
+    }
+
+    function updateControls() {
+      const dashboard = view === 'dashboard';
+      const selected = dashboard ? range : recordFilters();
+      const visible = dashboard ? scope : shown;
+      controls(selected, dashboard);
+      dashboardTab.setAttribute('aria-pressed', String(dashboard));
+      recordTab.setAttribute('aria-pressed', String(!dashboard));
+      root.querySelector('#turn-dashboard').hidden = !dashboard;
+      root.querySelector('#turn-records').hidden = dashboard;
+      dashboardTab.toggleAttribute('data-back', !!drill);
+      dashboardTab.innerHTML = drill ? icon('left') + '返回仪表盘' : '仪表盘';
+      recordTab.hidden = !!drill;
+      exportButton.hidden = dashboard;
+      exportButton.title = Object.values(recordFilters()).some(Boolean) ? '导出筛选记录' : '导出全部日志';
+      exportButton.setAttribute('aria-label', exportButton.title);
+      exportButton.querySelector('span').textContent = exportButton.title;
+
+      const missing = visible.filter(row => reports.get(row).status === 'no_tool').length;
+      missingButton.hidden = !missing || selected.status === 'no_tool';
+      missingButton.innerHTML = `未调用语音工具 ${missing} 轮 ${icon('right')}`;
+      const sensitive = notices.querySelector('[data-sensitive]');
+      sensitive.hidden = !data.debug && !visible.some(row => reports.get(row).hasContent);
+      sensitive.textContent = data.debug ? '正在记录正文和台词。' : '当前记录含正文或台词。';
+      notices.hidden = sensitive.hidden && missingButton.hidden;
+      root.querySelector(dashboard ? '.overview-foot' : '.record-notice').append(notices);
+    }
+
+    function apply(selection) {
+      if (view === 'dashboard') {
+        range = selection;
+        renderDashboard();
+      } else {
+        if (drill) drill = selection;
+        else records = selection;
+        renderRecords();
       }
-      root.querySelector(view === 'dashboard' ? '.overview-foot' : '.record-notice').append(notices);
+      updateControls();
     }
-    for (const tab of root.querySelectorAll('[data-view]')) tab.onclick = () => showView(tab.dataset.view);
-    showView(view);
-    function toggleFilters(next) {
-      filtersOpen = next;
-      filterToggle.setAttribute('aria-expanded', String(filtersOpen));
-      root.querySelector('.logFilters').hidden = !filtersOpen;
+    dashboardTab.onclick = () => {
+      if (view === 'dashboard') return;
+      view = 'dashboard';
+      if (drill) {
+        drill = null;
+        renderRecords(savedList);
+        savedList = null;
+      } else {
+        recordScroll = window.scrollY;
+        listScroll = list.scrollTop;
+      }
+      updateControls();
+      window.scrollTo(0, dashboardScroll);
+      if (returnTo?.isConnected) returnTo.focus({ preventScroll: true });
+      returnTo = null;
+    };
+    recordTab.onclick = () => {
+      if (view === 'records') return;
+      dashboardScroll = window.scrollY;
+      view = 'records';
+      updateControls();
+      list.scrollTop = listScroll;
+      window.scrollTo(0, recordScroll);
+    };
+    quick.onclick = e => {
+      const button = e.target.closest('[data-quick]');
+      if (button) apply({ ...recordFilters(), status: button.dataset.quick });
+    };
+    chart.onclick = scores.onclick = missingButton.onclick = e => {
+      const button = e.target.closest('button');
+      if (!button) return;
+      const { outcome, rating, met } = button.dataset;
+      const condition = rating || met ? { rating: rating || met } : { status: outcome || 'no_tool' };
+      if (view === 'records') {
+        apply({ ...recordFilters(), ...condition });
+        return;
+      }
+      // The independent list remains intact while inspecting a chart. A
+      // refresh discards this DOM snapshot, never reusing old private logs.
+      returnTo = button;
+      dashboardScroll = window.scrollY;
+      savedList = [...list.children];
+      drillMapOpen = false;
+      drill = { ...range, ...condition };
+      view = 'records';
+      renderRecords();
+      updateControls();
+      dashboardTab.focus({ preventScroll: true });
+      section.scrollIntoView({ block: 'start' });
+    };
+    function updateMap() {
+      const open = drill ? drillMapOpen : mapOpen;
+      mapToggle.setAttribute('aria-expanded', String(open));
+      recent.hidden = !open || !shown.length;
+      mapToggle.disabled = !shown.length;
     }
-    filterToggle.onclick = () => toggleFilters(!filtersOpen);
-    root.querySelector('[data-done]').onclick = () => {
-      toggleFilters(false);
-      filterToggle.focus();
-    };
-    root.querySelector('[data-reset]').onclick = () => {
-      for (const select of root.querySelectorAll('[data-filter]')) selected[select.dataset.filter] = select.value = '';
-      filter();
-    };
     mapToggle.onclick = () => {
-      mapOpen = !mapOpen;
-      mapToggle.setAttribute('aria-expanded', String(mapOpen));
-      recent.hidden = !mapOpen || !shown.length;
+      if (drill) drillMapOpen = !drillMapOpen;
+      else mapOpen = !mapOpen;
+      updateMap();
     };
-    let shown, filtered, latency;
     // Expanded debug records may contain 30,000 characters each. Materialize
     // one at a time. Copy and export always use the complete record.
     function detailFor(item) {
@@ -557,13 +623,15 @@ export function mountDiagnostics(parent) {
       const button = e.target.closest('button[data-index]');
       if (button) openTurn(Number(button.dataset.index));
     };
-    // Only the visible list is paged. Export, scores and timings always use
-    // the entire selection, including turns the user hasn't scrolled to yet.
+    // Pagination never limits the records selected for export.
     function showMore() {
       const start = list.children.length;
       const batch = start || mobile.matches ? pageSize : shown.length;
       list.insertAdjacentHTML('beforeend', shown.slice(start, start + batch).map((row, i) =>
         turnHtml(row, start + i, reports.get(row))).join(''));
+      updateMore();
+    }
+    function updateMore() {
       const left = shown.length - list.children.length;
       more.hidden = !left;
       more.textContent = `再显示 ${Math.min(pageSize, left)} 轮（剩余 ${left} 轮）`;
@@ -573,69 +641,27 @@ export function mountDiagnostics(parent) {
       showMore();
       list.children[start].querySelector('summary').focus({ preventScroll: true });
     };
-    chart.onclick = missingButton.onclick = summary.onclick = e => {
-      const button = e.target.closest('button');
-      if (!button) return;
-      const key = button.dataset.remove || 'status';
-      const outcome = button.dataset.outcome;
-      selected[key] = button.hasAttribute('data-remove') || (outcome && selected.status === outcome)
-        ? '' : outcome || 'no_tool';
-      root.querySelector(`[data-filter="${key}"]`).value = selected[key];
-      filter();
-      if (outcome || button === missingButton) {
-        toggleFilters(false);
-        showView('records');
-        root.querySelector('[data-view=records]').focus({ preventScroll: true });
-        section.scrollIntoView({ block: 'start' });
-      }
-    };
-    function filter() {
-      const active = Object.keys(selected).filter(k => selected[k]);
-      filtered = active.length > 0;
-      const scope = rows.filter(row => active.every(k => k === 'status' || row[k] === selected[k]));
-      root.querySelector('[data-scope]').textContent = selected.status ? '含全部结果' : updated + ' 更新';
-      chart.innerHTML = overview(scope, reports, selected.status);
-      shown = scope.filter(row => !selected.status || filterValue(row, 'status') === selected.status ||
-        selected.status === 'group-' + reports.get(row).group);
-      const missing = scope.filter(row => filterValue(row, 'status') === 'no_tool').length;
-      const chips = active.map(k => {
-        const name = root.querySelector(`[data-filter="${k}"]`).selectedOptions[0].textContent;
-        return `<button type="button" data-remove="${k}" aria-label="取消筛选 ${esc(name)}"><span class="cut">${esc(name)}</span>${icon('x')}</button>`;
-      });
-      missingButton.hidden = !missing || !!selected.status;
-      missingButton.innerHTML = `未调用语音工具 ${missing} 轮 ${icon('right')}`;
-      summary.innerHTML = chips.join('');
-      filterToggle.classList.toggle('active', filtered);
-      exportButton.title = filtered ? '导出筛选记录' : '导出全部日志';
-      exportButton.setAttribute('aria-label', exportButton.title);
-      exportButton.querySelector('span').textContent = exportButton.title;
+    function renderRecords(saved) {
+      const selected = recordFilters();
+      shown = filterTurns(rows, reports, selected);
+      quick.innerHTML = quickFilters(rows, reports, selected);
       root.querySelector('[data-count]').textContent = shown.length + ' 轮';
-      const visible = shown.map(row => reports.get(row));
       recent.innerHTML = recentStrip(shown, reports);
-      recent.hidden = !mapOpen || !shown.length;
-      mapToggle.disabled = !shown.length;
-      scores.innerHTML = scorePanel(shown, scores.querySelector('.rating-tiers')?.open ?? tiersOpen);
-      scores.hidden = !scores.firstElementChild;
-      latency = { text: responseStats(visible, 'text'), voice: responseStats(visible, 'voice') };
-      root.querySelector('.turn-latency').innerHTML = latencyTable(latency);
-      const sensitive = root.querySelector('[data-sensitive]');
-      const hasContent = shown.some(row => row.content && Object.keys(row.content).length);
-      sensitive.hidden = !hasContent && !data.debug;
-      sensitive.textContent = data.debug ? '正在记录正文和台词。' : '当前记录含正文或台词。';
-      notices.hidden = sensitive.hidden && missingButton.hidden;
-      list.replaceChildren();
-      showMore();
-      if (!shown.length) list.innerHTML = `<li>${rows.length ? '暂无匹配记录。' : '还没有对话记录。发送消息后，点刷新查看。'}</li>`;
+      updateMap();
+      list.replaceChildren(...(saved || []));
+      if (!shown.length) {
+        list.innerHTML = `<li>${rows.length ? '暂无匹配记录。' : '还没有对话记录。发送消息后，点刷新查看。'}</li>`;
+        more.hidden = true;
+      } else if (saved) {
+        updateMore();
+        for (const item of list.querySelectorAll('details[data-index][open]'))
+          recent.querySelector(`[data-index="${item.dataset.index}"]`)?.setAttribute('aria-expanded', 'true');
+      } else showMore();
       list.scrollTop = 0;
     }
-    filter();
-    root.querySelectorAll('select').forEach(el => {
-      el.onchange = () => {
-        if (root.inert) return;
-        selected[el.dataset.filter] = el.value;
-        filter();
-      };
-    });
+    renderDashboard();
+    renderRecords();
+    updateControls();
     let copySequence = 0, lastCopied;
     list.onclick = async e => {
       const button = e.target.closest('button');
@@ -677,7 +703,8 @@ export function mountDiagnostics(parent) {
     exportButton.onclick = () => update(null, exportButton);
     root.querySelector('[data-clear]').onclick = () => update({ clear: true });
     root.querySelector('[type=checkbox]').onchange = e => update({ debug: e.target.checked });
-    if (!filtered) return { ...data, latency };
+    const latency = latencyFor(shown);
+    if (!Object.values(recordFilters()).some(Boolean)) return { ...data, latency };
     return shown.length ? { recent: shown, latency } : null;
   }
   async function update(payload, exportButton) {
