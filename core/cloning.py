@@ -12,7 +12,7 @@ from astrbot.api import AstrBotConfig
 from ..compat import error_response, json_response, web_request
 from ..providers import codec, effective_profile, endpoint, minimax
 from ..providers.common import response_object
-from .catalog import ProviderCatalog, clone_identity, clone_tag, connection_identity, hosted_model
+from .catalog import ProviderCatalog, connection_identity, hosted_model
 from .http import Transport
 from .library import VoiceLibrary
 from .plans import VoicePlans
@@ -129,13 +129,11 @@ class VoiceManager:
         if not isinstance(req.get("name", ""), str) or len(req.get("name", "")) > 80:
             raise ValueError("名称最多 80 字")
         destination = connection_identity(cfg)
-        target = clone_identity(cfg)
-        tag = clone_tag(target)
-        if req.get("clone_target", tag) != tag:
-            raise ValueError("语音服务已变更，请刷新后重新选择")
         sample_id = req.get("id")
         revision = self.library.deletion_revision
-        model = cfg.get("model") or ""
+        filename, mime, data = await asyncio.to_thread(self.library.read_clip, sample_id)
+        sample = (data, mime)
+        name = req.get("name", "").strip() or filename
 
         def current():
             try:
@@ -149,20 +147,6 @@ class VoiceManager:
             if not current():
                 raise ValueError("语音服务已停用或变更，请重新选择服务")
 
-        # The configuration revision does not change when another tab creates a voice.
-        # Check the committed index inside the clone guard, before even reading the audio.
-        index = await asyncio.to_thread(self.library.execute, {})
-        for item in index["items"]:
-            if (sample_id and item["recording_id"] == sample_id and item["source"] == source
-                    and item["clone_protocol"] == proto and item["clone_model"] == model
-                    and item["clone_target"] == tag):
-                await check()
-                return {**index, "id": item["id"], "voice": item["voice"], "reused": True}
-
-        filename, mime, data = await asyncio.to_thread(self.library.read_clip, sample_id)
-        sample = (data, mime)
-        name = req.get("name", "").strip() or filename
-
         async def post(service, operation, **kwargs):
             await check()
             return await self._voice_api(service, operation, before_send=check, **kwargs)
@@ -172,15 +156,13 @@ class VoiceManager:
             return voice
         if not current():
             return {"voice": voice, "pending": True, "saved": False}
-        return await self._save_cloud_voice(
-            source, name, voice, origin=(sample_id, proto, model, target)
-        )
+        return await self._save_cloud_voice(source, name, voice)
 
-    async def _save_cloud_voice(self, source, name, voice, *, origin=None):
+    async def _save_cloud_voice(self, source, name, voice):
         # A successful cloud operation must not be repeated after a local save failure.
         preset = {"action": "preset", "source": source, "name": name or voice, "voice": voice}
         try:
-            saved = await asyncio.to_thread(self.library.execute, preset, origin=origin)
+            saved = await asyncio.to_thread(self.library.execute, preset)
         except (OSError, sqlite3.Error, ValueError):
             return {"voice": voice, "unsaved": True}
         return {**saved, "voice": voice}

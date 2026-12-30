@@ -132,21 +132,21 @@ test('ordinary previews compare the encoded volume while sending dB to the servi
   assert.deepEqual(calls, [6, -20, -19, 8, 20, -20, -19.9]);
 });
 
-test('a linked private ID cannot be previewed through a replacement account in an older tab', async () => {
-  const service = { id: 'host', protocol: 'elevenlabs', model: 'model', clone_target: 'old' };
-  const link = { source: 'p:host', voice: 'private', recording_id: 'clip', clone_target: 'old',
-    clone_protocol: 'elevenlabs', clone_model: 'model' };
-  loadState({ providers: [service], models: [], hostModels: new Map(), voices: [], library: [link],
+test('cloud IDs survive hosted key rotation while cached takes still use the live revision', async () => {
+  const service = { id: 'host', protocol: 'elevenlabs', model: 'model', revision: 'first' };
+  loadState({ providers: [service], models: [], hostModels: new Map(), voices: [],
     audioProfiles: { elevenlabs: { formats: ['mp3'], rates: [0], cloning: 'cloud' } } });
-  bridge.apiGet = async () => ({ tts_providers: [{ ...service, clone_target: 'new' }] });
-  const calls = mockPreview();
-  await assert.rejects(previewBatch({ tts_provider_id: 'host', voice_id: 'private' }, [{ text: '试听' }],
-    { valid: () => true }), /托管服务已变更/);
-  assert.equal(calls.length, 0);
-  loadState({ models: [service], cloneTargets: { host: 'old' }, library: [{ ...link, source: 'm:host' }],
-    audioProfiles: { elevenlabs: { formats: ['mp3'], rates: [0], cloning: 'cloud' } } });
-  const payload = previewPayload({ active_custom_tts_id: 'host', voice_id: 'private' }, '试听');
-  assert.equal(payload.voice_options.clone_target, 'old');
+  const row = { text: '试听' };
+  const calls = [];
+  bridge.apiPost = async (_, body) => {
+    calls.push([body.voice_options.voice_id, body.voice_options.host_revision]);
+    return { audio_base64: 'YQ==' };
+  };
+  for (const revision of ['first', 'first', 'rotated']) {
+    bridge.apiGet = async () => ({ tts_providers: [{ ...service, revision }] });
+    await previewBatch({ tts_provider_id: 'host', voice_id: 'cloud' }, [row], { valid: () => true });
+  }
+  assert.deepEqual(calls, [['cloud', 'first'], ['cloud', 'rotated']]);
 });
 
 test('live hosted playback restores preferred tuning and respects explicit model choices', async () => {

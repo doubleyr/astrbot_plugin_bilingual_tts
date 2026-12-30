@@ -266,22 +266,21 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             voice = reloaded._plan_voice(persona, event())
             self.assertEqual((voice["voice_id"], voice["speed"]), (tone, speed))
 
-    async def test_clone_target_changes_on_account_or_endpoint_change_but_not_rename(self):
-        model = self.config["custom_tts_models"][0]
-        model.update(protocol="elevenlabs", model="eleven_multilingual_v2")
-        before = self.settings._clone_targets()["direct"]
-        payload = self.payload()
-        payload["custom_tts_models"][0]["name"] = "新名字"
-        self.assertEqual((await self.save(payload))["clone_targets"]["direct"], before)
-        payload = self.payload()
-        payload["custom_tts_models"][0]["api_key"] = "new-secret"
-        result = await self.save(payload)
-        other = result["clone_targets"]["direct"]
-        self.assertNotEqual(other, before)
-        self.assertNotIn("new-secret", json.dumps(result))
-        payload = self.payload()
-        payload["custom_tts_models"][0].update(api_key="new-secret", base_url="https://other.invalid")
-        self.assertNotEqual((await self.save(payload))["clone_targets"]["direct"], other)
+    async def test_changing_key_or_model_keeps_saved_voice_id_and_plan_when_reloaded(self):
+        self.config["custom_tts_models"][0].update(protocol="elevenlabs", model="eleven_multilingual_v2")
+        self.config["voice_presets"][0].update(voice_id="cloud-1", speed=1.1)
+        self.plans.settings_changed()
+        for change in (dict(api_key="new-secret"), dict(model="eleven_flash_v2_5")):
+            payload = self.payload()
+            payload["custom_tts_models"][0].update(change)
+            result = await self.save(payload)
+            self.assertTrue(result["saved"])
+            self.assertNotIn("new-secret", json.dumps(result))
+            self.assertNotIn("clone_targets", result)
+            self.assertEqual(self.config["voice_plans"][0]["preset_id"], "one")
+            voice = self.reload_plans()._plan_voice("p", event())
+            self.assertEqual((voice["voice_id"], voice["speed"]), ("cloud-1", 1.1))
+            self.assertTrue(voice["_enabled"])
 
     async def test_remote_sovits_only_accepts_a_server_path_and_local_can_use_recordings(self):
         sample = "d" * 32

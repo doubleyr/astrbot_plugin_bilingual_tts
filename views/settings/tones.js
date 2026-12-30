@@ -5,8 +5,7 @@ import {
   remoteSovits, sharedModel, sourceKey, usesText, voiceUsers,
 } from './models.js';
 
-// IDs only have meaning within a connection. A recording, in contrast, has one
-// identity across all services. Never infer a cloud link by comparing names.
+// A tone belongs to one service. A recording is a separate library item.
 export const toneKey = (source, id) => JSON.stringify([source, id]);
 export const recordingKey = id => toneKey('', id);
 export const serviceRef = entry => entry.model
@@ -25,21 +24,6 @@ export function toneServices(entries) {
   }).filter(s => s.profile);
 }
 
-export function cloneTarget(ref) {
-  const model = controlsFor(ref);
-  if (!model || model.api_key) return;
-  return ref.active_custom_tts_id ? state.cloneTargets?.[model.id] : model.clone_target;
-}
-
-function sameTarget(item, ref) {
-  return item.source === sourceKey(ref) && item.clone_protocol === controlsFor(ref)?.protocol &&
-    item.clone_model === sharedModel(ref) && !!item.clone_target && item.clone_target === cloneTarget(ref);
-}
-
-export function linkedPreset(recording, ref) {
-  return state.library.find(t => t.recording_id === recording && sameTarget(t, ref));
-}
-
 export function cloneChoice(clip, service) {
   if (remoteSovits(controlsFor(service?.ref))) return { kind: 'path', label: '需服务端路径' };
   const type = service?.profile.cloning;
@@ -53,19 +37,13 @@ export function cloneChoice(clip, service) {
       tone: { sample_id: clip.id, sample_text: text },
     };
   }
-  if (type === 'cloud') {
-    const preset = linkedPreset(clip.id, service.ref);
-    return preset
-      ? { kind: 'linked', label: '已关联', tone: { voice_id: preset.voice } }
-      : { kind: 'cloud', label: '需云端创建' };
-  }
+  if (type === 'cloud') return { kind: 'cloud', label: '需云端创建' };
   return { kind: 'unsupported', label: service ? '不支持克隆' : '未配置服务' };
 }
 
 export function recordingFor(v) {
   if (remoteSovits(controlsFor(v))) return '';
-  return v.sample_id || (v.voice_id && state.library.find(t => t.recording_id &&
-    t.voice === v.voice_id && sameTarget(t, v))?.recording_id);
+  return v.sample_id || '';
 }
 
 function metadata(item) {
@@ -92,8 +70,6 @@ export function buildCatalog(services, remote) {
     const online = remote.get(source) || [];
     const onlineById = new Map(online.map(item => [item.voice, item]));
     const saved = state.library.filter(t => t.source === source && t.voice);
-    const linked = new Set(saved.filter(t => t.recording_id && sameTarget(t, service.ref) &&
-      byKey.has(recordingKey(t.recording_id))).map(t => t.voice));
     const builtin = builtinVoicesFor(protocol, model, base);
     const official = new Map(builtin.map(item => [item.voice, item]));
     const referenced = state.voices.filter(v => sourceKey(v) === source && v.voice_id)
@@ -102,7 +78,7 @@ export function buildCatalog(services, remote) {
     for (const item of [...saved, ...builtin, ...online, ...referenced]) {
       const id = item.voice;
       const key = toneKey(source, id);
-      if (!id || linked.has(id) || byKey.has(key)) continue;
+      if (!id || byKey.has(key)) continue;
       const preset = official.get(id);
       const hit = onlineById.get(id);
       const name = item.builtin ? item.name.split(' · ')[0] : item.name || id;

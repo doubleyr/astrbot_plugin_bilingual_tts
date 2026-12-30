@@ -10,7 +10,8 @@ export function tabState(tab) {
     for (const k of Object.keys(filters))
       if (typeof stored?.[k] === typeof filters[k]) filters[k] = stored[k];
   } catch { /* Opaque plugin frames can still remember filters while mounted. */ }
-  return { filters, selection: '', query: '', scroll: 0 };
+  if (tab === 'recordings' && filters.status === 'linked') filters.status = '';
+  return { filters, selection: '', reveal: '', query: '', scroll: 0 };
 }
 
 export function resetFilters(tab, view) {
@@ -26,15 +27,13 @@ function persist(tab, filters) {
 export function cloneOptions(row, f) {
   return row.bindings.filter(({ service, kind }) => {
     if (f.source && service.key !== f.source) return false;
-    if (f.status === 'linked') return kind === 'linked';
-    if (f.status === 'ready') return kind === 'linked' || kind === 'instant';
+    if (f.status === 'ready') return kind === 'instant';
     if (f.status === 'setup') return kind === 'cloud' || kind === 'transcript' || kind === 'path';
     return true;
   });
 }
 
-export function matchesRow(row, view) {
-  const f = view.filters;
+function matchesFilters(row, f) {
   if (row.voice) {
     if (f.status === 'busy' && !row.users.length || f.status === 'free' && row.users.length ||
         f.status === 'setup' && !row.missing) return false;
@@ -44,11 +43,28 @@ export function matchesRow(row, view) {
     if (f.language && !row.languages.includes(f.language) || f.gender && row.gender !== f.gender ||
         f.audio && !row.preview || f.used && !row.family.length) return false;
   }
-  if (!row.clip && f.source && row.service?.key !== f.source) return false;
+  return !!row.clip || !f.source || row.service?.key === f.source;
+}
+
+// Only explicit choices can relax filters. Keep each condition that still fits.
+export function revealRow(tab, view, row) {
+  view.selection = row.key;
+  view.query = '';
+  view.scroll = 0;
+  if (matchesFilters(row, view.filters)) return;
+  const filters = initial();
+  for (const [key, value] of Object.entries(view.filters)) {
+    if (value && matchesFilters(row, { ...filters, [key]: value })) filters[key] = value;
+  }
+  view.filters = filters;
+  persist(tab, filters);
+}
+
+export function matchesRow(row, view) {
+  if (!matchesFilters(row, view.filters)) return false;
   if (!view.query.trim()) return true;
   const haystack = [row.name, row.id, row.info, row.service?.name, row.voice?.voice_id,
-    row.tone?.name, row.tone?.info, row.users?.map(p => p.name), row.family?.map(v => v.name),
-    row.bindings?.map(b => b.tone?.voice_id)].join(' ').toLowerCase();
+    row.tone?.name, row.tone?.info, row.users?.map(p => p.name), row.family?.map(v => v.name)].join(' ').toLowerCase();
   return view.query.toLowerCase().trim().split(/\s+/).every(part => haystack.includes(part));
 }
 
@@ -70,7 +86,7 @@ export function openFilters(tab, view, services, trigger, refresh) {
   const fields = tab === 'voices'
     ? group('status', '使用状态', [['busy', '使用中'], ['free', '未使用'], ['setup', '待配置']])
     : tab === 'recordings'
-      ? group('status', '克隆状态', [['ready', '可直接使用'], ['setup', '需要配置'], ['linked', '已关联']])
+      ? group('status', '克隆状态', [['ready', '可直接使用'], ['setup', '需要配置']])
       : group('language', '语言', labels(['中文', '日语', '英语', '韩语', '粤语', '多语种'])) +
         group('gender', '性别', labels(['男声', '女声'])) +
         '<div class="filter-checks"><label><input type="checkbox" name="audio">有样音</label><label><input type="checkbox" name="used">已创建声音</label></div>';

@@ -19,7 +19,7 @@ from ..defaults import (
     TTS_TIMEOUT_SEC,
 )
 from ..providers import audio_options
-from .catalog import ProviderCatalog, clone_identity, clone_tag, connection_identity
+from .catalog import ProviderCatalog, connection_identity
 from .errors import SpeechQueueError, preview_error
 from .http import PROXY_AUTH_FAILED, HTTPStatusError, ServiceConnectionError, Transport
 from .plans import VoicePlans
@@ -227,8 +227,6 @@ class Preview:
             return self.synthesis.provider_model(provider, options=options), ("host", hosted)
 
         model = self._direct_service(direct)
-        if "clone_target" in options and options["clone_target"] != clone_tag(clone_identity(model)):
-            raise ValueError("云端音色所属的语音服务已变更，请刷新后重新选择")
         audio = audio_options(model["protocol"], options, model["model"])
         model = apply_voice(model, {**options, **audio})
         return model, ("direct", model["id"])

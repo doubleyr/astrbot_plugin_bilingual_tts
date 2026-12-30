@@ -550,7 +550,6 @@ function editModel(existing, done, back, draft) {
     }
     if (existing && (!sameKeyTarget(existing, o) ||
         (existing.api_key || '') !== o.api_key || !!existing.has_api_key !== o.has_api_key)) {
-      delete state.cloneTargets[existing.id];
       invalidateServicePreviews(existing.id);
     }
     if (existing) Object.assign(existing, o);
