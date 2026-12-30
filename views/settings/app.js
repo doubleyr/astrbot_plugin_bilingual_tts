@@ -154,7 +154,10 @@ dialog.addEventListener('close', () => {
     voiceTools?.endSample();
     dialog.replaceChildren();
     viewState.dialogBack = null;
-    if (viewState.page === 'studio' && $('#previewSlot:empty')) voiceTools.inlineStudio();
+    viewState.audition?.dispose();
+    viewState.audition = null;
+    viewState.desk = null;
+    if (viewState.page === 'studio') voiceTools.displayVoice();
     updateBackTop();
   }
 });
@@ -249,12 +252,12 @@ document.addEventListener('click', (e) => {
   }
   if (a === 'retry') return retryChanges();
   if (a === 'startVoice') {
-    viewState.studioAdding = !state.voices.length;
     location.hash = '/studio';
     return;
   }
   if (a === 'useVoice') {
     const index = state.test.voice;
+    if (dialog.open) dialog.close();
     window.addEventListener(
       'hashchange',
       () => {
@@ -266,7 +269,6 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (a === 'new') return addPlan();
-  if (a === 'another') return voiceTools.addVoice();
   if (a === 'hint') {
     const [title, content] = info[btn.dataset.key];
     // A separate dialog keeps the editor, focus and unsaved controls intact.
@@ -399,7 +401,13 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (dialog.open) {
-    if (dialog.querySelector('.studio-page')) return;
+    if (dialog.querySelector('.studio-page')) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        dialog.querySelector('[data-a=ok]')?.click();
+      }
+      return;
+    }
     if (e.key === 'Enter' && !e.isComposing && e.target.closest('#manual')) {
       e.preventDefault();
       $('#manual button').click();
@@ -412,8 +420,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
     e.preventDefault();
     document.activeElement.blur();
-    if (viewState.page === 'studio') $('#saveVoice')?.click();
-    else flushChanges();
+    flushChanges();
   }
   if (e.target.closest('.handle') && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
     e.preventDefault();
@@ -424,10 +431,7 @@ if (backTopBtn) {
   backTopBtn.onclick = () => window.scrollTo({ top: 0, behavior: reduce.matches ? 'instant' : 'smooth' });
 }
 window.addEventListener('scroll', updateBackTop, { passive: true });
-window.addEventListener('resize', () => {
-  updateBackTop();
-  if (viewState.page === 'studio' || dialog.open) voiceTools?.drawWave();
-});
+window.addEventListener('resize', updateBackTop);
 window.addEventListener('beforeunload', (e) => {
   if (!syncState.allowReload && (dirty() || $('#cloneManager')?.dataset.busy === 'true')) {
     e.preventDefault();
@@ -435,12 +439,8 @@ window.addEventListener('beforeunload', (e) => {
   }
 });
 configureDialogs(() => {
-  // popup() removes the editor before the dialog opens. Detach all readers first.
-  if (viewState.page === 'studio') {
-    viewState.syncDock = null;
-    viewState.audition?.dispose();
-    viewState.audition = null;
-  }
+  viewState.audition?.dispose();
+  viewState.audition = null;
   voiceTools?.endSample();
   drop(true);
 });

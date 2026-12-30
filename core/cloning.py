@@ -156,13 +156,15 @@ class VoiceManager:
             return voice
         if not current():
             return {"voice": voice, "pending": True, "saved": False}
-        return await self._save_cloud_voice(source, name, voice)
+        return await self._save_cloud_voice(
+            source, name, voice, origin=(sample_id, proto, cfg.get("model") or "")
+        )
 
-    async def _save_cloud_voice(self, source, name, voice):
+    async def _save_cloud_voice(self, source, name, voice, *, origin=None):
         # A successful cloud operation must not be repeated after a local save failure.
         preset = {"action": "preset", "source": source, "name": name or voice, "voice": voice}
         try:
-            saved = await asyncio.to_thread(self.library.execute, preset)
+            saved = await asyncio.to_thread(self.library.execute, preset, origin=origin)
         except (OSError, sqlite3.Error, ValueError):
             return {"voice": voice, "unsaved": True}
         return {**saved, "voice": voice}

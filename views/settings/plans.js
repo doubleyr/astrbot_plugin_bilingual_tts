@@ -299,9 +299,6 @@ function planBody(p, missing = missingFields(p)) {
 function render() {
   $('#top').innerHTML =
     `<div class="row"><span class="brand">${icon('logo')}</span><h1>更好的 TTS</h1><small id="version"></small></div>
- <div id="voiceBar">
-  <button type="button" class="btn primary" id="quickSave" disabled>保存</button>
- </div>
  <div class="top-right"><small id="sync" role="status"></small>
  <div class="gather master">语音${toggle('master', state.enabled, '语音总开关')}</div></div>`;
   $('nav').innerHTML = Object.entries(pages)

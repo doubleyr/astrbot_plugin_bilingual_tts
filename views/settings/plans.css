@@ -8,7 +8,7 @@
   position: relative;
 }
 
-.card, .audition-hero, #previewSlot {
+.card {
   border: 1px solid var(--border);
   background: var(--paper);
   border-radius: var(--r-lg);

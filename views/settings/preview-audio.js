@@ -131,7 +131,7 @@ export async function previewAudio(row, body, { force = false, replayOnly = fals
   }
   const key = requestKey(body);
   const { sounds } = cache;
-  // Borrow a matching request while keeping two independent A/B slots per row.
+  // Borrow matching requests while bounding the cache independently of history.
   // Without a host revision we cannot verify that credentials are unchanged.
   const cacheable = !body.tts_provider_id || !!body.voice_options?.host_revision;
   const cached = cacheable && lookup(row, key);
@@ -151,8 +151,8 @@ export async function previewAudio(row, body, { force = false, replayOnly = fals
     entry.ready = true;
     if (!cacheable && sounds.get(key) === entry) sounds.delete(key);
     if (force && cached?.ready) {
-      // A manual retake replaces this reading for every borrower. A/B players
-      // still own their prior recording and can replay it independently.
+      // Replace the cached reading for every borrower. Local history owns its
+      // previous recording and can still replay it independently.
       for (const line of activeLines())
         if (line.sounds.get(key) === cached) line.sounds.set(key, entry);
     }

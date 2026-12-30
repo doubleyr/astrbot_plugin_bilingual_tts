@@ -48,7 +48,6 @@
 .voice-options-extra { margin-top: 14px; display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
 .voice-advanced > summary small { font-weight: 400; margin-left: auto; }
 .voice-advanced .protocol-options { padding-top: 12px; border-top: 1px solid var(--line); font-size: 13px; }
-#previewSlot .voice-advanced .extra-field[aria-disabled=true],
 .studio-page .voice-advanced .extra-field[aria-disabled=true] { display: none; }
 .protocol-options:not(:has(.extra-field[aria-disabled=false])) { display: none; }
 .studio-page .voice-params:has(.field:only-child) { grid-template-columns: minmax(0, 1fr); }

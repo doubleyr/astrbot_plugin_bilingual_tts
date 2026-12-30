@@ -281,7 +281,9 @@ test('a new plan stays a draft through target and voice selection until enabled 
 test('creating from a voice and duplicating an active plan both require explicit activation', async t => {
   const page = await openPlans(t, true);
   await page.click('[data-page=studio]');
-  await page.click('#firstPlan [data-a=useVoice]');
+  await page.click('#myVoices');
+  await page.click('[data-op=use]');
+  await page.click('#dialog [data-a=useVoice]');
   await page.click('#tab1');
   await page.check('#choices [value=""]');
   await page.click(accept);
@@ -349,7 +351,9 @@ test('the target editor confirms expanded scopes and discards cancelled manual e
 test('clearing the last active target warns about fallback, clearing a draft stays local to the draft', async t => {
   const page = await openPlans(t, true);
   await page.click('[data-page=studio]');
-  await page.click('#firstPlan [data-a=useVoice]');
+  await page.click('#myVoices');
+  await page.click('[data-op=use]');
+  await page.click('#dialog [data-a=useVoice]');
   await page.check('#choices [value=A]');
   await page.click(accept);
   const remove = '[data-a=remove][data-group=personas]';

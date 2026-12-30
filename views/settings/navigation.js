@@ -17,7 +17,7 @@ async function showPage() {
   const id = location.hash.replace(/^#\/?/, '');
   const nextPage = Object.hasOwn(pages, id) ? id : 'plans';
   if (viewState.page === nextPage) return;
-  $('#studioPicker[open]')?.close();
+  $('#toneFilters[open]')?.close();
   const overlay = $('#cloneManager');
   if (overlay) {
     location.replace('#/' + viewState.page);
@@ -30,16 +30,7 @@ async function showPage() {
     dismiss();
     return;
   }
-  if (viewState.page === 'studio' && viewState.desk?.changed) {
-    location.replace('#/studio');
-    voiceTools.guardVoice(() => {
-      location.hash = '/' + nextPage;
-    });
-    return;
-  }
   if (viewState.page === 'studio') voiceTools?.closeStudio();
-  cancelAnimationFrame(viewState.studioScrollRaf);
-  viewState.studioScrollY = null;
   viewState.desk = null;
   drop(true);
   if (viewState.page !== 'studio') voiceTools?.endSample();

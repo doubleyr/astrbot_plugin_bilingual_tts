@@ -1,4 +1,4 @@
-import { state, syncState, textDrafts, viewState } from './store.js';
+import { state, syncState, textDrafts } from './store.js';
 import {
   clipText,
   cloneProtocol,
@@ -17,10 +17,126 @@ import { $, esc, icon, opt } from './components.js';
 import { bounded, bridge } from './bridge.js';
 import { flushChanges, showConflict, snapshot } from './sync.js';
 import { refresh } from './plans.js';
-import { renderShelf } from './studio.js';
 import { describeClip } from './analysis.js';
-function openLibrary(visit = null) {
-  const key = visit?.source || sourceKey(viewState.desk?.read?.() || state.voices[state.test.voice]);
+import { linkedPreset } from './tones.js';
+
+const DISCOVERY_CFG = {
+  fish_audio: {
+    tabLabel: '在线搜索',
+    localLabel: '我的预设',
+    btnLabel: '搜索',
+    placeholder: '关键词或 32 位音色 ID',
+    hint: '搜社区/官方/我的音色，或直接输 32 位 ID 反查。',
+    scopes: [
+      ['public', '公开社区'],
+      ['licensed', '官方授权'],
+      ['self', '我的音色'],
+      ['lookup', '按 ID 反查'],
+    ],
+    langs: [
+      ['', '不限语种'],
+      ['zh', '中文 (zh)'],
+      ['ja', '日语 (ja)'],
+      ['en', '英语 (en)'],
+      ['ko', '韩语 (ko)'],
+      ['yue', '粤语 (yue)'],
+    ],
+    sorts: [
+      ['score', '综合热度'],
+      ['task_count', '调用最多'],
+      ['created_at', '最新创建'],
+    ],
+  },
+  elevenlabs: {
+    tabLabel: '在线语音库',
+    localLabel: '我的预设',
+    btnLabel: '搜索',
+    placeholder: '音色名称或风格词',
+    hint: '搜公共库并加入账号，或在「我的账号库」查看已有音色。',
+    scopes: [
+      ['shared', '公共语音库'],
+      ['featured', '官方精选'],
+      ['account', '我的账号库'],
+    ],
+    langs: [
+      ['', '不限语种'],
+      ['zh', '中文 (zh)'],
+      ['ja', '日语 (ja)'],
+      ['en', '英语 (en)'],
+      ['ko', '韩语 (ko)'],
+    ],
+    genders: [
+      ['', '不限性别'],
+      ['female', '女声'],
+      ['male', '男声'],
+    ],
+    sorts: [
+      ['trending', '热门趋势'],
+      ['usage_character_count_1y', '年调用量'],
+      ['created_date', '最新上线'],
+      ['cloned_by_count', '收藏最多'],
+    ],
+  },
+  gemini: {
+    tabLabel: '在线扩展库',
+    localLabel: '预置 30',
+    btnLabel: '搜索',
+    placeholder: '英文名称或风格词',
+    hint: '拉取 2,000+ 扩展音色（无样音，选用后试听）。',
+    scopes: [
+      ['prebuilt', '扩展预置库'],
+      ['all', '含自定义音色'],
+    ],
+    langs: [
+      ['', '不限语种'],
+      ['zh-CN', '中文 (zh-CN)'],
+      ['ja-JP', '日语 (ja-JP)'],
+      ['en-US', '美式 (en-US)'],
+      ['en-GB', '英式 (en-GB)'],
+      ['ko-KR', '韩语 (ko-KR)'],
+    ],
+    genders: [
+      ['', '不限性别'],
+      ['female', '女声'],
+      ['male', '男声'],
+      ['neutral', '中性'],
+    ],
+  },
+  minimax: {
+    tabLabel: '在线全量/克隆',
+    localLabel: '内置收录',
+    btnLabel: '拉取列表',
+    placeholder: '输入关键词筛选',
+    hint: '拉取当前账号全部系统及克隆音色，不合成语音。',
+    clientFilter: true,
+    scopes: [
+      ['all', '全部（系统+克隆）'],
+      ['system', '仅系统音色'],
+      ['cloning', '仅克隆/设计'],
+    ],
+  },
+  edge_tts: {
+    tabLabel: '在线全量',
+    localLabel: '常用音色',
+    btnLabel: '拉取全量',
+    placeholder: '关键词或语言码（如 fr / de / zh）',
+    hint: '免费免 Key，拉取在线音色。',
+    clientFilter: true,
+    localLangFilter: [
+      ['', '全部语种'],
+      ['zh', '中文 (zh)'],
+      ['ja', '日语 (ja)'],
+      ['en', '英语 (en)'],
+      ['ko', '韩语 (ko)'],
+      ['multi', '多语种'],
+    ],
+  },
+};
+
+export const supportsDiscovery = protocol => Object.hasOwn(DISCOVERY_CFG, protocol);
+
+function openLibrary(visit) {
+  const key = visit.source;
   const box = document.createElement('dialog');
   box.id = 'cloneManager';
   box.setAttribute('aria-label', '音色管理');
@@ -31,7 +147,7 @@ function openLibrary(visit = null) {
   box.onclose = () => {
     box.querySelectorAll('audio').forEach((a) => a.pause());
     box.remove();
-    $('#toneSelect')?.dispatchEvent(new Event('refreshlabel'));
+    visit.close?.();
   };
   box.onclick = e => {
     if (e.target !== box || box.dataset.busy === 'true') return;
@@ -50,10 +166,11 @@ function openLibrary(visit = null) {
   box.showModal();
 }
 function cloneManager(box, d, choices, visit, show) {
-  const draftVoice = visit?.draft || viewState.desk?.read?.();
+  const draftVoice = visit.draft;
   const apply = sourceKey(d) && sourceKey(draftVoice) === sourceKey(d)
-    ? visit?.apply || viewState.desk?.applyTone : null;
-  if (apply) d = draftVoice;
+    ? visit.apply : null;
+  if (draftVoice && apply) d = draftVoice;
+  const fixed = !!visit.draft;
   const protocol = cloneProtocol(d),
     source = sourceKey(d);
   const m = modelFor(d);
@@ -99,135 +216,23 @@ function cloneManager(box, d, choices, visit, show) {
     }
   }
   const serviceProto = controlsFor(d)?.protocol || '';
-  const DISCOVERY_CFG = {
-    fish_audio: {
-      tabLabel: '在线搜索',
-      localLabel: '我的预设',
-      btnLabel: '搜索',
-      placeholder: '关键词或 32 位音色 ID',
-      hint: '搜社区/官方/我的音色，或直接输 32 位 ID 反查。',
-      scopes: [
-        ['public', '公开社区'],
-        ['licensed', '官方授权'],
-        ['self', '我的音色'],
-        ['lookup', '按 ID 反查'],
-      ],
-      langs: [
-        ['', '不限语种'],
-        ['zh', '中文 (zh)'],
-        ['ja', '日语 (ja)'],
-        ['en', '英语 (en)'],
-        ['ko', '韩语 (ko)'],
-        ['yue', '粤语 (yue)'],
-      ],
-      sorts: [
-        ['score', '综合热度'],
-        ['task_count', '调用最多'],
-        ['created_at', '最新创建'],
-      ],
-    },
-    elevenlabs: {
-      tabLabel: '在线语音库',
-      localLabel: '我的预设',
-      btnLabel: '搜索',
-      placeholder: '音色名称或风格词',
-      hint: '搜公共库并加入账号，或在「我的账号库」查看已有音色。',
-      scopes: [
-        ['shared', '公共语音库'],
-        ['featured', '官方精选'],
-        ['account', '我的账号库'],
-      ],
-      langs: [
-        ['', '不限语种'],
-        ['zh', '中文 (zh)'],
-        ['ja', '日语 (ja)'],
-        ['en', '英语 (en)'],
-        ['ko', '韩语 (ko)'],
-      ],
-      genders: [
-        ['', '不限性别'],
-        ['female', '女声'],
-        ['male', '男声'],
-      ],
-      sorts: [
-        ['trending', '热门趋势'],
-        ['usage_character_count_1y', '年调用量'],
-        ['created_date', '最新上线'],
-        ['cloned_by_count', '收藏最多'],
-      ],
-    },
-    gemini: {
-      tabLabel: '在线扩展库',
-      localLabel: '预置 30',
-      btnLabel: '搜索',
-      placeholder: '英文名称或风格词',
-      hint: '拉取 2,000+ 扩展音色（无样音，选用后试听）。',
-      scopes: [
-        ['prebuilt', '扩展预置库'],
-        ['all', '含自定义音色'],
-      ],
-      langs: [
-        ['', '不限语种'],
-        ['zh-CN', '中文 (zh-CN)'],
-        ['ja-JP', '日语 (ja-JP)'],
-        ['en-US', '美式 (en-US)'],
-        ['en-GB', '英式 (en-GB)'],
-        ['ko-KR', '韩语 (ko-KR)'],
-      ],
-      genders: [
-        ['', '不限性别'],
-        ['female', '女声'],
-        ['male', '男声'],
-        ['neutral', '中性'],
-      ],
-    },
-    minimax: {
-      tabLabel: '在线全量/克隆',
-      localLabel: '内置收录',
-      btnLabel: '拉取列表',
-      placeholder: '输入关键词筛选',
-      hint: '拉取当前账号全部系统及克隆音色，不合成语音。',
-      clientFilter: true,
-      scopes: [
-        ['all', '全部（系统+克隆）'],
-        ['system', '仅系统音色'],
-        ['cloning', '仅克隆/设计'],
-      ],
-    },
-    edge_tts: {
-      tabLabel: '在线全量 309',
-      localLabel: '常用 39',
-      btnLabel: '拉取全量',
-      placeholder: '关键词或语言码（如 fr / de / zh）',
-      hint: '免费免 Key，拉取全量 309 个音色。',
-      clientFilter: true,
-      localLangFilter: [
-        ['', '全部语种'],
-        ['zh', '中文 (zh)'],
-        ['ja', '日语 (ja)'],
-        ['en', '英语 (en)'],
-        ['ko', '韩语 (ko)'],
-        ['multi', '多语种'],
-      ],
-    },
-  };
   const discCfg = source ? DISCOVERY_CFG[serviceProto] || null : null;
 
-  const serviceSummary = visit ? `${label(d)} · ${sharedModel(d)}` : '';
+  const serviceSummary = fixed ? `${label(d)} · ${sharedModel(d)}` : '';
   box.innerHTML = `<div class="dialog-title">
    <div class="library-head-copy">
     <h3>音色管理</h3>
-    ${visit ? `<small class="cut service-label" title="${esc(serviceSummary)}">${esc(serviceSummary)}</small>` : ''}
+    ${fixed ? `<small class="cut service-label" title="${esc(serviceSummary)}">${esc(serviceSummary)}</small>` : ''}
    </div>
    <button class="icon" id="closeLibrary" aria-label="关闭音色管理">${icon('x')}</button>
   </div>
  <div class="clone-card"><div class="dialog-body">
-  <div class="library-top${visit ? ' is-visit' : ''}">
+  <div class="library-top${fixed ? ' is-visit' : ''}">
     <div class="tabs segments">
       <button id="tones">选择音色</button>
       <button id="clips">${unsupported ? '录音管理' : cloud ? '云端克隆' : '参考录音'}</button>
     </div>
-    ${visit ? ''
+    ${fixed ? ''
       : choices.length ? `<div class="select-wrap"><select aria-label="语音服务" id="librarySource">${choices.map(o => opt(sourceKey(o), label(o), sourceKey(o) === source)).join('')}</select>${icon('down')}</div>`
       : '<small>尚未添加语音服务，可管理本地录音。</small>'}
   </div>
@@ -274,14 +279,14 @@ function cloneManager(box, d, choices, visit, show) {
     </section>
     ${source ? `<div class="clone-guide"><strong>${guideTitle}</strong><small>${esc(guideHint)}</small><small>${esc(destination)}</small></div>` : ''}
   <section id="cloneOptions" hidden>
-   <strong id="clipTitle"></strong>
+   <div class="gather"><strong id="clipTitle"></strong><button type="button" class="btn soft" id="listenClip">播放原声</button></div>
    <button type="button" id="inspectClip" class="btn soft">${icon('wave')}检查录音</button>
    <div id="audioReport" class="notice" hidden role="status"></div>
    ${!cloud && !unsupported ? '<label class="field">参考音频原文<textarea rows="3" maxlength="2000" id="referenceText" placeholder="逐字填写录音中说的话"></textarea></label><small>修改原文不影响已保存的声音。</small><button class="btn" id="saveText">保存原文</button>' : ''}
    ${unsupported ? '<small>当前服务不支持克隆，可在此管理本地录音。</small>' : ''}
    ${
      cloud
-       ? `<label class="field">克隆音色名称<input id="cloneName" maxlength="80" placeholder="留空使用音频名称"></label>
+       ? `<div id="cloudFields"><label class="field">克隆音色名称<input id="cloneName" maxlength="80" placeholder="留空使用音频名称"></label>
     ${
       protocol === 'openai'
         ? `<label class="field">声明记录 ID<input id="consentId" placeholder="填写已有 ID 或上传下方录音" maxlength="200"></label>
@@ -307,7 +312,7 @@ function cloneManager(box, d, choices, visit, show) {
         ? `<label class="key-reset"><input type="checkbox" id="dsPreprocess"> 音频预处理（降噪与人声增强，enable_preprocess）</label>`
         : ''
     }
-    <small>创建会上传录音至「${esc(label(d))}」（可能计费），取消调音不撤销。</small>`
+    <small>创建会上传录音至「${esc(label(d))}」（可能计费），取消调音不撤销。</small></div>`
        : ''
    }
   </section>
@@ -337,12 +342,12 @@ function cloneManager(box, d, choices, visit, show) {
     msg = q('.tone-msg');
   const known = new Set(choices.map(sourceKey));
   let archive = !source;
-  let clips = (!visit && !unsupported) || !!d.sample_id,
-    selected = apply ? d.sample_id || '' : '',
+  let clips = !!visit.clips,
+    selected = visit.selected || d.sample_id || '',
     useDefault = !!(apply && d.use_default_tone),
     busy = false;
   const search = q('#toneSearch');
-  input.value = apply ? d.voice_id || '' : '';
+  input.value = apply ? d.voice_id || '' : visit.voice || '';
 
   const officialVoices = source
     ? builtinVoicesFor(serviceProto, sharedModel(d), m?.base_url || '')
@@ -387,7 +392,7 @@ function cloneManager(box, d, choices, visit, show) {
   let renderedOnlineRows = [];
 
   const initialCustomCount = state.library.filter((t) => t.source === source && !t.mime).length;
-  let onlineMode = !!discCfg && officialVoices.length === 0 && initialCustomCount === 0;
+  let onlineMode = !!discCfg && (visit.online || (!visit.voice && !input.value && !officialVoices.length && !initialCustomCount));
   const onlineState = {
     loading: false,
     loaded: false,
@@ -595,6 +600,7 @@ function cloneManager(box, d, choices, visit, show) {
         onlineState.items = incoming;
       }
       onlineState.loaded = true;
+      visit.results?.(source, onlineState.items);
       onlineState.hasMore = !!r.has_more;
       onlineState.nextPage = r.next_page ?? null;
       onlineState.nextPageToken = r.next_page_token || '';
@@ -622,10 +628,20 @@ function cloneManager(box, d, choices, visit, show) {
     input.value = '';
     render({ preserveScroll: true });
   };
+  function linkedVoice() {
+    return clips && cloud && selected && linkedPreset(selected, {
+      key: source, protocol: serviceProto, model: sharedModel(d),
+    })?.voice;
+  }
   q('#toneApply').onclick = () => {
-    if (busy || !apply || q('#toneApply').disabled) return;
+    if (busy || q('#toneApply').disabled) return;
+    const linked = linkedVoice();
+    if (!apply) {
+      visit.choose?.(source, linked || input.value.trim());
+      return box.close();
+    }
     const text = clips && (needsText || protocol === 'gpt_sovits') ? transcript().trim() : '';
-    apply(clips ? '' : input.value.trim(), clips ? selected : '', text);
+    apply(linked || (clips ? '' : input.value.trim()), clips && !linked ? selected : '', text);
     box.close();
   };
   function stop() {
@@ -638,6 +654,8 @@ function cloneManager(box, d, choices, visit, show) {
   q('#closeLibrary').onclick = () => box.close();
   if (q('#librarySource')) q('#librarySource').onchange = e => {
     stop();
+    visit.selected = selected;
+    visit.clips = clips;
     show(e.target.value);
   };
   box.onkeydown = (e) => {
@@ -684,21 +702,24 @@ function cloneManager(box, d, choices, visit, show) {
   }
   function buttons() {
     const chosen = state.library.find(t => t.mime && t.id === selected);
-    const create = clips && cloud && chosen && edit.hidden;
-    const canApply = !!apply && edit.hidden && (clips ? instant : !archive);
+    const linked = linkedVoice();
+    const create = clips && cloud && chosen && !linked && edit.hidden;
+    const canApply = edit.hidden && (!!linked || (apply ? (clips ? instant : !archive) :
+      !!visit.choose && !clips && !archive && !!input.value.trim()));
     const valid = clips ? chosen && (!needsText || transcript().trim()) : input.value.trim() || useDefault;
     q('#cloudCreate').disabled = busy;
     q('#cloudCreate').hidden = !create;
     q('#toneApply').hidden = !canApply;
     q('#toneApply').disabled = busy || !valid;
-    q('#toneApply').textContent = clips ? '选用录音' : useDefault ? '选用默认音色' : '选用音色';
+    q('#toneApply').textContent = linked ? '选用已关联音色' : clips ? '选用录音' : useDefault ? '选用默认音色' : '选用音色';
+    if (cloud) q('#cloudFields').hidden = !!linked;
     q('#doneLibrary').hidden = !!create || canApply;
     q('#doneLibrary').disabled = busy;
     q('#resetTone').hidden = !apply || archive;
     q('#resetTone').setAttribute('aria-pressed', String(useDefault));
     panel.hidden = !(clips && chosen && edit.hidden);
     q('.clone-guide')?.toggleAttribute('hidden', !clips);
-    q('#clipTitle').textContent = chosen ? '已选 · ' + chosen.name : '';
+    q('#clipTitle').textContent = chosen ? '已选 · ' + chosen.name + (linked ? ' · ' + linked : '') : '';
     showTextState();
     box.dataset.busy = String(busy);
     q('#closeLibrary').disabled = busy;
@@ -736,8 +757,20 @@ function cloneManager(box, d, choices, visit, show) {
   function renderSelectedCard() {
     const info = !clips && !archive ? currentToneInfo() : null;
     selectedCard.hidden = !info;
+    const sample = onlineState.items.find(item => item.voice === input.value.trim())?.preview_url;
+    if (playingPreviewUrl && playingPreviewUrl !== sample || loadingPreviewUrl && loadingPreviewUrl !== sample)
+      stopOnlinePreview();
     if (!info) return;
     selectedCard.innerHTML = `<div class="tone-selected-head"><strong class="cut">${esc(info.title)}</strong>${info.tag ? `<span class="tone-badge">${esc(info.tag)}</span>` : ''}</div><small class="cut tone-selected-id">${esc(info.sub)}</small>${info.note ? `<small class="cut tone-selected-note" title="${esc(info.note)}">${esc(info.note)}</small>` : ''}`;
+    if (sample) {
+      const play = document.createElement('button');
+      play.type = 'button';
+      play.className = 'btn soft online-play';
+      play.disabled = loadingPreviewUrl === sample;
+      play.textContent = playingPreviewUrl === sample ? '停止样音' : '播放样音';
+      play.onclick = () => playOnlineSample(sample);
+      selectedCard.append(play);
+    }
   }
   tagsBar.onclick = (e) => {
     const btn = e.target.closest('[data-tag]');
@@ -761,10 +794,6 @@ function cloneManager(box, d, choices, visit, show) {
     if (kind === 'online') {
       const t = renderedOnlineRows[idx];
       if (!t) return;
-      if (e.target.closest('.online-play')) {
-        playOnlineSample(t.preview_url);
-        return;
-      }
       if (e.target.closest('.online-add-account')) {
         request(
           {
@@ -815,18 +844,6 @@ function cloneManager(box, d, choices, visit, show) {
     if (!t) return;
     if (e.target.closest('.rename')) return manage('rename', t);
     if (e.target.closest('.trash')) return manage('delete', t);
-    if (clips && e.target.closest('.listen')) {
-      return request({ action: 'read', id: t.id }, async (r) => {
-        audio.src = 'data:' + r.mime + ';base64,' + r.audio;
-        audio.hidden = false;
-        audio.scrollIntoView({ block: 'nearest' });
-        try {
-          await audio.play();
-        } catch {
-          msg.textContent = '请点击播放器试听，或检查文件格式。';
-        }
-      });
-    }
     if (!e.target.closest('.option-main')) return;
     if (clips) {
       changeClip(t.id);
@@ -844,6 +861,18 @@ function cloneManager(box, d, choices, visit, show) {
       msg.textContent = '';
       render({ preserveScroll: true });
     }
+  };
+  q('#listenClip').onclick = () => {
+    if (selected) request({ action: 'read', id: selected }, async (r) => {
+        audio.src = 'data:' + r.mime + ';base64,' + r.audio;
+        audio.hidden = false;
+        audio.scrollIntoView({ block: 'nearest' });
+        try {
+          await audio.play();
+        } catch {
+          msg.textContent = '请点击播放器试听，或检查文件格式。';
+        }
+      });
   };
   list.ondblclick = (e) => {
     if (clips || archive || !apply || busy) return;
@@ -965,7 +994,7 @@ function cloneManager(box, d, choices, visit, show) {
             return `<div class="option-row ${active ? 'selected' : ''}" data-kind="custom" data-idx="${idx}">
     <button class="option-main" aria-pressed="${active}"><span class="option-copy"><strong class="cut">${esc(t.name)}</strong>
     <small class="cut">${clips && textDrafts.has(t.id) ? '有未保存的原文 · ' : ''}${clips ? (t.mime === 'audio/wav' ? 'WAV' : 'MP3') + ' · ' + Math.ceil(t.size / 1024) + ' KB' : esc(t.voice)}</small></span></button>
-    <div class="option-tools">${clips ? '<button class="icon listen" aria-label="试听原音">' + icon('play') + '</button>' : ''}
+    <div class="option-tools">
     <button class="icon rename" aria-label="重命名">${icon('pen')}</button><button class="icon trash" aria-label="删除">${icon('bin')}</button></div></div>`;
           })
           .join('') ||
@@ -1017,19 +1046,14 @@ function cloneManager(box, d, choices, visit, show) {
         const parts = rows.map((t, idx) => {
           const active = curVal === t.voice;
           const saved = savedSet.has(t.voice);
-          const isPlaying = !!t.preview_url && playingPreviewUrl === t.preview_url;
-          const isLoading = !!t.preview_url && loadingPreviewUrl === t.preview_url;
           const subLine = [t.voice, t.desc, t.author].filter(Boolean).join(' · ');
-          const playBtn = t.preview_url
-            ? `<button type="button" class="icon online-play${isPlaying ? ' playing' : ''}" aria-label="${isPlaying ? '停止试听' : '试听官方样本'}" title="${isPlaying ? '停止试听' : '试听样本'}" ${isLoading ? 'disabled' : ''}>${icon(isPlaying ? 'stop' : 'play')}</button>`
-            : '';
           const saveBtn = t.can_add
             ? `<button type="button" class="icon online-add-account" aria-label="加入账号并存为预设" title="加入 ElevenLabs 账号并存为预设">${icon(saved ? 'check' : 'download')}</button>`
             : `<button type="button" class="icon online-save-preset" aria-label="${saved ? '已存为预设' : '存为本地预设'}" title="${saved ? '已存为本地预设' : '存为本地预设'}" ${saved ? 'disabled' : ''}>${icon(saved ? 'check' : 'plus')}</button>`;
           return `<div class="option-row online-row ${active ? 'selected' : ''}" data-kind="online" data-idx="${idx}">
     <button type="button" class="option-main" aria-pressed="${active}"><span class="option-copy"><strong class="cut">${esc(t.name)}</strong>
     <small class="cut">${esc(subLine)}</small></span>${t.tag ? `<span class="tone-badge">${esc(t.tag)}</span>` : ''}</button>
-    <div class="option-tools">${playBtn}${saveBtn}</div></div>`;
+    <div class="option-tools">${saveBtn}</div></div>`;
         });
         if (onlineState.error) {
           parts.push(`<small class="tone-empty tone-error">${esc(onlineState.error)}</small>`);
@@ -1194,7 +1218,7 @@ function cloneManager(box, d, choices, visit, show) {
     const impact = t.mime
       ? (users.length
           ? `<p>以下声音需要重选音色：${users.map((v) => esc(v.name)).join('、')}。关联的 ${affected.length} 个方案暂不发声，其他设置保留。</p>`
-          : '') + ((visit?.draft || viewState.desk?.read?.())?.sample_id === t.id ? '<p>当前草稿也需要重选音色。</p>' : '')
+          : '') + (visit.draft?.sample_id === t.id ? '<p>当前草稿也需要重选音色。</p>' : '')
       : '<p>仅移除本地预设。已保存的声音仍使用原 ID，云端音色不会删除。</p>';
     msg.textContent = '';
     edit.hidden = false;
@@ -1238,14 +1262,13 @@ function cloneManager(box, d, choices, visit, show) {
                 v.tone_missing = true;
               };
               users.forEach(clear);
-              const draft = visit?.draft || viewState.desk?.read?.();
+              const draft = visit.draft;
               draft?.drafts?.forEach(clear);
               if (draft?.sample_id === t.id) {
                 clear(draft);
                 $('#toneSelect')?.dispatchEvent(new Event('missing'));
               }
               affected.forEach(refresh);
-              renderShelf();
               flushChanges();
             }
             msg.textContent = '已删除「' + t.name + '」';
@@ -1304,6 +1327,7 @@ function cloneManager(box, d, choices, visit, show) {
           search.value = '';
           changeClip(r.id);
           q('#clipName').value = '';
+          visit.uploaded?.(r.id);
           stop();
           render();
           msg.textContent = '已上传并选中';
@@ -1397,7 +1421,7 @@ function cloneManager(box, d, choices, visit, show) {
     });
   }
   async function createClone() {
-    if (busy || !selected) return;
+    if (busy || !selected || linkedVoice()) return;
     const fail = (text) => {
       msg.textContent = text;
       msg.scrollIntoView({ block: 'nearest' });
@@ -1495,10 +1519,14 @@ function cloneManager(box, d, choices, visit, show) {
   request({ action: 'list' }, () => {
     for (const id of textDrafts.keys()) if (!state.library.some((t) => t.id === id)) textDrafts.delete(id);
     if (!cloud && !unsupported && q('#referenceText')) {
-      if (!selected && !visit && textDrafts.size) selected = textDrafts.keys().next().value;
       q('#referenceText').value = transcript();
     }
     render();
+    if (visit.manage) {
+      const item = state.library.find(item => item.id === visit.manage.id);
+      if (item) manage(visit.manage.action, item);
+      visit.manage = null;
+    }
   });
 }
 

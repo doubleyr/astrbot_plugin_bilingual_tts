@@ -1,4 +1,4 @@
-import { controlsFor, needsTone, sameKeyTarget, serializePlan, uid } from './models.js';
+import { sameKeyTarget, serializePlan, uid } from './models.js';
 import { state, syncState, textDrafts, viewState } from './store.js';
 import { $, dialog, message } from './components.js';
 import { bounded, bridge } from './bridge.js';
@@ -39,22 +39,7 @@ function showConflict() {
   $('#failure button').textContent = '查看处理方式';
   if (!dialog.open) $('#failure').scrollIntoView({ block: 'nearest' });
 }
-export function updateFirstPlan() {
-  const quick = $('#firstPlan');
-  if (quick)
-    quick.hidden = !!(
-      state.plans.length ||
-      viewState.studioAdding ||
-      !state.voices.length ||
-      viewState.desk?.changed ||
-      syncState.failed ||
-      syncState.saving ||
-      !controlsFor(state.voices[state.test.voice]) ||
-      needsTone(state.voices[state.test.voice])
-    );
-}
 function updateNotices() {
-  updateFirstPlan();
   $('#empty [data-a=startVoice]').hidden = !!state.voices.length;
   $('#empty p').textContent = state.voices.length
     ? '新方案存为草稿，配好目标和声音后点「启用」。'

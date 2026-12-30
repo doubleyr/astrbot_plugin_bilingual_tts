@@ -49,7 +49,7 @@ async function lastSave(page) {
 }
 test('shared services can be tested, edited and removed without touching the tuner', async t => {
   const page = await openManager(t);
-  assert.equal(await page.locator('#previewSlot, #scriptPlay').count(), 0);
+  assert.equal(await page.locator('#voice-name, #scriptPlay').count(), 0);
   await page.click(direct + ' summary');
   assert.match(await page.innerText(direct), /声音.*\n.*方案/s);
   await page.click(direct + ' [data-probe]');
@@ -75,7 +75,9 @@ test('shared services can be tested, edited and removed without touching the tun
   assert.equal(after.voice_presets[0].voice_id, '');
   assert.equal(after.voice_plans[0].preset_id, 'one');
   await page.click('#myVoices');
+  await page.click('.tone-row[aria-current=true] [data-op=edit]');
   assert.equal(await page.isDisabled('#toneSelect'), true);
+  await page.click('#dialog .action [data-a=cancel]');
   await page.click('[data-page=plans]');
   await page.waitForSelector('#plans');
   await page.click('[data-page=studio]');
@@ -104,14 +106,17 @@ test('hosted model overrides are explicit, reversible, and restricted to model f
   assert.ok(!('model_id' in saved.voice_presets[0]));
   assert.ok(!('model' in saved.voice_presets[0]));
   await page.click('#myVoices');
+  await page.click('.tone-row[aria-current=true] [data-op=edit]');
   assert.equal(await page.isVisible('#speed'), false);
   assert.equal(await page.isVisible('#audioFormat'), false);
+  await page.click('#dialog .action [data-a=cancel]');
   await page.click('#myServices');
   await page.click(host + ' [data-edit]');
   await page.check('#followHost');
   await page.click(ok);
   assert.deepEqual((await lastSave(page)).provider_models, []);
   await page.click('#myVoices');
+  await page.click('.tone-row[aria-current=true] [data-op=edit]');
   assert.equal(await page.inputValue('#speed'), '1.6');
   await page.click('.voice-advanced summary');
   assert.equal(await page.inputValue('#audioFormat'), 'opus');
@@ -134,6 +139,7 @@ test('a direct model change keeps tuning through an unrelated voice edit and res
     assert.equal(save.custom_tts_models[0].model, model);
     assert.equal(save.voice_presets[0].format, 'opus');
     await page.click('#myVoices');
+    await page.click('.tone-row[aria-current=true] [data-op=edit]');
   };
   await changeModel('qwen3-tts-flash');
   assert.equal(await page.locator('#speed, #volume, #pitch').count(), 0);
@@ -150,7 +156,7 @@ test('a direct model change keeps tuning through an unrelated voice edit and res
     assert.equal(await page.inputValue('#' + key), String(value));
   await page.click('.voice-advanced summary');
   assert.equal(await page.inputValue('#audioFormat'), 'opus');
-  assert.match(await page.innerText('#toneSelect'), /second-tone/);
+  assert.match(await page.inputValue('#voiceId'), /second-tone/);
   assert.deepEqual(await page.evaluate(() => calls.map(c => c.path)), Array(3).fill('config/save'));
 });
 
@@ -202,7 +208,8 @@ test('service list and voice editor distinguish directory, reachable and failed 
     const editor = button === '#ping';
     if (editor) {
       await page.click('#myVoices');
-      await page.click('#previewSlot .connection [data-a=modify]');
+      await page.click('.tone-row[aria-current=true] [data-op=edit]');
+      await page.click('#dialog .connection [data-a=modify]');
     }
     const colors = new Set();
     async function check(state, message) {
@@ -233,25 +240,29 @@ test('service list and voice editor distinguish directory, reachable and failed 
   for (const { payload } of calls) assert.deepEqual(Object.keys(payload), ['custom_tts_model']);
 });
 
-test('switching tabs guards a draft and choosing a tone never saves it prematurely', async t => {
+test('closing a dirty form guards the draft and picking a tone does not save it', async t => {
   const page = await openSettings(t, serviceFixture);
   await page.click('[data-page=studio]');
+  await page.click('#myVoices');
+  await page.click('.tone-row[aria-current=true] [data-op=edit]');
   await page.click('#toneSelect');
   await page.fill('#libraryValue', 'manual-voice');
   await page.click('#toneApply');
   assert.equal(await page.evaluate(() => calls.length), 0);
-  await page.click('#myServices');
   await page.keyboard.press('Escape');
-  assert.match(await page.innerText('#toneSelect'), /manual-voice/);
-  await page.click('#myServices');
+  await page.waitForSelector('#leaveVoice');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.inputValue('#voiceId'), 'manual-voice');
+  await page.click('#dialog .dialog-title [data-a=cancel]');
   await page.click('#leaveVoice [value=save]');
-  await page.waitForSelector('#serviceDesk');
   assert.equal((await lastSave(page)).voice_presets[0].voice_id, 'manual-voice');
   await page.click('#myVoices');
+  await page.click('.tone-row[aria-current=true] [data-op=edit]');
   await page.fill('#speed', '1.5');
-  await page.click('#myServices');
+  await page.keyboard.press('Escape');
   await page.click('#leaveVoice [value=discard]');
   await page.click('#myVoices');
+  await page.click('.tone-row[aria-current=true] [data-op=edit]');
   assert.notEqual(await page.inputValue('#speed'), '1.5');
   assert.equal(await page.evaluate(() => calls.length), 1);
 });

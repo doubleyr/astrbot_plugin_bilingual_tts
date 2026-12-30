@@ -1203,6 +1203,22 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(path.exists())
         self.assertEqual(self.library.read_clip(key)[2], clip)
 
+    def test_clone_origins_belong_to_confirmed_presets_and_survive_renames(self):
+        run = self.library.execute
+        key = run({"action": "upload", "audio": base64.b64encode(WAV).decode()})["id"]
+        preset = {"action": "preset", "name": "同名", "source": "m:voice", "voice": "cloud"}
+        run({**preset, "recording_id": key})
+        confirmed = run(preset, origin=(key, "dashscope", "cosyvoice-v3-flash"))["id"]
+        run({"action": "rename", "id": key, "name": "改名"})
+        cloud, manual, clip = run({"action": "list"})["items"]
+        self.assertEqual(cloud["id"], confirmed)
+        self.assertEqual(cloud["recording_id"], clip["id"])
+        self.assertEqual(cloud["clone_model"], "cosyvoice-v3-flash")
+        self.assertIsNone(manual["recording_id"])
+        remaining = run({"action": "delete", "id": key})["items"]
+        self.assertEqual([row["voice"] for row in remaining], ["cloud", "cloud"])
+        self.assertFalse(any(row["recording_id"] for row in remaining))
+
     def _cloning(self, protocol):
         self.plans.get_active_custom_tts_model = lambda _: dict(MODEL, protocol=protocol)
         self.library.read_clip = lambda _: ("测试", "audio/wav", WAV)
@@ -1226,12 +1242,12 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
 
         self.http.get_http_session = lambda: NS(request=request)
         self.http.read_aiohttp_bytes_limited = AsyncMock(side_effect=[b'{"id":"consent_1"}', b'{"id":"voice_ready"}'])
-        await manager._create_cloud_voice({"source": "m:voice", "protocol": "openai", "language": "zh"})
+        await manager._create_cloud_voice({"source": "m:voice", "protocol": "openai", "language": "zh", "id": "clip"})
         self.assertEqual(urls, [
             "https://example.invalid/v1/audio/voice_consents",
             "https://example.invalid/v1/audio/voices",
         ])
-        manager._save_cloud_voice.assert_awaited_once_with("m:voice", "测试", "voice_ready")
+        manager._save_cloud_voice.assert_awaited_once_with("m:voice", "测试", "voice_ready", origin=("clip", "openai", ""))
 
     async def test_clone_checks_service_and_sample_before_each_upload(self):
         payload = {"source": "m:voice", "protocol": "openai", "language": "zh", "id": "old"}
@@ -1267,7 +1283,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
     async def test_dashscope_saves_only_after_confirmed_ready(self):
         manager = self._cloning("dashscope")
         created = {"output": {"voice_id": "voice_ready"}}
-        payload = {"source": "m:voice", "protocol": "dashscope"}
+        payload = {"source": "m:voice", "protocol": "dashscope", "id": "clip"}
         with patch.object(providers.dashscope.asyncio, "sleep", AsyncMock()):
             for polling in ([{"output": {"status": "DEPLOYING"}}] * 15, [TimeoutError()]):
                 manager._voice_api = AsyncMock(side_effect=[created, *polling])
@@ -1280,7 +1296,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             manager._save_cloud_voice.assert_not_called()
             manager._voice_api = AsyncMock(side_effect=[created, {"output": {"status": "OK"}}])
             await manager._create_cloud_voice(payload)
-            manager._save_cloud_voice.assert_awaited_once_with("m:voice", "测试", "voice_ready")
+            manager._save_cloud_voice.assert_awaited_once_with("m:voice", "测试", "voice_ready", origin=("clip", "dashscope", ""))
 
     async def test_hosted_clone_follows_one_service_model_and_rejects_stale_targets(self):
         manager = self._cloning("dashscope")

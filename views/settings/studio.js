@@ -1,136 +1,489 @@
 import { mountServices } from './services.js';
-import { updateFirstPlan } from './sync.js';
+import { flushChanges } from './sync.js';
 import { editVoice } from './editor.js';
-import { addFromSource, deleteVoice } from './voices.js';
-import { matchesVoice, toneName, voiceSearch } from './voice-search.js';
-import { $, dialog, esc, icon, opt, reduce, studio, wave } from './components.js';
+import { deleteVoice } from './voices.js';
+import { toneName } from './voice-search.js';
+import { $, dialog, errorBox, esc, field, icon, message, ok, opt, popup, studio } from './components.js';
 import { state, viewState } from './store.js';
-import { drawWave, endSample, player, sampleUrl, setSample, soundArt, startWaveLoop, waveMedia } from './player.js';
-import {
-  cloneProtocol,
-  controlsFor,
-  effectiveProfile,
-  languages,
-  needsTone,
-  playbackVolume,
-  protocols,
-  usesText,
-} from './models.js';
-import { bounded } from './bridge.js';
-import { bindRegenerate, mountInlineAudition } from './audition.js';
-import { canReplay, example, previewBatch, previewError, singleLine } from './preview-audio.js';
+import { endSample } from './player.js';
+import { needsTone, uid } from './models.js';
+import { bounded, bridge } from './bridge.js';
+import { mountAudition } from './audition.js';
+import { serviceEntries } from './connections.js';
+import { openLibrary, supportsDiscovery } from './library.js';
+import { buildCatalog, previewVoice, recordingFor, recordingKey, toneKey, toneServices } from './tones.js';
+import { cloneOptions, filterLabel, matchesRow, openFilters, resetFilters, tabState } from './tone-filters.js';
+import { refresh } from './plans.js';
+
+export { chooseSound } from './voices.js';
+export { editVoice, endSample };
+
 const compact = matchMedia('(max-width: 860px)');
-compact.addEventListener('change', () => {
-  $('#studioPicker[open]')?.close();
-  viewState.syncDock?.();
-  requestAnimationFrame(drawWave);
-});
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && compact.matches && viewState.dockExpanded &&
-      viewState.page === 'studio' && !document.querySelector('dialog[open]') && !e.isComposing)
-    $('#dockToggle')?.click();
-});
+const tabs = { tones: tabState('tones'), recordings: tabState('recordings'), voices: tabState('voices') };
+const remote = new Map();
+let tab = 'tones';
+let libraryTab = 'tones';
+let services, catalog, matches, selected, audition;
+const view = () => tabs[tab];
+const mine = () => tab === 'voices';
+const clones = () => tab === 'recordings';
+const lower = values => values.filter(Boolean).join(' · ');
+const status = p => ({ draft: '草稿', disabled: '已停用', enabled: '已启用' })[p.status];
+const button = (op, symbol, label, style = 'btn') =>
+  `<button type="button" class="${style}" data-op="${op}">${symbol ? icon(symbol) : ''}${label}</button>`;
 
-function voiceDetail(v, compactLabel = false) {
-  const c = controlsFor(v);
-  if (!c) return '待选语音服务';
-  const tone = toneName(v) || '';
-  const parts = tone.split(' · ');
-  if (parts.length > 1 && parts[0].toLowerCase() === parts.at(-1).toLowerCase()) parts.pop();
-  return [protocols[c.protocol] || c.protocol, compactLabel ? parts[0] : parts.join(' · ')].filter(Boolean).join(' · ');
+function releasePlayer() {
+  audition?.dispose();
+  audition = null;
+  endSample();
 }
 
-// A single modal keeps focus in the list. Close before opening the unsaved-draft dialog.
-function showVoicePicker(content, voiceAt) {
-  const sheet = $('#studioPicker');
-  sheet.innerHTML = `<div class="dialog-title">
-    <h3 id="studioPickerTitle">切换声音</h3>
-    <button type="button" class="icon" aria-label="关闭">${icon('x')}</button>
-  </div>
-  <div class="voice-tools">${voiceSearch}
-    ${viewState.studioAdding ? '' : '<button type="button" class="btn primary" data-new-voice>' + icon('plus') + '添加声音</button>'}
-  </div>
-  <div class="dialog-body">${content}</div>`;
-  const close = sheet.querySelector('.icon');
-  const search = sheet.querySelector('input');
-  search.oninput = () => {
-    const term = search.value.trim().toLowerCase();
-    const rows = [...sheet.querySelectorAll('[data-pick]')];
-    rows.forEach(row => { row.parentElement.hidden = !matchesVoice(voiceAt(Number(row.dataset.pick)), term); });
-    sheet.querySelector('.empty-library').hidden = rows.some(row => !row.parentElement.hidden);
-  };
-  sheet.onclick = (e) => {
-    if (close.contains(e.target)) return sheet.close();
-    if (e.target === sheet) {
-      const box = sheet.getBoundingClientRect();
-      if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom)
-        sheet.close();
-      return;
-    }
-    const remove = e.target.closest('[data-remove-voice]');
-    if (remove || e.target.closest('[data-new-voice]')) {
-      sheet.close();
-      if (!remove) return $('#another').click();
-      const index = Number(remove.dataset.removeVoice);
-      if (index < 0) return discardDraft();
-      return requestVoiceRemoval(index);
-    }
-    const item = e.target.closest('[data-pick]');
-    if (!item) return;
-    sheet.close();
-    switchVoice(Number(item.dataset.pick));
-  };
-  sheet.showModal();
-  const active = sheet.querySelector('[aria-pressed="true"]');
-  if (active) {
-    active.focus({ preventScroll: true });
-    active.scrollIntoView({ block: 'nearest', behavior: 'instant' });
-  }
+export function closeStudio() {
+  releasePlayer();
+  $('#toneFilters')?.close();
+  viewState.refreshServices = null;
+  viewState.desk = null;
+  viewState.dockExpanded = false;
+  studio.onclick = null;
+  studio.replaceChildren();
 }
 
-function usageCounts() {
-  const counts = new Map();
-  for (const p of state.plans) counts.set(p.voice, 1 + (counts.get(p.voice) || 0));
-  return counts;
+function header(manager = false) {
+  return `<div class="heading" id="studioHead">
+    <div class="segments studio-tabs" role="group" aria-label="声音库视图">
+      <button type="button" id="toneLibrary" class="${!manager && !mine() ? 'on' : ''}" aria-pressed="${!manager && !mine()}">${icon('wave')}音色库</button>
+      <button type="button" id="myVoices" class="${!manager && mine() ? 'on' : ''}" aria-pressed="${!manager && mine()}">${icon('bookmark')}我的声音 <small>${state.voices.length}</small></button>
+    </div>
+    ${manager ? `<button class="btn primary" id="newService">${icon('plus')}添加服务</button>` :
+      `<button type="button" class="btn" id="myServices">${icon('server')}语音服务</button>`}
+  </div>`;
 }
 
-function showVoices(current, draft) {
-  const counts = usageCounts();
-  const row = (v, i) => {
-    const chosen = current === i;
-    const used = i < 0 ? 0 : counts.get(i);
-    const detail = esc(voiceDetail(v));
-    const tag = i < 0 ? '未保存' : used ? used + ' 方案' : '';
-    return `<div class="v-item${chosen ? ' selected' : ''}${!controlsFor(v) || needsTone(v) ? ' warn' : ''}"
-        ><button type="button" class="v-item-main" data-pick="${i}" aria-pressed="${chosen}">
-      ${i < 0 ? '<span class="wave">' + icon('spark') + '</span>' : wave(i)}
-      <span class="v-item-copy">
-        <span class="v-item-top"><strong class="cut">${esc(v.name || (i < 0 ? '新建声音' : '未命名声音'))}</strong>
-          ${tag ? '<span class="v-item-used">' + tag + '</span>' : ''}</span>
-        <small class="cut" title="${detail}">${detail}</small>
-      </span>
-    </button>
-    <button type="button" class="icon v-item-del" data-remove-voice="${i}"
-      aria-label="${i < 0 ? '放弃新建声音' : '删除声音 ' + esc(v.name)}">${icon(i < 0 ? 'x' : 'bin')}</button>
-    </div>`;
-  };
-  const list = state.voices.map((v, i) => row(i === current ? draft : v, i));
-  if (current < 0) list.unshift(row(draft, -1));
-  showVoicePicker(`<div class="voice-options">${list.join('')}</div>
-    <small class="empty-library" hidden>没有匹配的声音</small>`,
-    i => i === current ? draft : state.voices[i]);
+function switchTab(next) {
+  if (next !== 'voices') libraryTab = next;
+  tab = next;
+  closeStudio();
+  displayVoice();
 }
 
-function switchVoice(index) {
-  if (!state.voices[index] || (!viewState.studioAdding && viewState.desk?.i === index)) return;
-  guardVoice(() => {
-    viewState.studioAdding = false;
-    state.test.voice = index;
-    displayVoice();
+function bindTabs() {
+  $('#toneLibrary').onclick = () => switchTab(libraryTab);
+  $('#myVoices').onclick = () => switchTab('voices');
+}
+
+function showServices() {
+  closeStudio();
+  remote.clear();
+  studio.innerHTML = `<div class="studio-wrap">${header(true)}<div id="serviceDesk"></div></div>`;
+  bindTabs();
+  viewState.refreshServices = mountServices;
+  mountServices();
+  $('#newService').focus({ preventScroll: true });
+}
+
+export function selectSavedVoice(id) {
+  tabs.voices.selection = id;
+  tabs.voices.query = '';
+  tabs.voices.scroll = 0;
+  tab = 'voices';
+}
+
+function binding(row) {
+  const options = cloneOptions(row, view().filters);
+  return options.find(b => b.service.key === view().cloneService) ||
+    options.find(b => b.kind === 'linked') || options.find(b => b.kind === 'instant') ||
+    options.find(b => b.kind !== 'unsupported') || options[0];
+}
+
+function draftFor(row) {
+  if (row.voice) return row.voice;
+  if (!row.clip) return { ...row.service.ref, name: row.name, voice_id: row.id };
+  const choice = binding(row);
+  return { ...choice?.service.ref, name: row.name, ...choice?.tone };
+}
+
+function createVoice(draft) {
+  const ref = services.find(s => s.key === view().filters.source) || services[0];
+  editVoice(null, undefined, {
+    name: '', voice_id: '', ...(draft || ref?.ref), id: uid(),
   });
 }
 
-function guardVoice(next) {
+function openEditor(row) {
+  if (row.voice) return editVoice(null, row.index);
+  if (row.clip && !binding(row)?.tone) return manageLibrary(row);
+  createVoice(draftFor(row));
+}
+
+function action(row) {
+  if (row.voice) return button('edit', 'sliders', '调音', 'btn tone-action');
+  if (row.clip && !binding(row)?.tone)
+    return button('manage', '', binding(row)?.kind === 'cloud' ? '云端创建' : '管理录音', 'btn tone-action');
+  return button('edit', 'plus', '创建声音', 'btn tone-action');
+}
+
+function description(row) {
+  if (row.voice) return lower([row.tone?.name || toneName(row.voice), row.service?.name, (row.voice.speed || 1) + '×']);
+  if (row.clip) {
+    const options = cloneOptions(row, view().filters);
+    if (view().filters.source) return lower([options[0]?.service.name, options[0]?.label]);
+    return lower([row.clip.mime === 'audio/wav' ? 'WAV' : 'MP3',
+      ...new Set(options.filter(b => b.kind !== 'unsupported').map(b => b.label))]);
+  }
+  return lower([row.service.name, row.languages.join(' / '), row.gender]);
+}
+
+function renderRow(row, index) {
+  const used = row.voice ? row.missing ? '待配置' : row.users[0]?.name || '未使用'
+    : row.family.length ? row.family.length + ' 个声音' : '';
+  const id = row.id ? `<span class="row-id"> · ${esc(row.id)}</span>` : '';
+  return `<div class="tone-row" data-index="${index}" aria-current="${row === selected}">
+    <button type="button" class="tone-pick" data-op="select" aria-pressed="${row === selected}">
+      <span><strong class="cut">${esc(row.name)}</strong>${used ? `<small class="cut">${esc(used)}</small>` : ''}</span>
+      <small class="cut">${esc(description(row))}${id}</small>
+    </button>
+    ${action(row)}<button type="button" class="btn tone-more" data-op="details">详情${icon('right')}</button>
+  </div>`;
+}
+
+function emptyContent() {
+  if (catalog[tab].length) return '没有匹配结果' + button('reset', 'reset', '清除条件');
+  if (clones()) return '还没有克隆音色' + button('upload', 'plus', '上传录音');
+  if (mine()) return '还没有保存的声音' + button('create', 'plus', '创建声音');
+  if (!services.length) return '先添加语音服务，就能浏览音色。' + button('services', 'plus', '添加语音服务');
+  return '当前服务没有内置音色。可手动添加音色 ID。' + button('manual', 'hash', '手动添加');
+}
+
+function renderList() {
+  const v = view();
+  const previous = selected;
+  matches = catalog[tab].filter(row => matchesRow(row, v));
+  selected = matches.find(row => row.key === v.selection) || matches[0];
+  if (selected) v.selection = selected.key;
+  $('#filterTones').innerHTML = filterLabel(v.filters);
+  $('#toneStats').textContent = matches.length + (mine() ? ' 个声音' : ' 个音色');
+  const list = $('#toneRows');
+  const scroll = v.scroll;
+  list.innerHTML = matches.length ? matches.map(renderRow).join('') :
+    `<div class="catalog-empty">${emptyContent()}</div>`;
+  list.scrollTop = scroll;
+  if (previous !== selected || clones() || !selected) renderDetail();
+  return matches.length;
+}
+
+function detailHeader(row) {
+  const id = row.voice?.voice_id || row.id || (row.clip && binding(row)?.tone?.voice_id);
+  const item = row.clip || row.preset;
+  const manage = item?.id ? button('rename', 'pen', '改名', 'link') + button('remove', 'bin', '删除', 'link') : '';
+  const media = row.clip ? button('sample', 'play', '播放原声', 'btn') :
+    row.preview ? button('sample', 'play', '播放样音', 'btn') : '';
+  let options = '';
+  if (row.clip) {
+    const choice = binding(row);
+    const entries = cloneOptions(row, view().filters);
+    options = `<div class="clone-options">
+      ${entries.length ? `<div class="select-wrap"><select aria-label="克隆服务" data-service>
+      ${entries.map(({ service, label }) => opt(service.key, service.name + ' · ' + label, service === choice.service)).join('')}
+      </select>${icon('down')}</div>` : button('services', 'plus', '添加语音服务')}
+      ${choice?.tone ? button('manage', 'pen', choice.kind === 'transcript' ? '补充原文' : '管理录音') : ''}
+    </div>`;
+  }
+  const voiceTools = row.voice ? `<div class="tone-tools">
+    ${button('copy', 'copy', '创建副本', 'link') + button('delete', 'bin', '删除声音', 'link')}
+    <button class="btn primary" data-op="use" ${row.missing ? 'disabled' : ''}>${icon('layers')}用于方案</button>
+  </div>` : '';
+  return `<div class="tone-info">
+    <div class="tone-heading-row"><div><h3>${esc(row.name)}</h3><small>${esc(description(row))}</small></div>${action(row)}</div>
+    ${options}
+    ${id ? `<div class="tone-code"><span>${esc(id)}</span><button type="button" class="icon" data-op="copyId" aria-label="复制音色 ID">${icon('copy')}</button></div>` : ''}
+    ${manage || media ? `<div class="tone-tools">${media}${manage}</div><audio controls hidden preload="none"></audio>` : ''}
+    ${voiceTools}
+  </div>`;
+}
+
+function related(row) {
+  const rows = row.voice ? row.users : row.family;
+  return `<div class="tone-family">
+    <div class="tone-heading-row"><strong>${row.voice ? '使用此声音的方案' : '基于此音色的声音'}</strong>
+      <small>${rows.length || (row.voice ? '未使用' : '尚未创建')}</small></div>
+    ${rows.map(item => row.voice
+      ? `<div class="relative"><span class="cut">${esc(item.name)}</span><small>${status(item)}</small></div>`
+      : `<div class="relative"><span class="cut">${esc(item.name)}</span><small>${esc(item.voice.speed || 1)}×</small>
+         <button class="btn tone-action" data-tune="${item.index}">${icon('sliders')}调音</button></div>`).join('')}
+  </div>`;
+}
+
+function renderDetail() {
+  releasePlayer();
+  const root = $('#toneDetail');
+  root.hidden = !selected;
+  root.replaceChildren();
+  if (!selected) return;
+  const row = selected;
+  const voice = previewVoice(draftFor(row));
+  const playable = !row.missing && !needsTone(voice) && (!row.clip || !!binding(row)?.tone);
+  root.innerHTML = `<div class="tone-paper">${detailHeader(row)}
+    <div class="listen" id="auditionStage" ${playable ? '' : 'hidden'}></div></div>${related(row)}`;
+  if (row.voice) state.test.voice = row.index;
+  bindDetail(root, row);
+  if (playable) {
+    audition = mountAudition($('#auditionStage'), {
+      draft: () => voice, buildVoice: () => voice, title: row.name,
+      subtitle: row.service?.name || binding(row)?.service.name, createFrom: createVoice,
+    });
+  }
+}
+
+function selectRow(row) {
+  if (row === selected) return;
+  selected = row;
+  view().selection = row.key;
+  for (const node of $('#toneRows').querySelectorAll('[data-index]')) {
+    const chosen = matches[node.dataset.index] === row;
+    node.setAttribute('aria-current', String(chosen));
+    node.firstElementChild.setAttribute('aria-pressed', String(chosen));
+  }
+  renderDetail();
+}
+
+function showDetail(row) {
+  popup(row.voice ? '声音详情' : '音色详情', `<div class="tone-sheet">${detailHeader(row)}${related(row)}</div>`);
+  bindDetail($('.tone-sheet'), row);
+}
+
+function bindDetail(root, row) {
+  const select = root.querySelector('[data-service]');
+  if (select) select.onchange = () => {
+    view().cloneService = select.value;
+    if (dialog.open) showDetail(row);
+    else renderList();
+  };
+  root.onclick = event => {
+    const btn = event.target.closest('button');
+    if (!btn) return;
+    if (btn.hasAttribute('data-tune')) return editVoice(null, Number(btn.dataset.tune));
+    if (!btn.dataset.op) return;
+    event.stopPropagation();
+    switch (btn.dataset.op) {
+      case 'edit': return openEditor(row);
+      case 'copy': return createVoice({ ...row.voice, name: row.name + ' 副本' });
+      case 'delete': return deleteVoice(row.index, () => dialog.close());
+      case 'use': return choosePlan(row);
+      case 'manage': return manageLibrary(row);
+      case 'services': return openServices();
+      case 'rename':
+      case 'remove': return manageLibrary(row, btn.dataset.op === 'remove' ? 'delete' : 'rename');
+      case 'sample': return sample(root, btn, row);
+      case 'copyId': return copyId(btn);
+    }
+  };
+}
+
+async function copyId(btn) {
+  const text = btn.previousElementSibling.textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    btn.innerHTML = icon('check');
+  } catch {
+    window.getSelection().selectAllChildren(btn.previousElementSibling);
+    btn.title = '请手动复制';
+  }
+}
+
+async function sample(root, btn, row) {
+  const audio = root.querySelector('audio');
+  if (!audio.paused) return audio.pause();
+  endSample();
+  if (!audio.src) {
+    const body = row.clip ? { action: 'read', id: row.clip.id } :
+      { action: 'preview_sample', source: row.service.key, url: row.preview };
+    const generation = viewState.generation;
+    btn.disabled = true;
+    try {
+      const data = await bounded(bridge.apiPost('library', body), 22000);
+      if (!btn.isConnected || generation !== viewState.generation) return;
+      if (!data?.audio) throw Error();
+      audio.src = 'data:' + (data.mime || 'audio/mpeg') + ';base64,' + data.audio;
+      audio.hidden = false;
+    } catch {
+      btn.textContent = '加载失败，重试';
+      return;
+    } finally {
+      btn.disabled = false;
+    }
+    const initial = btn.innerHTML;
+    audio.onplay = () => {
+      endSample(audio);
+      btn.textContent = '暂停';
+    };
+    audio.onpause = () => { btn.innerHTML = initial; };
+  }
+  audio.play().catch(() => { btn.textContent = '请点击播放器'; });
+}
+
+function choosePlan(row) {
+  state.test.voice = row.index;
+  popup('将「' + row.name + '」用于方案', state.plans.map((plan, i) =>
+    `<div class="relative"><div><strong>${esc(plan.name)}</strong>
+      <small>${status(plan)} · ${esc(state.voices[plan.voice]?.name || '未选声音')}</small></div>
+      <button class="btn" data-bind="${i}" ${plan.voice === row.index ? 'disabled' : ''}>
+        ${plan.voice === row.index ? '已使用' : '选用'}</button></div>`).join('') || '<small>还没有方案</small>',
+    `<button type="button" class="btn primary" data-a="useVoice">${icon('plus')}用此声音新建方案</button>`);
+  for (const btn of dialog.querySelectorAll('[data-bind]')) btn.onclick = () => {
+    const plan = state.plans[btn.dataset.bind];
+    plan.voice = row.index;
+    refresh(plan);
+    flushChanges();
+    dialog.close();
+  };
+}
+
+function openServices() {
+  dialog.close();
+  showServices();
+}
+
+function manualTone() {
+  if (!services.length) return showServices();
+  popup('手动添加音色', `<label class="field">语音服务<span class="select-wrap"><select id="manualSource">
+      ${services.map(s => opt(s.key, s.name, (view().filters.source || selected?.service?.key) === s.key)).join('')}
+    </select>${icon('down')}</span></label>
+    ${field('音色 ID', 'manualId', '', 200)}${field('音色名称（可选）', 'manualName', '', 80)}${errorBox}`, ok('保存音色'));
+  const save = dialog.querySelector('[data-a=ok]');
+  save.onclick = async () => {
+    const source = $('#manualSource').value;
+    const voice = $('#manualId').value.trim();
+    if (!voice) return $('#error').textContent = '请填写音色 ID';
+    if (state.library.some(t => t.source === source && t.voice === voice))
+      return $('#error').textContent = '此服务已有这个音色 ID';
+    const name = $('#manualName').value.trim() || voice.slice(0, 80);
+    save.disabled = true;
+    try {
+      const data = await bounded(bridge.apiPost('library', { action: 'preset', source, voice, name }));
+      if (!data?.items) throw Error();
+      state.library = data.items;
+      if (!save.isConnected) return displayVoice();
+      tabs.tones.query = '';
+      tabs.tones.scroll = 0;
+      tabs.tones.selection = toneKey(source, voice);
+      dialog.close();
+    } catch {
+      if (save.isConnected) {
+        $('#error').textContent = '保存失败，请核对音色库后重试。';
+        save.disabled = false;
+      }
+    }
+  };
+}
+
+function manageLibrary(row, action, online = false) {
+  releasePlayer();
+  if (dialog.open) dialog.close();
+  const source = row?.clip ? binding(row)?.service.key : row?.service?.key;
+  const available = services.filter(s => supportsDiscovery(s.protocol));
+  const first = online ? available.find(s => s.key === view().filters.source) || available[0] :
+    services.find(s => s.key === view().filters.source) || services.find(s => s.profile.cloning === 'instant');
+  openLibrary({
+    source: source || first?.key, online, clips: clones(), selected: row?.clip?.id, voice: row?.id,
+    manage: action && { id: (row.clip || row.preset).id, action },
+    results(key, items) { remote.set(key, items.slice()); },
+    uploaded(id) {
+      tabs.recordings.selection = recordingKey(id);
+      tabs.recordings.query = '';
+      tabs.recordings.scroll = 0;
+    },
+    choose(key, id) {
+      const service = services.find(s => s.key === key);
+      const recording = recordingFor({ ...service?.ref, voice_id: id });
+      if (recording) {
+        tab = libraryTab = 'recordings';
+        tabs.recordings.query = '';
+        tabs.recordings.selection = recordingKey(recording);
+        tabs.recordings.cloneService = key;
+        return;
+      }
+      const items = remote.get(key) || [];
+      if (!items.some(item => item.voice === id)) remote.set(key, [...items, { voice: id }]);
+      tab = libraryTab = 'tones';
+      tabs.tones.query = '';
+      tabs.tones.selection = toneKey(key, id);
+    },
+    close: displayVoice,
+  });
+}
+
+export function displayVoice() {
+  if (viewState.page !== 'studio' || $('#serviceDesk') || dialog.open || $('#cloneManager')) return;
+  releasePlayer();
+  services = toneServices(serviceEntries());
+  catalog = buildCatalog(services, remote);
+  const v = view();
+  if (v.filters.source && !services.some(s => s.key === v.filters.source)) v.filters.source = '';
+  if (mine() && !v.selection) v.selection = state.voices[state.test.voice]?.id;
+  const searchLabel = mine() ? '搜索声音、音色或方案' : clones() ? '搜索克隆音色、关联 ID' : '搜索音色、语言或 ID';
+  const online = !mine() && !clones() && services.some(s => supportsDiscovery(s.protocol));
+  const management = clones() ? button('upload', 'plus', '上传录音') : button('manual', 'hash', '手动添加');
+  studio.innerHTML = `${header()}<div class="catalog">
+    <section class="tone-picker tone-paper" aria-label="${mine() ? '我的声音' : '音色库'}">
+      <div class="tone-tabs">
+        ${mine() ? '<strong>已保存的声音</strong>' + button('create', 'plus', '创建声音', 'btn tone-action') :
+          `<button type="button" data-op="tones" aria-pressed="${!clones()}">${icon('compass')}探索音色</button>
+           <button type="button" data-op="recordings" aria-pressed="${clones()}">${icon('mic')}克隆音色</button>
+           ${management}`}
+      </div>
+      <div class="tone-search">
+        <label>${icon('search')}<input type="search" id="findTone" autocomplete="off" value="${esc(v.query)}" aria-label="${searchLabel}" placeholder="${searchLabel}"><small id="toneStats" aria-live="polite"></small></label>
+        <button type="button" id="filterTones" class="btn" aria-haspopup="dialog" data-op="filter"></button>
+      </div>
+      <div id="toneRows"></div>
+      ${online ? `<div class="online-entry">${button('online', 'search', '在线搜索', 'link')}</div>` : ''}
+    </section>
+    <aside id="toneDetail" aria-label="详情与试听"></aside>
+  </div>`;
+  bindTabs();
+  $('#myServices').onclick = showServices;
+  $('#toneRows').onscroll = e => { v.scroll = e.target.scrollTop; };
+  $('#findTone').oninput = e => {
+    v.query = e.target.value;
+    v.scroll = 0;
+    renderList();
+  };
+  studio.onclick = e => {
+    const btn = e.target.closest('[data-op]');
+    if (!btn) return;
+    const idx = btn.closest('[data-index]')?.dataset.index;
+    if (idx !== undefined) selectRow(matches[idx]);
+    switch (btn.dataset.op) {
+      case 'tones':
+      case 'recordings': return switchTab(btn.dataset.op);
+      case 'create': return createVoice();
+      case 'edit': return openEditor(selected);
+      case 'details': return showDetail(selected);
+      case 'manage': return manageLibrary(selected);
+      case 'upload': return manageLibrary();
+      case 'online': return manageLibrary(null, null, true);
+      case 'manual': return manualTone();
+      case 'services': return showServices();
+      case 'filter': return openFilters(tab, v, services, btn, changed => changed ? renderList() : matches.length);
+      case 'reset':
+        resetFilters(tab, v);
+        $('#findTone').value = v.query = '';
+        return renderList();
+    }
+  };
+  renderList();
+  viewState.refreshServices = () => {
+    remote.clear();
+    displayVoice();
+  };
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && compact.matches && viewState.dockExpanded &&
+    !document.querySelector('dialog[open]') && !e.isComposing) $('#dockToggle')?.click();
+});
+
+export function guardVoice(next) {
   const editor = viewState.desk;
   if (!editor?.changed) return next();
   const leave = $('#leaveVoice');
@@ -160,507 +513,8 @@ function guardVoice(next) {
     leave.returnValue = '';
     if (choice === 'save') {
       if (editor.commit() === false) return;
-    } else if (choice === 'discard') {
-      viewState.studioAdding = false;
-    } else return;
+    } else if (choice !== 'discard') return;
     viewState.desk = null;
     next();
   };
 }
-// Remove inactive readers and phone controls. A service dialog must never
-// accidentally resume a hidden voice editor.
-export function closeStudio() {
-  viewState.audition?.dispose();
-  viewState.audition = null;
-  viewState.syncDock = null;
-  viewState.refreshServices = null;
-  viewState.desk = null;
-  viewState.studioAdding = false;
-  viewState.dockExpanded = false;
-  studio.oninput = studio.onchange = null;
-  studio.replaceChildren();
-  endSample();
-}
-function studioTabs(services) {
-  return `<div class="segments studio-tabs" role="group" aria-label="声音库视图">
-    <button id="myVoices" class="${services ? '' : 'on'}" aria-pressed="${!services}">我的声音</button>
-    <button id="myServices" class="${services ? 'on' : ''}" aria-pressed="${services}">语音服务</button>
-  </div>`;
-}
-function showServices() {
-  closeStudio();
-  studio.innerHTML = `<div class="studio-wrap">
-    <div class="heading" id="studioHead">
-      ${studioTabs(true)}
-      <button class="btn primary" id="newService">${icon('plus')}添加服务</button>
-    </div>
-    <div id="serviceDesk"></div>
-  </div>`;
-  $('#myVoices').onclick = () => {
-    closeStudio();
-    displayVoice();
-    updateFirstPlan();
-    $('#myVoices').focus({ preventScroll: true });
-  };
-  viewState.refreshServices = mountServices;
-  mountServices();
-  $('#myServices').focus({ preventScroll: true });
-}
-function setupStudio() {
-  studio.innerHTML = `<div class="studio-wrap">
-   <div class="heading" id="studioHead">
-    ${studioTabs(false)}
-    <div class="gather">
-    <button class="btn primary" id="another" data-a="another">${icon('plus')}新建声音</button></div>
-   </div>
-   <div id="firstPlan" class="notice" hidden><div>声音已配好，去新建方案绑定。</div><button class="btn" data-a="useVoice">用此声音新建方案</button></div>
-   <section id="voiceShelf" class="voice-roster" aria-label="已保存的声音" hidden></section>
-   <div class="studio-split">
-    <section id="auditionStage" class="audition-hero"></section>
-    <div id="previewSlot"></div>
-   </div>
-  </div>`;
-  $('#myServices').onclick = () => guardVoice(showServices);
-  $('#quickSave').onclick = () => $('#saveVoice')?.click();
-}
-function voiceCard(v, i, used) {
-  const c = controlsFor(v),
-    prof = effectiveProfile(v),
-    sel = !viewState.studioAdding && state.test.voice === i;
-  const protoLabel = c ? protocols[c.protocol] || c.protocol : '';
-  const volume = playbackVolume(prof, v.volume);
-  const warn = !c || needsTone(v);
-  const meta = !c
-    ? '需选语音服务'
-    : warn
-      ? [protoLabel, '需选音色'].filter(Boolean).join(' · ')
-      : [
-          protoLabel,
-          ...(prof?.speed ? [esc(v.speed ?? 1) + '×'] : [esc((v.format || prof?.formats?.[0] || 'wav').toUpperCase())]),
-          ...(prof?.volume ? [(volume > 0 ? '+' : '') + volume + ' dB'] : []),
-        ]
-          .filter(Boolean)
-          .join(' · ');
-  return `<div class="v-item ${sel ? 'selected' : ''} ${warn ? 'warn' : ''}">
-  <button type="button" class="v-item-main" data-voice="${i}" aria-pressed="${sel}">
-   ${wave(i)}
-   <span class="v-item-copy">
-    <span class="v-item-top"><strong class="cut">${esc(v.name)}</strong>${used ? `<span class="v-item-used">${used} 方案</span>` : ''}</span>
-    <small class="cut">${meta}</small>
-   </span>
-  </button>
-  <button type="button" class="icon v-item-del" data-del-voice="${i}" aria-label="删除声音 ${esc(v.name)}" title="删除声音">${icon('bin')}</button>
- </div>`;
-}
-function requestVoiceRemoval(i) {
-  if (!state.voices[i]) return;
-  guardVoice(() => deleteVoice(i, () => dialog.close()));
-}
-function renderShelf() {
-  if (viewState.page !== 'studio') return;
-  const shelf = $('#voiceShelf');
-  if (!shelf) return;
-  const total = state.voices.length;
-  const hasAny = total > 0 || viewState.studioAdding;
-  shelf.hidden = !hasAny;
-  if (!hasAny) {
-    shelf.replaceChildren();
-    return;
-  }
-  const limit = 6;
-  const collapsible = total > limit;
-  const expanded = !collapsible || viewState.rosterExpanded;
-  let visibleIndices = state.voices.map((_, i) => i);
-  if (!expanded) {
-    visibleIndices = visibleIndices.slice(0, limit);
-    if (!viewState.studioAdding && state.test.voice >= limit && state.voices[state.test.voice]) {
-      visibleIndices[limit - 1] = state.test.voice;
-    }
-  }
-  const counts = usageCounts();
-  const temporary = viewState.studioAdding ? `<div class="v-item temp selected">
-    <button type="button" class="v-item-main" aria-pressed="true">
-      <span class="wave" style="--accent:#8c83ff">${icon('spark')}</span>
-      <span class="v-item-copy">
-        <span class="v-item-top"><strong class="cut">临时新声音</strong><span class="v-item-used">未保存</span></span>
-      </span>
-    </button>
-    <button type="button" class="icon v-item-del" data-discard-temp aria-label="放弃临时新声音" title="放弃临时新声音">${icon('x')}</button>
-  </div>` : '';
-  const hiddenCount = total - visibleIndices.length;
-  shelf.innerHTML = `<div class="roster-head">
-   <div class="gather"><strong>全部声音</strong><span class="count">${total}</span></div>
-   ${voiceSearch}
-   ${collapsible ? `<button type="button" class="link" id="toggleRoster">${expanded ? '收起列表' : `展开全部 ${total} 个（还有 ${hiddenCount} 个）`}</button>` : ''}
-  </div>
-  <div class="roster-grid"></div>
-  <small class="empty-library" hidden>没有匹配的声音</small>`;
-  const search = shelf.querySelector('.voice-search');
-  const grid = shelf.querySelector('.roster-grid');
-  const toggle = shelf.querySelector('#toggleRoster');
-  function filter() {
-    const term = search.value.trim().toLowerCase();
-    if (toggle) toggle.hidden = !!term;
-    const indices = term
-      ? state.voices.flatMap((v, i) => matchesVoice(v, term) ? [i] : [])
-      : visibleIndices;
-    grid.innerHTML = (term ? '' : temporary) +
-      indices.map(i => voiceCard(state.voices[i], i, counts.get(i))).join('');
-    shelf.querySelector('.empty-library').hidden = !term || indices.length > 0;
-  }
-  search.oninput = filter;
-  filter();
-  if (toggle) toggle.onclick = () => {
-    viewState.rosterExpanded = !viewState.rosterExpanded;
-    renderShelf();
-  };
-  grid.onclick = e => {
-    const button = e.target.closest('button');
-    if (!button) return;
-    if (button.hasAttribute('data-voice')) switchVoice(Number(button.dataset.voice));
-    if (button.hasAttribute('data-del-voice')) requestVoiceRemoval(Number(button.dataset.delVoice));
-    if (button.hasAttribute('data-discard-temp')) discardDraft();
-  };
-}
-
-function discardDraft() {
-  guardVoice(() => {
-    viewState.studioAdding = false;
-    viewState.desk = null;
-    displayVoice();
-  });
-}
-function displayVoice() {
-  if (state.voices.length && !state.voices[state.test.voice]) state.test.voice = 0;
-  if (!state.voices.length) state.test.voice = -1;
-  if (viewState.page !== 'studio' || $('#serviceDesk')) return;
-  if (!$('#previewSlot')) setupStudio();
-  $('#another').hidden = viewState.studioAdding;
-  renderShelf();
-  inlineStudio();
-}
-function inlineStudio() {
-  if (viewState.page !== 'studio' || dialog.open || $('#serviceDesk')) return;
-  const slot = $('#previewSlot'),
-    stage = $('#auditionStage');
-  if (!state.voices.length && !viewState.studioAdding) {
-    viewState.audition?.dispose();
-    viewState.audition = null;
-    viewState.syncDock = null;
-    viewState.desk = null;
-    slot.hidden = true;
-    slot.replaceChildren();
-    stage.className = 'audition-hero is-empty';
-    stage.innerHTML = `<div class="monitor"><div class="ribbon" aria-hidden="true">${soundArt()}</div></div>
-   <div class="stage-empty">
-    <h3>还没有声音</h3>
-    <p>点「新建声音」配置并保存。</p>
-    <div class="stage-empty-actions">
-     <button type="button" class="btn primary" data-a="another">${icon('plus')}新建声音</button>
-     
-    </div>
-   </div>`;
-    return;
-  }
-  slot.hidden = false;
-  stage.className = 'audition-hero';
-  editVoice(
-    null,
-    viewState.studioAdding ? undefined : state.voices[state.test.voice] ? state.test.voice : undefined
-  );
-}
-function studioPanel(hero = false, voiceInfo = null) {
-  if (hero) {
-    const voiceTitle = esc(voiceInfo?.name || (voiceInfo?.isNew ? '临时新声音' : '未命名声音'));
-    const badge = voiceInfo?.isNew
-      ? '<span class="stage-badge temp" id="stageBadge">临时 · 未保存</span>'
-      : '<span class="stage-badge" id="stageBadge" hidden>未保存</span>';
-    return `<div class="dock-progress-track" aria-hidden="true"><div class="dock-progress-bar" id="dockProgressBar"></div></div>
-   <div class="dock-mini">
-    <button type="button" class="icon" id="dockToggle" aria-controls="dockDetails" aria-label="展开试听面板" aria-expanded="false">${icon('up')}</button>
-    <button type="button" id="quickVoice" aria-haspopup="dialog" aria-controls="studioPicker">
-      ${voiceInfo?.isNew ? '<span class="wave">' + icon('spark') + '</span>' : wave(state.test.voice)}
-      <span class="v-item-copy"><strong class="cut"></strong><small class="cut"></small></span>${icon('down')}
-    </button>
-    <button type="button" id="dockMiniPlay" class="btn primary" aria-label="立即试听">${icon('play')}试听</button>
-   </div>
-   <dialog id="studioPicker" aria-labelledby="studioPickerTitle"></dialog>
-   <div id="dockDetails" hidden></div>
-   <div class="aud-head">
-    <div class="aud-head-row">
-     <div class="stage-who">
-      <strong class="cut" id="stageVoiceName">${voiceTitle}</strong>
-      ${badge}
-     </div>
-     <small>试听台</small>
-    </div>
-   </div>
-   <div class="aud-body"></div>
-   <div class="aud-actions">
-    <button type="button" class="btn primary" id="scriptPlay">${icon('play')}播放试听</button>
-   </div>`;
-  }
-  const line = singleLine();
-  return `<section class="audition">
-  <div class="monitor"><div class="ribbon" aria-hidden="true">${soundArt()}</div></div>
-  <div class="script-title"><label for="words" class="lab">试听台词</label>
-   <div class="select-wrap"><select id="language" aria-label="示例语言">${languages.map((l) => opt(l, l, l === line.language)).join('')}</select>${icon('down')}</div></div>
-  <textarea id="words" rows="4" placeholder="${esc(example(line))}" maxlength="300"></textarea>
-  <div class="playback"><button id="play" class="btn primary">${icon('play')}播放试听</button>
-   <a id="download" class="btn soft" hidden download>${icon('download')}下载</a>
-   </div>
-  <small id="dialogHint"></small>
-  <small id="playerNote" role="status"></small>
- </section>`;
-}
-function previewAction(voice, rows) {
-  const service = controlsFor(voice);
-  if (!service || needsTone(voice)) return {
-    disabled: true, replay: false, label: '试听',
-    hint: service ? '请先选择音色。' : '选择语音服务后即可试听。',
-  };
-  const many = rows.length > 1;
-  const replay = rows.every(row => canReplay(voice, row));
-  const host = voice.tts_provider_id;
-  const action = replay ? '回放' : host ? '核对并试听' : many ? '试听' : '生成试听';
-  const hints = ['按原文朗读，不翻译。'];
-  if (replay) hints.push('直接回放，不合成。');
-  if (host) hints.push('先核对托管服务，有匹配缓存才回放，否则合成。');
-  if (voice.sample_id)
-    hints.push('合成会上传参考音频' + (usesText(cloneProtocol(voice)) ? '和原文' : '') + '。');
-  if (service.protocol === 'minimax') hints.push('首次克隆可能另收费。');
-  if (!replay && service.protocol !== 'edge_tts')
-    hints.push(many ? '仅合成改动段，可能计费。' : '可能计费。');
-  return { replay, label: many ? action + '全段' : action, hint: hints.join(''), disabled: false };
-}
-function bindStudio(read, draft) {
-  if (viewState.page === 'studio' && !dialog.open) bindInlineStudio(read, draft);
-  else bindDialogPreview(read, draft);
-}
-
-function bindInlineStudio(read, draft) {
-  const editor = $('#voice-name');
-  const t = state.test;
-  const stage = $('#auditionStage');
-  const body = stage.querySelector('.aud-body');
-  const actions = stage.querySelector('.aud-actions');
-  const play = stage.querySelector('#scriptPlay');
-  const phone = $('#phonePreview');
-  const dock = $('#dockDetails');
-  const syncLayout = () => {
-    if (!stage.isConnected || !editor.isConnected) return;
-    // Keep the script with the controls and the comparison player in the mobile dock.
-    const mobile = compact.matches;
-    if (mobile && phone) {
-      if (body.parentNode !== phone) phone.append(body);
-    } else if (body.parentNode !== stage) stage.insertBefore(body, actions);
-    const history = $('#takeHistory');
-    const slot = mobile ? dock : body;
-    if (history && history.parentNode !== slot) slot.append(history);
-    if (!mobile) {
-      dock.hidden = true;
-      return;
-    }
-    const available = history && !history.hidden;
-    $('#dockToggle').disabled = !available;
-    const open = viewState.dockExpanded && available;
-    dock.hidden = !open;
-    $('#dockToggle').setAttribute('aria-expanded', String(open));
-    $('#dockToggle').setAttribute('aria-label', open ? '收起试听面板' : '展开试听面板');
-    const name = $('#stageVoiceName').textContent;
-    const picker = $('#quickVoice');
-    picker.querySelector('strong').textContent = name;
-    const { rows, index } = t.script;
-    const detail = [rows.length > 1 ? '第 ' + (index + 1) + ' 段' : '', rows[index].language, voiceDetail(draft(), true)]
-      .filter(Boolean).join(' · ');
-    picker.querySelector('small').textContent = detail;
-    picker.setAttribute('aria-label', '切换声音，' + name + '，' + detail);
-  };
-  const syncDock = () => {
-    if (!stage.isConnected || !editor.isConnected) return;
-    syncLayout();
-    const playing = viewState.audition?.isPlaying();
-    const miniPlay = $('#dockMiniPlay');
-    const pending = viewState.audition?.isPending();
-    const text = pending ? '准备中' : playing ? '停止'
-      : play.dataset.replay === 'true' ? '回放' : t.script.rows.length > 1 ? '试听全段' : '试听';
-    miniPlay.innerHTML = icon(playing ? 'stop' : 'logo') + text;
-    miniPlay.disabled = !playing && play.disabled;
-    miniPlay.setAttribute('aria-label', playing ? '停止试听' : text);
-    const save = $('#quickSave');
-    save.disabled = !!$('#saveVoice')?.disabled;
-    save.textContent = save.disabled && !viewState.studioAdding ? '已存' : '保存';
-    save.classList.toggle('soft', save.disabled);
-    save.classList.toggle('primary', !save.disabled);
-  };
-
-  const picker = $('#quickVoice');
-  const current = viewState.studioAdding ? -1 : t.voice;
-  picker.value = String(current);
-  picker.onclick = () => showVoices(current, draft());
-  const toggle = $('#dockToggle');
-  const expand = (open) => {
-    if (toggle.disabled) return;
-    viewState.dockExpanded = open;
-    if (open) viewState.audition?.expandComparison(true);
-    syncLayout();
-    if (!open) toggle.focus({ preventScroll: true });
-  };
-  const mini = stage.querySelector('.dock-mini');
-  let startY = null, swiped = false;
-  mini.onpointerdown = (e) => {
-    swiped = false;
-    if (!e.isPrimary || (e.pointerType === 'mouse' && e.target.closest('#quickVoice,#dockMiniPlay'))) return;
-    startY = e.clientY;
-    // Touch already captures the original target. Keep short taps native.
-    if (e.pointerType === 'mouse') (e.target.closest('button') || mini).setPointerCapture(e.pointerId);
-  };
-  mini.onpointerup = (e) => {
-    if (startY == null) return;
-    const delta = e.clientY - startY;
-    startY = null;
-    swiped = Math.abs(delta) >= 20;
-    if (swiped) expand(delta < 0);
-  };
-  mini.onpointercancel = () => { startY = null; };
-  mini.addEventListener('click', (e) => {
-    if (!swiped || !e.detail) return;
-    e.preventDefault();
-    e.stopPropagation();
-  }, true);
-  mini.onclick = (e) => {
-    if (e.target.closest('#quickVoice,#dockMiniPlay')) return;
-    expand(!viewState.dockExpanded);
-  };
-  viewState.syncDock = syncDock;
-  viewState.audition = mountInlineAudition(stage, draft, {
-    buildVoice: read, previewAction, onStateChange: syncDock,
-  });
-  $('#dockMiniPlay').onclick = () => {
-    if (viewState.audition.isPlaying()) viewState.audition.stopTakes();
-    else play.click();
-  };
-  studio.oninput = studio.onchange = (e) => {
-    if (e.target === editor || !e.target.closest('#previewSlot') || e.target.closest('#phonePreview')) return;
-    viewState.audition.refreshDraft();
-  };
-  syncDock();
-}
-
-function bindDialogPreview(read, draft) {
-  const row = singleLine();
-  const words = $('#words');
-  const note = $('#playerNote');
-  const button = $('#play');
-  const showRegenerate = bindRegenerate(dialog.querySelector('.audition'), () => start(true));
-  words.value = row.text;
-  const render = () => {
-    const action = previewAction(draft(), [row]);
-    $('#dialogHint').textContent = action.hint;
-    button.disabled = action.disabled;
-    button.dataset.replay = String(action.replay);
-    button.dataset.idle = action.label;
-    button.innerHTML = icon('play') + action.label;
-    showRegenerate(action.replay || sampleUrl);
-  };
-  render();
-  const reset = () => {
-    endSample();
-    note.classList.remove('preview-failed');
-    note.textContent = '';
-    showRegenerate(false);
-    render();
-  };
-  const fail = (reason) => {
-    if (!note.isConnected) return;
-    note.textContent = '试听失败 · ' + reason;
-    note.classList.add('preview-failed');
-    note.scrollIntoView({ block: 'nearest' });
-  };
-  const scope = dialog.querySelector('.studio-page');
-  const waveCanvas = scope.querySelector('.wave-canvas');
-  drawWave();
-  waveCanvas.onclick = (e) => {
-    if (!sampleUrl || !Number.isFinite(waveMedia.duration) || waveMedia.duration <= 0) return;
-    const box = waveCanvas.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - box.left - 14) / Math.max(10, box.width - 28)));
-    waveMedia.currentTime = ratio * waveMedia.duration;
-    drawWave();
-  };
-  scope.oninput = scope.onchange = (e) => {
-    if (e.target === words) row.text = words.value;
-    if (e.target.id !== 'voice-name') reset();
-  };
-  $('#language').onchange = (e) => {
-    row.languageChosen = true;
-    row.language = e.target.value;
-    words.placeholder = example(row);
-  };
-  words.onkeydown = (e) => {
-    if (!compact.matches && e.key === 'Enter' && !e.isComposing && !e.shiftKey) {
-      e.preventDefault();
-      $('#play').click();
-    }
-  };
-  let loaded;
-  button.onclick = () => start(false);
-  async function start(force) {
-    if (viewState.speaking && !force) {
-      endSample(false);
-      note.textContent = '已停止';
-      render();
-      return;
-    }
-    note.classList.remove('preview-failed');
-    const v = read();
-    if (!v) return fail($('#error')?.textContent || '请检查声音参数。');
-    if (force) endSample(false);
-    const gen = ++viewState.generation;
-    viewState.speaking = 'pending';
-    const replayOnly = !force && button.dataset.replay === 'true';
-    showRegenerate(false);
-    button.innerHTML = icon('stop') + '停止等待';
-    note.textContent = replayOnly ? '正在回放…' : v.tts_provider_id ? '正在核对托管服务…' : '正在生成试听音频…';
-    startWaveLoop();
-    const valid = () => gen === viewState.generation && words.isConnected;
-    try {
-      const batch = await previewBatch(v, [row], { valid, force, replayOnly });
-      if (!batch || !valid()) return;
-      const [res] = batch.parts;
-      if (loaded !== res || !sampleUrl) setSample(res, batch.voice, player, row.language);
-      loaded = res;
-      render();
-      note.textContent = '';
-    } catch (err) {
-      if (valid()) {
-        endSample();
-        render();
-        fail(previewError(err));
-      }
-      return;
-    }
-    try {
-      player.currentTime = 0;
-      await bounded(player.play(), 8000);
-    } catch {
-      if (valid()) {
-        endSample(false);
-        fail('浏览器无法播放，请检查格式或下载当前。');
-      }
-    }
-  }
-}
-function addVoice() {
-  guardVoice(() => {
-    viewState.studioAdding = true;
-    const seed = state.voices[state.test.voice];
-    if (seed) {
-      renderShelf();
-      addFromSource(null, seed);
-    } else displayVoice();
-    $('#previewSlot').scrollIntoView({ block: 'nearest', behavior: reduce.matches ? 'instant' : 'smooth' });
-  });
-}
-
-export { chooseSound } from './voices.js';
-export { editVoice, addVoice, drawWave, endSample, guardVoice, displayVoice, inlineStudio, renderShelf, studioPanel, bindStudio };
