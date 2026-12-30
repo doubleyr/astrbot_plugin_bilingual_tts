@@ -53,63 +53,229 @@
       <section id="about" aria-label="关于" hidden>
         <section class="guide-intro">
           <div><h2>快速开始</h2><a href="#/plans">打开语音方案 →</a></div>
-          <p class="guide-important">先关闭 AstrBot「配置 → AI → 语音回复」，否则会发两条语音。</p>
+          <p>同一个聊天模型可以在一轮回复里用中文写「晚安，明天见」，用日语说「おやすみ、また明日」。</p>
           <ol>
-            <li>点「新建方案」，选人格、会话或发言人。</li>
-            <li>选声音（无 API 可用免费 Edge TTS）。</li>
-            <li>确认语言、策略和输出方式，点「启用」。</li>
+            <li>关闭 AstrBot「配置 → AI → 语音回复」，避免重复发声。</li>
+            <li>点「新建方案」，选择人格、会话或发言人。</li>
+            <li>在「选择声音 → 创建声音」里添加语音服务并选音色。日语可用 Edge TTS 的 <code>Nanami</code>，免费且无需密钥。</li>
+            <li>设置语音语言、输出方式和发声策略，点「启用」。</li>
           </ol>
         </section>
+
         <section>
-          <div><h2>没有 API？语音服务简选</h2><a href="#/studio">打开声音库 →</a></div>
-          <ul>
-            <li><strong>免费免 Key</strong>：<strong>Edge TTS</strong>，内置 39 音色，开箱即用（不支持克隆）。</li>
-            <li><strong>有免费额度 / 可免费转发</strong>：<strong>Fish Audio</strong>（免费额度高、10–30 秒即时克隆）；<strong>ElevenLabs</strong>、<strong>Azure</strong> 有免费额度；6 家海外服务支持免费转发。</li>
-            <li><strong>国内直连免代理</strong>：<strong>硅基流动</strong>、<strong>MiniMax</strong>、<strong>小米 MiMo</strong>、<strong>阿里云百炼</strong>、<strong>阶跃星辰</strong>、<strong>DeepSeek</strong>。</li>
-            <li><strong>本地自建</strong>：<strong>GPT-SoVITS</strong>（<code>api_v2</code>，无默认音色）。</li>
-          </ul>
-          <p class="guide-links">
-            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/README.md#没有-api语音服务选型">完整 13 协议选型与免费转发教程 ↗</a>
-          </p>
+          <h2>语音方案</h2>
+          <details>
+            <summary>匹配顺序与共用设置</summary>
+            <p>新建或复制的方案默认为草稿。插件从上到下使用第一个匹配的已启用方案，拖动可调整优先级。</p>
+            <p>人格、会话、发言人至少选一组。组内匹配任一项即可，已填的组要同时满足。例如，给群主单独配音时，同时选中该群和群主，把这条方案排在全群方案之前。</p>
+            <p>复制方案会共用原来的声音和规则。编辑共用项会影响所有引用它的方案。只改一个方案时，可另建声音或复制规则。语音服务单独保存。</p>
+            <p><a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/docs/plan-matching.svg">方案匹配图 ↗</a></p>
+          </details>
+          <details>
+            <summary>工具模式与简单模式</summary>
+            <p>在方案的「高级设置 → 语音模式」中切换。</p>
+            <dl>
+              <dt>工具模式（默认）</dt>
+              <dd>模型通过 <code>send_voice_message</code> 一次提交正文和台词。AstrBot 选 <code>full</code> 可单轮完成，<code>skills_like</code> 会多一轮工具选择。</dd>
+              <dt>简单模式</dt>
+              <dd>用隐藏的 <code>&lt;voice&gt;</code> 标签传递台词，适用于不支持工具调用的模型。</dd>
+            </dl>
+          </details>
+          <details>
+            <summary>智能判断、发声概率与群聊间隔</summary>
+            <dl>
+              <dt>智能判断</dt>
+              <dd>模型给场景打 1–5 分，达到所选档位的门槛才合成。极少 5 分、偶尔 4 分、日常 3 分（默认）、主动 2 分、频繁 1 分。</dd>
+              <dt>按概率</dt>
+              <dd>收到正文和台词后，每轮最多抽取一次。设为 0% 时仍生成台词，只发文字。</dd>
+              <dt>群聊合成间隔</dt>
+              <dd>从该机器人在该群上次开始合成时算起，失败也计入。设为 <code>0</code> 可取消间隔。</dd>
+            </dl>
+            <p>调整档位或概率时，系统提示词和工具定义保持不变，便于复用 KV 缓存。</p>
+          </details>
+          <details>
+            <summary>四种输出方式与发送顺序</summary>
+            <dl>
+              <dt>文字优先</dt>
+              <dd>合成后先发文字，收到全部正文的发送回调后再发语音。</dd>
+              <dt>语音优先</dt>
+              <dd>合成后先发语音，发送接口返回后再发文字。</dd>
+              <dt>独立发送</dt>
+              <dd>文字和语音各自就绪后发送，文字不用等合成。</dd>
+              <dt>仅发语音</dt>
+              <dd>确认语音发送成功后省去正文，失败或结果未知时保留文字。</dd>
+            </dl>
+            <p>每轮最多请求一次语音合成，超时为 15 秒。合成或发送失败时直接使用已有正文。</p>
+            <p><a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/docs/workflow.svg">发声流程图 ↗</a></p>
+          </details>
+          <details>
+            <summary>台词清洗与替换示例</summary>
+            <p>台词按「跳过代码和链接 → 自定义文本处理 → 文本清洗」的顺序处理，正文保持原样。</p>
+            <p>自定义规则每行一条，<code>#</code> 开头为注释，<code>/…/</code> 表示正则，右侧留空表示删除。</p>
+            <pre><code>TTS =&gt; 语音合成
+不必朗读 =&gt;
+/编号[0-9]+/ =&gt; 单号</code></pre>
+          </details>
         </section>
+
         <section>
-          <div><h2>使用要点</h2><a href="#/plans">管理方案 →</a></div>
-          <ul>
-            <li><strong>单轮双语</strong>：同一轮可分别输出不同语种的正文和语音，无需翻译模型。</li>
-            <li><strong>未触发不耗语音额度</strong>：未通过评分、概率、冷却或平台检查时只发文字，不调语音服务（彻底停用请关总开关）。</li>
-            <li><strong>按引用共用</strong>：声音和规则改完保存会同步更新所有关联方案（单改一个方案请新建或复制）。</li>
-            <li><strong>不兼容工具模式</strong>：模型不支持工具调用时，在方案「高级设置」切「简单模式」。</li>
-          </ul>
+          <div><h2>声音库与语音服务</h2><a href="#/studio">打开声音库 →</a></div>
+          <details>
+            <summary>选择音色、试听与保存声音</summary>
+            <p>声音库支持 13 种语音协议。在「探索音色」搜索或手动添加音色 ID，选定后点「创建声音」。同一音色可以保存多套调音参数，在「我的声音 → 用于方案」里选用。</p>
+            <p>「合成试听」按输入的台词朗读，可能计费。最多拼接 4 段，每段上限 300 字、2 分钟，总长不超过 3 分钟。当前页面的「试听历史」可直接回放和下载。</p>
+          </details>
+          <details>
+            <summary>上传录音、即时克隆与云端创建</summary>
+            <p>在「声音库 → 克隆音色」上传单人干声（MP3 或 WAV，最大 4 MiB）。录音保存在 AstrBot 主机，可跨服务复用。</p>
+            <dl>
+              <dt>即时克隆</dt>
+              <dd>合成时将录音和所需原文发给所选服务。GPT-SoVITS 使用服务端文件路径。</dd>
+              <dt>云端创建</dt>
+              <dd>将录音上传给服务商，返回的音色 ID 保存在「探索音色」。每次创建都可能单独计费。</dd>
+              <dt>待确认的音色 ID</dt>
+              <dd>复制 ID，等服务商后台显示就绪后，在「探索音色」手动添加。</dd>
+            </dl>
+          </details>
+          <details>
+            <summary>免密钥与自建服务</summary>
+            <dl>
+              <dt><a target="_blank" rel="noopener noreferrer" href="https://github.com/rany2/edge-tts">Edge TTS</a></dt>
+              <dd>内置 39 个音色，不支持克隆。可在高级设置中配置 HTTP 代理。缺依赖时在 AstrBot 环境运行 <code>pip install edge-tts</code> 后重启。</dd>
+              <dt><a target="_blank" rel="noopener noreferrer" href="https://github.com/RVC-Boss/GPT-SoVITS">GPT-SoVITS</a></dt>
+              <dd>自建 <code>api_v2</code>（默认 <code>127.0.0.1:9880</code>），用 3–10 秒录音即时克隆，原文选填。在「我的声音 → 调音」里，本机服务（<code>127.0.0.1</code>、<code>localhost</code> 或 <code>::1</code>）可直接选录音，远程服务需填服务端音频路径。</dd>
+            </dl>
+          </details>
+          <details>
+            <summary>国内直连服务与克隆要求</summary>
+            <dl>
+              <dt><a target="_blank" rel="noopener noreferrer" href="https://cloud.siliconflow.cn">硅基流动</a></dt>
+              <dd>CosyVoice2，8 个音色，使用 OpenAI 兼容协议。即时克隆选 <code>FunAudioLLM/CosyVoice2-0.5B</code>，录音 3–10 秒，必填原文。</dd>
+              <dt><a target="_blank" rel="noopener noreferrer" href="https://platform.xiaomimimo.com">小米 MiMo</a></dt>
+              <dd>8 个音色，支持自动选择。即时克隆无需原文。</dd>
+              <dt><a target="_blank" rel="noopener noreferrer" href="https://platform.minimaxi.com">MiniMax</a></dt>
+              <dd>189 个音色，支持调音。云端创建用 10 秒–5 分钟录音，无需原文，首次使用可能收取克隆费。国际站地址为 <code>https://api.minimax.io/v1</code>。</dd>
+              <dt><a target="_blank" rel="noopener noreferrer" href="https://bailian.console.aliyun.com">阿里云百炼</a></dt>
+              <dd>CosyVoice、Qwen-Audio-TTS 支持调音和云端创建，音色与模型绑定。录音 5–60 秒（推荐 10–20 秒，≥ 16 kHz）。Qwen3-TTS 固定输出 WAV，不支持克隆。</dd>
+              <dt><a target="_blank" rel="noopener noreferrer" href="https://platform.stepfun.com">阶跃星辰</a></dt>
+              <dd>各模型共 73 个音色。云端创建用 5–10 秒录音（2.5 最短 3 秒），原文选填。Step Plan 地址为 <code>https://api.stepfun.com/step_plan/v1</code>。</dd>
+              <dt><a target="_blank" rel="noopener noreferrer" href="https://console.volcengine.com/speech/app">火山豆包</a></dt>
+              <dd>支持单密钥或 <code>AppID:AccessKey</code>。控制台复刻后，使用 <code>S_</code> 开头的 Speaker ID 和 <code>seed-icl-2.0</code> 模型。旧版地址为 <code>https://openspeech.bytedance.com/api/v1/tts</code>，密钥格式为 <code>AppID:AccessKey:Cluster</code>。</dd>
+              <dt><a target="_blank" rel="noopener noreferrer" href="https://platform.deepseek.com">DeepSeek</a></dt>
+              <dd>内置 <code>stella</code> 和 <code>tide</code>，固定语速，不支持克隆。</dd>
+            </dl>
+          </details>
+          <details>
+            <summary>海外服务与克隆要求</summary>
+            <dl>
+              <dt><a target="_blank" rel="noopener noreferrer" href="https://fish.audio">Fish Audio</a></dt>
+              <dd>社区音色，有免费额度。即时克隆用 10–30 秒录音，必填原文。</dd>
+              <dt><a target="_blank" rel="noopener noreferrer" href="https://platform.openai.com">OpenAI</a></dt>
+              <dd><code>gpt-4o-mini-tts</code> 提供 13 个音色。云端创建的录音最长 60 秒，另需按<a target="_blank" rel="noopener noreferrer" href="https://developers.openai.com/api/docs/guides/custom-voices">官方指南</a>提供本人声明录音或 ID。</dd>
+              <dt><a target="_blank" rel="noopener noreferrer" href="https://elevenlabs.io">ElevenLabs</a></dt>
+              <dd>使用 <code>xi-api-key</code>，有免费额度。云端创建需 Starter+ 订阅，建议录音 10 秒–3 分钟，无需原文。</dd>
+              <dt><a target="_blank" rel="noopener noreferrer" href="https://aistudio.google.com">Gemini</a></dt>
+              <dd>30 个音色，24 kHz WAV，高级参数支持双人对话，不支持克隆。</dd>
+              <dt><a target="_blank" rel="noopener noreferrer" href="https://portal.azure.com">微软 Azure</a></dt>
+              <dd>14 个音色，F0 有免费额度，不支持克隆。地址中的 <code>eastus</code> 换成资源所在区域。</dd>
+            </dl>
+          </details>
+          <details>
+            <summary>代理与 Cloudflare Workers 转发</summary>
+            <p>直连受限时，可在服务设置中填写 <code>http://</code> 或 <code>https://</code> 代理地址。以下 6 家服务也可通过 Cloudflare Workers 转发。</p>
+            <ol>
+              <li>在 <a target="_blank" rel="noopener noreferrer" href="https://dash.cloudflare.com/">Cloudflare</a> 打开「Workers 和 Pages → 创建应用程序」，部署 Hello World。</li>
+              <li>在「编辑代码」中粘贴 <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/docs/tts-worker.mjs">Worker 模板</a>并部署。根路径应返回 <code>TTS Worker OK</code>。<code>workers.dev</code> 不可达时可绑定自定义域名。</li>
+              <li>插件的「API 地址」填 Worker 地址加对应后缀，密钥填在插件里，「代理地址」留空。</li>
+            </ol>
+            <dl>
+              <dt>Fish Audio</dt><dd><code>/fish</code></dd>
+              <dt>OpenAI</dt><dd><code>/openai</code></dd>
+              <dt>ElevenLabs</dt><dd><code>/elevenlabs</code></dd>
+              <dt>Gemini</dt><dd><code>/gemini</code></dd>
+              <dt>MiniMax 国际站</dt><dd><code>/minimax</code></dd>
+              <dt>微软 Azure</dt><dd><code>/azure/eastus</code>，按实际区域替换 <code>eastus</code>，仅转发合成。</dd>
+            </dl>
+            <p>模板也转发 Fish Audio 和 ElevenLabs 样音。旧版 Worker 播不了样音时，更新模板后重新搜索。</p>
+            <p>Fish Audio 签名样音超时，可将核实过的 <code>*.r2.cloudflarestorage.com</code> 主机名填入 Worker 环境变量 <code>FISH_R2_HOST</code> 后重新部署。可在 Worker 可观测性设置中隐藏查询参数。</p>
+            <p><strong>AI 部署指令</strong>（附上 Worker 模板）</p>
+            <pre><code>用 Wrangler 将 tts-worker.mjs 原样部署到我的 Cloudflare 账号。没有部署权限时给出网页操作步骤。
+密钥由插件通过请求头传入。验证根路径返回 TTS Worker OK，确认我使用的语音服务，给出带对应路由后缀的完整 API 地址。</code></pre>
+          </details>
         </section>
+
         <section>
-          <div><h2>常见问题</h2><a href="#/general">查看运行诊断 →</a></div>
+          <div><h2>管理与排错</h2><a href="#/general">查看运行诊断 →</a></div>
           <details>
-            <summary>只收到文字、没声音？</summary>
-            <p>发 <code>/btts status</code> 看总开关和命中方案，再到「运行诊断」查原因。命中方案缺声音或规则会直接只发文字，不往下匹配。</p>
+            <summary>管理员指令与语音总开关</summary>
+            <p>顶部总开关控制全部会话的语音回复。关闭后仍可手动试听和克隆。</p>
+            <dl>
+              <dt><code>/btts status</code></dt><dd>查看总开关、当前人格、命中方案与运行状态。</dd>
+              <dt><code>/btts global on</code></dt><dd>开启全部会话的语音回复。</dd>
+              <dt><code>/btts global off</code></dt><dd>关闭全部会话的语音回复。</dd>
+            </dl>
           </details>
           <details>
-            <summary>找不到想选的群或发言人？</summary>
-            <p>先在该会话和机器人说一句话，回「选择目标」点刷新。手填发言人格式 <code>@实例ID/用户ID</code>（未指定会话时，裸数字仅匹配 OneBot）。</p>
+            <summary>试听正常，聊天只收到文字</summary>
+            <p>管理员在目标会话发 <code>/btts status</code> 检查总开关和命中方案，再到「运行诊断 → 回复记录」查看该轮结果。</p>
+            <dl>
+              <dt>方案缺少配置</dt>
+              <dd>补齐命中方案的声音、服务、音色或规则。插件不会继续匹配下一条方案。</dd>
+              <dt>仅文字</dt>
+              <dd>模型未提交有效台词。若显示「未调用语音工具」，检查人格的工具权限、模型的工具调用能力和 AstrBot 的 <code>full</code> 模式。</dd>
+              <dt>正常跳过</dt>
+              <dd>评分不足、概率未抽中或仍在群聊合成间隔内时，只发文字，不请求语音服务。</dd>
+              <dt>繁忙</dt><dd>队列已满。每个连接默认并发 4 个请求。</dd>
+              <dt>已过期</dt><dd>排队超过 30 秒，检查语音服务的响应耗时。</dd>
+              <dt>等待正文回调</dt><dd>检查正文是否分段发送失败、转成图片或被 <code>/stop</code> 中断。</dd>
+              <dt>发送异常</dt><dd>核对平台依赖和发送权限。</dd>
+            </dl>
+            <p>「仪表盘」汇总最近 200 轮，点分类可查看对应记录。导出范围为当前筛选结果。正文和台词默认不记录，可在「高级运行设置」中为本次运行开启。</p>
           </details>
           <details>
-            <summary>测试连接成功，为什么试听失败？</summary>
-            <p>测试连接只查连通和目录，不合成语音；试听才真正合成（可能计费，不发聊天），请核对密钥、模型和音色权限。</p>
+            <summary>目标、保存和连接问题</summary>
+            <dl>
+              <dt>找不到群或发言人</dt>
+              <dd>在该会话发消息后，回「选择目标」刷新。发言人可填 <code>@实例ID/用户ID</code>。未指定会话时，纯数字 ID 仅匹配 OneBot。</dd>
+              <dt>保存暂停</dt>
+              <dd>配置已在别处更新。记下本页改动，重新加载后再保存。</dd>
+              <dt>提示重填密钥</dt>
+              <dd>更改服务地址、协议或 HTTP 服务的代理后，重新填写或清除原密钥。</dd>
+              <dt>连接成功，试听失败</dt>
+              <dd>「测试连接」只查连通性和目录。核对密钥、模型和音色权限，遇到重定向时填最终接口地址。</dd>
+            </dl>
           </details>
           <details>
-            <summary>海外服务连不上怎么办？</summary>
-            <p>在服务设置填代理地址（<code>http://</code> 或 <code>https://</code>），或按 GitHub 的 Cloudflare Workers 模板免费转发（支持 Fish、OpenAI、ElevenLabs、Gemini、MiniMax 国际站、Azure）。</p>
+            <summary>支持平台、适配器 ID 与依赖</summary>
+            <p>基于 AstrBot v4.30.5 适配，QQ（OneBot v11）已实机验证。</p>
+            <dl>
+              <dt>QQ（OneBot v11）</dt><dd><code>aiocqhttp</code> 群聊与私聊。</dd>
+              <dt>QQ 官方机器人</dt><dd><code>qq_official</code>、<code>qq_official_webhook</code> 群聊与 C2C 私聊，需 <code>silk-python</code>（<code>pysilk</code>），非 WAV 另需 <code>ffmpeg</code>。</dd>
+              <dt>Telegram</dt><dd><code>telegram</code> 对方禁收语音时转为文档并附字幕。</dd>
+              <dt>Discord</dt><dd><code>discord</code> WAV 附件，需 <code>ffmpeg</code>。</dd>
+              <dt>飞书 / Lark</dt><dd><code>lark</code> Opus 语音，需 <code>ffmpeg</code>。</dd>
+              <dt>钉钉</dt><dd><code>dingtalk</code> OGG/AMR 语音，需 <code>ffmpeg</code>。</dd>
+              <dt>KOOK</dt><dd><code>kook</code> 音频卡片，台词作为标题。</dd>
+              <dt>Slack</dt><dd><code>slack</code> 音频文件。</dd>
+              <dt>WebChat</dt><dd><code>webchat</code> 本轮语音发送结束后关闭回复通道。</dd>
+              <dt>Satori</dt><dd><code>satori</code> 通过 <code>&lt;audio&gt;</code> 发送，需能确定频道和账号。</dd>
+              <dt>企业微信 / 微信客服</dt><dd><code>wecom</code> AMR 语音，需 <code>ffmpeg</code>。</dd>
+              <dt>微信公众号</dt><dd><code>weixin_official_account</code> 仅主动模式，需 <code>ffmpeg</code>。</dd>
+              <dt>LINE</dt><dd><code>line</code> 需 <code>ffmpeg</code> 和公网 HTTPS <code>callback_api_base</code>。M4A 有效期 300 秒，首条回复后需推送权限。</dd>
+              <dt>Mattermost / Misskey</dt><dd><code>mattermost</code>、<code>misskey</code>。Misskey 需开启文件上传。</dd>
+            </dl>
+            <p>企业微信智能机器人（<code>wecom_ai_bot</code>）和个人微信（<code>weixin_oc</code>）仅支持文字回复。</p>
           </details>
           <details>
-            <summary>保存提示暂停，或改完配置要重填密钥？</summary>
-            <p>「保存暂停」说明别处改过配置，记下改动再重载。改服务地址、协议，或给 HTTP 服务换代理时需重填或清除原密钥。</p>
-          </details>
-          <details>
-            <summary>怎么全局静音？</summary>
-            <p>关顶部总开关，或管理员发 <code>/btts global off</code>（恢复用 <code>/btts global on</code>）。</p>
+            <summary>安装与升级</summary>
+            <p>在 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Soulter/AstrBot">AstrBot</a> 插件管理页上传 <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases">ZIP 安装包</a>。从 1.x 升级到 2.x 需要重装并重新配置。卸载时只勾选「同时删除插件配置文件」，保留持久化数据。</p>
           </details>
           <p class="guide-links">
-            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/README.md">GitHub 完整说明（克隆、平台兼容、高级配置）↗</a>
-            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/README.md#没有-api语音服务选型">服务选型与 Cloudflare 转发 ↗</a>
+            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/README.md">GitHub 说明 ↗</a>
+            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/CHANGELOG.md">更新日志 ↗</a>
+            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/docs/maintenance.md">维护与自测 ↗</a>
+            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/issues">问题反馈 ↗</a>
+            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/LICENSE">MIT License ↗</a>
           </p>
         </section>
       </section>
