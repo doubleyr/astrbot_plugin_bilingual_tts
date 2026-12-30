@@ -16,10 +16,12 @@ import { refresh } from './plans.js';
 import { editVoice } from './editor.js';
 import { displayVoice } from './studio.js';
 import { endSample } from './player.js';
+import { directories } from './voice-directory.js';
 import { $, confirmRemoval, dialog, esc, icon, optionRow, popup, wave } from './components.js';
 function detachConnection(model, draft) {
   const affected = modelUsers(model);
   state.models = state.models.filter((m) => m.id !== model.id);
+  directories.delete('m:' + model.id);
   draft?.drafts?.delete('m:' + model.id);
   const targets = [...affected, ...(draft ? [draft] : [])];
   for (const v of targets) {

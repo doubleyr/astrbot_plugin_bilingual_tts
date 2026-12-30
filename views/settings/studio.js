@@ -14,13 +14,13 @@ import { openLibrary, supportsDiscovery } from './library.js';
 import { buildCatalog, previewVoice, recordingKey, toneKey, toneServices } from './tones.js';
 import { cloneOptions, filterLabel, matchesRow, openFilters, resetFilters, revealRow, tabState } from './tone-filters.js';
 import { refresh } from './plans.js';
+import { directories } from './voice-directory.js';
 
 export { chooseSound } from './voices.js';
 export { editVoice, endSample };
 
 const compact = matchMedia('(max-width: 860px)');
 const tabs = { tones: tabState('tones'), recordings: tabState('recordings'), voices: tabState('voices') };
-const remote = new Map();
 let tab = 'tones';
 let libraryTab = 'tones';
 let services, catalog, matches, selected, audition;
@@ -42,6 +42,7 @@ export function closeStudio() {
   releasePlayer();
   $('#toneFilters')?.close();
   viewState.refreshServices = null;
+  viewState.refreshTones = null;
   viewState.desk = null;
   viewState.dockExpanded = false;
   studio.onclick = null;
@@ -73,7 +74,6 @@ function bindTabs() {
 
 function showServices() {
   closeStudio();
-  remote.clear();
   studio.innerHTML = `<div class="studio-wrap">${header(true)}<div id="serviceDesk"></div></div>`;
   bindTabs();
   viewState.refreshServices = mountServices;
@@ -383,15 +383,17 @@ function manageLibrary(row, action, online = false) {
   openLibrary({
     source: source || first?.key, online, clips: clones(), selected: row?.clip?.id, voice: row?.id,
     manage: action && { id: (row.clip || row.preset).id, action },
-    results(key, items) { remote.set(key, items.slice()); },
+    results(key, items, query) { directories.set(key, { items: items.slice(), query }); },
     uploaded(id) {
       tabs.recordings.reveal = recordingKey(id);
     },
     choose(key, id) {
-      const items = remote.get(key) || [];
+      const entry = directories.get(key);
+      const items = entry?.items || [];
       // Keep a typed, unsaved ID visible without caching a second copy of a saved preset.
       const saved = state.library.some(item => item.source === key && item.voice === id);
-      if (!saved && !items.some(item => item.voice === id)) remote.set(key, [...items, { voice: id }]);
+      if (!saved && !items.some(item => item.voice === id))
+        directories.set(key, { ...entry, items: [...items, { voice: id }] });
       tab = libraryTab = 'tones';
       tabs.tones.reveal = toneKey(key, id);
     },
@@ -403,7 +405,7 @@ export function displayVoice() {
   if (viewState.page !== 'studio' || $('#serviceDesk') || dialog.open || $('#cloneManager')) return;
   releasePlayer();
   services = toneServices(serviceEntries());
-  catalog = buildCatalog(services, remote);
+  catalog = buildCatalog(services, directories);
   const v = view();
   if (v.filters.source && !services.some(s => s.key === v.filters.source)) v.filters.source = '';
   const reveal = v.reveal && catalog[tab].find(row => row.key === v.reveal);
@@ -463,9 +465,14 @@ export function displayVoice() {
   };
   renderList();
   if (reveal) $('#toneRows [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
-  viewState.refreshServices = () => {
-    remote.clear();
-    displayVoice();
+  viewState.refreshServices = displayVoice;
+  viewState.refreshTones = source => {
+    if (tab !== 'tones' || dialog.open || $('#cloneManager')) return;
+    catalog = buildCatalog(services, directories);
+    // Rebuilding the list must not stop an audition on another service.
+    if (selected && selected.service.key !== source)
+      selected = catalog.tones.find(row => row.key === selected.key);
+    renderList();
   };
 }
 

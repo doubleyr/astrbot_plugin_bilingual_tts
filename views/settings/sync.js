@@ -2,6 +2,7 @@ import { sameKeyTarget, serializePlan, uid } from './models.js';
 import { state, syncState, textDrafts, viewState } from './store.js';
 import { $, dialog, message } from './components.js';
 import { bounded, bridge } from './bridge.js';
+import { refreshDirectory, updateProviders } from './voice-directory.js';
 function payload() {
   return {
     config_version: 4,
@@ -201,7 +202,7 @@ async function flushChanges() {
     adoptHostedAudio(sent, result.hosted_audio);
     if (Array.isArray(result.tts_providers)) {
       const previous = state.providers;
-      state.providers = result.tts_providers;
+      updateProviders(result.tts_providers);
       viewState.desk?.refreshHost?.();
       if (JSON.stringify(previous) !== JSON.stringify(state.providers)) viewState.refreshServices?.();
     }
@@ -216,6 +217,8 @@ async function flushChanges() {
       ) {
         current.api_key = '';
         current.has_api_key = true;
+        // Only the acknowledged key may trigger a lookup, never a queued or rejected edit.
+        refreshDirectory('m:' + m.id);
       }
       m.api_key = '';
       m.has_api_key = true;

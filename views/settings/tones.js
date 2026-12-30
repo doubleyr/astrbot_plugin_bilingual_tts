@@ -67,7 +67,7 @@ export function buildCatalog(services, remote) {
   }
   const groups = services.map(service => {
     const { key: source, protocol, model, base } = service;
-    const online = remote.get(source) || [];
+    const online = remote.get(source)?.items || [];
     const onlineById = new Map(online.map(item => [item.voice, item]));
     const saved = state.library.filter(t => t.source === source && t.voice);
     const builtin = builtinVoicesFor(protocol, model, base);

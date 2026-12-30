@@ -19,6 +19,8 @@ import { bounded, bridge } from './bridge.js';
 import { refresh } from './plans.js';
 import { displayVoice } from './studio.js';
 import { endSample } from './player.js';
+import { supportsDiscovery } from './library.js';
+import { directories, resetDirectory } from './voice-directory.js';
 import { invalidateServicePreviews } from './preview-audio.js';
 // Both entry points group exactly the same services. IDs from the two
 // registries can coincide, so keep their namespaces separate.
@@ -551,6 +553,10 @@ function editModel(existing, done, back, draft) {
     if (existing && (!sameKeyTarget(existing, o) ||
         (existing.api_key || '') !== o.api_key || !!existing.has_api_key !== o.has_api_key)) {
       invalidateServicePreviews(existing.id);
+      const source = 'm:' + existing.id;
+      if (o.api_key && supportsDiscovery(o.protocol))
+        resetDirectory(source, o.protocol, sameKeyTarget(existing, o));
+      else directories.delete(source);
     }
     if (existing) Object.assign(existing, o);
     else state.models.push(o);

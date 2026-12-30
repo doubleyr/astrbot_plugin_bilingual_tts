@@ -1348,13 +1348,70 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             await manager._create_cloud_voice(payload)
             manager._save_cloud_voice.assert_awaited_once_with("m:voice", "测试", "voice_ready")
 
+    async def test_hosted_library_rejects_missing_or_changed_destination_before_read_or_upload(self):
+        host = self._host()
+        host.update(type="elevenlabs_tts_api", model="eleven_multilingual_v2")
+        manager = self._cloning("elevenlabs")
+        manager.settings = NS(revision=lambda: "same")
+        manager._voice_api = AsyncMock(return_value={"voice_id": "new-voice"})
+        manager.discovery.add_elevenlabs_shared = AsyncMock()
+        read = self.enterContext(patch.object(self.library, "read_clip", wraps=self.library.read_clip))
+        request = NS(json=AsyncMock())
+        self.enterContext(patch.object(cloning, "web_request", request))
+        self.enterContext(patch.object(cloning, "json_response", lambda result: result))
+        self.enterContext(patch.object(cloning, "error_response", lambda msg, status_code: (msg, status_code)))
+        body = dict(source="p:A", id="clip", protocol="elevenlabs", revision="same", target_model=host["model"])
+
+        for change in ({}, {"api_key": "changed"}, {"api_base": "https://new.invalid/v1"}):
+            if change:
+                body["host_revision"] = manager.catalog.list_tts_providers()[0]["revision"]
+                host.update(change)
+            for action in ("read", "clone", "add_shared"):
+                request.json.return_value = dict(body, action=action)
+                message, code = await manager.api_library()
+                self.assertEqual(code, 400)
+                self.assertIn("刷新", message)
+        read.assert_not_called()
+        manager._voice_api.assert_not_called()
+        manager.discovery.add_elevenlabs_shared.assert_not_called()
+        manager._save_cloud_voice.assert_not_called()
+
+        body["host_revision"] = manager.catalog.list_tts_providers()[0]["revision"]
+        request.json.return_value = dict(body, action="clone")
+        await manager.api_library()
+        read.assert_called_once_with("clip")
+        manager._voice_api.assert_awaited_once()
+        self.assertEqual(manager._voice_api.await_args.args[1], "voices/add")
+        manager._save_cloud_voice.assert_awaited_once_with("p:A", "测试", "new-voice")
+
+    async def test_hosted_library_rechecks_before_sending_an_external_write(self):
+        for action in ("clone", "add_shared"):
+            with self.subTest(action=action):
+                started, release, _, sent = self._hold_connection()
+                host = self._host()
+                host.update(type="elevenlabs_tts_api", model="eleven_multilingual_v2")
+                manager = self._cloning("elevenlabs")
+                body = dict(source="p:A", protocol="elevenlabs", id="clip", voice="voice", public_owner_id="owner",
+                            host_revision=manager.catalog.list_tts_providers()[0]["revision"])
+                submit = manager._create_cloud_voice if action == "clone" else manager._add_shared_voice
+                work = asyncio.create_task(submit(body))
+                await asyncio.wait_for(started.wait(), 2)
+                host["api_key"] = "changed"
+                release.set()
+                with self.assertRaisesRegex(ValueError, "变更"):
+                    await work
+                self.assertEqual(len(sent), 0)
+                manager._save_cloud_voice.assert_not_called()
+                await self.http.get_http_session().close()
+
     async def test_hosted_clone_follows_one_service_model_and_rejects_stale_targets(self):
         manager = self._cloning("dashscope")
         host = NS(provider_config={"type": "dashscope_tts", "id": "A", "model": "cosyvoice-v3-flash"})
         manager.catalog = speech.ProviderCatalog(context=NS(get_all_tts_providers=lambda: [host]))
         voices = [{"id": "first", "tts_provider_id": "A"}]
         manager.config["voice_presets"] = voices
-        payload = {"source": "p:A", "protocol": "dashscope"}
+        payload = {"source": "p:A", "protocol": "dashscope",
+                   "host_revision": manager.catalog.list_tts_providers()[0]["revision"]}
 
         async def check_target(expected, **selection):
             manager._voice_api = AsyncMock(side_effect=[

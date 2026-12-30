@@ -9,6 +9,7 @@ import {
   modelFor,
   providerFor,
   remoteSovits,
+  sameKeyTarget,
   sharedModel,
   sourceKey,
   usesText,
@@ -173,6 +174,9 @@ function cloneManager(box, d, choices, visit, show) {
   const fixed = !!visit.draft;
   const protocol = cloneProtocol(d),
     source = sourceKey(d);
+  // Freeze the destination on open or explicit service selection, including during local audio checks.
+  const hostRevision = providerFor(d)?.revision;
+  const targetModel = sharedModel(d);
   const m = modelFor(d);
   const profile = effectiveProfile(d);
   const serverPath = remoteSovits(m);
@@ -576,6 +580,7 @@ function cloneManager(box, d, choices, visit, show) {
       sort: onlineState.sort,
       page_size: serviceProto === 'gemini' ? 30 : 20,
     };
+    if (source.startsWith('p:')) body.host_revision = hostRevision;
     if (append) {
       if (onlineState.nextPageToken) body.page_token = onlineState.nextPageToken;
       else if (onlineState.nextPage != null) body.page = onlineState.nextPage;
@@ -585,8 +590,15 @@ function cloneManager(box, d, choices, visit, show) {
       body.page = 1;
     }
     try {
+      // A manual search also uses the saved connection, never an unsaved replacement.
+      if (m) {
+        const saved = JSON.parse(syncState.baseline).custom_tts_models.find(item => item.id === m.id);
+        if (!saved || m.api_key || !!saved.has_api_key !== !!m.has_api_key || !sameKeyTarget(saved, m))
+          throw Error('请先保存语音服务，再查询在线音色。');
+      }
       const r = await bounded(bridge.apiPost('library', body), 28000);
       if (!live() || seq !== onlineState.reqSeq) return;
+      if (hostRevision !== providerFor(d)?.revision) throw Error('托管服务已变更，请刷新页面后重新选择');
       if (!r || r.error) throw Error(r?.error || '在线查询失败');
       const incoming = Array.isArray(r.items) ? r.items : [];
       if (append) {
@@ -599,9 +611,10 @@ function cloneManager(box, d, choices, visit, show) {
         }
       } else {
         onlineState.items = incoming;
+        onlineState.firstPage = body;
       }
       onlineState.loaded = true;
-      visit.results?.(source, onlineState.items);
+      visit.results?.(source, onlineState.items, onlineState.firstPage);
       onlineState.hasMore = !!r.has_more;
       onlineState.nextPage = r.next_page ?? null;
       onlineState.nextPageToken = r.next_page_token || '';
@@ -1142,7 +1155,8 @@ function cloneManager(box, d, choices, visit, show) {
 
   async function request(body, done, prepare) {
     if (busy) return;
-    const exclusive = body.action === 'delete' || body.action === 'clone';
+    const cloudWrite = body.action === 'clone' || body.action === 'add_shared';
+    const exclusive = body.action === 'delete' || cloudWrite;
     if (
       exclusive &&
       (syncState.failed || syncState.saving || syncState.deleting || snapshot() !== syncState.baseline)
@@ -1152,6 +1166,7 @@ function cloneManager(box, d, choices, visit, show) {
       return;
     }
     if (exclusive) body.revision = syncState.revision;
+    if (cloudWrite && source.startsWith('p:')) body.host_revision = hostRevision;
     if (body.action === 'delete') syncState.deleting = true;
     busy = true;
     buttons();
@@ -1429,7 +1444,7 @@ function cloneManager(box, d, choices, visit, show) {
     if (source.startsWith('p:')) {
       const saved = state.voices.find(v => v.id === d.id && sourceKey(v) === source);
       if (saved) body.preset_id = saved.id;
-      body.target_model = sharedModel(d);
+      body.target_model = targetModel;
     }
     const consentFile = q('#consentFile')?.files[0];
     if (protocol === 'openai') {
@@ -1474,7 +1489,9 @@ function cloneManager(box, d, choices, visit, show) {
           : '已创建并保存为预设。';
       },
       async () => {
-        const ref = await bounded(bridge.apiPost('library', { action: 'read', id: selected }));
+        const ref = await bounded(bridge.apiPost('library', {
+          action: 'read', id: body.id, source, host_revision: hostRevision, target_model: targetModel,
+        }));
         if (!ref?.audio) throw Error(ref?.error || '无法读取参考音频，请刷新后重试');
         const bin = Uint8Array.from(atob(ref.audio), (c) => c.charCodeAt(0));
         await checkLength(new Blob([bin], { type: ref.mime }));

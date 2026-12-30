@@ -53,7 +53,7 @@ class VoiceManager:
             raise ValueError("语音模型已变更，请重新选择声音")
         return model
 
-    def _library_connection(self, source, *, clone=None):
+    def _library_connection(self, source, *, target=None):
         if isinstance(source, str) and len(source) > 2:
             if source.startswith("m:"):
                 model = self.plans.get_active_custom_tts_model(source[2:])
@@ -63,11 +63,14 @@ class VoiceManager:
                 provider = self.catalog.connected_provider(source[2:])
                 if provider is not None:
                     host = source[2:]
-                    if clone is not None:
-                        model_id = self._clone_model(host, self.catalog.provider_model_name(provider), clone)
-                    else:
-                        model_id = hosted_model(self.config, host, "")
-                    return self.catalog.connection_request(provider, {"model_id": model_id})
+                    if target is None:
+                        return self.catalog.connection_request(provider, {"model_id": hosted_model(self.config, host, "")})
+                    # The host can change without changing the plugin's config revision.
+                    # Pass None on missing input so stale clients cannot skip the check.
+                    return self.catalog.connection_request(provider, {
+                        "model_id": self._clone_model(host, self.catalog.provider_model_name(provider), target),
+                        "host_revision": target.get("host_revision"),
+                    })
         raise ValueError("请先保存并启用语音服务")
 
     async def _voice_api(self, cfg, operation, *, before_send, fields=None, body=None):
@@ -117,7 +120,7 @@ class VoiceManager:
 
     async def _create_cloud_voice(self, req):
         source = req.get("source")
-        cfg = self._library_connection(source, clone=req)
+        cfg = self._library_connection(source, target=req)
         proto = cfg["protocol"]
         profile = effective_profile(proto, cfg.get("model") or "")
         if (
@@ -137,7 +140,7 @@ class VoiceManager:
 
         def current():
             try:
-                return connection_identity(self._library_connection(source, clone=req)) == destination
+                return connection_identity(self._library_connection(source, target=req)) == destination
             except ValueError:
                 return False
 
@@ -201,7 +204,13 @@ class VoiceManager:
 
     async def _add_shared_voice(self, req):
         source = req.get("source")
-        cfg = self._library_connection(source)
+        cfg = self._library_connection(source, target=req)
+        destination = connection_identity(cfg)
+
+        async def check():
+            if connection_identity(self._library_connection(source, target=req)) != destination:
+                raise ValueError("语音服务已变更，请刷新页面后重新选择")
+
         name = str(req.get("name") or "").strip()[:80]
         voice = await asyncio.wait_for(
             self.discovery.add_elevenlabs_shared(
@@ -209,9 +218,14 @@ class VoiceManager:
                 public_owner_id=str(req.get("public_owner_id") or ""),
                 voice_id=str(req.get("voice") or ""),
                 new_name=name,
+                before_send=check,
             ),
             25,
         )
+        try:
+            await check()
+        except ValueError:
+            return {"voice": voice, "unsaved": True}
         return await self._save_cloud_voice(source, name, voice)
 
     async def api_library(self):
@@ -220,8 +234,13 @@ class VoiceManager:
             return error_response("无效请求", status_code=400)
         action = req.get("action")
         try:
+            if action in ("clone", "add_shared") and req.get("revision") != self.settings.revision():
+                return json_response({"conflict": True})
+            if action == "read" and req.get("source"):
+                # A cloud creation dialog reads the clip locally to check its duration.
+                self._library_connection(req["source"], target=req)
             if action == "discover":
-                cfg = self._library_connection(req.get("source"))
+                cfg = self._library_connection(req.get("source"), target=req)
                 return json_response(await asyncio.wait_for(self.discovery.discover(cfg, req), 25))
             if action == "add_shared":
                 return json_response(await self._add_shared_voice(req))
@@ -235,8 +254,6 @@ class VoiceManager:
             if action == "delete":
                 return await self._delete_library_item(req)
             if action == "clone":
-                if req.get("revision") != self.settings.revision():
-                    return json_response({"conflict": True})
                 if self._clone_busy:
                     return error_response("已有云端音色正在创建，请等待结果，勿重复提交", status_code=409)
                 self._clone_busy = True

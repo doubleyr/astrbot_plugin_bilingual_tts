@@ -12,6 +12,7 @@ globalThis.document = {
     { dataset: {}, addEventListener() {}, scrollIntoView() {} },
 };
 const { dirty, flushChanges, retryChanges, setBaseline } = await import('../views/settings/sync.js');
+const { directories, resetDirectory, updateProviders } = await import('../views/settings/voice-directory.js');
 
 function setup() {
   loadState({ enabled: false, cfg: { tts_concurrency: 4 }, rules: [], plans: [], models: [], voices: [], test: {}, hostModels: new Map() });
@@ -258,4 +259,74 @@ test('a hosted format receipt does not overwrite a more recent edit', async () =
   assert.deepEqual(rates, [22050, 24000]);
   assert.equal(state.voices[0].sample_rate, 24000);
   assert.equal(dirty(), false);
+});
+
+test('failed or superseded key saves never refresh a directory with the wrong credentials', async t => {
+  const { server } = setup();
+  t.after(() => directories.clear());
+  const model = { id: 'm', protocol: 'minimax', api_key: '', has_api_key: true };
+  state.models = [model];
+  setBaseline();
+  const calls = [];
+  let attempt = 0;
+  bridge.apiPost = async (path, body) => {
+    if (body.cancel_save_id) return { cancelled: body.cancel_save_id };
+    if (path === 'library') {
+      calls.push(structuredClone(body));
+      return { items: [{ voice: 'new' }] };
+    }
+    calls.push(body.custom_tts_models[0].api_key);
+    if (++attempt === 1) throw Error('save failed');
+    if (attempt === 2) {
+      model.api_key = 'latest';
+      resetDirectory('m:m', model.protocol, true);
+    }
+    return { saved: true, revision: server.revision, access: server.config };
+  };
+  directories.set('m:m', { query: { scope: 'cloning', query: 'private' }, items: [{ voice: 'old' }] });
+  model.api_key = 'first';
+  resetDirectory('m:m', model.protocol, true);
+  await flushChanges();
+  assert.ok(syncState.failed);
+  assert.deepEqual(calls, ['first']);
+  assert.deepEqual(directories.get('m:m').items, []);
+  await retryChanges();
+  assert.deepEqual(calls, ['first', 'first', 'latest', { action: 'discover', source: 'm:m', scope: 'system' }]);
+  // The background lookup must never hold up configuration saves.
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(directories.get('m:m').items, [{ voice: 'new' }]);
+  assert.equal(dirty(), false);
+});
+
+test('a public Fish search by exact ID is not repeated after changing the key', t => {
+  t.after(() => directories.clear());
+  directories.set('m:fish', { query: { scope: 'public', query: 'a'.repeat(32) } });
+  resetDirectory('m:fish', 'fish_audio', true);
+  assert.deepEqual(directories.get('m:fish'), { query: { action: 'discover', source: 'm:fish' }, items: [] });
+});
+
+test('a changed hosted connection cannot inherit search text or overwrite a newer search', async t => {
+  setup();
+  t.after(() => directories.clear());
+  const host = { id: 'shared', protocol: 'elevenlabs', revision: 'old' };
+  state.providers = [host];
+  const original = { query: { scope: 'shared', query: 'private words' }, items: [{ voice: 'old' }] };
+  directories.set('p:shared', original);
+  directories.set('m:shared', original);
+  const calls = [];
+  let complete;
+  bridge.apiPost = (path, body) => {
+    calls.push([path, body]);
+    return new Promise(resolve => { complete = resolve; });
+  };
+  updateProviders([{ ...host, revision: 'new' }]);
+  assert.deepEqual(calls, [['library', { action: 'discover', source: 'p:shared', host_revision: 'new' }]]);
+  assert.deepEqual(directories.get('p:shared').items, []);
+  assert.equal(directories.get('m:shared'), original);
+  directories.set('p:shared', { items: [{ voice: 'manual' }] });
+  complete({ items: [{ voice: 'late' }] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(directories.get('p:shared').items, [{ voice: 'manual' }]);
+  updateProviders([]);
+  assert.equal(directories.has('p:shared'), false);
 });
