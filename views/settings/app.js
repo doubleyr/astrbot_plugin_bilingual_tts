@@ -102,7 +102,6 @@ function loadData(data) {
     audioOverrides: data.audio_overrides.map(o => ({ ...o, pattern: new RegExp(o.pattern, 'i') })),
     extraSchemas: data.extra_schemas || {},
     library: data.library || [],
-    cloneTargets: data.clone_targets || {},
     users: Array.isArray(data.users) ? data.users : [],
     enabled: cfg.enable,
     cfg: { tts_concurrency: cfg.tts_concurrency },

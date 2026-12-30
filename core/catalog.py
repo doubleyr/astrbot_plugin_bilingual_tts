@@ -40,24 +40,6 @@ def connection_identity(service):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def clone_identity(service):
-    """Identify the account and endpoint, independent of display name and default voice."""
-    return connection_identity({
-        "id": service.get("id"),
-        "protocol": service["protocol"],
-        "base_url": (service.get("base_url") or "").strip().rstrip("/"),
-        "api_key": (service.get("api_key") or "").strip(),
-    })
-
-
-_CLONE_SECRET = secrets.token_bytes(32)
-
-
-def clone_tag(identity):
-    """Only a process-local comparison token may cross the settings API."""
-    return hmac.digest(_CLONE_SECRET, identity.encode(), "sha256").hex() if identity else None
-
-
 def hosted_model(config, host, default):
     """All voices on a hosted service use the same selected or inherited model."""
     return next(
@@ -135,8 +117,7 @@ class ProviderCatalog:
                 "protocol": protocol,
                 "default_voice": self._provider_default_voice(provider, protocol),
                 "model": self.provider_model_name(provider),
-                "revision": self._preview_revision(connection := self._connection(provider)),
-                "clone_target": clone_tag(clone_identity(connection)),
+                "revision": self._preview_revision(self._connection(provider)),
             }
             for pid, protocol, provider in self._tts_providers()
         ]
@@ -316,7 +297,7 @@ class ProviderCatalog:
     def connection_request(self, provider, opts):
         service = self._connection(provider)
         if "host_revision" in opts and opts["host_revision"] != self._preview_revision(service):
-            raise ValueError("托管服务已变更，请重新试听")
+            raise ValueError("托管服务已变更，请刷新页面后重新选择")
         if not service["base_url"].startswith(("http://", "https://")):
             raise ValueError("请在 AstrBot 检查语音服务的 API 地址")
         if service["proxy"] and normalize_proxy_url(service["proxy"]) != service["proxy"]:

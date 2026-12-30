@@ -308,7 +308,7 @@ function editVoice(p, i, draft, back) {
   const recording = $('#voiceRecording');
   const service = toneServices(connections).find(s => s.key === current);
   const assets = state.library.filter(t => t.mime);
-  let selectedClip = recordingFor(v) || '';
+  let selectedClip = recordingFor(v);
   let clips = !!selectedClip;
   const known = new Map();
   if (controls) {
@@ -338,8 +338,7 @@ function editVoice(p, i, draft, back) {
       useDefault ? '使用服务默认音色' : known.has(toneId) ? '已匹配 · ' + known.get(toneId) :
       toneId ? '将使用此 ID 创建声音' : '';
     $('#sourceStatus').textContent = !controls ? '请先选择语音服务' :
-      serverPath ? '远程 GPT-SoVITS 仅读取服务器上的文件，不能选用本机录音。' : label +
-      (clips && toneId ? ' · ' + toneId : '');
+      serverPath ? '远程 GPT-SoVITS 仅读取服务器上的文件，不能选用本机录音。' : label;
     $('#sourceStatus').hidden = controls && !serverPath && !label;
     toneButton.title = controls ? toneName(read()) : '';
     if ($('#toneDefault')) $('#toneDefault').hidden = clips;
@@ -357,7 +356,7 @@ function editVoice(p, i, draft, back) {
     selectedClip = id;
     const clip = assets.find(t => t.id === id);
     const tone = clip && cloneChoice(clip, service).tone;
-    applyTone(tone?.voice_id || '', tone?.sample_id || '', tone?.sample_text || '');
+    applyTone('', tone?.sample_id || '', tone?.sample_text || '');
   }
   recording.onchange = () => selectClip(recording.value);
   $('#toneMode').onclick = e => {
@@ -677,8 +676,7 @@ function editVoice(p, i, draft, back) {
     if (host) viewState.desk.refreshHost = () => {
       const live = providerFor(v);
       if (nameField.isConnected && (
-        live?.model !== host.model || live?.protocol !== host.protocol || live?.default_voice !== host.default_voice ||
-        live?.clone_target !== host.clone_target
+        live?.model !== host.model || live?.protocol !== host.protocol || live?.default_voice !== host.default_voice
       )) resume(viewState.desk.changed ? readDraft() : v);
     };
     const update = e => {

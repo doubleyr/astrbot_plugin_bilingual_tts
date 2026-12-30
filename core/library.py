@@ -10,7 +10,6 @@ import uuid
 from contextlib import closing
 
 from ..providers.common import compressed_audio_format, wav_has_frames
-from .catalog import clone_tag
 from .files import AudioFiles
 
 
@@ -103,7 +102,7 @@ class VoiceLibrary:
             raise ValueError("参考音频正在变更，请重新选择")
         return revision
 
-    def execute(self, req, *, raw_audio=False, origin=None):
+    def execute(self, req, *, raw_audio=False):
         """样本和预设独立于方案保存。索引查询不读取音频。"""
         action = req.get("action", "list")
         key = req.get("id", "")
@@ -126,14 +125,6 @@ class VoiceLibrary:
             )""")
             db.execute("CREATE TABLE IF NOT EXISTS clip_names (id TEXT PRIMARY KEY, stem TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS clip_texts (id TEXT PRIMARY KEY, transcript TEXT)")
-            # Keep the original six-column table readable and writable by previous versions.
-            db.execute("""CREATE TABLE IF NOT EXISTS clone_origins (
-                id TEXT PRIMARY KEY, recording_id TEXT, clone_protocol TEXT, clone_model TEXT,
-                clone_target TEXT
-            )""")
-            # Earlier links have no trustworthy account. Preserve their IDs as ordinary presets.
-            if not any(col["name"] == "clone_target" for col in db.execute("PRAGMA table_info(clone_origins)")):
-                db.execute("ALTER TABLE clone_origins ADD COLUMN clone_target TEXT")
             if action in ("upload", "preset", "rename"):
                 name = req.get("name", "")
                 if not isinstance(name, str) or len(name.strip()) > 80:
@@ -180,13 +171,6 @@ class VoiceLibrary:
                     "INSERT INTO library (id,name,source,voice,mime,audio) VALUES (?,?,?,?, '',NULL)",
                     (key, name, source, voice.strip()),
                 )
-                # Only a confirmed server-side clone can establish a link. If its recording
-                # disappeared during creation, retain the paid ID as an ordinary preset.
-                if origin:
-                    recording, protocol, model, target = origin
-                    db.execute("""INSERT INTO clone_origins
-                        SELECT ?,id,?,?,? FROM library WHERE id=? AND audio IS NOT NULL""",
-                        (key, protocol, model, target, recording))
             elif action == "rename":
                 if not db.execute("UPDATE library SET name=? WHERE id=?", (name, key)).rowcount:
                     raise ValueError("条目不存在，请刷新")
@@ -194,18 +178,8 @@ class VoiceLibrary:
                 db.execute("DELETE FROM library WHERE id=?", (key,))
                 db.execute("DELETE FROM clip_names WHERE id=?", (key,))
                 db.execute("DELETE FROM clip_texts WHERE id=?", (key,))
-                db.execute("DELETE FROM clone_origins WHERE id=? OR recording_id=?", (key, key))
             elif action != "list":
                 raise ValueError("未知的管理操作")
             rows = db.execute("""SELECT id,name,source,voice,mime,length(audio) AS size,
-                              transcript,recording_id,clone_protocol,clone_model,clone_target FROM library
-                              LEFT JOIN clip_texts USING(id) LEFT JOIN clone_origins USING(id)
-                              ORDER BY library.rowid DESC""")
-            items = []
-            for row in rows:
-                item = dict(row)
-                item["clone_target"] = clone_tag(item["clone_target"])
-                if not item["clone_target"]:
-                    item["recording_id"] = None
-                items.append(item)
-            return {"items": items, "id": key}
+                              transcript FROM library LEFT JOIN clip_texts USING(id) ORDER BY library.rowid DESC""")
+            return {"items": [dict(row) for row in rows], "id": key}

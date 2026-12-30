@@ -496,5 +496,4 @@
 .historyTitle select { width: auto; height: 34px; font-size: 13px; }
 #cloneManager #toneSelected:has(.online-play) { display: grid; gap: 6px; }
 #toneSelected .online-play { justify-self: start; }
-#cloudFields { display: contents; }
 #clipTitle { overflow-wrap: anywhere; min-width: 0; }

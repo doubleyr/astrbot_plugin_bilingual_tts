@@ -9,6 +9,7 @@ import {
   modelFor,
   providerFor,
   remoteSovits,
+  sameKeyTarget,
   sharedModel,
   sourceKey,
   usesText,
@@ -19,7 +20,7 @@ import { bounded, bridge } from './bridge.js';
 import { flushChanges, showConflict, snapshot } from './sync.js';
 import { refresh } from './plans.js';
 import { describeClip } from './analysis.js';
-import { cloneTarget, linkedPreset } from './tones.js';
+import { directories, directoryConflict, discover } from './voice-directory.js';
 
 const DISCOVERY_CFG = {
   fish_audio: {
@@ -174,6 +175,9 @@ function cloneManager(box, d, choices, visit, show) {
   const fixed = !!visit.draft;
   const protocol = cloneProtocol(d),
     source = sourceKey(d);
+  // Freeze the destination on open or explicit service selection, including during local audio checks.
+  const hostRevision = providerFor(d)?.revision;
+  const targetModel = sharedModel(d);
   const m = modelFor(d);
   const profile = effectiveProfile(d);
   const serverPath = remoteSovits(m);
@@ -288,7 +292,7 @@ function cloneManager(box, d, choices, visit, show) {
    ${unsupported && !serverPath ? '<small>当前服务不支持克隆，可在此管理本地录音。</small>' : ''}
    ${
      cloud
-       ? `<div id="cloudFields"><label class="field">克隆音色名称<input id="cloneName" maxlength="80" placeholder="留空使用音频名称"></label>
+       ? `<label class="field">克隆音色名称<input id="cloneName" maxlength="80" placeholder="留空使用音频名称"></label>
     ${
       protocol === 'openai'
         ? `<label class="field">声明记录 ID<input id="consentId" placeholder="填写已有 ID 或上传下方录音" maxlength="200"></label>
@@ -314,7 +318,7 @@ function cloneManager(box, d, choices, visit, show) {
         ? `<label class="key-reset"><input type="checkbox" id="dsPreprocess"> 音频预处理（降噪与人声增强，enable_preprocess）</label>`
         : ''
     }
-    <small>创建会上传录音至「${esc(label(d))}」（可能计费），取消调音不撤销。</small></div>`
+    <small>每次创建都会上传录音至「${esc(label(d))}」，可能计费。取消调音不会撤销创建。</small>`
        : ''
    }
   </section>
@@ -577,6 +581,7 @@ function cloneManager(box, d, choices, visit, show) {
       sort: onlineState.sort,
       page_size: serviceProto === 'gemini' ? 30 : 20,
     };
+    if (source.startsWith('p:')) body.host_revision = hostRevision;
     if (append) {
       if (onlineState.nextPageToken) body.page_token = onlineState.nextPageToken;
       else if (onlineState.nextPage != null) body.page = onlineState.nextPage;
@@ -586,8 +591,23 @@ function cloneManager(box, d, choices, visit, show) {
       body.page = 1;
     }
     try {
-      const r = await bounded(bridge.apiPost('library', body), 28000);
+      // A manual search also uses the saved connection, never an unsaved replacement.
+      if (m) {
+        const saved = JSON.parse(syncState.baseline).custom_tts_models.find(item => item.id === m.id);
+        if (!saved || m.api_key || !!saved.has_api_key !== !!m.has_api_key || !sameKeyTarget(saved, m))
+          throw Error('请先保存语音服务，再查询在线音色。');
+      }
+      const r = await discover(body);
       if (!live() || seq !== onlineState.reqSeq) return;
+      if (r?.conflict) {
+        directories.delete(source);
+        search.value = onlineState.lastQuery = '';
+        onlineState.items = [];
+        onlineState.firstPage = null;
+        onlineState.loaded = onlineState.hasMore = false;
+        throw Error(directoryConflict);
+      }
+      if (hostRevision !== providerFor(d)?.revision) throw Error('托管服务已变更，请刷新页面后重新选择');
       if (!r || r.error) throw Error(r?.error || '在线查询失败');
       const incoming = Array.isArray(r.items) ? r.items : [];
       if (append) {
@@ -600,9 +620,10 @@ function cloneManager(box, d, choices, visit, show) {
         }
       } else {
         onlineState.items = incoming;
+        onlineState.firstPage = body;
       }
       onlineState.loaded = true;
-      visit.results?.(source, onlineState.items);
+      visit.results?.(source, onlineState.items, onlineState.firstPage);
       onlineState.hasMore = !!r.has_more;
       onlineState.nextPage = r.next_page ?? null;
       onlineState.nextPageToken = r.next_page_token || '';
@@ -630,18 +651,14 @@ function cloneManager(box, d, choices, visit, show) {
     input.value = '';
     render({ preserveScroll: true });
   };
-  function linkedVoice() {
-    return clips && cloud && selected && linkedPreset(selected, d)?.voice;
-  }
   q('#toneApply').onclick = () => {
     if (busy || q('#toneApply').disabled || q('#toneApply').hidden) return;
-    const linked = linkedVoice();
     if (!apply) {
-      visit.choose?.(source, linked || input.value.trim());
+      visit.choose?.(source, input.value.trim());
       return box.close();
     }
     const text = clips && (needsText || protocol === 'gpt_sovits') ? transcript().trim() : '';
-    apply(linked || (clips ? '' : input.value.trim()), clips && !linked ? selected : '', text);
+    apply(clips ? '' : input.value.trim(), clips ? selected : '', text);
     box.close();
   };
   function stop() {
@@ -702,24 +719,22 @@ function cloneManager(box, d, choices, visit, show) {
   }
   function buttons() {
     const chosen = state.library.find(t => t.mime && t.id === selected);
-    const linked = linkedVoice();
-    const create = clips && cloud && chosen && !linked && edit.hidden;
-    const canApply = edit.hidden && (!!linked || (apply ? (clips ? instant : !archive) :
-      !!visit.choose && !clips && !archive && !!input.value.trim()));
+    const create = clips && cloud && chosen && edit.hidden;
+    const canApply = edit.hidden && (apply ? (clips ? instant : !archive) :
+      !!visit.choose && !clips && !archive && !!input.value.trim());
     const valid = clips ? chosen && (!needsText || transcript().trim()) : input.value.trim() || useDefault;
     q('#cloudCreate').disabled = busy;
     q('#cloudCreate').hidden = !create;
     q('#toneApply').hidden = !canApply;
     q('#toneApply').disabled = busy || !valid;
-    q('#toneApply').textContent = linked ? '选用已关联音色' : clips ? '选用录音' : useDefault ? '选用默认音色' : '选用音色';
-    if (cloud) q('#cloudFields').hidden = !!linked;
+    q('#toneApply').textContent = clips ? '选用录音' : useDefault ? '选用默认音色' : '选用音色';
     q('#doneLibrary').hidden = !!create || canApply;
     q('#doneLibrary').disabled = busy;
     q('#resetTone').hidden = !apply || archive || protocol === 'gpt_sovits';
     q('#resetTone').setAttribute('aria-pressed', String(useDefault));
     panel.hidden = !(clips && chosen && edit.hidden);
     q('.clone-guide')?.toggleAttribute('hidden', !clips);
-    q('#clipTitle').textContent = chosen ? '已选 · ' + chosen.name + (linked ? ' · ' + linked : '') : '';
+    q('#clipTitle').textContent = chosen ? '已选 · ' + chosen.name : '';
     showTextState();
     box.dataset.busy = String(busy);
     q('#closeLibrary').disabled = busy;
@@ -805,6 +820,11 @@ function cloneManager(box, d, choices, visit, show) {
           },
           (r) => {
             if (!r.voice) throw Error('未返回音色 ID');
+            if (r.target_changed) {
+              msg.textContent = '已加入原 ElevenLabs 音色库。连接已变更，未保存或选用。可复制原服务返回的音色 ID。';
+              showReturnedId(r.voice, '原服务返回的音色 ID');
+              return;
+            }
             input.value = r.voice;
             useDefault = false;
             msg.textContent = r.unsaved
@@ -1147,9 +1167,19 @@ function cloneManager(box, d, choices, visit, show) {
     buttons();
   }
 
+  function showReturnedId(voice, label) {
+    const id = document.createElement('input');
+    id.readOnly = true;
+    id.setAttribute('aria-label', label);
+    id.value = voice;
+    id.onclick = () => id.select();
+    msg.append(id);
+  }
+
   async function request(body, done, prepare) {
     if (busy) return;
-    const exclusive = body.action === 'delete' || body.action === 'clone';
+    const cloudWrite = body.action === 'clone' || body.action === 'add_shared';
+    const exclusive = body.action === 'delete' || cloudWrite;
     if (
       exclusive &&
       (syncState.failed || syncState.saving || syncState.deleting || snapshot() !== syncState.baseline)
@@ -1159,6 +1189,7 @@ function cloneManager(box, d, choices, visit, show) {
       return;
     }
     if (exclusive) body.revision = syncState.revision;
+    if (cloudWrite && source.startsWith('p:')) body.host_revision = hostRevision;
     if (body.action === 'delete') syncState.deleting = true;
     busy = true;
     buttons();
@@ -1421,7 +1452,7 @@ function cloneManager(box, d, choices, visit, show) {
     });
   }
   async function createClone() {
-    if (busy || !selected || linkedVoice()) return;
+    if (busy || !selected) return;
     const fail = (text) => {
       msg.textContent = text;
       msg.scrollIntoView({ block: 'nearest' });
@@ -1430,14 +1461,13 @@ function cloneManager(box, d, choices, visit, show) {
       action: 'clone',
       source,
       protocol,
-      clone_target: cloneTarget(d),
       id: selected,
       name: q('#cloneName').value.trim(),
     };
     if (source.startsWith('p:')) {
       const saved = state.voices.find(v => v.id === d.id && sourceKey(v) === source);
       if (saved) body.preset_id = saved.id;
-      body.target_model = sharedModel(d);
+      body.target_model = targetModel;
     }
     const consentFile = q('#consentFile')?.files[0];
     if (protocol === 'openai') {
@@ -1459,10 +1489,9 @@ function cloneManager(box, d, choices, visit, show) {
       body,
       (r) => {
         if (!r.voice) throw Error('未返回云端音色 ID，请先核对语音服务后台');
-        if (!r.pending) {
-          input.value = r.voice;
-          useDefault = false;
-        }
+        input.value = r.pending ? '' : r.voice;
+        useDefault = false;
+        onlineMode = false;
         search.value = '';
         archive = false;
         clips = false;
@@ -1470,20 +1499,17 @@ function cloneManager(box, d, choices, visit, show) {
         render();
         if (r.pending) {
           msg.textContent = '已提交创建，请稍后到服务后台确认就绪，别重复提交。先复制下面音色 ID，可用后手动填入。';
-          const id = document.createElement('input');
-          id.readOnly = true;
-          id.setAttribute('aria-label', '待确认的音色 ID');
-          id.value = r.voice;
-          id.onclick = () => id.select();
-          msg.append(id);
+          showReturnedId(r.voice, '待确认的音色 ID');
           return;
         }
-        msg.textContent = r.reused ? '已选用此前创建的音色，无需再次上传。' : r.unsaved
+        msg.textContent = r.unsaved
           ? '已创建，但保存预设失败。请记下音色 ID：' + r.voice
           : '已创建并保存为预设。';
       },
       async () => {
-        const ref = await bounded(bridge.apiPost('library', { action: 'read', id: selected }));
+        const ref = await bounded(bridge.apiPost('library', {
+          action: 'read', id: body.id, source, host_revision: hostRevision, target_model: targetModel,
+        }));
         if (!ref?.audio) throw Error(ref?.error || '无法读取参考音频，请刷新后重试');
         const bin = Uint8Array.from(atob(ref.audio), (c) => c.charCodeAt(0));
         await checkLength(new Blob([bin], { type: ref.mime }));

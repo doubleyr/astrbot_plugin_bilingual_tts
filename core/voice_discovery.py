@@ -16,7 +16,7 @@ import aiohttp
 from ..defaults import AUDIO_MIME_MAP, PLUGIN_VERSION
 from ..providers import minimax
 from ..providers.common import compressed_audio_format, wav_has_frames
-from .http import Transport
+from .http import SendCheck, Transport
 from .validation import normalize_proxy_url
 
 SUPPORTED_DISCOVERY_PROTOCOLS = frozenset({"fish_audio", "elevenlabs", "gemini", "minimax", "edge_tts"})
@@ -461,6 +461,7 @@ class VoiceDiscovery:
         json_body: dict[str, Any] | None = None,
         proxy: str | None = None,
         timeout_sec: float = 20.0,
+        before_send: SendCheck | None = None,
     ) -> Any:
         session = self.http.get_http_session()
         kwargs: dict[str, Any] = {
@@ -469,6 +470,8 @@ class VoiceDiscovery:
             "allow_redirects": False,
             "proxy": proxy,
         }
+        if before_send:
+            kwargs["trace_request_ctx"] = before_send
         if params:
             kwargs["params"] = params
         if json_body is not None:
@@ -694,7 +697,7 @@ class VoiceDiscovery:
         }
 
     async def add_elevenlabs_shared(
-        self, cfg: dict[str, Any], *, public_owner_id: str, voice_id: str, new_name: str
+        self, cfg: dict[str, Any], *, public_owner_id: str, voice_id: str, new_name: str, before_send: SendCheck
     ) -> str:
         if cfg.get("protocol") != "elevenlabs":
             raise ValueError("仅 ElevenLabs 服务支持添加社区音色")
@@ -717,6 +720,7 @@ class VoiceDiscovery:
             url,
             headers={"xi-api-key": api_key},
             json_body={"new_name": name, "bookmarked": True},
+            before_send=before_send,
             proxy=proxy,
         )
         added = str((data or {}).get("voice_id") or "").strip() if isinstance(data, dict) else ""

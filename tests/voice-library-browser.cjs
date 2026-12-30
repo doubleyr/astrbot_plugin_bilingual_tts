@@ -12,11 +12,8 @@ function fixture(config) {
     apiGet: async () => structuredClone(config),
     apiPost: async (endpoint, body) => {
       calls.push({ endpoint, body: structuredClone(body) });
-      if (endpoint === 'config/save') {
-        if (body.custom_tts_models[0]?.api_key === 'account-b-key')
-          config.clone_targets.direct = 'account-b';
-        return { saved: true, revision: config.revision, access: { enable: true }, clone_targets: config.clone_targets };
-      }
+      if (endpoint === 'config/save')
+        return { saved: true, revision: config.revision, access: { enable: true } };
       if (endpoint === 'tts/preview') {
         if (window.hold) await new Promise(resolve => { window.finishRequest = resolve; });
         return { audio_base64: audio, mime: 'audio/wav' };
@@ -25,9 +22,21 @@ function fixture(config) {
       if (body.action === 'discover') return { items: [{
         voice: 'remote', name: '在线样本', preview_url: 'https://sample.invalid/audio',
       }] };
-      if (['read', 'preview_sample'].includes(body.action)) return { audio, mime: 'audio/wav' };
+      if (body.action === 'preview_sample') return { audio, mime: 'audio/wav' };
+      if (body.action === 'read') {
+        // Twelve seconds of silent mono WAV at 8 kHz for the browser's duration check.
+        const wav = atob('UklGRiTuAgBXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQDuAgA=');
+        return { audio: btoa(wav + '\0'.repeat(192000)), mime: 'audio/wav' };
+      }
+      if (body.action === 'clone') {
+        const voice = 'cloud-' + calls.filter(c => c.body.action === 'clone').length;
+        if (window.pending) return { voice, pending: true, saved: false };
+        config.library.unshift({ id: voice, source: body.source, name: body.name, voice });
+        return { voice, items: structuredClone(config.library) };
+      }
       if (body.action === 'preset') config.library.unshift({ ...body, id: 'manual' });
-      if (['list', 'preset'].includes(body.action)) return { items: structuredClone(config.library) };
+      if (body.action === 'delete') config.library = config.library.filter(t => t.id !== body.id);
+      if (['list', 'preset', 'delete'].includes(body.action)) return { items: structuredClone(config.library) };
       throw Error(body.action);
     },
   };
@@ -41,13 +50,11 @@ async function library(t, mobile = false) {
       config.config.custom_tts_models.push({ id: protocol, name, protocol, model: 'model' });
       config.audio_profiles[protocol] = { formats: ['mp3'], rates: [0], speed: true, cloning };
     }
-    config.clone_targets = { minimax: 'account-a' };
     config.library = [
       { id: 'a', source: 'm:direct', name: '第一项', voice: 'same' },
       { id: 'b', source: 'm:fish_audio', name: '第二项', voice: 'same' },
       { id: 'clip', mime: 'audio/wav', name: '录音', transcript: '原文', size: 876 },
-      { id: 'link', source: 'm:minimax', name: '云端 ID', voice: 'cloud', recording_id: 'clip',
-        clone_protocol: 'minimax', clone_model: 'model', clone_target: 'account-a' },
+      { id: 'preset', source: 'm:minimax', name: '云端 ID', voice: 'cloud' },
     ];
   });
   if (mobile) await page.setViewportSize({ width: 390, height: 844 });
@@ -137,9 +144,12 @@ test('mobile selection, dock and detail sample are separate actions; stale repli
   await page.selectOption('#dialog [data-service]', 'm:edge_tts');
   assert.match(await page.innerText('#dialog option:checked'), /不支持克隆/);
   await page.selectOption('#dialog [data-service]', 'm:minimax');
-  await page.click('#dialog [data-op=edit]');
-  assert.equal(await page.inputValue('#voiceRecording'), 'clip');
-  assert.match(await page.innerText('#sourceStatus'), /已关联.*cloud/);
+  assert.match(await page.innerText('#dialog [data-op=manage]'), /云端创建/);
+  await page.keyboard.press('Escape');
+  await page.click('[data-op=tones]');
+  await page.click('.tone-row:has-text("云端 ID") [data-op=edit]');
+  assert.equal(await page.inputValue('#voiceId'), 'cloud');
+  assert.equal(await page.isVisible('#voiceRecording'), false);
   await page.click('#saveVoice');
   await page.waitForFunction(() => calls.length === 3);
   const saved = await page.evaluate(() => calls.at(-1).body.voice_presets.at(-1));
@@ -203,58 +213,357 @@ test('manual IDs and explicit online directory results feed the same list; sampl
     ['preset', 'discover', 'preview_sample']);
 });
 
-test('the same recording can switch services without sending it or creating a second cloud ID', async t => {
+test('manual cross-service selection survives filters through preview, voice save and plan serialization', async t => {
   const page = await library(t);
-  assert.equal(await page.locator('.tone-row:has-text("云端 ID")').count(), 0);
-  await page.click('[data-op=recordings]');
+  await page.click('#myVoices');
+  await page.click('#filterTones');
+  await page.click('[data-filter=status][value=busy]');
+  await page.keyboard.press('Escape');
+  await page.click('#toneLibrary');
+  await page.click('#filterTones');
+  await page.click('[data-filter=source][value="m:direct"]');
+  await page.click('#toneFilters [name=used]');
+  await page.keyboard.press('Escape');
+  await page.click('[data-op=manual]');
+  await page.selectOption('#manualSource', 'm:fish_audio');
+  await page.fill('#manualId', 'added-fish');
+  await page.click('#dialog [data-a=ok]');
+  await page.waitForSelector('#toneDetail h3:has-text("added-fish")');
+  assert.match(await page.innerText('.tone-row[aria-current=true]'), /added-fish/);
+  assert.match(await page.innerText('.tone-row[aria-current=true]'), /Fish/);
+  assert.doesNotMatch(await page.innerText('#filterTones'), /[0-9]/);
+  assert.deepEqual(await page.evaluate(() => calls.map(c => c.body)), [
+    { action: 'preset', source: 'm:fish_audio', voice: 'added-fish', name: 'added-fish' },
+  ]);
+  await page.click('#scriptPlay');
+  await page.waitForSelector('.take-card');
   await page.click('#toneDetail [data-op=edit]');
-  await page.click('#toneSelect');
-  await page.waitForSelector('#toneApply:enabled');
-  assert.equal(await page.isVisible('#cloudCreate'), false);
-  assert.equal(await page.innerText('#toneApply'), '选用已关联音色');
-  await page.click('#toneApply');
-  await page.click('#model');
-  await page.click('[data-conn="m:fish_audio"]');
-  assert.equal(await page.inputValue('#voiceRecording'), 'clip');
-  assert.equal(await page.inputValue('#voiceId'), '');
-  assert.match(await page.innerText('#dialogHint'), /上传参考音频和原文/);
-  await page.click('#model');
-  await page.click('[data-conn="m:minimax"]');
-  assert.equal(await page.inputValue('#voiceId'), 'cloud');
-  assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action)), ['list']);
+  assert.equal(await page.inputValue('#voiceId'), 'added-fish');
+  await page.fill('#voice-name', '新声音');
+  await page.click('#saveVoice');
+  await page.waitForSelector('#toneDetail h3:has-text("新声音")');
+  assert.doesNotMatch(await page.innerText('#filterTones'), /[0-9]/);
+  const [, preview, save] = await page.evaluate(() => calls.map(c => c.body));
+  assert.deepEqual([preview.custom_tts_model.id, preview.voice_options.voice_id], ['fish_audio', 'added-fish']);
+  assert.deepEqual(save.voice_presets.map(v => [v.active_custom_tts_id, v.voice_id]),
+    [['direct', 'a'], ['fish_audio', 'added-fish']]);
+  assert.equal(save.voice_plans[0].preset_id, 'one');
 });
 
-test('replacing the key on one service keeps its presets but removes the old recording link immediately', async t => {
+test('mobile online choice clears only conflicting filters and never triggers synthesis', async t => {
+  const page = await library(t, true);
+  await page.click('#filterTones');
+  await page.click('[data-filter=source][value="m:edge_tts"]');
+  await page.click('#toneFilters [name=audio]');
+  await page.keyboard.press('Escape');
+  await page.click('[data-op=online]');
+  await page.selectOption('#librarySource', 'm:fish_audio');
+  await page.click('#onlineSearchBtn');
+  await page.click('.online-row .option-main');
+  await page.click('#toneApply');
+  await page.waitForSelector('.tone-row[aria-current=true]:has-text("在线样本")');
+  assert.match(await page.innerText('.tone-row[aria-current=true]'), /Fish/);
+  const filters = await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.tones')));
+  assert.equal(filters.source, '');
+  assert.equal(filters.audio, true);
+  assert.deepEqual(await page.evaluate(() => calls.filter(c => c.body.action !== 'list').map(c => c.body.action)),
+    ['discover']);
+});
+
+test('each explicit cloud creation produces an independent usable ID, even with the same recording', async t => {
+  const page = await library(t);
+  await page.click('#filterTones');
+  await page.click('[data-filter=source][value="m:direct"]');
+  await page.keyboard.press('Escape');
+  for (const n of [1, 2]) {
+    await page.click('[data-op=recordings]');
+    await page.selectOption('#toneDetail [data-service]', 'm:minimax');
+    await page.click('#toneDetail [data-op=manage]');
+    await page.waitForSelector('#cloudCreate:enabled');
+    assert.equal(await page.isVisible('#toneApply'), false);
+    await page.fill('#cloneName', '云端新音色' + n);
+    await page.click('#cloudCreate');
+    await page.waitForSelector('#toneApply:enabled');
+    assert.equal(await page.inputValue('#libraryValue'), 'cloud-' + n);
+    await page.click('#toneApply');
+    await page.waitForSelector('#toneDetail h3:has-text("云端新音色' + n + '")');
+    assert.equal(await page.innerText('#toneDetail .tone-code span'), 'cloud-' + n);
+    assert.equal(await page.locator('.tone-row:has-text("云端新音色")').count(), n);
+  }
+  assert.equal(await page.locator('.tone-row:has-text("云端 ID")').count(), 1);
+  assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action)), ['list', 'read', 'clone', 'list', 'read', 'clone']);
+  await page.click('#toneDetail [data-op=edit]');
+  assert.equal(await page.inputValue('#voiceId'), 'cloud-2');
+  await page.click('#model');
+  await page.click('[data-conn="m:fish_audio"]');
+  assert.equal(await page.inputValue('#voiceId'), '');
+  assert.equal(await page.isVisible('#voiceRecording'), false);
+  await page.click('#model');
+  await page.click('[data-conn="m:minimax"]');
+  assert.equal(await page.inputValue('#voiceId'), 'cloud-2');
+  await page.click('#dialog .action [data-a=cancel]');
+  await page.click('#toneDetail [data-op=remove]');
+  await page.click('#editOK');
+  await page.click('#closeLibrary');
+  await page.waitForSelector('#cloneManager', { state: 'detached' });
+  assert.equal(await page.locator('.tone-row:has-text("cloud-2")').count(), 0);
+  assert.equal(await page.locator('.tone-row:has-text("cloud-1")').count(), 1);
+});
+
+test('a pending clone shows the returned ID without offering a previous selection', async t => {
+  const page = await library(t);
+  await page.click('[data-op=recordings]');
+  await page.selectOption('#toneDetail [data-service]', 'm:minimax');
+  await page.click('#toneDetail [data-op=manage]');
+  await page.click('#cloudCreate:enabled');
+  await page.waitForSelector('#toneApply:enabled');
+  assert.equal(await page.inputValue('#libraryValue'), 'cloud-1');
+  await page.evaluate(() => { window.pending = true; });
+  await page.click('#clips');
+  await page.click('#cloudCreate:enabled');
+  await page.waitForSelector('[aria-label="待确认的音色 ID"]');
+  assert.equal(await page.inputValue('[aria-label="待确认的音色 ID"]'), 'cloud-2');
+  assert.equal(await page.inputValue('#libraryValue'), '');
+  assert.equal(await page.isVisible('#toneApply'), false);
+  assert.equal(await page.evaluate(() => calls.filter(c => c.body.action === 'clone').length), 2);
+});
+
+test('changing the key and model keeps the saved ID and never assigns it to a recording', async t => {
   const page = await openSettings(t, fixture, false, config => {
     Object.assign(config.config.custom_tts_models[0], {
       protocol: 'elevenlabs', model: 'eleven_multilingual_v2', base_url: 'https://api.elevenlabs.io/v1',
     });
     config.audio_profiles.elevenlabs = { formats: ['mp3'], rates: [0], cloning: 'cloud' };
-    config.clone_targets = { direct: 'account-a' };
+    config.routing.voice_presets[0].voice_id = 'existing-id';
     config.library = [
       { id: 'clip', name: '录音', mime: 'audio/wav', size: 876 },
-      { id: 'link', source: 'm:direct', name: '旧音色', voice: 'private-A', recording_id: 'clip',
-        clone_protocol: 'elevenlabs', clone_model: 'eleven_multilingual_v2', clone_target: 'account-a' },
+      { id: 'preset', source: 'm:direct', name: '旧音色', voice: 'existing-id' },
     ];
   });
   await page.click('[data-page=studio]');
-  await page.click('[data-op=recordings]');
-  assert.match(await page.innerText('#toneDetail'), /private-A/);
   await page.click('#myServices');
   await page.click('[data-service="m:direct"] [data-edit]');
-  await page.fill('#key', 'account-b-key');
+  await page.fill('#key', 'rotated-key');
+  await page.selectOption('#catalog', 'eleven_flash_v2_5');
   await page.click('#dialog .action [data-a=ok]');
   await page.waitForSelector('#sync[data-state=saved]', { state: 'attached' });
   await page.click('#toneLibrary');
-  assert.doesNotMatch(await page.innerText('#toneDetail'), /private-A/);
+  await page.waitForSelector('.tone-row:has-text("旧音色")');
+  await page.click('[data-op=recordings]');
+  assert.doesNotMatch(await page.innerText('#toneDetail'), /existing-id/);
   assert.match(await page.innerText('#toneDetail [data-op=manage]'), /云端创建/);
+  await page.click('#myVoices');
+  assert.match(await page.innerText('#toneDetail'), /existing-id/);
+  const calls = await page.evaluate(() => window.calls);
+  assert.deepEqual(calls.map(c => c.body.action || c.endpoint), ['config/save', 'discover']);
+  assert.deepEqual(calls[1].body, { action: 'discover', source: 'm:direct', config_revision: 'plans' });
+  assert.equal(calls[0].body.custom_tts_models[0].model, 'eleven_flash_v2_5');
+  assert.equal(calls[0].body.custom_tts_models[0].api_key, 'rotated-key');
+  assert.equal(calls[0].body.voice_presets[0].voice_id, 'existing-id');
+  assert.equal(calls[0].body.voice_plans[0].preset_id, 'one');
+});
+
+test('rotating a key refreshes just that directory from its first page through either editor', async t => {
+  const page = await openSettings(t, fixture, false, config => {
+    Object.assign(config.config.custom_tts_models[0], { protocol: 'elevenlabs', model: 'eleven_multilingual_v2' });
+    config.tts_providers = [{ id: 'direct', protocol: 'elevenlabs', model: 'eleven_multilingual_v2', revision: 'host' }];
+    config.audio_profiles.elevenlabs = { formats: ['mp3'], rates: [0], cloning: 'cloud' };
+    config.library = [{ id: 'keep', source: 'm:direct', name: '手动预设', voice: 'kept' }];
+  });
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    let saves = 0;
+    api.apiPost = async (endpoint, body) => {
+      if (endpoint === 'config/save') {
+        const result = await post(endpoint, body);
+        return { ...result, revision: { ...result.revision, body: 'saved-' + ++saves } };
+      }
+      if (body.action !== 'discover') return post(endpoint, body);
+      calls.push({ endpoint, body: structuredClone(body) });
+      if (body.source === 'p:direct') return { items: [{ name: '其他服务', voice: 'other' }] };
+      const generation = saves;
+      if (generation === 1) await new Promise(resolve => { window.finishFirst = resolve; });
+      return { items: [{ voice: 'id-' + generation + '-' + body.page, name: '目录' + generation }],
+        has_more: body.page === 0, next_page: 1 };
+    };
+  });
+  await page.click('[data-page=studio]');
+  await page.click('[data-op=online]');
+  await page.selectOption('#librarySource', 'p:direct');
+  await page.click('#onlineSearchBtn:enabled');
+  await page.waitForSelector('.online-row');
+  await page.selectOption('#librarySource', 'm:direct');
+  await page.fill('#toneSearch', '查询词');
+  await page.selectOption('#onlineLang', 'zh');
+  await page.click('#onlineSearchBtn:enabled');
+  await page.click('.online-more');
+  await page.waitForSelector('.online-row:nth-child(2)');
+  await page.click('#closeLibrary');
+  await page.waitForSelector('.tone-row:has-text("其他服务")');
+  await page.click('#myServices');
+  await page.click('#toneLibrary');
+  assert.equal(await page.locator('.tone-row:has-text("目录0")').count(), 2);
+  await page.click('.tone-row:has-text("手动预设") [data-op=edit]');
+  await page.click('#dialog .connection [data-a=modify]');
+  await page.fill('#key', 'first-rotation');
+  await page.click('#dialog .action [data-a=ok]');
+  await page.waitForFunction(() => !!window.finishFirst);
+  await page.click('#dialog .action [data-a=cancel]');
+  await page.waitForSelector('#dialog', { state: 'hidden' });
+  await page.waitForSelector('.tone-row:has-text("目录0")', { state: 'detached' });
+  await page.click('#myServices');
+  await page.click('[data-service="m:direct"] [data-edit]');
+  await page.fill('#key', 'second-rotation');
+  await page.click('#dialog .action [data-a=ok]');
+  await page.click('#toneLibrary');
+  await page.waitForSelector('.tone-row:has-text("目录2")');
+  await page.evaluate(() => finishFirst());
+  await page.click('#myServices');
+  await page.click('#toneLibrary');
+  const rows = await page.innerText('#toneRows');
+  assert.match(rows, /手动预设/);
+  assert.match(rows, /其他服务/);
+  assert.match(rows, /目录2/);
+  assert.doesNotMatch(rows, /目录0|目录1/);
+  const calls = await page.evaluate(() => window.calls.filter(c => c.body.action !== 'list'));
+  assert.deepEqual(calls.map(c => c.body.action || c.endpoint), [
+    'discover', 'discover', 'discover', 'config/save', 'discover', 'config/save', 'discover',
+  ]);
+  assert.equal(calls[0].body.host_revision, 'host');
+  assert.equal(calls[1].body.query, '查询词');
+  assert.equal(calls[1].body.language, 'zh');
+  assert.equal(calls[2].body.page, 1);
+  assert.equal(calls[1].body.config_revision, 'plans');
+  assert.equal(calls[2].body.config_revision, 'plans');
+  assert.deepEqual(calls[4].body, { ...calls[1].body, config_revision: 'saved-1' });
+  assert.deepEqual(calls[6].body, { ...calls[1].body, config_revision: 'saved-2' });
+});
+
+async function openCommunity(t) {
+  const page = await openSettings(t, fixture, false, config => {
+    Object.assign(config.config.custom_tts_models[0], { protocol: 'elevenlabs', model: 'eleven_multilingual_v2' });
+    config.audio_profiles.elevenlabs = { formats: ['mp3'], rates: [0], cloning: 'cloud' };
+    config.library = [];
+  });
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    api.apiPost = async (endpoint, body) => {
+      if (body.action === 'add_shared') return { target_changed: true, voice: 'original-id' };
+      const result = await post(endpoint, body);
+      if (body.action !== 'discover') return result;
+      if (body.page === 1) return { conflict: true };
+      return { items: [{ voice: 'public', name: '社区音色', can_add: true, public_owner_id: 'owner' }],
+        has_more: true, next_page: 1 };
+    };
+  });
+  await page.click('[data-page=studio]');
+  await page.click('[data-op=online]');
+  await page.fill('#toneSearch', '示例词');
+  await page.click('#onlineSearchBtn:enabled');
+  await page.waitForSelector('.online-row');
+  return page;
+}
+
+test('a stale page drops the previous search and directory on a pagination conflict', async t => {
+  const page = await openCommunity(t);
+  await page.click('.online-more');
+  await page.waitForSelector('.tone-error:has-text("刷新页面")');
+  assert.equal(await page.inputValue('#toneSearch'), '');
+  assert.equal(await page.locator('.online-row, .online-more').count(), 0);
+  await page.click('#closeLibrary');
+  await page.waitForSelector('#cloneManager', { state: 'detached' });
+  assert.doesNotMatch(await page.innerText('#toneRows'), /社区音色/);
+});
+
+test('a shared ID from a replaced connection is copyable without replacing the selection', async t => {
+  const page = await openCommunity(t);
+  await page.fill('#idField input', 'my-choice');
+  await page.click('.online-add-account');
+  await page.waitForSelector('.tone-msg:has-text("连接已变更")');
+  assert.equal(await page.inputValue('.tone-msg input[readonly]'), 'original-id');
+  assert.equal(await page.inputValue('#idField input'), 'my-choice');
+  assert.doesNotMatch(await page.innerText('.tone-msg'), /本地保存失败/);
+});
+
+test('a pending key cannot query the old directory and a failed refresh does not undo the save', async t => {
+  const page = await openSettings(t, fixture, false, config => {
+    Object.assign(config.config.custom_tts_models[0], { protocol: 'elevenlabs', model: 'eleven_multilingual_v2' });
+    config.audio_profiles.elevenlabs = { formats: ['mp3'], rates: [0], cloning: 'cloud' };
+    config.library = [{ id: 'keep', source: 'm:direct', name: '手动预设', voice: 'kept' }];
+  });
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    api.apiPost = async (route, body) => {
+      if (route === 'config/save') await new Promise(resolve => { window.ack = resolve; });
+      const result = await post(route, body);
+      return body.action === 'discover' ? { error: '无法连接' } : result;
+    };
+  });
+  await page.click('[data-page=studio]');
+  await page.click('#myServices');
+  await page.click('[data-service="m:direct"] [data-edit]');
+  await page.fill('#key', 'replacement');
+  await page.click('#dialog .action [data-a=ok]');
+  await page.waitForFunction(() => !!window.ack);
+  await page.click('#toneLibrary');
+  await page.click('[data-op=online]');
+  await page.click('#onlineSearchBtn:enabled');
+  await page.waitForSelector('.tone-error:has-text("请先保存语音服务")');
+  assert.equal(await page.evaluate(() => calls.some(c => c.body.action === 'discover')), false);
+  await page.click('#closeLibrary');
+  await page.evaluate(() => ack());
+  await page.waitForSelector('#toast:has-text("在线音色刷新失败")');
+  assert.equal(await page.getAttribute('#sync', 'data-state'), 'saved');
+  assert.match(await page.innerText('#toneRows'), /手动预设/);
+  assert.equal(await page.evaluate(() => calls.filter(c => c.body.action === 'discover').length), 1);
+});
+
+test('a hosted clone dialog keeps its opening revision even when a save supplies a newer provider', async t => {
+  const page = await openSettings(t, fixture, false, config => {
+    config.tts_providers = [{ id: 'host', protocol: 'elevenlabs', model: 'eleven_multilingual_v2', revision: 'initial' }];
+    config.audio_profiles.elevenlabs = { formats: ['mp3'], rates: [0], cloning: 'cloud' };
+    config.library = [{ id: 'clip', name: '录音', mime: 'audio/wav', size: 192044 }];
+  });
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    api.apiPost = async (route, body) => {
+      if (route === 'config/save') {
+        const result = await post(route, body);
+        const { tts_providers } = await api.apiGet('config');
+        tts_providers[0].revision = 'updated';
+        await new Promise(resolve => { window.ack = resolve; });
+        return { ...result, tts_providers };
+      }
+      if (body.action === 'clone' && body.host_revision !== 'updated') {
+        calls.push({ endpoint: route, body });
+        throw Error('托管服务已变更，请刷新页面后重新选择');
+      }
+      return post(route, body);
+    };
+  });
+  await page.click('[data-page=studio]');
+  await page.click('#myServices');
+  await page.click('[data-service="m:direct"] [data-edit]');
+  await page.fill('#m-name', '修改名称');
+  await page.click('#dialog .action [data-a=ok]');
+  await page.waitForFunction(() => !!window.ack);
+  await page.click('#toneLibrary');
+  await page.click('[data-op=recordings]');
+  await page.selectOption('#toneDetail [data-service]', 'p:host');
   await page.click('#toneDetail [data-op=manage]');
   await page.waitForSelector('#cloudCreate:enabled');
-  assert.equal(await page.isVisible('#toneApply'), false);
+  await page.evaluate(() => ack());
+  await page.waitForSelector('#sync[data-state=saved]', { state: 'attached' });
+  await page.click('#cloudCreate');
+  await page.waitForSelector('.tone-msg:has-text("托管服务已变更")');
   await page.click('#closeLibrary');
-  await page.click('[data-op=tones]');
-  await page.waitForSelector('.tone-row:has-text("旧音色")');
-  assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action || c.endpoint)), ['config/save', 'list']);
+  await page.click('#toneDetail [data-op=manage]');
+  await page.click('#cloudCreate:enabled');
+  await page.waitForSelector('#toneApply:enabled');
+  const sent = await page.evaluate(() => calls.filter(c => ['read', 'clone'].includes(c.body.action))
+    .map(c => [c.body.action, c.body.source, c.body.host_revision]));
+  assert.deepEqual(sent, [['read', 'p:host', 'initial'], ['clone', 'p:host', 'initial'],
+    ['read', 'p:host', 'updated'], ['clone', 'p:host', 'updated']]);
 });
 
 test('remote GPT-SoVITS accepts a server path only, switching from local cannot carry a recording', async t => {

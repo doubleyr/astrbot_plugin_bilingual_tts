@@ -1,4 +1,5 @@
 import { flushChanges } from './sync.js';
+import { updateProviders } from './voice-directory.js';
 import {
   $,
   action,
@@ -493,7 +494,7 @@ function chooseTargets(p, create, initialTab) {
       if (!btn.isConnected || !dialog.open) return;
       mergeTargets(data);
       state.users = data.users || [];
-      state.providers = data.tts_providers;
+      updateProviders(data.tts_providers);
       state.plans.forEach(refresh);
       update();
       btn.textContent = '已刷新';

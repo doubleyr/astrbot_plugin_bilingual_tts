@@ -28,6 +28,7 @@ export const viewState = {
   dialogBack: undefined,
   dockExpanded: false,
   refreshServices: null,
+  refreshTones: null,
   audition: null,
   desk: null,
   generation: 0,

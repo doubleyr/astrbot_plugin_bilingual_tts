@@ -11,16 +11,16 @@ import { bounded, bridge } from './bridge.js';
 import { mountAudition } from './audition.js';
 import { serviceEntries } from './connections.js';
 import { openLibrary, supportsDiscovery } from './library.js';
-import { buildCatalog, previewVoice, recordingFor, recordingKey, toneKey, toneServices } from './tones.js';
-import { cloneOptions, filterLabel, matchesRow, openFilters, resetFilters, tabState } from './tone-filters.js';
+import { buildCatalog, previewVoice, recordingKey, toneKey, toneServices } from './tones.js';
+import { cloneOptions, filterLabel, matchesRow, openFilters, resetFilters, revealRow, tabState } from './tone-filters.js';
 import { refresh } from './plans.js';
+import { directories } from './voice-directory.js';
 
 export { chooseSound } from './voices.js';
 export { editVoice, endSample };
 
 const compact = matchMedia('(max-width: 860px)');
 const tabs = { tones: tabState('tones'), recordings: tabState('recordings'), voices: tabState('voices') };
-const remote = new Map();
 let tab = 'tones';
 let libraryTab = 'tones';
 let services, catalog, matches, selected, audition;
@@ -42,6 +42,7 @@ export function closeStudio() {
   releasePlayer();
   $('#toneFilters')?.close();
   viewState.refreshServices = null;
+  viewState.refreshTones = null;
   viewState.desk = null;
   viewState.dockExpanded = false;
   studio.onclick = null;
@@ -73,7 +74,6 @@ function bindTabs() {
 
 function showServices() {
   closeStudio();
-  remote.clear();
   studio.innerHTML = `<div class="studio-wrap">${header(true)}<div id="serviceDesk"></div></div>`;
   bindTabs();
   viewState.refreshServices = mountServices;
@@ -82,16 +82,14 @@ function showServices() {
 }
 
 export function selectSavedVoice(id) {
-  tabs.voices.selection = id;
-  tabs.voices.query = '';
-  tabs.voices.scroll = 0;
+  tabs.voices.reveal = id;
   tab = 'voices';
 }
 
 function binding(row) {
   const options = cloneOptions(row, view().filters);
   return options.find(b => b.service.key === view().cloneService) ||
-    options.find(b => b.kind === 'linked') || options.find(b => b.kind === 'instant') ||
+    options.find(b => b.kind === 'instant') ||
     options.find(b => b.kind !== 'unsupported') || options[0];
 }
 
@@ -173,7 +171,7 @@ function renderList() {
 }
 
 function detailHeader(row) {
-  const id = row.voice?.voice_id || row.id || (row.clip && binding(row)?.tone?.voice_id);
+  const id = row.voice?.voice_id || row.id;
   const item = row.clip || row.preset;
   const manage = item?.id ? button('rename', 'pen', '改名', 'link') + button('remove', 'bin', '删除', 'link') : '';
   const media = row.clip ? button('sample', 'play', '播放原声', 'btn') :
@@ -364,9 +362,7 @@ function manualTone() {
       if (!data?.items) throw Error();
       state.library = data.items;
       if (!save.isConnected) return displayVoice();
-      tabs.tones.query = '';
-      tabs.tones.scroll = 0;
-      tabs.tones.selection = toneKey(source, voice);
+      tabs.tones.reveal = toneKey(source, voice);
       dialog.close();
     } catch {
       if (save.isConnected) {
@@ -387,27 +383,19 @@ function manageLibrary(row, action, online = false) {
   openLibrary({
     source: source || first?.key, online, clips: clones(), selected: row?.clip?.id, voice: row?.id,
     manage: action && { id: (row.clip || row.preset).id, action },
-    results(key, items) { remote.set(key, items.slice()); },
+    results(key, items, query) { directories.set(key, { items: items.slice(), query }); },
     uploaded(id) {
-      tabs.recordings.selection = recordingKey(id);
-      tabs.recordings.query = '';
-      tabs.recordings.scroll = 0;
+      tabs.recordings.reveal = recordingKey(id);
     },
     choose(key, id) {
-      const service = services.find(s => s.key === key);
-      const recording = recordingFor({ ...service?.ref, voice_id: id });
-      if (recording) {
-        tab = libraryTab = 'recordings';
-        tabs.recordings.query = '';
-        tabs.recordings.selection = recordingKey(recording);
-        tabs.recordings.cloneService = key;
-        return;
-      }
-      const items = remote.get(key) || [];
-      if (!items.some(item => item.voice === id)) remote.set(key, [...items, { voice: id }]);
+      const entry = directories.get(key);
+      const items = entry?.items || [];
+      // Keep a typed, unsaved ID visible without caching a second copy of a saved preset.
+      const saved = state.library.some(item => item.source === key && item.voice === id);
+      if (!saved && !items.some(item => item.voice === id))
+        directories.set(key, { ...entry, items: [...items, { voice: id }] });
       tab = libraryTab = 'tones';
-      tabs.tones.query = '';
-      tabs.tones.selection = toneKey(key, id);
+      tabs.tones.reveal = toneKey(key, id);
     },
     close: displayVoice,
   });
@@ -417,11 +405,14 @@ export function displayVoice() {
   if (viewState.page !== 'studio' || $('#serviceDesk') || dialog.open || $('#cloneManager')) return;
   releasePlayer();
   services = toneServices(serviceEntries());
-  catalog = buildCatalog(services, remote);
+  catalog = buildCatalog(services, directories);
   const v = view();
   if (v.filters.source && !services.some(s => s.key === v.filters.source)) v.filters.source = '';
+  const reveal = v.reveal && catalog[tab].find(row => row.key === v.reveal);
+  v.reveal = '';
+  if (reveal) revealRow(tab, v, reveal);
   if (mine() && !v.selection) v.selection = state.voices[state.test.voice]?.id;
-  const searchLabel = mine() ? '搜索声音、音色或方案' : clones() ? '搜索克隆音色、关联 ID' : '搜索音色、语言或 ID';
+  const searchLabel = mine() ? '搜索声音、音色或方案' : clones() ? '搜索录音名称' : '搜索音色、语言或 ID';
   const online = !mine() && !clones() && services.some(s => supportsDiscovery(s.protocol));
   const management = clones() ? button('upload', 'plus', '上传录音') : button('manual', 'hash', '手动添加');
   studio.innerHTML = `${header()}<div class="catalog">
@@ -473,9 +464,15 @@ export function displayVoice() {
     }
   };
   renderList();
-  viewState.refreshServices = () => {
-    remote.clear();
-    displayVoice();
+  if (reveal) $('#toneRows [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+  viewState.refreshServices = displayVoice;
+  viewState.refreshTones = source => {
+    if (tab !== 'tones' || dialog.open || $('#cloneManager')) return;
+    catalog = buildCatalog(services, directories);
+    // Rebuilding the list must not stop an audition on another service.
+    if (selected && selected.service.key !== source)
+      selected = catalog.tones.find(row => row.key === selected.key);
+    renderList();
   };
 }
 
