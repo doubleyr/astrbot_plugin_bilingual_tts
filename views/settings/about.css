@@ -22,6 +22,7 @@
 #about details { border-bottom: 1px solid var(--border); }
 #about details:first-of-type { margin-top: 8px; }
 #about details[open] { padding-bottom: 16px; }
+#about .output-guide { text-wrap: balance; }
 #about summary {
   display: flex;
   align-items: center;

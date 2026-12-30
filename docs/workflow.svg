@@ -94,15 +94,15 @@
   <text x="556" y="411" text-anchor="end" class="sub-muted">合成失败时保留正文</text>
 
   <rect x="44" y="425" width="248" height="60" rx="10" fill="url(#accentEmerald)" stroke="#10b981" />
-  <text x="168" y="450" text-anchor="middle" class="title">文字优先</text>
-  <text x="168" y="471" text-anchor="middle" class="sub">合成后先发文字，再发语音</text>
+  <text x="168" y="450" text-anchor="middle" class="title">文字在前</text>
+  <text x="168" y="471" text-anchor="middle" class="sub">等语音合成后，先发文字，再发语音</text>
   <rect x="308" y="425" width="248" height="60" rx="10" fill="url(#accentEmerald)" stroke="#10b981" />
-  <text x="432" y="450" text-anchor="middle" class="title">语音优先</text>
-  <text x="432" y="471" text-anchor="middle" class="sub">合成后先发语音，再发文字</text>
+  <text x="432" y="450" text-anchor="middle" class="title">语音在前</text>
+  <text x="432" y="471" text-anchor="middle" class="sub">等语音合成后，先发语音，再发文字</text>
   <rect x="44" y="501" width="248" height="60" rx="10" fill="url(#accentEmerald)" stroke="#10b981" />
   <text x="168" y="526" text-anchor="middle" class="title">独立发送</text>
-  <text x="168" y="547" text-anchor="middle" class="sub">文字不等合成，谁先准备好就先发谁</text>
+  <text x="168" y="547" text-anchor="middle" class="sub" textLength="224">文字和语音互不等待，谁先准备好就先发谁</text>
   <rect x="308" y="501" width="248" height="60" rx="10" fill="url(#accentEmerald)" stroke="#10b981" />
   <text x="432" y="526" text-anchor="middle" class="title">仅发语音</text>
-  <text x="432" y="547" text-anchor="middle" class="sub">确认语音发送成功后才省去正文</text>
+  <text x="432" y="547" text-anchor="middle" class="sub">只发语音，失败时自动回退到文字</text>
 </svg>

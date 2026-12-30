@@ -205,7 +205,9 @@ test('turn list shows evidence and result first, with expandable detail and scop
   assert.equal(await rows.count(), 1);
   await rows.first().locator('summary').click();
   await rows.first().locator('[data-copy-turn]').click();
-  assert.match(await page.evaluate(() => window.copied), /门槛 3[\s\S]*评分 2/);
+  const copied = await page.evaluate(() => window.copied);
+  assert.match(copied, /文字在前/);
+  assert.match(copied, /门槛 3[\s\S]*评分 2/);
   await page.click('[data-export]');
   await page.waitForFunction(() => window.downloaded);
   assert.deepEqual(await page.evaluate(() => window.downloaded.recent.map(r => r.id)), [8]);
