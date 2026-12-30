@@ -6,6 +6,8 @@ const { openSettings } = require('./settings-fixture.cjs');
 function fixture(config) {
   const header = atob('UklGRmQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUADAAA=');
   const audio = btoa(header + '\0'.repeat(832));
+  // Twelve seconds of silent mono WAV for duration checks and ongoing playback.
+  const recording = () => btoa(atob('UklGRiTuAgBXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQDuAgA=') + '\0'.repeat(192000));
   window.calls = [];
   window.AstrBotPluginView = {
     ready: async () => {},
@@ -16,17 +18,19 @@ function fixture(config) {
         return { saved: true, revision: config.revision, access: { enable: true } };
       if (endpoint === 'tts/preview') {
         if (window.hold) await new Promise(resolve => { window.finishRequest = resolve; });
-        return { audio_base64: audio, mime: 'audio/wav' };
+        return { audio_base64: window.longPreview ? recording() : audio, mime: 'audio/wav' };
       }
       if (endpoint !== 'library') throw Error(endpoint);
       if (body.action === 'discover') return { items: [{
         voice: 'remote', name: '在线样本', preview_url: 'https://sample.invalid/audio',
       }] };
       if (body.action === 'preview_sample') return { audio, mime: 'audio/wav' };
-      if (body.action === 'read') {
-        // Twelve seconds of silent mono WAV at 8 kHz for the browser's duration check.
-        const wav = atob('UklGRiTuAgBXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQDuAgA=');
-        return { audio: btoa(wav + '\0'.repeat(192000)), mime: 'audio/wav' };
+      if (body.action === 'read') return { audio: recording(), mime: 'audio/wav' };
+      if (body.action === 'upload') {
+        if (window.failUpload) return { error: '上传失败' };
+        const id = 'new-clip';
+        config.library.unshift({ id, name: body.name, mime: 'audio/wav', size: atob(body.audio).length });
+        return { id, items: structuredClone(config.library) };
       }
       if (body.action === 'clone') {
         const voice = 'cloud-' + calls.filter(c => c.body.action === 'clone').length;
@@ -46,6 +50,7 @@ async function library(t, mobile = false) {
   const page = await openSettings(t, fixture, false, config => {
     for (const [protocol, name, cloning] of [
       ['edge_tts', 'Edge TTS', 'none'], ['fish_audio', 'Fish', 'instant'], ['minimax', '云服务', 'cloud'],
+      ['mimo', 'MiMo', 'instant'],
     ]) {
       config.config.custom_tts_models.push({ id: protocol, name, protocol, model: 'model' });
       config.audio_profiles[protocol] = { formats: ['mp3'], rates: [0], speed: true, cloning };
@@ -117,6 +122,185 @@ test('live filters survive dismissal, tab switches and reload without persisting
   assert.equal(await page.inputValue('#findTone'), '');
   assert.equal(await page.inputValue('#scriptText'), '');
   assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
+test('filtering out the playing tone keeps its panel and playback even with zero results', async t => {
+  const page = await library(t);
+  await page.click('.tone-pick:has-text("第二项")');
+  await page.fill('#scriptText', '连续试听');
+  await page.evaluate(() => { window.longPreview = true; });
+  await page.click('#scriptPlay');
+  await page.waitForFunction(() => document.querySelector('.preview-wave input').valueAsNumber > 0);
+  const panel = await page.$('#auditionStage');
+  await page.click('#filterTones');
+  await page.click('[data-filter=source][value="m:direct"]');
+  assert.ok(await page.locator('.tone-row').count() > 0);
+  assert.equal(await page.locator('.tone-row[aria-current=true]').count(), 0);
+  assert.equal(await page.innerText('#toneDetail h3'), '第二项');
+  await page.click('#toneFilters [name=audio]');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.tone-row').count(), 0);
+  assert.ok(await panel.isVisible());
+  assert.match(await page.innerText('#scriptPlay'), /暂停/);
+  const progress = await page.inputValue('.preview-wave input');
+  await page.waitForFunction(p => document.querySelector('.preview-wave input').valueAsNumber > p, Number(progress));
+  await page.click('.catalog-empty [data-op=reset]');
+  assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '第二项');
+  assert.equal(await page.inputValue('#scriptText'), '连续试听');
+  assert.ok(await panel.isVisible());
+  assert.match(await page.innerText('#scriptPlay'), /暂停/);
+  await page.click('.tone-pick:has-text("第一项")');
+  assert.equal(await page.innerText('#toneDetail h3'), '第一项');
+  assert.deepEqual(await page.evaluate(() => calls.map(c => c.endpoint)), ['tts/preview']);
+});
+
+test('mobile search and filters keep the pending audition and its target until an explicit selection', async t => {
+  const page = await library(t, true);
+  await page.click('.tone-pick:has-text("第二项")');
+  await page.evaluate(() => { window.hold = true; });
+  await page.click('#scriptPlay');
+  await page.waitForFunction(() => !!window.finishRequest);
+  await page.fill('#findTone', '第一项');
+  assert.equal(await page.innerText('.listen-title strong'), '第二项');
+  await page.click('#filterTones');
+  await page.click('[data-filter=source][value="m:fish_audio"]');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.tone-row').count(), 0);
+  assert.ok(await page.isVisible('#scriptPlay:disabled'));
+  await page.evaluate(() => finishRequest());
+  await page.click('#dockToggle');
+  await page.waitForSelector('.take-card');
+  assert.equal(await page.innerText('.take-card strong'), '第二项');
+  await page.click('#dockToggle');
+  await page.click('[data-op=reset]');
+  assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '第二项');
+  assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.custom_tts_model.id)), ['fish_audio']);
+});
+
+test('filtering saved voices down to none keeps the current voice for the next preview', async t => {
+  const page = await library(t);
+  await page.click('#myVoices');
+  await page.fill('#scriptText', '第一段');
+  await page.click('#scriptPlay');
+  await page.waitForSelector('.take-card');
+  const panel = await page.$('#auditionStage');
+  await page.click('#filterTones');
+  await page.click('[data-filter=status][value=free]');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.tone-row').count(), 0);
+  assert.ok(await panel.isVisible());
+  await page.fill('#scriptText', '第二段');
+  await page.click('#scriptPlay');
+  await page.waitForSelector('.take-card:nth-child(2)');
+  assert.deepEqual(await page.evaluate(() => calls.map(({ endpoint, body }) =>
+    [endpoint, body.text, body.custom_tts_model.id, body.voice_options.voice_id])), [
+    ['tts/preview', '第一段', 'direct', 'a'], ['tts/preview', '第二段', 'direct', 'a'],
+  ]);
+});
+
+test('filtering recordings leaves the selected clone service intact until the row is picked', async t => {
+  const page = await library(t);
+  await page.click('[data-op=recordings]');
+  const panel = await page.$('#auditionStage');
+  await page.click('#filterTones');
+  await page.click('[data-filter=source][value="m:minimax"]');
+  await page.keyboard.press('Escape');
+  assert.match(await page.innerText('.tone-row'), /云端创建/);
+  assert.ok(await panel.isVisible());
+  assert.equal(await page.inputValue('#toneDetail [data-service]'), 'm:fish_audio');
+  await page.click('#scriptPlay');
+  await page.waitForSelector('.take-card');
+  await page.click('#toneDetail [data-op=edit]');
+  assert.match(await page.innerText('#model'), /Fish/);
+  await page.click('#dialog .action [data-a=cancel]');
+  await page.click('.tone-pick');
+  assert.equal(await page.inputValue('#toneDetail [data-service]'), 'm:minimax');
+  assert.equal(await page.isVisible('#scriptPlay'), false);
+  await page.selectOption('#toneDetail [data-service]', 'm:fish_audio');
+  assert.ok(await page.isVisible('#scriptPlay'));
+  assert.equal(await page.locator('.tone-row[aria-current=true]').count(), 0);
+  assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.custom_tts_model.id)), ['fish_audio']);
+
+  // A fresh page has only the saved filter, with no previous selection to preserve.
+  await page.reload();
+  await page.click('[data-op=recordings]');
+  assert.equal(await page.inputValue('#toneDetail [data-service]'), 'm:minimax');
+  assert.match(await page.innerText('.tone-row[aria-current=true]'), /云端创建/);
+});
+
+async function uploadRecording(page, message = '已上传并选中') {
+  await page.fill('#clipName', '新录音');
+  await page.setInputFiles('#clipInput', {
+    name: 'sample.wav', mimeType: 'audio/wav',
+    buffer: Buffer.from('UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==', 'base64'),
+  });
+  await page.waitForSelector('#cloneManager .tone-msg:has-text("' + message + '")');
+}
+
+test('uploading from a filtered recording list selects the new clip on the displayed cloud service', async t => {
+  const page = await library(t);
+  await page.click('[data-op=recordings]');
+  await page.selectOption('#toneDetail [data-service]', 'm:mimo');
+  await page.click('#filterTones');
+  await page.click('[data-filter=source][value="m:minimax"]');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.inputValue('#toneDetail [data-service]'), 'm:mimo');
+  await page.click('[data-op=upload]');
+  assert.equal(await page.inputValue('#librarySource'), 'm:minimax');
+  await uploadRecording(page);
+  await page.click('#closeLibrary');
+  await page.waitForSelector('#toneDetail h3:has-text("新录音")');
+  assert.equal(await page.inputValue('#toneDetail [data-service]'), 'm:minimax');
+  assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '新录音');
+  assert.match(await page.innerText('#toneDetail [data-op=manage]'), /云端创建/);
+  assert.equal(await page.isVisible('#scriptPlay'), false);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.recordings')).source), 'm:minimax');
+  assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action)), ['list', 'upload']);
+});
+
+test('switching service in the upload dialog keeps compatible filters and previews the exact new recording', async t => {
+  const page = await library(t);
+  await page.click('[data-op=recordings]');
+  await page.selectOption('#toneDetail [data-service]', 'm:minimax');
+  await page.click('#filterTones');
+  await page.click('[data-filter=source][value="m:fish_audio"]');
+  await page.click('[data-filter=status][value=ready]');
+  await page.keyboard.press('Escape');
+  await page.click('[data-op=upload]');
+  assert.equal(await page.inputValue('#librarySource'), 'm:fish_audio');
+  await page.selectOption('#librarySource', 'm:mimo');
+  await uploadRecording(page);
+  await page.click('#doneLibrary');
+  await page.waitForSelector('#toneDetail h3:has-text("新录音")');
+  assert.equal(await page.inputValue('#toneDetail [data-service]'), 'm:mimo');
+  assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '新录音');
+  const filters = await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.recordings')));
+  assert.deepEqual([filters.source, filters.status], ['', 'ready']);
+  await page.click('#scriptPlay');
+  await page.waitForSelector('.take-card');
+  assert.deepEqual(await page.evaluate(() => calls.map(({ endpoint, body }) =>
+    body.action || [endpoint, body.custom_tts_model.id, body.voice_options.sample_id])),
+    ['list', 'list', 'upload', ['tts/preview', 'mimo', 'new-clip']]);
+});
+
+test('failed or deleted uploads leave the previous recording and service selected', async t => {
+  const page = await library(t);
+  await page.click('[data-op=recordings]');
+  for (const fail of [true, false]) {
+    await page.click('[data-op=upload]');
+    await page.selectOption('#librarySource', 'm:minimax');
+    await page.evaluate(value => { window.failUpload = value; }, fail);
+    await uploadRecording(page, fail ? '上传失败' : '已上传并选中');
+    if (!fail) {
+      await page.click('#toneList .selected .trash');
+      await page.click('#editOK');
+      await page.waitForSelector('#cloneManager .tone-msg:has-text("已删除")');
+    }
+    await page.click('#closeLibrary');
+    await page.waitForSelector('#cloneManager', { state: 'detached' });
+    assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '录音');
+    assert.equal(await page.inputValue('#toneDetail [data-service]'), 'm:fish_audio');
+  }
 });
 
 test('mobile selection, dock and detail sample are separate actions; stale replies cannot play', async t => {
