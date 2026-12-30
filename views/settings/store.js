@@ -26,13 +26,7 @@ export const syncState = {
 export const viewState = {
   page: '',
   dialogBack: undefined,
-  studioScrollY: null,
-  studioScrollRaf: 0,
-  speaking: null,
-  studioAdding: false,
-  rosterExpanded: false,
   dockExpanded: false,
-  syncDock: null,
   refreshServices: null,
   audition: null,
   desk: null,

@@ -1,6 +1,7 @@
 import { bounded, bridge } from './bridge.js';
 import { audioValues, effectiveProfile, modelFor, playbackVolume, providerFor, serviceProfile } from './models.js';
 import { state } from './store.js';
+import { recordingFor } from './tones.js';
 
 // The modal and the one-line studio editor own the very same draft. Once a
 // second segment is added the studio works on a detached script instead.
@@ -16,6 +17,8 @@ export async function hostedPreviewVoice(voice) {
   const { tts_providers } = await bounded(bridge.apiGet('config', { providers_only: '1' }));
   const live = tts_providers?.find(p => p.id === voice.tts_provider_id);
   if (!live || live.protocol !== provider?.protocol) throw Error('托管服务已停用或协议已变更，请刷新设置页');
+  if (live.clone_target !== provider.clone_target && voice.voice_id && recordingFor(voice))
+    throw Error('云端音色所属的托管服务已变更，请刷新后重新选择');
   const model_id = state.hostModels.get(live.id) || live.model;
   const result = { ...voice, model_id, host_revision: live.revision };
   const profile = serviceProfile(live.protocol, model_id);
@@ -46,7 +49,11 @@ export function previewPayload(v, text) {
     pitch: Number(v.pitch || 0),
     extra: v.extra || {},
   };
-  if (model) return { text, custom_tts_model: model, voice_options: options };
+  if (model) {
+    if (state.cloneTargets?.[model.id] && v.voice_id && recordingFor(v))
+      options.clone_target = state.cloneTargets[model.id];
+    return { text, custom_tts_model: model, voice_options: options };
+  }
   return {
     text, tts_provider_id: v.tts_provider_id,
     voice_options: { model_id: v.model_id, host_revision: v.host_revision, ...options },
@@ -131,7 +138,7 @@ export async function previewAudio(row, body, { force = false, replayOnly = fals
   }
   const key = requestKey(body);
   const { sounds } = cache;
-  // Borrow a matching request while keeping two independent A/B slots per row.
+  // Borrow matching requests while bounding the cache independently of history.
   // Without a host revision we cannot verify that credentials are unchanged.
   const cacheable = !body.tts_provider_id || !!body.voice_options?.host_revision;
   const cached = cacheable && lookup(row, key);
@@ -151,8 +158,8 @@ export async function previewAudio(row, body, { force = false, replayOnly = fals
     entry.ready = true;
     if (!cacheable && sounds.get(key) === entry) sounds.delete(key);
     if (force && cached?.ready) {
-      // A manual retake replaces this reading for every borrower. A/B players
-      // still own their prior recording and can replay it independently.
+      // Replace the cached reading for every borrower. Local history owns its
+      // previous recording and can still replay it independently.
       for (const line of activeLines())
         if (line.sounds.get(key) === cached) line.sounds.set(key, entry);
     }

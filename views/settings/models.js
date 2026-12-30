@@ -120,9 +120,16 @@ export function serviceProfile(protocol, model = '') {
   const override = state.audioOverrides?.find(o => o.protocol === protocol && o.pattern.test(model.trim()));
   return override ? { ...base, ...override.values } : base;
 }
+// api_v2 reads a path on the server. Only the adapter's loopback hosts can read our temp file.
+export function remoteSovits(service) {
+  if (service?.protocol !== 'gpt_sovits') return false;
+  const address = (service.base_url || '').trim();
+  return !!address && !/^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(address);
+}
 function effectiveProfile(v) {
   const service = controlsFor(v);
-  return service ? serviceProfile(service.protocol, sharedModel(v)) : null;
+  const profile = service && serviceProfile(service.protocol, sharedModel(v));
+  return remoteSovits(service) ? { ...profile, cloning: 'none' } : profile;
 }
 
 export const serviceLabel = v => v.active_custom_tts_id
@@ -350,6 +357,7 @@ function connectionName(m) {
 }
 function needsTone(v) {
   if (!v || !controlsFor(v)) return false;
+  if (controlsFor(v).protocol === 'gpt_sovits' && v.use_default_tone) return true;
   const tones = [v.voice_id?.trim(), v.sample_id, v.use_default_tone === true].filter(Boolean);
   if (v.tone_missing || tones.length !== 1) return true;
   return !!v.sample_id && (effectiveProfile(v).cloning !== 'instant' ||

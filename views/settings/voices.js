@@ -6,16 +6,15 @@ import {
   impactedPlans,
   modelFor,
   modelUsers,
-  providerFor,
+  needsTone,
   sourceKey,
   serviceLabel,
-  uid,
   voiceUsers,
 } from './models.js';
 import { flushChanges } from './sync.js';
 import { refresh } from './plans.js';
 import { editVoice } from './editor.js';
-import { displayVoice, renderShelf } from './studio.js';
+import { displayVoice } from './studio.js';
 import { endSample } from './player.js';
 import { $, confirmRemoval, dialog, esc, icon, optionRow, popup, wave } from './components.js';
 function detachConnection(model, draft) {
@@ -29,7 +28,6 @@ function detachConnection(model, draft) {
     v.voice_id = '';
     for (const k of ['sample_id', 'sample_text', 'tone_missing', 'use_default_tone', 'format', 'sample_rate', 'speed', 'volume', 'pitch', 'extra']) delete v[k];
   }
-  renderShelf();
   impactedPlans(affected).forEach(refresh);
   flushChanges();
 }
@@ -46,7 +44,6 @@ function deleteVoice(i, back, after = back) {
     if (state.test.voice === i) {
       endSample();
       state.test.voice = state.voices.length ? 0 : -1;
-      viewState.studioAdding = false;
     } else if (state.test.voice > i) {
       state.test.voice--;
     }
@@ -54,22 +51,6 @@ function deleteVoice(i, back, after = back) {
     flushChanges();
   };
   confirmRemoval('声音', state.voices[i].name, users, remove, back, after);
-}
-function addFromSource(p, v, back) {
-  const m = modelFor(v);
-  if (!m && !providerFor(v)) return editVoice(p, undefined, null, back);
-  editVoice(
-    p,
-    undefined,
-    {
-      id: uid(),
-      name: '',
-      active_custom_tts_id: m?.id || '',
-      tts_provider_id: m ? '' : v.tts_provider_id,
-      voice_id: '',
-    },
-    back
-  );
 }
 function chooseSound(p) {
   const selected = p.voice;
@@ -99,7 +80,7 @@ function chooseSound(p) {
   popup(
     '选择声音',
     rows.length ? voiceSearch + rows.join('') + '<small class="empty-library" hidden>没有匹配的声音</small>' : '<small class="empty-library">还没有声音，添加后即可选用。</small>',
-    `<button class="btn primary" id="create">${icon('plus')}添加声音</button>`
+    `<button class="btn primary" id="create">${icon('plus')}创建声音</button>`
   );
   const search = dialog.querySelector('.voice-search');
   if (search) search.oninput = () => {
@@ -116,6 +97,9 @@ function chooseSound(p) {
   dialog.querySelectorAll('[data-voice]').forEach((btn) => {
     const n = Number(btn.dataset.voice),
       row = btn.parentElement;
+    const voice = state.voices[n];
+    // Legacy GPT-SoVITS voices can still be repaired with the adjacent edit button.
+    btn.disabled = controlsFor(voice)?.protocol === 'gpt_sovits' && needsTone(voice);
     btn.onclick = () => {
       p.voice = n;
       refresh(p);
@@ -130,4 +114,4 @@ function chooseSound(p) {
   });
 }
 
-export { detachConnection, deleteVoice, addFromSource, chooseSound };
+export { detachConnection, deleteVoice, chooseSound };

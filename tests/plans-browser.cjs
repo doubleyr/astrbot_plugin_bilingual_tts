@@ -46,6 +46,42 @@ const accept = '#dialog .action [data-a=ok]';
 const cancel = '#dialog .action [data-a=cancel]';
 const advanced = 'article.open details.plan-advanced > summary';
 
+test('an unrelated plan save preserves legacy GPT-SoVITS voices and the picker allows repair before use', async t => {
+  const base = { active_custom_tts_id: 'gpt', tts_provider_id: '', voice_id: '', speed: 1.25 };
+  const legacy = [
+    { ...base, id: 'old-clip', name: '旧录音', sample_id: 'a'.repeat(32), sample_text: '原文' },
+    { ...base, id: 'old-default', name: '旧默认', use_default_tone: true },
+  ];
+  const page = await openPlans(t, false, data => {
+    data.config.custom_tts_models.push({ id: 'gpt', name: '远程服务', protocol: 'gpt_sovits',
+      model: 'api_v2', base_url: 'http://tts.internal:9880' });
+    data.audio_profiles.gpt_sovits = { formats: ['wav'], rates: [0], speed: true, cloning: 'instant' };
+    data.library = [{ id: legacy[0].sample_id, name: '保留录音', mime: 'audio/wav' }];
+    data.routing.voice_presets.push(...legacy);
+  });
+  await page.click('[data-a=rename]');
+  await page.fill('#title', '改名后');
+  await page.click(accept);
+  await page.waitForFunction(() => calls.length === 1);
+  assert.deepEqual(await page.evaluate(() => calls[0].voice_presets.slice(1)), legacy);
+  await page.click('[data-a=voices]');
+  assert.ok(await page.isDisabled('[data-voice="1"]'));
+  assert.ok(await page.isDisabled('[data-voice="2"]'));
+  await page.click('.option-row:has([data-voice="1"]) [data-a=modify]');
+  await page.fill('#voiceId', '/srv/ref.wav');
+  await page.click(accept);
+  await page.waitForFunction(() => calls.length === 2);
+  const [, fixed, untouched] = await page.evaluate(() => calls[1].voice_presets);
+  assert.equal(fixed.voice_id, '/srv/ref.wav');
+  assert.equal(fixed.sample_id, undefined);
+  assert.equal(fixed.sample_text, undefined);
+  assert.deepEqual(untouched, legacy[1]);
+  await page.click('[data-a=voices]');
+  assert.ok(await page.isEnabled('[data-voice="1"]'));
+  await page.click('[data-voice="1"]');
+  assert.equal((await lastPlans(page))[0].preset_id, 'old-clip');
+});
+
 test('an incompatible settings version blocks editing before any save', async t => {
   const page = await openPlans(t, false, data => { data.config.config_version = 3; });
   assert.match(await page.innerText('#loading'), /配置格式已更新.*备份.*重新配置/);
@@ -281,7 +317,9 @@ test('a new plan stays a draft through target and voice selection until enabled 
 test('creating from a voice and duplicating an active plan both require explicit activation', async t => {
   const page = await openPlans(t, true);
   await page.click('[data-page=studio]');
-  await page.click('#firstPlan [data-a=useVoice]');
+  await page.click('#myVoices');
+  await page.click('[data-op=use]');
+  await page.click('#dialog [data-a=useVoice]');
   await page.click('#tab1');
   await page.check('#choices [value=""]');
   await page.click(accept);
@@ -349,7 +387,9 @@ test('the target editor confirms expanded scopes and discards cancelled manual e
 test('clearing the last active target warns about fallback, clearing a draft stays local to the draft', async t => {
   const page = await openPlans(t, true);
   await page.click('[data-page=studio]');
-  await page.click('#firstPlan [data-a=useVoice]');
+  await page.click('#myVoices');
+  await page.click('[data-op=use]');
+  await page.click('#dialog [data-a=useVoice]');
   await page.check('#choices [value=A]');
   await page.click(accept);
   const remove = '[data-a=remove][data-group=personas]';

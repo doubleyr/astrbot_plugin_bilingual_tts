@@ -1,7 +1,7 @@
 /* ==========================================================================
    Floating Back-to-Top & Toast
    ========================================================================== */
-.back-top, #tunerTop { display: none; }
+.back-top { display: none; }
 .toast {
   position: fixed;
   bottom: 26px;
@@ -80,14 +80,6 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
   .switches, .limits-card { padding: 12px; }
   .foot { padding: 8px 0; }
 
-  /* Studio mobile */
-  .audition-hero .ribbon .wave-canvas { height: 88px; }
-  .tuner-head { padding: 12px 14px; }
-  .tuner-body { padding: 14px 14px 8px; }
-  #previewSlot .voice-actions { padding: 11px 14px max(11px, env(safe-area-inset-bottom)); }
-  #previewSlot .voice-actions .btn { padding: 0 14px; font-size: 13.5px; }
-  #previewSlot .voice-actions .danger-ghost { padding: 0 8px; }
-
   /* Modal Studio full-screen on mobile */
   #dialog:has(.studio-page) {
     margin: 0;
@@ -100,8 +92,6 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
   #dialog:has(.studio-page) .dialog-body { flex: 1; }
   #dialog:has(.studio-page) .action { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
   .studio-page { display: block; }
-  .studio-page .monitor { display: none; }
-  .studio-page .script-title { margin: 8px 0; }
   .studio-page #words { height: 80px; }
 
   /* Rule editor mobile */
@@ -128,16 +118,8 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
     box-shadow: var(--shadow);
   }
   .back-top svg { width: 18px; height: 18px; }
-  main:has(#studio:not([hidden]) .audition-hero:not(.is-empty)) ~ .back-top { display: none; }
+  main:has(#studio:not([hidden]) #auditionStage) ~ .back-top { display: none; }
   main:has(#studio:not([hidden])) ~ .toast { bottom: 90px; }
-  #previewSlot .voice-actions { gap: 8px; }
-  #previewSlot .voice-actions #saveVoice { margin-left: auto; }
-  #continueVoice { margin-right: auto; padding: 0; }
-  @media (max-width: 359px) {
-    #previewSlot .voice-actions { padding-inline: 10px; }
-    #previewSlot .voice-actions .btn { padding-inline: 10px; }
-    #continueVoice { font-size: 12px; }
-  }
 }
 
 @media (max-width: 480px) {

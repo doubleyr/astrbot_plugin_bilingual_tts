@@ -1,4 +1,4 @@
-import { controlsFor, needsTone, sameKeyTarget, serializePlan, uid } from './models.js';
+import { sameKeyTarget, serializePlan, uid } from './models.js';
 import { state, syncState, textDrafts, viewState } from './store.js';
 import { $, dialog, message } from './components.js';
 import { bounded, bridge } from './bridge.js';
@@ -39,22 +39,7 @@ function showConflict() {
   $('#failure button').textContent = '查看处理方式';
   if (!dialog.open) $('#failure').scrollIntoView({ block: 'nearest' });
 }
-export function updateFirstPlan() {
-  const quick = $('#firstPlan');
-  if (quick)
-    quick.hidden = !!(
-      state.plans.length ||
-      viewState.studioAdding ||
-      !state.voices.length ||
-      viewState.desk?.changed ||
-      syncState.failed ||
-      syncState.saving ||
-      !controlsFor(state.voices[state.test.voice]) ||
-      needsTone(state.voices[state.test.voice])
-    );
-}
 function updateNotices() {
-  updateFirstPlan();
   $('#empty [data-a=startVoice]').hidden = !!state.voices.length;
   $('#empty p').textContent = state.voices.length
     ? '新方案存为草稿，配好目标和声音后点「启用」。'
@@ -122,7 +107,7 @@ async function checkSave() {
     throw Error('未能读取当前设置');
   if (data.last_save_id === pending.id)
     return { revision: data.revision, access: data.config, native_tts_enabled: data.native_tts_enabled,
-      hosted_audio: data.routing?.voice_presets, tts_providers: data.tts_providers };
+      hosted_audio: data.routing?.voice_presets, tts_providers: data.tts_providers, clone_targets: data.clone_targets };
   const changed = data.revision.body !== syncState.revision.body ||
     data.revision.access !== syncState.revision.access ||
     data.revision.access_version !== syncState.revision.access_version;
@@ -214,12 +199,12 @@ async function flushChanges() {
     syncState.revision = result.revision;
     syncState.confirmedEnable = result.access.enable;
     adoptHostedAudio(sent, result.hosted_audio);
+    let refreshServices = false;
     if (Array.isArray(result.tts_providers)) {
       const previous = state.providers;
       state.providers = result.tts_providers;
       viewState.desk?.refreshHost?.();
-      if (viewState.refreshServices && JSON.stringify(previous) !== JSON.stringify(state.providers))
-        viewState.refreshServices();
+      refreshServices = JSON.stringify(previous) !== JSON.stringify(state.providers);
     }
     // An API key entered in this tab is only needed until the server acknowledges it.
     for (const m of sent.custom_tts_models) {
@@ -236,6 +221,19 @@ async function flushChanges() {
       m.api_key = '';
       m.has_api_key = true;
     }
+    if (result.clone_targets) {
+      // A later edit can already be queued. Only adopt the acknowledged connection's tag.
+      for (const m of sent.custom_tts_models) {
+        const current = state.models.find(x => x.id === m.id);
+        if (!current || current.api_key || !!current.has_api_key !== !!m.has_api_key || !sameKeyTarget(current, m)) continue;
+        const tag = result.clone_targets[m.id];
+        if (state.cloneTargets[m.id] !== tag) {
+          state.cloneTargets[m.id] = tag;
+          refreshServices = true;
+        }
+      }
+    }
+    if (refreshServices) viewState.refreshServices?.();
     setBaseline(sent);
     $('#alert').hidden = !result.native_tts_enabled;
     $('#sync').textContent = '已保存';

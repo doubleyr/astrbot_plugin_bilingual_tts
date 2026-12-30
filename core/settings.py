@@ -34,7 +34,9 @@ from ..providers import (
     sanitize_extra,
     volume_bounds,
 )
-from .catalog import ProviderCatalog, hosted_model, saved_audio_options
+from .catalog import (
+    ProviderCatalog, clone_identity, clone_tag, connection_identity, hosted_model, saved_audio_options,
+)
 from .cleaning import SpeechCleaner
 from .files import AudioFiles
 from .library import VoiceLibrary
@@ -251,6 +253,9 @@ class Settings:
                     and self.plans.routes.models.get(mid, {}).get("protocol") == protocol
                 )
             profile = effective_profile(protocol, model_name) if protocol else None
+            tone_error = ""
+            if protocol == "gpt_sovits" and preset.get("use_default_tone"):
+                tone_error = "GPT-SoVITS 没有默认音色，请填写服务端参考音频路径"
             if v.get("sample_id"):
                 sample = check_text(v["sample_id"], 32, True)
                 if sample in self.library.deleting_samples:
@@ -259,15 +264,22 @@ class Settings:
                     raise ValueError(f"请为「{name}」重新选择参考音频或音色")
                 if v.get("sample_text"):
                     preset["sample_text"] = check_text(v["sample_text"], 2000, True).strip()
-                if protocol and (error := sample_error(protocol, model_name, preset.get("sample_text"))):
-                    # AstrBot can change the model outside this page. Preserve an
-                    # untouched recording on unrelated saves, never on activation.
-                    if (provider and ref not in activating and v == previous
-                            and shared.get(provider, "") == hosted_model(self.config, provider, "")):
-                        presets[ref] = dict(previous)
-                        continue
-                    raise ValueError(error)
+                if protocol:
+                    tone_error = sample_error(protocol, model_name, preset.get("sample_text"), service.get("base_url"))
                 preset["sample_id"] = sample
+
+            if tone_error:
+                # Full saves include untouched voices from older versions and hosts
+                # whose model changed outside this page. Keep them silent and intact.
+                unchanged_host = provider and shared.get(provider, "") == hosted_model(self.config, provider, "")
+                legacy_sovits = (
+                    mid and protocol == "gpt_sovits"
+                    and self.plans.routes.identities.get(mid) == connection_identity(service)
+                )
+                if ref in activating or v != previous or not (unchanged_host or legacy_sovits):
+                    raise ValueError(tone_error)
+                presets[ref] = dict(previous)
+                continue
 
             self._apply_tuning(preset, v, protocol, model_name, profile, previous if same_service else {})
             presets[ref] = preset
@@ -343,6 +355,9 @@ class Settings:
         ):
             raise ValueError("语音服务已更改，请重新填写密钥或明确清除原密钥")
         return {**model, "api_key": saved["api_key"]}
+
+    def _clone_targets(self):
+        return {mid: clone_tag(clone_identity(model)) for mid, model in self.plans.routes.models.items()}
 
     def _export_normalized_config(self) -> dict[str, Any]:
         models = self.plans.get_custom_tts_models()
@@ -434,6 +449,7 @@ class Settings:
                 "last_save_id": last[2] if last and last[1] == revision else "",
                 "library_unavailable": unavailable,
                 "library": library,
+                "clone_targets": self._clone_targets(),
                 "personas": personas,
                 "routing": self._export_routes(),
                 "audio_profiles": AUDIO_PROFILES,
@@ -547,6 +563,7 @@ class Settings:
             {
                 "saved": True,
                 "revision": revision,
+                "clone_targets": self._clone_targets(),
                 "access": self._access_values(),
                 "tts_providers": self.catalog.list_tts_providers(),
                 "hosted_audio": [

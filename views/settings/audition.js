@@ -1,13 +1,29 @@
 import { canReplay, example, previewBatch, previewError, singleLine, spoken } from './preview-audio.js';
 import { montage } from './montage.js';
-import { makeClip, decodeClip, endSample } from './player.js';
-import { $, esc, icon, message, opt } from './components.js';
-import { state } from './store.js';
-import { languages } from './models.js';
+import { makeClip, endSample, transport, waveform } from './player.js';
+import { esc, icon, message, opt } from './components.js';
+import { state, viewState } from './store.js';
+import { languages, cloneProtocol, controlsFor, needsTone, serviceLabel, usesText } from './models.js';
 
-function fmtTime(sec) {
-  if (!Number.isFinite(sec) || sec <= 0) return '0.0s';
-  return sec.toFixed(1) + 's';
+function previewAction(voice, rows) {
+  const service = controlsFor(voice);
+  if (!service || needsTone(voice)) return {
+    disabled: true, replay: false, label: '试听',
+    hint: service ? '请先选择音色。' : '选择语音服务后即可试听。',
+  };
+  const many = rows.length > 1;
+  const replay = rows.every(row => canReplay(voice, row));
+  const host = voice.tts_provider_id;
+  const action = replay ? '回放' : host ? '核对并试听' : many ? '试听' : '合成试听';
+  const hints = ['按原文朗读，不翻译。'];
+  if (replay) hints.push('直接回放，不合成。');
+  if (host) hints.push('先核对托管服务，有匹配缓存才回放，否则合成。');
+  if (voice.sample_id)
+    hints.push('合成会上传参考音频' + (usesText(cloneProtocol(voice)) ? '和原文' : '') + '。');
+  if (service.protocol === 'minimax') hints.push('首次克隆可能另收费。');
+  if (!replay && service.protocol !== 'edge_tts')
+    hints.push(many ? '仅合成改动段，可能计费。' : '可能计费。');
+  return { replay, label: many ? action + '全段' : action, hint: hints.join(''), disabled: false };
 }
 
 // Do not replace or dismiss an open plan editor to confirm a paid rerun.
@@ -30,79 +46,176 @@ export function bindRegenerate(container, start) {
   };
 }
 
-export function mountInlineAudition(stage, getDraft, { buildVoice, previewAction, onStateChange }) {
-  const fresh = language => ({ language, text: '', pause: 300 });
-  const script = state.test.script ??= { index: 0, rows: [singleLine()] };
+// Keep local takes independent of the synthesis cache. Never persist scripts,
+// audio or signed links, and don't retain the service's request or credentials.
+const ids = new WeakMap();
+let nextId = 0;
+function partId(part) {
+  if (!ids.has(part)) ids.set(part, ++nextId);
+  return ids.get(part);
+}
+
+function remember(takes, parts, rows, audio, draft) {
+  const key = JSON.stringify([parts.map(partId), rows.slice(0, -1).map(row => row.pause)]);
+  const existing = takes.find(item => item.key === key);
+  if (existing) return existing;
+  const language = rows.every(row => row.language === rows[0].language) ? rows[0].language : '多语言';
+  const clip = makeClip(audio, draft, language);
+  const take = {
+    key, clip, url: URL.createObjectURL(clip.blob), voice: draft, service: serviceLabel(draft),
+    summary: [language, draft.speed && draft.speed + '×', draft.volume && draft.volume + ' dB',
+      draft.pitch && '音调 ' + draft.pitch].filter(Boolean).join(' · '),
+    text: rows.map(spoken).join(' / '),
+  };
+  takes.unshift(take);
+  let bytes = 0;
+  const overflow = takes.findIndex(({ clip }, i) => {
+    bytes += clip.blob.size;
+    return i >= 20 || (i && bytes > 24 * 1024 * 1024);
+  });
+  if (overflow > 0) for (const old of takes.splice(overflow)) URL.revokeObjectURL(old.url);
+  return take;
+}
+
+function historyRows(takes) {
+  return takes.map((take, i) => `<div class="take-card">
+    <button type="button" data-replay="${i}" aria-label="回放 ${esc(take.voice.name)}">
+      <span class="take-state">${icon('play')}</span>
+      <span><span class="cut"><strong>${esc(take.voice.name)}</strong> · ${esc(take.summary)}</span>
+      <small class="cut">${esc(take.service)} · ${esc(take.text)}</small></span>
+    </button>
+    <a class="icon take-download" href="${esc(take.url)}" download="${esc(take.clip.name)}" aria-label="下载试听">${icon('download')}</a>
+    <button type="button" class="icon" data-reuse="${i}" title="用此参数创建声音" aria-label="用此参数创建声音">${icon('plus')}</button>
+  </div>`).join('') || `<small class="empty-takes">${icon('headphones')} 还没有试听记录</small>`;
+}
+
+function scriptFields() {
+  return `<div id="partList" aria-label="选择编辑片段"></div>
+    <div id="partTools">
+      <button type="button" id="partPlay" class="btn soft">试听本段</button>
+      <button type="button" id="moveUp" class="icon" aria-label="上移本段">${icon('up')}</button>
+      <button type="button" id="moveDown" class="icon" aria-label="下移本段">${icon('down')}</button>
+      <button type="button" id="deletePart" class="icon" aria-label="删除本段">${icon('bin')}</button>
+    </div>
+    <div id="pauseRow">段后停顿<span class="pause-track"><input type="range" aria-label="段后停顿" id="pauseMs" min="0" max="2000" step="50"></span><output id="pauseLabel"></output></div>`;
+}
+
+// One editor for the gallery, the creation form and the plan dialog. Only
+// the gallery can detach the single line into a multi-segment script.
+export function mountAudition(root, { draft, buildVoice, createFrom, title, subtitle }) {
+  const gallery = !!createFrom;
+  const takes = state.test.takes ??= [];
+  const script = gallery ? (state.test.script ??= { index: 0, rows: [singleLine()] })
+    : { index: 0, rows: [singleLine()] };
   const { rows } = script;
-  let pending = false;
+  const get = selector => root.querySelector(selector);
+  root.innerHTML = `<div class="listen-body">
+    <div class="script-bar"><strong id="${gallery ? 'segmentLabel' : 'dialogLabel'}">${gallery ? '试听台词' : '合成试听'}</strong>
+      <small data-count></small>
+      ${gallery ? `<button type="button" class="link" id="addPart">${icon('plus')}加一段</button>` :
+        `<span class="select-wrap"><select id="language" aria-label="示例语言">${languages.map(l => opt(l, l, l === rows[0].language)).join('')}</select>${icon('down')}</span>`}
+    </div>
+    ${gallery ? scriptFields() + `<div class="sample-languages" role="group" aria-label="示例语言">
+      ${languages.slice(1).map(l => `<button type="button" data-language="${l}">${l}</button>`).join('')}</div>` : ''}
+    <textarea id="${gallery ? 'scriptText' : 'words'}" aria-label="试听台词" rows="2" maxlength="300"></textarea>
+    <small id="${gallery ? 'scriptStatus' : 'playerNote'}" role="status"></small>
+  </div>
+  <div class="listen-controls">
+    ${waveform}
+    <div class="listen-actions">
+      ${gallery ? `<button type="button" class="listen-title" aria-controls="auditionStage">
+        <span><strong class="cut">${esc(title)}</strong><small class="cut"></small></span><canvas aria-hidden="true"></canvas>
+      </button>` : ''}
+      <small id="${gallery ? 'scriptHint' : 'dialogHint'}"></small>
+      <button type="button" class="btn primary" id="${gallery ? 'scriptPlay' : 'play'}"></button>
+      ${gallery ? '<button type="button" id="dockToggle" class="icon"></button>' : ''}
+    </div>
+  </div>
+  <div class="listen-options"><a id="${gallery ? 'resultDownload' : 'download'}" hidden download>${icon('download')}下载</a></div>
+  ${gallery ? `<section id="takeHistory" aria-label="试听历史">
+    <div class="take-heading">${icon('reset')}<strong>试听历史</strong><small></small>
+      <button type="button" class="link" id="clearHistory">清空</button></div>
+    <div id="takes"></div></section>` : ''}`;
+  const textArea = get('textarea');
+  const playBtn = get('.listen-actions .primary');
+  const download = get('a[download]');
+  const statusEl = get('[role=status]');
+  const tray = get('#takes');
+  const partPlay = get('#partPlay');
   const phone = matchMedia('(max-width: 860px)');
-  const tell = (msg) => {
-    statusEl.textContent = msg;
-    if (phone.matches) message(msg);
-  };
-  const takes = [];
-  let pinned = null;
-  let latest = null;
-  let edit = 0;
-  let activeAudio = null;
-
-  const root = stage.querySelector('.aud-body');
-  root.innerHTML = `
-    <div class="script-bar">
-      <strong id="segmentLabel"></strong>
-      <button type="button" class="link" id="addPart">${icon('plus')}添加下一段</button>
-    </div>
-    <div id="partList" aria-label="选择编辑片段"></div>
-    <div class="script-editor">
-      <div id="scriptHeader"><label for="language">示例语言</label>
-        <div class="select-wrap"><select id="language" aria-label="试听语言">${languages.map(l => opt(l, l, l === rows[script.index].language)).join('')}</select>${icon('down')}</div>
-      </div>
-      <textarea id="scriptText" aria-label="试听台词" maxlength="300" rows="2"></textarea>
-      <div id="partTools">
-        <button type="button" id="partPlay" class="btn soft">${icon('logo')}试听本段</button>
-        <button type="button" id="moveUp" class="icon" aria-label="上移本段">${icon('up')}</button>
-        <button type="button" id="moveDown" class="icon" aria-label="下移本段">${icon('down')}</button>
-        <button type="button" id="deletePart" class="icon" aria-label="删除本段">${icon('bin')}</button>
-      </div>
-      <div id="pauseRow">段后停顿<span class="pause-track"><input type="range" aria-label="段后停顿" id="pauseMs" min="0" max="2000" step="50"></span><output id="pauseLabel"></output></div>
-      <small id="scriptHint"></small>
-    </div>
-    <div id="scriptStatus" role="status"></div>
-    <section id="takeHistory" aria-label="试听结果" hidden>
-      <div class="take-heading">
-        <button type="button" id="toggleTakes" aria-controls="takeComparison" aria-expanded="false">A/B 对比${icon('down')}</button>
-        <a id="resultDownload" class="btn soft" download>${icon('download')}下载</a>
-      </div>
-      <div id="takeComparison" hidden>
-        <small id="takeHint" role="status"></small>
-        <div id="takes"></div>
-      </div>
-    </section>`;
-
-  const history = root.querySelector('#takeHistory');
-  const tray = history.querySelector('#takes');
-  const compare = history.querySelector('#takeComparison');
-  const toggle = history.querySelector('#toggleTakes');
-  const download = history.querySelector('#resultDownload');
-  const showRegenerate = bindRegenerate(history, () => generate(false, true));
-  const expandComparison = open => {
-    toggle.setAttribute('aria-expanded', String(open));
-    compare.hidden = !open;
-  };
-  toggle.onclick = () => expandComparison(compare.hidden);
-  const textArea = root.querySelector('#scriptText');
-  const playBtn = stage.querySelector('#scriptPlay');
-  const statusEl = root.querySelector('#scriptStatus');
-  const editor = $('#voice-name');
+  const showRegenerate = bindRegenerate(get('.listen-options'), () => generate(false, true));
+  let pending = false;
   let disposed = false;
-  const active = () => !disposed && root.isConnected && editor.isConnected;
-  const list = root.querySelector('#partList');
-  const pause = root.querySelector('#pauseMs');
-  const partPlay = root.querySelector('#partPlay');
+  const active = () => !disposed && root.isConnected;
+  const tell = text => {
+    statusEl.textContent = text;
+    if (gallery && phone.matches && !viewState.dockExpanded) message(text);
+  };
+  const audio = transport(root, render, tell);
+  function renderHistory() {
+    if (!gallery) return;
+    tray.innerHTML = historyRows(takes);
+    get('#clearHistory').hidden = !takes.length;
+    get('.take-heading small').textContent = takes.length || '';
+  }
+  function render() {
+    if (!active()) return;
+    const voice = draft();
+    const action = previewAction(voice, rows);
+    const many = rows.length > 1;
+    const row = rows[script.index];
+    get('[data-count]').textContent = Array.from(spoken(row)).length + ' 字';
+    get('.listen-actions > small').textContent = action.hint;
+    playBtn.dataset.replay = String(action.replay);
+    playBtn.disabled = pending || (!audio.take && action.disabled);
+    const actionLabel = audio.playing ? '暂停' : audio.paused ? '继续' : action.label;
+    playBtn.innerHTML = pending ? '准备中…' : icon(audio.playing ? 'pause' : 'play') + actionLabel;
+    showRegenerate(!pending && !many && (action.replay || (voice?.tts_provider_id && audio.take)));
+    if (!gallery) return;
+    const warning = !action.replay && voice.sample_id ? '上传录音' +
+      (usesText(cloneProtocol(voice)) ? '和原文' : '') : '';
+    const previous = audio.playing || audio.paused ? audio.take : null;
+    get('.listen-title strong').textContent = previous?.voice.name || title;
+    get('.listen-title small').textContent = previous ? previous.service :
+      [action.hint.includes('计费') && '可能计费', subtitle, warning].filter(Boolean).join(' · ');
+    root.classList.toggle('sends-recording', !!warning && !previous);
+    get('.listen-title').title = action.hint;
+    for (const button of root.querySelectorAll('[data-language]'))
+      button.setAttribute('aria-pressed', String(button.dataset.language === row.language));
+    for (const button of tray.querySelectorAll('[data-replay]')) {
+      const playing = audio.playing && takes[button.dataset.replay] === audio.take;
+      button.setAttribute('aria-pressed', String(playing));
+      button.firstElementChild.innerHTML = icon(playing ? 'pause' : 'play');
+    }
+    partPlay.dataset.replay = String(canReplay(voice, row));
+    partPlay.textContent = partPlay.dataset.replay === 'true' ? '回放本段' : '试听本段';
+    partPlay.disabled = pending || action.disabled;
+    renderParts();
+  }
+  function refreshDraft() {
+    endSample();
+    download.hidden = true;
+    download.removeAttribute('href');
+    statusEl.textContent = '';
+    textArea.placeholder = example(rows[script.index]);
+    render();
+  }
+  function loadPart(index) {
+    script.index = index;
+    textArea.value = rows[index].text;
+    refreshDraft();
+  }
+  function selectLanguage(language) {
+    const row = rows[script.index];
+    row.languageChosen = true;
+    row.language = language;
+    refreshDraft();
+  }
+  const list = get('#partList');
+  const pause = get('#pauseMs');
+  const tools = get('#partTools');
   const label = i => String(i + 1).padStart(2, '0');
-  const languageSelect = root.querySelector('#language');
-  const tools = root.querySelector('#partTools');
-  function renderScript() {
+  function renderParts() {
     const i = script.index;
     const many = rows.length > 1;
     root.querySelector('#segmentLabel').textContent = many ? '第 ' + (i + 1) + ' / ' + rows.length + ' 段' : '试听台词';
@@ -118,316 +231,110 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewAction
     root.querySelector('#pauseRow').hidden = i === rows.length - 1;
     pause.value = rows[i].pause;
     root.querySelector('#pauseLabel').textContent = (rows[i].pause / 1000).toFixed(2) + ' 秒';
-    const voice = getDraft();
-    const action = previewAction(voice, rows);
-    root.querySelector('#scriptHint').textContent = action.hint;
-    if (!pending) {
-      playBtn.dataset.replay = String(action.replay);
-      playBtn.innerHTML = icon('logo') + action.label;
-      partPlay.dataset.replay = String(canReplay(voice, rows[i]));
-      partPlay.textContent = partPlay.dataset.replay === 'true' ? '回放本段' : '试听本段';
+  }
+  if (gallery) {
+    const fresh = language => ({ language, text: '', pause: 300 });
+    list.onclick = event => {
+      const btn = event.target.closest('[data-part]');
+      if (btn && !pending) loadPart(Number(btn.dataset.part));
+    };
+    root.querySelector('#addPart').onclick = () => {
+      if (rows.length >= 4 || pending) return;
+      if (rows.length === 1) rows[0] = { ...rows[0] };
+      rows.splice(script.index + 1, 0, fresh(rows[script.index].language));
+      loadPart(script.index + 1);
+      textArea.blur();
+    };
+    function move(offset) {
+      const next = script.index + offset;
+      if (!rows[next] || pending) return;
+      rows.splice(next, 0, rows.splice(script.index, 1)[0]);
+      loadPart(next);
     }
-    playBtn.disabled = partPlay.disabled = pending || action.disabled;
-    showRegenerate(!pending && !many && (action.replay || (voice.tts_provider_id && takes.length)));
-  }
-  function loadPart(index) {
-    script.index = index;
-    const row = rows[index];
-    textArea.value = row.text;
-    languageSelect.value = row.language;
-    refreshDraft();
-  }
-  list.onclick = event => {
-    const btn = event.target.closest('[data-part]');
-    if (btn && !pending) loadPart(Number(btn.dataset.part));
-  };
-  root.querySelector('#addPart').onclick = () => {
-    if (rows.length >= 4 || pending) return;
-    if (rows.length === 1) rows[0] = { ...rows[0] };
-    rows.splice(script.index + 1, 0, fresh(rows[script.index].language));
-    loadPart(script.index + 1);
-    textArea.blur();
-  };
-  function move(offset) {
-    const next = script.index + offset;
-    if (!rows[next] || pending) return;
-    rows.splice(next, 0, rows.splice(script.index, 1)[0]);
-    loadPart(next);
-  }
-  root.querySelector('#moveUp').onclick = () => move(-1);
-  root.querySelector('#moveDown').onclick = () => move(1);
-  root.querySelector('#deletePart').onclick = () => {
-    if (rows.length <= 1 || pending) return;
-    const index = script.index;
-    rows.splice(index, 1);
-    if (rows.length === 1) state.test.single = rows[0];
-    loadPart(Math.min(index, rows.length - 1));
-  };
-  pause.oninput = () => {
-    rows[script.index].pause = Number(pause.value);
-    refreshDraft();
-  };
+    root.querySelector('#moveUp').onclick = () => move(-1);
+    root.querySelector('#moveDown').onclick = () => move(1);
+    root.querySelector('#deletePart').onclick = () => {
+      if (rows.length <= 1 || pending) return;
+      const index = script.index;
+      rows.splice(index, 1);
+      if (rows.length === 1) state.test.single = rows[0];
+      loadPart(Math.min(index, rows.length - 1));
+    };
+    pause.oninput = () => {
+      rows[script.index].pause = Number(pause.value);
+      refreshDraft();
+    };
 
-  function refreshDraft() {
-    if (!active()) return;
-    edit++;
-    if (!pending) statusEl.textContent = '';
-    showRegenerate(false);
-    if (activeAudio) stopTakes();
-    renderScript();
-    onStateChange();
-  }
-
-  function stopTakes() {
-    if (activeAudio) {
-      activeAudio.pause();
-      activeAudio = null;
+    get('.sample-languages').onclick = e => {
+      if (e.target.dataset.language) selectLanguage(e.target.dataset.language);
+    };
+    partPlay.onclick = () => generate(true);
+    tray.onclick = e => {
+      const button = e.target.closest('button');
+      if (!button || pending) return;
+      if (button.hasAttribute('data-reuse')) return createFrom(takes[button.dataset.reuse].voice);
+      play(takes[button.dataset.replay]);
+    };
+    get('#clearHistory').onclick = () => {
+      refreshDraft();
+      for (const take of takes.splice(0)) URL.revokeObjectURL(take.url);
+      renderHistory();
+    };
+    const toggle = get('#dockToggle');
+    function expand(open) {
+      viewState.dockExpanded = open;
+      root.classList.toggle('expanded', open);
+      toggle.setAttribute('aria-expanded', String(open));
+      toggle.setAttribute('aria-label', open ? '收起试听面板' : '展开试听面板');
+      toggle.innerHTML = icon(open ? 'down' : 'up');
     }
-    const bar = $('#dockProgressBar');
-    if (bar) bar.style.width = '0%';
-    tray.querySelectorAll('.take-card').forEach((card) => {
-      card.classList.remove('is-playing');
-      const btn = card.querySelector('.take-play-btn');
-      if (btn) btn.innerHTML = icon('play');
-    });
-    if (active()) onStateChange();
+    toggle.onclick = get('.listen-title').onclick = () => expand(!viewState.dockExpanded);
+    expand(viewState.dockExpanded);
+    renderHistory();
+  } else {
+    get('#language').onchange = e => selectLanguage(e.target.value);
   }
 
-  function drawComparison() {
-    const longest = Math.max(0, ...takes.map(t => t.wave?.duration || 0));
-    if (!longest) return;
-    takes.forEach((t, i) => {
-      if (!t.wave) return;
-      const canvas = tray.children[i]?.querySelector('canvas');
-      if (!canvas) return;
-      const { peaks, duration } = t.wave;
-      canvas.parentElement.style.width = 100 * duration / longest + '%';
-      const ctx = canvas.getContext('2d');
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = getComputedStyle(canvas).color;
-      // Both rows use full-scale PCM and the same number of seconds per pixel.
-      for (let x = 0; x < peaks.length; x++) {
-        const h = Math.max(1, Math.round(peaks[x] * 40));
-        ctx.fillRect(x, 40 - h, 1, 2 * h);
-      }
-    });
-  }
-
-  async function prepareWave(t) {
-    if (t.wave) return;
-    try {
-      const buffer = await decodeClip(t.clip);
-      if (!takes.includes(t) || disposed) return;
-      const peaks = new Float32Array(600);
-      for (let c = 0; c < buffer.numberOfChannels; c++) {
-        const samples = buffer.getChannelData(c);
-        for (let j = 0; j < samples.length; j++) {
-          const bin = Math.floor(j * peaks.length / samples.length);
-          peaks[bin] = Math.max(peaks[bin], Math.abs(samples[j]));
-        }
-      }
-      t.wave = { peaks, duration: buffer.duration };
-      drawComparison();
-    } catch {
-      const card = tray.children[takes.indexOf(t)];
-      if (card && !disposed) card.querySelector('.take-wave').textContent = '波形不可用';
-    }
-  }
-
-  function syncPins() {
-    const fixed = takes.indexOf(pinned);
-    history.querySelector('#takeHint').textContent = fixed >= 0
-      ? (fixed ? '已固定 B，下次更新 A' : '已固定 A，下次更新 B')
-      : takes.length === 1 ? '再生成一条即可对比' : '可固定一条作为基准';
-    tray.querySelectorAll('.take-pin').forEach((btn, i) => {
-      const held = i === fixed;
-      const label = i ? 'B' : 'A';
-      btn.setAttribute('aria-pressed', String(held));
-      btn.setAttribute('aria-label', (held ? '取消固定 ' : '固定 ') + label);
-      btn.innerHTML = icon('pin') + (held ? '已固定' : '固定');
-    });
-  }
-
-  // The most recent result remains downloadable without opening comparison.
-  function currentTake(idx) {
-    const link = tray.children[idx].querySelector('.take-download');
-    download.href = link.href;
-    download.download = link.download;
-    download.innerHTML = icon('download') + '下载 ' + (idx ? 'B' : 'A');
-  }
-
-  function renderTakes() {
-    history.hidden = false;
-    tray.replaceChildren();
-    takes.forEach((t, idx) => {
-      const label = idx === 0 ? 'A' : 'B';
-      const card = document.createElement('div');
-      card.className = 'take-card';
-      card.innerHTML = `<div class="take-top">
-          <div class="take-meta"><span class="take-badge">${label}</span><span class="take-summary cut">${esc(t.summary)}</span></div>
-          <button type="button" class="btn soft take-pin"></button>
-          <a class="btn soft take-download" aria-label="下载 ${label}">${icon('download')}下载</a>
-        </div>
-        <div class="take-player-row">
-          <button class="take-play-btn" type="button" aria-label="播放或暂停 ${label}">${icon('play')}</button>
-          <div class="take-track"><div class="take-wave">
-            <canvas width="600" height="80" aria-label="${label} 波形"></canvas>
-            <div class="take-track-fill"></div>
-            <input type="range" min="0" max="1000" value="0" aria-label="${label} 播放进度">
-          </div></div>
-          <span class="take-time">0.0s</span>
-        </div>
-        <audio preload="metadata"></audio>`;
-      const audio = card.querySelector('audio');
-      const pBtn = card.querySelector('.take-play-btn');
-      const fill = card.querySelector('.take-track-fill');
-      const timeEl = card.querySelector('.take-time');
-      const seek = card.querySelector('input');
-      card.querySelector('.take-pin').onclick = () => {
-        pinned = pinned === t ? null : t;
-        syncPins();
-      };
-      const link = card.querySelector('.take-download');
-      t.clip ??= makeClip(t, t.voice, t.language);
-      t.url ??= URL.createObjectURL(t.clip.blob);
-      audio.src = link.href = t.url;
-      link.download = t.clip.name.replace(/\.([^.]+)$/, '-' + label + '.$1');
-
-      const updateTime = () => {
-        const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
-        const pct = dur > 0 ? Math.min(100, (audio.currentTime / dur) * 100) : 0;
-        seek.value = pct * 10;
-        fill.style.width = pct.toFixed(1) + '%';
-        timeEl.textContent = fmtTime(audio.paused && audio.currentTime === 0 ? dur : audio.currentTime);
-        if (activeAudio === audio) {
-          const bar = $('#dockProgressBar');
-          if (bar) bar.style.width = pct.toFixed(1) + '%';
-        }
-      };
-
-      audio.onloadedmetadata = updateTime;
-      audio.ontimeupdate = updateTime;
-      audio.onended = () => {
-        if (activeAudio === audio) activeAudio = null;
-        card.classList.remove('is-playing');
-        pBtn.innerHTML = icon('play');
-        fill.style.width = '0%';
-        const bar = $('#dockProgressBar');
-        if (bar) bar.style.width = '0%';
-        if (active()) onStateChange();
-      };
-      audio.onpause = () => {
-        if (activeAudio === audio) activeAudio = null;
-        card.classList.remove('is-playing');
-        pBtn.innerHTML = icon('play');
-        if (active()) onStateChange();
-      };
-      audio.onplay = () => {
-        if (!card.isConnected || audio.paused) {
-          audio.pause();
-          return;
-        }
-        tray.querySelectorAll('audio').forEach((other) => {
-          if (other !== audio && !other.paused) other.pause();
-        });
-        activeAudio = audio;
-        card.classList.add('is-playing');
-        pBtn.innerHTML = icon('pause');
-        if (active()) onStateChange();
-      };
-
-      pBtn.onclick = () => {
-        currentTake(idx);
-        if (!audio.paused) {
-          audio.pause();
-        } else {
-          audio.currentTime = audio.ended ? 0 : audio.currentTime;
-          audio.play().catch(() => {
-            tell('音频已生成，浏览器无法播放。可下载音频或改用 MP3。');
-          });
-        }
-      };
-      seek.oninput = () => {
-        if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
-        audio.currentTime = seek.valueAsNumber * audio.duration / 1000;
-        updateTime();
-      };
-      tray.append(card);
-      prepareWave(t);
-    });
-    syncPins();
-    drawComparison();
-  }
-
-  languageSelect.onchange = () => {
-    rows[script.index].languageChosen = true;
-    rows[script.index].language = languageSelect.value;
-    refreshDraft();
-  };
   textArea.oninput = () => {
     rows[script.index].text = textArea.value;
     refreshDraft();
   };
+  function play(take) {
+    download.href = take.url;
+    download.download = take.clip.name;
+    download.hidden = false;
+    audio.play(take);
+  }
   async function generate(single, force = false) {
-    if (pending || !active()) return;
-    const many = rows.length > 1;
+    if (!active() || pending) return;
+    if (!single && !force && (audio.playing || audio.paused)) return play(audio.take);
+    const voice = buildVoice();
+    if (!voice) return tell(document.querySelector('#error')?.textContent || '请先选好语音服务和音色。');
     const batch = single ? [rows[script.index]] : rows.slice();
     const replayOnly = !force && (single ? partPlay : playBtn).dataset.replay === 'true';
-    const draft = buildVoice();
-    if (!draft) return tell($('#error')?.textContent || '请先选好语音服务和音色。');
-    stopTakes();
     endSample();
-    const language = batch.every(row => row.language === batch[0].language) ? batch[0].language : '多语言';
-    const seq = ++edit;
-    const valid = () => active() && seq === edit;
+    const generation = viewState.generation;
+    const valid = () => active() && generation === viewState.generation;
     pending = true;
-    renderScript();
-    playBtn.textContent = draft.tts_provider_id ? '核对托管服务…' : replayOnly ? '正在回放…' : '正在合成…';
-    onStateChange();
+    render();
     let step = '';
     try {
-      const result = await previewBatch(draft, batch, {
+      const result = await previewBatch(voice, batch, {
         valid, force, replayOnly,
         onPart(row) {
-          step = many ? '第 ' + (rows.indexOf(row) + 1) + ' 段' : '';
+          step = rows.length > 1 ? '第 ' + (rows.indexOf(row) + 1) + ' 段' : '';
           statusEl.textContent = replayOnly ? '' : '正在准备' + step + '…';
         },
       });
       if (!result || !valid()) return;
-      const { parts, voice: v } = result;
-      const timing = batch.slice(0, -1).map(row => row.pause).join(',');
-      const prior = takes.findIndex(t => t.timing === timing && t.count === batch.length &&
-        t.parts.every((part, i) => part === parts[i]));
-      if (prior >= 0) {
-        const card = tray.children[prior];
-        card.querySelector('audio').currentTime = 0;
-        card.querySelector('.take-play-btn').click();
-        statusEl.textContent = '已回放，无需重新合成。';
-        return;
-      }
+      const { parts } = result;
       step = '拼接';
-      const audio = parts.length === 1 ? parts[0] : await montage(parts, batch);
+      const data = parts.length === 1 ? parts[0] : await montage(parts, batch);
       if (!valid()) return;
-      const next = {
-        parts, timing, count: batch.length,
-        summary: [
-          batch.map(item => item.language).join(' → '),
-          v.speed != null && v.speed + '×',
-          v.volume != null && v.volume + ' dB',
-          v.pitch != null && '音调 ' + v.pitch,
-        ].filter(Boolean).join(' · '),
-        voice: { name: v.name }, language, mime: audio.mime, audio_base64: audio.audio_base64,
-      };
-      // A pin keeps both the clip and its letter. Otherwise retain the newest previous take.
-      const keep = pinned || latest;
-      for (const old of takes) if (old !== keep && old.url) URL.revokeObjectURL(old.url);
-      const slot = pinned && takes[0] === pinned ? 1 : 0;
-      takes.length = 0;
-      if (keep) takes[1 - slot] = keep;
-      takes[slot] = latest = next;
-      renderTakes();
+      const next = remember(takes, parts, batch, data, voice);
+      renderHistory();
       statusEl.textContent = '';
-      tray.children[slot].querySelector('.take-play-btn').click();
+      play(next);
     } catch (err) {
       if (valid()) {
         let reason = previewError(err);
@@ -436,33 +343,19 @@ export function mountInlineAudition(stage, getDraft, { buildVoice, previewAction
       }
     } finally {
       if (active()) {
-        if (!valid()) statusEl.textContent = '参数已改变，已停止本次试听。';
+        if (!valid() && !audio.take) statusEl.textContent = '参数已改变，已停止本次试听。';
         pending = false;
-        renderScript();
-        onStateChange();
+        render();
       }
     }
   }
   playBtn.onclick = () => generate(false);
-  partPlay.onclick = () => generate(true);
-  textArea.onkeydown = e => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) {
-      e.preventDefault();
-      playBtn.click();
-    }
-  };
   loadPart(script.index);
-
   return {
+    refreshDraft,
     dispose() {
       disposed = true;
-      for (const t of takes) if (t.url) URL.revokeObjectURL(t.url);
-      stopTakes();
+      audio.dispose();
     },
-    refreshDraft,
-    expandComparison,
-    stopTakes,
-    isPlaying: () => !!(activeAudio && !activeAudio.paused),
-    isPending: () => pending,
   };
 }

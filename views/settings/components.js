@@ -17,7 +17,12 @@ const paths = {
   book: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
   rule: 'M6 4h2m8 0h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2M8 2h8v5H8zM8 12h8m-8 5h5',
   reset: 'M4 5v6h6M4 11a8 8 0 1 1 2 6',
-  pin: 'M8 3h8l-1 8 3 3v1H6v-1l3-3-1-8ZM12 15v6',
+  bookmark: 'M5 3h14v18l-7-5-7 5z',
+  compass: 'M2 12a10 10 0 1 1 20 0 10 10 0 1 1-20 0M16 8l-2.5 5.5L8 16l2.5-5.5z',
+  mic: 'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0zM5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6',
+  filter: 'M3 5h18M6 12h12M10 19h4',
+  hash: 'M10 3 6 21M18 3l-4 18M4 9h17M3 15h17',
+  search: 'M17 17l4 4M3 10.5a7.5 7.5 0 1 1 15 0 7.5 7.5 0 1 1-15 0',
   pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
   download: 'M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
   eye: 'M2 12q10-16 20 0-10 16-20 0Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
@@ -106,13 +111,7 @@ dialog.addEventListener('cancel', (e) => {
   }
 });
 function popup(title, content, footer = '', back = null) {
-  const slot = $('#previewSlot');
-  if (viewState.page === 'studio' && slot) {
-    if (viewState.studioScrollY === null) viewState.studioScrollY = window.scrollY;
-    if (slot.offsetHeight) slot.style.minHeight = slot.offsetHeight + 'px';
-  }
   beforeDialog();
-  $('#previewSlot')?.replaceChildren();
   viewState.dialogBack = back;
   dialog.innerHTML = `<div class="dialog-title"><h3 id="dialog-title">${esc(title)}</h3>${action('cancel', 'x', '关闭')}</div><div class="dialog-body">${content}</div>${footer ? `<div class="action">${footer}</div>` : ''}`;
   if (!dialog.open) dialog.showModal();
@@ -197,7 +196,7 @@ function updateBackTop() {
   const show = window.scrollY > 140 && !dialog.open && !$('#leaveVoice').open;
   backTopBtn.hidden = !show;
   if (show) {
-    const label = viewState.page === 'studio' && !$('#serviceDesk') ? '回顶试听' : '回到顶部';
+    const label = '回到顶部';
     if (backTopBtn.dataset.label !== label) {
       backTopBtn.dataset.label = label;
       backTopBtn.setAttribute('aria-label', label);

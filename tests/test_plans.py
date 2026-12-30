@@ -266,6 +266,113 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             voice = reloaded._plan_voice(persona, event())
             self.assertEqual((voice["voice_id"], voice["speed"]), (tone, speed))
 
+    async def test_clone_target_changes_on_account_or_endpoint_change_but_not_rename(self):
+        model = self.config["custom_tts_models"][0]
+        model.update(protocol="elevenlabs", model="eleven_multilingual_v2")
+        before = self.settings._clone_targets()["direct"]
+        payload = self.payload()
+        payload["custom_tts_models"][0]["name"] = "新名字"
+        self.assertEqual((await self.save(payload))["clone_targets"]["direct"], before)
+        payload = self.payload()
+        payload["custom_tts_models"][0]["api_key"] = "new-secret"
+        result = await self.save(payload)
+        other = result["clone_targets"]["direct"]
+        self.assertNotEqual(other, before)
+        self.assertNotIn("new-secret", json.dumps(result))
+        payload = self.payload()
+        payload["custom_tts_models"][0].update(api_key="new-secret", base_url="https://other.invalid")
+        self.assertNotEqual((await self.save(payload))["clone_targets"]["direct"], other)
+
+    async def test_remote_sovits_only_accepts_a_server_path_and_local_can_use_recordings(self):
+        sample = "d" * 32
+        self.settings.library.sample_ids = MagicMock(return_value={sample})
+        self.config["custom_tts_models"][0].update(
+            protocol="gpt_sovits", model="api_v2", base_url="http://tts.internal:9880", api_key=""
+        )
+        for values in (dict(sample_id=sample), dict(use_default_tone=True)):
+            payload = self.payload()
+            payload["voice_presets"][0].update(voice_id="", **values)
+            result = await self.save(payload)
+            self.assertEqual(result["code"], 400)
+            self.assertIn("服务端", str(result))
+        payload = self.payload()
+        payload["voice_presets"][0].update(voice_id="/srv/voices/voice.wav")
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertEqual(self.plans._plan_voice("p", event())["voice_id"], "/srv/voices/voice.wav")
+        for address in ("http://127.0.0.1:9880", "http://localhost:9880", "http://[::1]:9880"):
+            payload = self.payload()
+            payload["custom_tts_models"][0]["base_url"] = address
+            payload["voice_presets"][0].update(voice_id="", sample_id=sample)
+            self.assertTrue((await self.save(payload))["saved"])
+            self.assertEqual(self.plans._plan_voice("p", event())["sample_id"], sample)
+        # Keeping the same service and preset IDs must not turn a valid local
+        # recording into a newly accepted remote one.
+        payload = self.payload()
+        payload["custom_tts_models"][0]["base_url"] = "http://tts.internal:9880"
+        self.assertEqual((await self.save(payload))["code"], 400)
+        self.config["custom_tts_models"][0]["base_url"] = "http://localhost.invalid"
+        self.plans.settings_changed()
+        self.assertFalse(self.plans._plan_voice("p", event())["_enabled"])
+
+    async def test_upgrade_keeps_unused_remote_sovits_recording_during_unrelated_saves(self):
+        await self._check_legacy_sovits("http://tts.internal:9880", sample_id="a" * 32, sample_text="原文")
+
+    async def test_upgrade_keeps_legacy_sovits_default_during_unrelated_saves(self):
+        await self._check_legacy_sovits("http://localhost:9880", use_default_tone=True)
+
+    async def _check_legacy_sovits(self, url, **selection):
+        self.config["custom_tts_models"].append(dict(
+            id="gpt", name="旧服务", protocol="gpt_sovits", model="api_v2", base_url=url, api_key="",
+        ))
+        legacy = dict(id="old", name="旧声音", tts_provider_id="", active_custom_tts_id="gpt",
+                      voice_id="", speed=1.25, extra={"text_lang": "zh"}, **selection)
+        self.config["voice_presets"].append(deepcopy(legacy))
+        self.settings.library.sample_ids = MagicMock(return_value={"a" * 32})
+        self.plans.settings_changed()
+        validate_config(self.config)
+
+        payload = self.payload()
+        payload["tts_concurrency"] = 3
+        result = await self.save(payload)
+        self.assertTrue(result.get("saved"), result)
+        self.assertEqual(self.config["tts_concurrency"], 3)
+        payload = self.payload()
+        payload["voice_presets"][0]["name"] = "另一个声音"
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertEqual(self.config["voice_presets"][0]["name"], "另一个声音")
+        self.assertEqual(self.reload_plans().routes.presets["old"], legacy)
+
+        for change in ("copy", "edit", "rebind"):
+            with self.subTest(change=change):
+                payload = self.payload()
+                if change == "copy":
+                    payload["voice_presets"].append(dict(legacy, id="new"))
+                elif change == "edit":
+                    payload["voice_presets"][1]["speed"] = 0.8
+                else:
+                    payload["voice_plans"][0]["preset_id"] = "old"
+                self.assertEqual((await self.save(payload))["code"], 400)
+
+        # Simulate upgrading with an already enabled plan. It must stay silent
+        # and be possible to disable, but enabling it again requires a repair.
+        self.config["voice_plans"][0]["preset_id"] = "old"
+        self.plans.settings_changed()
+        self.assertFalse(self.plans._plan_voice("p", event())["_enabled"])
+        await self.edit_plan(status="disabled")
+        self.assertTrue((await self.save(self.payload()))["saved"])
+        payload = self.payload()
+        payload["voice_plans"][0]["status"] = "enabled"
+        self.assertEqual((await self.save(payload))["code"], 400)
+        self.assertEqual(self.config["voice_presets"][1], legacy)
+        self.settings.library.sample_ids.assert_not_called()
+
+        voice = payload["voice_presets"][1]
+        for key in selection:
+            del voice[key]
+        voice["voice_id"] = "/srv/ref.wav"
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertEqual(self.reload_plans()._plan_voice("p", event())["voice_id"], "/srv/ref.wav")
+
     async def test_shared_recording_edit_is_atomic_and_preserves_clip_service_and_credentials(self):
         first, second = self.share_voice_and_rule()
         sample = "b" * 32
