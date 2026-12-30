@@ -12,7 +12,11 @@ function fixture(config) {
     apiGet: async () => structuredClone(config),
     apiPost: async (endpoint, body) => {
       calls.push({ endpoint, body: structuredClone(body) });
-      if (endpoint === 'config/save') return { saved: true, revision: config.revision, access: { enable: true } };
+      if (endpoint === 'config/save') {
+        if (body.custom_tts_models[0]?.api_key === 'account-b-key')
+          config.clone_targets.direct = 'account-b';
+        return { saved: true, revision: config.revision, access: { enable: true }, clone_targets: config.clone_targets };
+      }
       if (endpoint === 'tts/preview') {
         if (window.hold) await new Promise(resolve => { window.finishRequest = resolve; });
         return { audio_base64: audio, mime: 'audio/wav' };
@@ -37,12 +41,13 @@ async function library(t, mobile = false) {
       config.config.custom_tts_models.push({ id: protocol, name, protocol, model: 'model' });
       config.audio_profiles[protocol] = { formats: ['mp3'], rates: [0], speed: true, cloning };
     }
+    config.clone_targets = { minimax: 'account-a' };
     config.library = [
       { id: 'a', source: 'm:direct', name: '第一项', voice: 'same' },
       { id: 'b', source: 'm:fish_audio', name: '第二项', voice: 'same' },
       { id: 'clip', mime: 'audio/wav', name: '录音', transcript: '原文', size: 876 },
       { id: 'link', source: 'm:minimax', name: '云端 ID', voice: 'cloud', recording_id: 'clip',
-        clone_protocol: 'minimax', clone_model: 'model' },
+        clone_protocol: 'minimax', clone_model: 'model', clone_target: 'account-a' },
     ];
   });
   if (mobile) await page.setViewportSize({ width: 390, height: 844 });
@@ -217,6 +222,91 @@ test('the same recording can switch services without sending it or creating a se
   await page.click('[data-conn="m:minimax"]');
   assert.equal(await page.inputValue('#voiceId'), 'cloud');
   assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action)), ['list']);
+});
+
+test('replacing the key on one service keeps its presets but removes the old recording link immediately', async t => {
+  const page = await openSettings(t, fixture, false, config => {
+    Object.assign(config.config.custom_tts_models[0], {
+      protocol: 'elevenlabs', model: 'eleven_multilingual_v2', base_url: 'https://api.elevenlabs.io/v1',
+    });
+    config.audio_profiles.elevenlabs = { formats: ['mp3'], rates: [0], cloning: 'cloud' };
+    config.clone_targets = { direct: 'account-a' };
+    config.library = [
+      { id: 'clip', name: '录音', mime: 'audio/wav', size: 876 },
+      { id: 'link', source: 'm:direct', name: '旧音色', voice: 'private-A', recording_id: 'clip',
+        clone_protocol: 'elevenlabs', clone_model: 'eleven_multilingual_v2', clone_target: 'account-a' },
+    ];
+  });
+  await page.click('[data-page=studio]');
+  await page.click('[data-op=recordings]');
+  assert.match(await page.innerText('#toneDetail'), /private-A/);
+  await page.click('#myServices');
+  await page.click('[data-service="m:direct"] [data-edit]');
+  await page.fill('#key', 'account-b-key');
+  await page.click('#dialog .action [data-a=ok]');
+  await page.waitForSelector('#sync[data-state=saved]', { state: 'attached' });
+  await page.click('#toneLibrary');
+  assert.doesNotMatch(await page.innerText('#toneDetail'), /private-A/);
+  assert.match(await page.innerText('#toneDetail [data-op=manage]'), /云端创建/);
+  await page.click('#toneDetail [data-op=manage]');
+  await page.waitForSelector('#cloudCreate:enabled');
+  assert.equal(await page.isVisible('#toneApply'), false);
+  await page.click('#closeLibrary');
+  await page.click('[data-op=tones]');
+  await page.waitForSelector('.tone-row:has-text("旧音色")');
+  assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action || c.endpoint)), ['config/save', 'list']);
+});
+
+test('remote GPT-SoVITS accepts a server path only, switching from local cannot carry a recording', async t => {
+  const page = await openSettings(t, fixture, false, config => {
+    config.config.custom_tts_models = [
+      { id: 'local', name: '本机', protocol: 'gpt_sovits', model: 'api_v2', base_url: 'http://127.0.0.1:9880' },
+      { id: 'remote', name: '远程', protocol: 'gpt_sovits', model: 'api_v2', base_url: 'http://tts.internal:9880' },
+    ];
+    config.audio_profiles.gpt_sovits = { formats: ['wav'], rates: [0], cloning: 'instant' };
+    config.library = [{ id: 'clip', name: '录音', mime: 'audio/wav', size: 876 }];
+    config.routing.voice_plans = [];
+    config.routing.voice_presets = [];
+  });
+  await page.click('[data-page=studio]');
+  await page.click('[data-op=recordings]');
+  await page.selectOption('#toneDetail [data-service]', 'm:remote');
+  assert.equal(await page.isVisible('#scriptPlay'), false);
+  assert.match(await page.innerText('#toneDetail [data-op=edit]'), /填写路径/);
+  await page.selectOption('#toneDetail [data-service]', 'm:local');
+  await page.click('#toneDetail [data-op=edit]');
+  assert.equal(await page.inputValue('#voiceRecording'), 'clip');
+  await page.click('#model');
+  await page.click('[data-conn="m:remote"]');
+  assert.equal(await page.isVisible('[data-kind=clip]'), false);
+  assert.equal(await page.isVisible('#voiceRecording'), false);
+  assert.equal(await page.isVisible('#toneDefault'), false);
+  assert.equal(await page.isDisabled('#play'), true);
+  await page.click('#saveVoice');
+  assert.match(await page.innerText('#error'), /服务端参考音频路径/);
+  await page.click('#toneSelect');
+  await page.click('#clips');
+  assert.equal(await page.isVisible('#toneApply'), false);
+  assert.equal(await page.isVisible('#resetTone'), false);
+  await page.click('#closeLibrary');
+  await page.fill('#voiceId', '/srv/voice/reference.wav');
+  await page.click('#model');
+  await page.click('[data-conn="m:local"]');
+  assert.equal(await page.inputValue('#voiceRecording'), 'clip');
+  await page.click('#model');
+  await page.click('[data-conn="m:remote"]');
+  assert.equal(await page.inputValue('#voiceId'), '/srv/voice/reference.wav');
+  await page.click('#play');
+  await page.waitForSelector('#download[href]');
+  await page.click('#saveVoice');
+  await page.waitForSelector('#sync[data-state=saved]', { state: 'attached' });
+  const calls = await page.evaluate(() => window.calls);
+  assert.deepEqual(calls.map(c => c.body.action || c.endpoint), ['list', 'tts/preview', 'config/save']);
+  assert.equal(calls[1].body.custom_tts_model.id, 'remote');
+  for (const v of [calls[1].body.voice_options, calls[2].body.voice_presets[0]]) {
+    assert.equal(v.voice_id, '/srv/voice/reference.wav');
+    assert.equal(v.sample_id, undefined);
+  }
 });
 
 test('recordings remain manageable with no service, and voice creation starts directly in the form', async t => {

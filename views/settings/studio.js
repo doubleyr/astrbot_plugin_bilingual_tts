@@ -111,12 +111,13 @@ function createVoice(draft) {
 
 function openEditor(row) {
   if (row.voice) return editVoice(null, row.index);
-  if (row.clip && !binding(row)?.tone) return manageLibrary(row);
+  if (row.clip && !binding(row)?.tone && binding(row)?.kind !== 'path') return manageLibrary(row);
   createVoice(draftFor(row));
 }
 
 function action(row) {
   if (row.voice) return button('edit', 'sliders', '调音', 'btn tone-action');
+  if (row.clip && binding(row)?.kind === 'path') return button('edit', 'pen', '填写路径', 'btn tone-action');
   if (row.clip && !binding(row)?.tone)
     return button('manage', '', binding(row)?.kind === 'cloud' ? '云端创建' : '管理录音', 'btn tone-action');
   return button('edit', 'plus', '创建声音', 'btn tone-action');

@@ -28,7 +28,7 @@ export function cloneOptions(row, f) {
     if (f.source && service.key !== f.source) return false;
     if (f.status === 'linked') return kind === 'linked';
     if (f.status === 'ready') return kind === 'linked' || kind === 'instant';
-    if (f.status === 'setup') return kind === 'cloud' || kind === 'transcript';
+    if (f.status === 'setup') return kind === 'cloud' || kind === 'transcript' || kind === 'path';
     return true;
   });
 }

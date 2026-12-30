@@ -8,6 +8,7 @@ import {
   impactedPlans,
   modelFor,
   providerFor,
+  remoteSovits,
   sharedModel,
   sourceKey,
   usesText,
@@ -18,7 +19,7 @@ import { bounded, bridge } from './bridge.js';
 import { flushChanges, showConflict, snapshot } from './sync.js';
 import { refresh } from './plans.js';
 import { describeClip } from './analysis.js';
-import { linkedPreset } from './tones.js';
+import { cloneTarget, linkedPreset } from './tones.js';
 
 const DISCOVERY_CFG = {
   fish_audio: {
@@ -175,6 +176,7 @@ function cloneManager(box, d, choices, visit, show) {
     source = sourceKey(d);
   const m = modelFor(d);
   const profile = effectiveProfile(d);
+  const serverPath = remoteSovits(m);
   const cloning = source ? profile?.cloning || 'none' : 'none';
   const needsText = usesText(protocol),
     cloud = cloning === 'cloud',
@@ -200,7 +202,7 @@ function cloneManager(box, d, choices, visit, show) {
     protocol === 'dashscope' && unsupported
       ? 'Qwen3-TTS 不支持复刻，请切「选择音色」或换用 CosyVoice / Qwen-Audio-TTS。'
       : hints[protocol] || '';
-  const guideTitle = cloud ? '云端创建' : instant ? '即时克隆' : '不支持克隆';
+  const guideTitle = cloud ? '云端创建' : instant ? '即时克隆' : serverPath ? '需服务端路径' : '不支持克隆';
   const label = (v) =>
     modelFor(v) ? connectionName(modelFor(v)) : providerFor(v)?.label || providerFor(v)?.id || '';
   let destination = 'AstrBot 托管';
@@ -261,7 +263,7 @@ function cloneManager(box, d, choices, visit, show) {
      <div id="toneSelected" class="tone-selected" hidden></div>
      <audio controls hidden preload="none" id="onlinePlayer"></audio>
      <div class="tone-input-bar">
-      <label class="field" id="idField"><span class="id-label">手动输入音色 ID</span><input id="libraryValue" maxlength="200" placeholder="点选音色或直接输入 ID" autocomplete="off"></label>
+      <label class="field" id="idField"><span class="id-label">${serverPath ? '服务端参考音频路径' : '手动输入音色 ID'}</span><input id="libraryValue" maxlength="200" placeholder="${serverPath ? '填写服务端文件路径' : '点选音色或直接输入 ID'}" autocomplete="off"></label>
       <div class="tone-heading">
         <button class="link" id="resetTone"><span class="lbl-long">使用默认音色</span><span class="lbl-short">默认</span></button>
         <button class="btn soft" id="addTone">${icon('plus')}<span class="lbl-long">存为预设</span><span class="lbl-short">存预设</span></button>
@@ -283,7 +285,7 @@ function cloneManager(box, d, choices, visit, show) {
    <button type="button" id="inspectClip" class="btn soft">${icon('wave')}检查录音</button>
    <div id="audioReport" class="notice" hidden role="status"></div>
    ${!cloud && !unsupported ? '<label class="field">参考音频原文<textarea rows="3" maxlength="2000" id="referenceText" placeholder="逐字填写录音中说的话"></textarea></label><small>修改原文不影响已保存的声音。</small><button class="btn" id="saveText">保存原文</button>' : ''}
-   ${unsupported ? '<small>当前服务不支持克隆，可在此管理本地录音。</small>' : ''}
+   ${unsupported && !serverPath ? '<small>当前服务不支持克隆，可在此管理本地录音。</small>' : ''}
    ${
      cloud
        ? `<div id="cloudFields"><label class="field">克隆音色名称<input id="cloneName" maxlength="80" placeholder="留空使用音频名称"></label>
@@ -344,7 +346,7 @@ function cloneManager(box, d, choices, visit, show) {
   let archive = !source;
   let clips = !!visit.clips,
     selected = visit.selected || d.sample_id || '',
-    useDefault = !!(apply && d.use_default_tone),
+    useDefault = !!(apply && d.use_default_tone && protocol !== 'gpt_sovits'),
     busy = false;
   const search = q('#toneSearch');
   input.value = apply ? d.voice_id || '' : visit.voice || '';
@@ -629,12 +631,10 @@ function cloneManager(box, d, choices, visit, show) {
     render({ preserveScroll: true });
   };
   function linkedVoice() {
-    return clips && cloud && selected && linkedPreset(selected, {
-      key: source, protocol: serviceProto, model: sharedModel(d),
-    })?.voice;
+    return clips && cloud && selected && linkedPreset(selected, d)?.voice;
   }
   q('#toneApply').onclick = () => {
-    if (busy || q('#toneApply').disabled) return;
+    if (busy || q('#toneApply').disabled || q('#toneApply').hidden) return;
     const linked = linkedVoice();
     if (!apply) {
       visit.choose?.(source, linked || input.value.trim());
@@ -715,7 +715,7 @@ function cloneManager(box, d, choices, visit, show) {
     if (cloud) q('#cloudFields').hidden = !!linked;
     q('#doneLibrary').hidden = !!create || canApply;
     q('#doneLibrary').disabled = busy;
-    q('#resetTone').hidden = !apply || archive;
+    q('#resetTone').hidden = !apply || archive || protocol === 'gpt_sovits';
     q('#resetTone').setAttribute('aria-pressed', String(useDefault));
     panel.hidden = !(clips && chosen && edit.hidden);
     q('.clone-guide')?.toggleAttribute('hidden', !clips);
@@ -1430,6 +1430,7 @@ function cloneManager(box, d, choices, visit, show) {
       action: 'clone',
       source,
       protocol,
+      clone_target: cloneTarget(d),
       id: selected,
       name: q('#cloneName').value.trim(),
     };
@@ -1477,7 +1478,7 @@ function cloneManager(box, d, choices, visit, show) {
           msg.append(id);
           return;
         }
-        msg.textContent = r.unsaved
+        msg.textContent = r.reused ? '已选用此前创建的音色，无需再次上传。' : r.unsaved
           ? '已创建，但保存预设失败。请记下音色 ID：' + r.voice
           : '已创建并保存为预设。';
       },

@@ -24,8 +24,11 @@ def supports_sample(model: str) -> bool:
     return True
 
 
-def _is_local_url(url: str) -> bool:
-    host = (urllib.parse.urlparse(url).hostname or "").lower()
+def is_local_url(url: str) -> bool:
+    address = (url or "").strip() or BASE_URL
+    if "://" not in address:
+        address = "https://" + address
+    host = (urllib.parse.urlparse(address).hostname or "").lower()
     return host in _LOCAL_HOSTS
 
 
@@ -36,7 +39,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     extra = req.extra or {}
 
     if req.sample:
-        if not _is_local_url(req.base_url or BASE_URL):
+        if not is_local_url(req.base_url):
             raise ValueError(
                 "GPT-SoVITS api_v2 要求参考音频在服务端本地，远程地址无法直接上传样本，请在音色 ID 填写服务端文件路径"
             )

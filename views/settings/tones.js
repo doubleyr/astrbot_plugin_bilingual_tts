@@ -2,7 +2,7 @@ import { state } from './store.js';
 import { builtinVoicesFor } from './presets.js';
 import {
   audioValues, cloneProtocol, controlsFor, effectiveProfile, needsTone, playbackVolume,
-  sharedModel, sourceKey, usesText, voiceUsers,
+  remoteSovits, sharedModel, sourceKey, usesText, voiceUsers,
 } from './models.js';
 
 // IDs only have meaning within a connection. A recording, in contrast, has one
@@ -25,15 +25,23 @@ export function toneServices(entries) {
   }).filter(s => s.profile);
 }
 
-function sameModel(item, service) {
-  return item.source === service.key && item.clone_protocol === service.protocol && item.clone_model === service.model;
+export function cloneTarget(ref) {
+  const model = controlsFor(ref);
+  if (!model || model.api_key) return;
+  return ref.active_custom_tts_id ? state.cloneTargets?.[model.id] : model.clone_target;
 }
 
-export function linkedPreset(recording, service) {
-  return state.library.find(t => t.recording_id === recording && sameModel(t, service));
+function sameTarget(item, ref) {
+  return item.source === sourceKey(ref) && item.clone_protocol === controlsFor(ref)?.protocol &&
+    item.clone_model === sharedModel(ref) && !!item.clone_target && item.clone_target === cloneTarget(ref);
+}
+
+export function linkedPreset(recording, ref) {
+  return state.library.find(t => t.recording_id === recording && sameTarget(t, ref));
 }
 
 export function cloneChoice(clip, service) {
+  if (remoteSovits(controlsFor(service?.ref))) return { kind: 'path', label: '需服务端路径' };
   const type = service?.profile.cloning;
   if (type === 'instant') {
     const protocol = cloneProtocol(service.ref);
@@ -46,7 +54,7 @@ export function cloneChoice(clip, service) {
     };
   }
   if (type === 'cloud') {
-    const preset = linkedPreset(clip.id, service);
+    const preset = linkedPreset(clip.id, service.ref);
     return preset
       ? { kind: 'linked', label: '已关联', tone: { voice_id: preset.voice } }
       : { kind: 'cloud', label: '需云端创建' };
@@ -55,9 +63,9 @@ export function cloneChoice(clip, service) {
 }
 
 export function recordingFor(v) {
+  if (remoteSovits(controlsFor(v))) return '';
   return v.sample_id || (v.voice_id && state.library.find(t => t.recording_id &&
-    t.source === sourceKey(v) && t.voice === v.voice_id &&
-    t.clone_protocol === controlsFor(v)?.protocol && t.clone_model === sharedModel(v))?.recording_id);
+    t.voice === v.voice_id && sameTarget(t, v))?.recording_id);
 }
 
 function metadata(item) {
@@ -84,7 +92,7 @@ export function buildCatalog(services, remote) {
     const online = remote.get(source) || [];
     const onlineById = new Map(online.map(item => [item.voice, item]));
     const saved = state.library.filter(t => t.source === source && t.voice);
-    const linked = new Set(saved.filter(t => t.recording_id && sameModel(t, service) &&
+    const linked = new Set(saved.filter(t => t.recording_id && sameTarget(t, service.ref) &&
       byKey.has(recordingKey(t.recording_id))).map(t => t.voice));
     const builtin = builtinVoicesFor(protocol, model, base);
     const official = new Map(builtin.map(item => [item.voice, item]));

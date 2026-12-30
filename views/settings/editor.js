@@ -28,6 +28,7 @@ import {
   playbackVolume,
   protocols,
   providerFor,
+  remoteSovits,
   sharedModel,
   sourceKey,
   uid,
@@ -52,6 +53,7 @@ function editVoice(p, i, draft, back) {
   const v = draft ||
     state.voices[i] || { id: uid(), name: '', active_custom_tts_id: '', tts_provider_id: '', voice_id: '' };
   const m = modelFor(v), controls = controlsFor(v);
+  const serverPath = remoteSovits(controls);
   const original = state.voices[i];
   const users = original ? voiceUsers(i) : [];
 
@@ -183,12 +185,12 @@ function editVoice(p, i, draft, back) {
     ${field('声音名称', 'voice-name', v.name, 255)}
     ${source}
     <div class="voice-identity">
-      <div class="source-label"><label for="voiceId">源音色</label>
-        <div class="segments" id="toneMode">
+      <div class="source-label"><label for="voiceId">${serverPath ? '服务端参考音频路径' : '源音色'}</label>
+        <div class="segments" id="toneMode" ${serverPath ? 'hidden' : ''}>
           <button type="button" data-kind="id">音色 ID</button><button type="button" data-kind="clip">克隆音色</button>
         </div>
       </div>
-      <input id="voiceId" type="text" maxlength="200" autocomplete="off" list="knownTones" placeholder="输入音色 ID 或搜索已有音色">
+      <input id="voiceId" type="text" maxlength="200" autocomplete="off" list="knownTones" placeholder="${serverPath ? '填写 GPT-SoVITS 服务器上的音频路径' : '输入音色 ID 或搜索已有音色'}">
       <datalist id="knownTones"></datalist>
       <div class="select-wrap" id="recordingField" hidden>
         <select id="voiceRecording" aria-label="选择克隆音色"></select>${icon('down')}
@@ -196,7 +198,7 @@ function editVoice(p, i, draft, back) {
       <small id="sourceStatus"></small>
       <div class="gather">
         <button class="btn" type="button" id="toneSelect" aria-haspopup="dialog" ${controls ? '' : 'disabled'}>${icon('search')}选择与管理音色</button>
-        ${controls ? '<button class="link" type="button" id="toneDefault">服务默认</button>' : ''}
+        ${controls && controls.protocol !== 'gpt_sovits' ? '<button class="link" type="button" id="toneDefault">服务默认</button>' : ''}
         ${help('tone')}
       </div>
     </div></div>
@@ -327,7 +329,7 @@ function editVoice(p, i, draft, back) {
     recording.innerHTML = opt('', '选择已有录音', !selectedClip) + assets.map(clip =>
       opt(clip.id, clip.name + ' · ' + cloneChoice(clip, service).label, selectedClip === clip.id)).join('');
     for (const btn of root.querySelectorAll('#toneMode button')) {
-      btn.disabled = !controls;
+      btn.disabled = !controls || serverPath;
       btn.classList.toggle('on', clips === (btn.dataset.kind === 'clip'));
       btn.setAttribute('aria-pressed', String(btn.classList.contains('on')));
     }
@@ -335,9 +337,10 @@ function editVoice(p, i, draft, back) {
     const label = clips ? (clip ? (sampleId && sampleText ? '即时克隆' : cloneChoice(clip, service).label) : '可在音色管理中上传参考录音') :
       useDefault ? '使用服务默认音色' : known.has(toneId) ? '已匹配 · ' + known.get(toneId) :
       toneId ? '将使用此 ID 创建声音' : '';
-    $('#sourceStatus').textContent = !controls ? '请先选择语音服务' : label +
+    $('#sourceStatus').textContent = !controls ? '请先选择语音服务' :
+      serverPath ? '远程 GPT-SoVITS 仅读取服务器上的文件，不能选用本机录音。' : label +
       (clips && toneId ? ' · ' + toneId : '');
-    $('#sourceStatus').hidden = controls && !label;
+    $('#sourceStatus').hidden = controls && !serverPath && !label;
     toneButton.title = controls ? toneName(read()) : '';
     if ($('#toneDefault')) $('#toneDefault').hidden = clips;
   };
@@ -607,6 +610,7 @@ function editVoice(p, i, draft, back) {
     };
     const d = read();
     if (!controls) return warn('请先选择或添加语音服务');
+    if (serverPath && (d.sample_id || !d.voice_id.trim())) return warn('请填写 GPT-SoVITS 服务端参考音频路径。');
     if (d.sample_id && profile.cloning !== 'instant')
       return warn(profile.cloning === 'cloud' ? '请重新选择音色或先创建云端音色' : '当前语音服务不支持参考音频克隆');
     if (d.sample_id && (isCosy(d) || controls.protocol === 'fish_audio') && !d.sample_text)
@@ -673,7 +677,8 @@ function editVoice(p, i, draft, back) {
     if (host) viewState.desk.refreshHost = () => {
       const live = providerFor(v);
       if (nameField.isConnected && (
-        live?.model !== host.model || live?.protocol !== host.protocol || live?.default_voice !== host.default_voice
+        live?.model !== host.model || live?.protocol !== host.protocol || live?.default_voice !== host.default_voice ||
+        live?.clone_target !== host.clone_target
       )) resume(viewState.desk.changed ? readDraft() : v);
     };
     const update = e => {

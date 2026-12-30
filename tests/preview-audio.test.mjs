@@ -132,6 +132,23 @@ test('ordinary previews compare the encoded volume while sending dB to the servi
   assert.deepEqual(calls, [6, -20, -19, 8, 20, -20, -19.9]);
 });
 
+test('a linked private ID cannot be previewed through a replacement account in an older tab', async () => {
+  const service = { id: 'host', protocol: 'elevenlabs', model: 'model', clone_target: 'old' };
+  const link = { source: 'p:host', voice: 'private', recording_id: 'clip', clone_target: 'old',
+    clone_protocol: 'elevenlabs', clone_model: 'model' };
+  loadState({ providers: [service], models: [], hostModels: new Map(), voices: [], library: [link],
+    audioProfiles: { elevenlabs: { formats: ['mp3'], rates: [0], cloning: 'cloud' } } });
+  bridge.apiGet = async () => ({ tts_providers: [{ ...service, clone_target: 'new' }] });
+  const calls = mockPreview();
+  await assert.rejects(previewBatch({ tts_provider_id: 'host', voice_id: 'private' }, [{ text: '试听' }],
+    { valid: () => true }), /托管服务已变更/);
+  assert.equal(calls.length, 0);
+  loadState({ models: [service], cloneTargets: { host: 'old' }, library: [{ ...link, source: 'm:host' }],
+    audioProfiles: { elevenlabs: { formats: ['mp3'], rates: [0], cloning: 'cloud' } } });
+  const payload = previewPayload({ active_custom_tts_id: 'host', voice_id: 'private' }, '试听');
+  assert.equal(payload.voice_options.clone_target, 'old');
+});
+
 test('live hosted playback restores preferred tuning and respects explicit model choices', async () => {
   const provider = { id: 'host', protocol: 'dashscope', model: 'qwen3-tts-flash' };
   const saved = { id: 'one', tts_provider_id: 'host', format: 'opus', sample_rate: 24000, speed: 1.6, volume: 7 };

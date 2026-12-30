@@ -7,6 +7,7 @@ import importlib
 import json
 import os
 import socket
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -1208,7 +1209,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         key = run({"action": "upload", "audio": base64.b64encode(WAV).decode()})["id"]
         preset = {"action": "preset", "name": "同名", "source": "m:voice", "voice": "cloud"}
         run({**preset, "recording_id": key})
-        confirmed = run(preset, origin=(key, "dashscope", "cosyvoice-v3-flash"))["id"]
+        confirmed = run(preset, origin=(key, "dashscope", "cosyvoice-v3-flash", "target"))["id"]
         run({"action": "rename", "id": key, "name": "改名"})
         cloud, manual, clip = run({"action": "list"})["items"]
         self.assertEqual(cloud["id"], confirmed)
@@ -1218,6 +1219,62 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         remaining = run({"action": "delete", "id": key})["items"]
         self.assertEqual([row["voice"] for row in remaining], ["cloud", "cloud"])
         self.assertFalse(any(row["recording_id"] for row in remaining))
+
+    def test_legacy_clone_without_account_keeps_its_id_without_auto_linking(self):
+        with sqlite3.connect(self.folder / "voice_library.sqlite3") as db:
+            db.execute("CREATE TABLE library (id TEXT PRIMARY KEY,name,source,voice,mime,audio)")
+            db.execute("INSERT INTO library VALUES ('old','音色','m:voice','private-A','',NULL)")
+            db.execute("CREATE TABLE clone_origins (id TEXT PRIMARY KEY,recording_id,clone_protocol,clone_model)")
+            db.execute("INSERT INTO clone_origins VALUES ('old','clip','elevenlabs','model')")
+        item, = self.library.execute({})["items"]
+        self.assertEqual(item["voice"], "private-A")
+        self.assertIsNone(item["recording_id"])
+        self.assertIsNone(item["clone_target"])
+
+    async def test_cloud_creation_rechecks_persisted_target_before_upload_for_stale_tabs(self):
+        key = self.library.execute({"action": "upload", "audio": base64.b64encode(WAV).decode()})["id"]
+        service = dict(MODEL, protocol="elevenlabs", model="model")
+        self.plans.get_active_custom_tts_model = lambda _: dict(service)
+        manager = cloning.VoiceManager(
+            config={}, catalog=self.catalog, plans=self.plans, http=self.http,
+            settings=NS(revision=lambda: "same"), library=self.library,
+        )
+        manager._voice_api = AsyncMock(side_effect=[{"voice_id": "private-" + v} for v in "ABCD"])
+        req = dict(action="clone", source="m:voice", protocol="elevenlabs", id=key, revision="same")
+
+        async def submit(**fields):
+            request = NS(json=AsyncMock(return_value={**req, **fields}))
+            with patch.object(cloning, "web_request", request), patch.object(cloning, "json_response", lambda r: r):
+                return await manager.api_library()
+
+        first = await submit()
+        old_target = first["items"][0]["clone_target"]
+        self.assertNotIn(service["api_key"], json.dumps(first))
+        self.assertNotIn(cloning.clone_identity(service), json.dumps(first))
+        service["name"] = "重命名"
+        with patch.object(self.library, "read_clip", side_effect=AssertionError("unexpected audio read")):
+            second = await submit(name="另一页面", clone_target=old_target)
+        self.assertTrue(second["reused"])
+        self.assertEqual((first["id"], first["voice"]), (second["id"], second["voice"]))
+        self.assertEqual(len(second["items"]), 2)
+        manager._voice_api.assert_awaited_once()
+        service["api_key"] = "changed"
+        with self.assertRaisesRegex(ValueError, "已变更"):
+            self.preview._preview_model({
+                "custom_tts_model": service, "voice_options": {"voice_id": first["voice"], "clone_target": old_target},
+            })
+        with self.assertRaisesRegex(ValueError, "已变更"):
+            await manager._create_cloud_voice({**req, "clone_target": old_target})
+        self.assertEqual((await submit())["voice"], "private-B")
+        service["base_url"] = "https://other.invalid"
+        self.assertEqual((await submit())["voice"], "private-C")
+        service["model"] = "another"
+        self.assertEqual((await submit())["voice"], "private-D")
+        service.update(MODEL, protocol="elevenlabs", model="model")
+        restored = await submit()
+        self.assertEqual(restored["voice"], "private-A")
+        self.assertEqual(len(restored["items"]), 5)
+        self.assertEqual(manager._voice_api.await_count, 4)
 
     def _cloning(self, protocol):
         self.plans.get_active_custom_tts_model = lambda _: dict(MODEL, protocol=protocol)
@@ -1247,7 +1304,9 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             "https://example.invalid/v1/audio/voice_consents",
             "https://example.invalid/v1/audio/voices",
         ])
-        manager._save_cloud_voice.assert_awaited_once_with("m:voice", "测试", "voice_ready", origin=("clip", "openai", ""))
+        manager._save_cloud_voice.assert_awaited_once_with(
+            "m:voice", "测试", "voice_ready", origin=("clip", "openai", "", cloning.clone_identity(MODEL))
+        )
 
     async def test_clone_checks_service_and_sample_before_each_upload(self):
         payload = {"source": "m:voice", "protocol": "openai", "language": "zh", "id": "old"}
@@ -1296,7 +1355,10 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             manager._save_cloud_voice.assert_not_called()
             manager._voice_api = AsyncMock(side_effect=[created, {"output": {"status": "OK"}}])
             await manager._create_cloud_voice(payload)
-            manager._save_cloud_voice.assert_awaited_once_with("m:voice", "测试", "voice_ready", origin=("clip", "dashscope", ""))
+            manager._save_cloud_voice.assert_awaited_once_with(
+                "m:voice", "测试", "voice_ready",
+                origin=("clip", "dashscope", "", cloning.clone_identity(dict(MODEL, protocol="dashscope")))
+            )
 
     async def test_hosted_clone_follows_one_service_model_and_rejects_stale_targets(self):
         manager = self._cloning("dashscope")
