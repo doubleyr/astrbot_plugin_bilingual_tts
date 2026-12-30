@@ -356,7 +356,7 @@ test('changing the key and model keeps the saved ID and never assigns it to a re
   assert.match(await page.innerText('#toneDetail'), /existing-id/);
   const calls = await page.evaluate(() => window.calls);
   assert.deepEqual(calls.map(c => c.body.action || c.endpoint), ['config/save', 'discover']);
-  assert.deepEqual(calls[1].body, { action: 'discover', source: 'm:direct' });
+  assert.deepEqual(calls[1].body, { action: 'discover', source: 'm:direct', config_revision: 'plans' });
   assert.equal(calls[0].body.custom_tts_models[0].model, 'eleven_flash_v2_5');
   assert.equal(calls[0].body.custom_tts_models[0].api_key, 'rotated-key');
   assert.equal(calls[0].body.voice_presets[0].voice_id, 'existing-id');
@@ -374,7 +374,10 @@ test('rotating a key refreshes just that directory from its first page through e
     const api = window.AstrBotPluginView, post = api.apiPost;
     let saves = 0;
     api.apiPost = async (endpoint, body) => {
-      if (endpoint === 'config/save') saves++;
+      if (endpoint === 'config/save') {
+        const result = await post(endpoint, body);
+        return { ...result, revision: { ...result.revision, body: 'saved-' + ++saves } };
+      }
       if (body.action !== 'discover') return post(endpoint, body);
       calls.push({ endpoint, body: structuredClone(body) });
       if (body.source === 'p:direct') return { items: [{ name: '其他服务', voice: 'other' }] };
@@ -430,7 +433,56 @@ test('rotating a key refreshes just that directory from its first page through e
   assert.equal(calls[1].body.query, '查询词');
   assert.equal(calls[1].body.language, 'zh');
   assert.equal(calls[2].body.page, 1);
-  for (const i of [4, 6]) assert.deepEqual(calls[i].body, calls[1].body);
+  assert.equal(calls[1].body.config_revision, 'plans');
+  assert.equal(calls[2].body.config_revision, 'plans');
+  assert.deepEqual(calls[4].body, { ...calls[1].body, config_revision: 'saved-1' });
+  assert.deepEqual(calls[6].body, { ...calls[1].body, config_revision: 'saved-2' });
+});
+
+async function openCommunity(t) {
+  const page = await openSettings(t, fixture, false, config => {
+    Object.assign(config.config.custom_tts_models[0], { protocol: 'elevenlabs', model: 'eleven_multilingual_v2' });
+    config.audio_profiles.elevenlabs = { formats: ['mp3'], rates: [0], cloning: 'cloud' };
+    config.library = [];
+  });
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    api.apiPost = async (endpoint, body) => {
+      if (body.action === 'add_shared') return { target_changed: true, voice: 'original-id' };
+      const result = await post(endpoint, body);
+      if (body.action !== 'discover') return result;
+      if (body.page === 1) return { conflict: true };
+      return { items: [{ voice: 'public', name: '社区音色', can_add: true, public_owner_id: 'owner' }],
+        has_more: true, next_page: 1 };
+    };
+  });
+  await page.click('[data-page=studio]');
+  await page.click('[data-op=online]');
+  await page.fill('#toneSearch', '示例词');
+  await page.click('#onlineSearchBtn:enabled');
+  await page.waitForSelector('.online-row');
+  return page;
+}
+
+test('a stale page drops the previous search and directory on a pagination conflict', async t => {
+  const page = await openCommunity(t);
+  await page.click('.online-more');
+  await page.waitForSelector('.tone-error:has-text("刷新页面")');
+  assert.equal(await page.inputValue('#toneSearch'), '');
+  assert.equal(await page.locator('.online-row, .online-more').count(), 0);
+  await page.click('#closeLibrary');
+  await page.waitForSelector('#cloneManager', { state: 'detached' });
+  assert.doesNotMatch(await page.innerText('#toneRows'), /社区音色/);
+});
+
+test('a shared ID from a replaced connection is copyable without replacing the selection', async t => {
+  const page = await openCommunity(t);
+  await page.fill('#idField input', 'my-choice');
+  await page.click('.online-add-account');
+  await page.waitForSelector('.tone-msg:has-text("连接已变更")');
+  assert.equal(await page.inputValue('.tone-msg input[readonly]'), 'original-id');
+  assert.equal(await page.inputValue('#idField input'), 'my-choice');
+  assert.doesNotMatch(await page.innerText('.tone-msg'), /本地保存失败/);
 });
 
 test('a pending key cannot query the old directory and a failed refresh does not undo the save', async t => {

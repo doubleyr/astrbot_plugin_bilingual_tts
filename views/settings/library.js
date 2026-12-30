@@ -20,6 +20,7 @@ import { bounded, bridge } from './bridge.js';
 import { flushChanges, showConflict, snapshot } from './sync.js';
 import { refresh } from './plans.js';
 import { describeClip } from './analysis.js';
+import { directories, directoryConflict, discover } from './voice-directory.js';
 
 const DISCOVERY_CFG = {
   fish_audio: {
@@ -596,8 +597,16 @@ function cloneManager(box, d, choices, visit, show) {
         if (!saved || m.api_key || !!saved.has_api_key !== !!m.has_api_key || !sameKeyTarget(saved, m))
           throw Error('请先保存语音服务，再查询在线音色。');
       }
-      const r = await bounded(bridge.apiPost('library', body), 28000);
+      const r = await discover(body);
       if (!live() || seq !== onlineState.reqSeq) return;
+      if (r?.conflict) {
+        directories.delete(source);
+        search.value = onlineState.lastQuery = '';
+        onlineState.items = [];
+        onlineState.firstPage = null;
+        onlineState.loaded = onlineState.hasMore = false;
+        throw Error(directoryConflict);
+      }
       if (hostRevision !== providerFor(d)?.revision) throw Error('托管服务已变更，请刷新页面后重新选择');
       if (!r || r.error) throw Error(r?.error || '在线查询失败');
       const incoming = Array.isArray(r.items) ? r.items : [];
@@ -811,6 +820,11 @@ function cloneManager(box, d, choices, visit, show) {
           },
           (r) => {
             if (!r.voice) throw Error('未返回音色 ID');
+            if (r.target_changed) {
+              msg.textContent = '已加入原 ElevenLabs 音色库。连接已变更，未保存或选用。可复制原服务返回的音色 ID。';
+              showReturnedId(r.voice, '原服务返回的音色 ID');
+              return;
+            }
             input.value = r.voice;
             useDefault = false;
             msg.textContent = r.unsaved
@@ -1153,6 +1167,15 @@ function cloneManager(box, d, choices, visit, show) {
     buttons();
   }
 
+  function showReturnedId(voice, label) {
+    const id = document.createElement('input');
+    id.readOnly = true;
+    id.setAttribute('aria-label', label);
+    id.value = voice;
+    id.onclick = () => id.select();
+    msg.append(id);
+  }
+
   async function request(body, done, prepare) {
     if (busy) return;
     const cloudWrite = body.action === 'clone' || body.action === 'add_shared';
@@ -1476,12 +1499,7 @@ function cloneManager(box, d, choices, visit, show) {
         render();
         if (r.pending) {
           msg.textContent = '已提交创建，请稍后到服务后台确认就绪，别重复提交。先复制下面音色 ID，可用后手动填入。';
-          const id = document.createElement('input');
-          id.readOnly = true;
-          id.setAttribute('aria-label', '待确认的音色 ID');
-          id.value = r.voice;
-          id.onclick = () => id.select();
-          msg.append(id);
+          showReturnedId(r.voice, '待确认的音色 ID');
           return;
         }
         msg.textContent = r.unsaved

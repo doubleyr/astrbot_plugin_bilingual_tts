@@ -291,7 +291,8 @@ test('failed or superseded key saves never refresh a directory with the wrong cr
   assert.deepEqual(calls, ['first']);
   assert.deepEqual(directories.get('m:m').items, []);
   await retryChanges();
-  assert.deepEqual(calls, ['first', 'first', 'latest', { action: 'discover', source: 'm:m', scope: 'system' }]);
+  assert.deepEqual(calls, ['first', 'first', 'latest',
+    { action: 'discover', source: 'm:m', scope: 'system', config_revision: server.revision.body }]);
   // The background lookup must never hold up configuration saves.
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(directories.get('m:m').items, [{ voice: 'new' }]);

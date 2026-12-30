@@ -225,7 +225,7 @@ class VoiceManager:
         try:
             await check()
         except ValueError:
-            return {"voice": voice, "unsaved": True}
+            return {"voice": voice, "target_changed": True}
         return await self._save_cloud_voice(source, name, voice)
 
     async def api_library(self):
@@ -240,7 +240,12 @@ class VoiceManager:
                 # A cloud creation dialog reads the clip locally to check its duration.
                 self._library_connection(req["source"], target=req)
             if action == "discover":
-                cfg = self._library_connection(req.get("source"), target=req)
+                source = req.get("source")
+                # A different tab can replace a direct endpoint while keeping its ID.
+                if isinstance(source, str) and source.startswith("m:"):
+                    if req.get("config_revision") != self.settings.revision()["body"]:
+                        return json_response({"conflict": True})
+                cfg = self._library_connection(source, target=req)
                 return json_response(await asyncio.wait_for(self.discovery.discover(cfg, req), 25))
             if action == "add_shared":
                 return json_response(await self._add_shared_voice(req))

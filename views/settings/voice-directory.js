@@ -1,9 +1,16 @@
 import { bounded, bridge } from './bridge.js';
 import { message } from './components.js';
-import { state, viewState } from './store.js';
+import { state, syncState, viewState } from './store.js';
 
 // Only the results and first-page query live in this tab. Never cache a service or its key.
 export const directories = new Map();
+export const directoryConflict = '设置已变更，请刷新页面后重新选择语音服务。';
+
+export function discover(query) {
+  // Use the latest confirmed revision even when replaying a cached query after a key change.
+  const body = query.source.startsWith('m:') ? { ...query, config_revision: syncState.revision.body } : query;
+  return bounded(bridge.apiPost('library', body), 28000);
+}
 
 export function resetDirectory(source, protocol, reuseQuery = false) {
   const previous = directories.get(source)?.query;
@@ -20,9 +27,13 @@ export async function refreshDirectory(source) {
   const entry = directories.get(source);
   if (!entry?.query) return;
   try {
-    const result = await bounded(bridge.apiPost('library', entry.query), 28000);
+    const result = await discover(entry.query);
     // A new edit, deletion or manual search supersedes the request.
     if (directories.get(source) !== entry) return;
+    if (result?.conflict) {
+      directories.delete(source);
+      return message(directoryConflict);
+    }
     if (result?.error || !Array.isArray(result?.items)) throw Error();
     entry.items = result.items;
   } catch {

@@ -1348,6 +1348,41 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             await manager._create_cloud_voice(payload)
             manager._save_cloud_voice.assert_awaited_once_with("m:voice", "测试", "voice_ready")
 
+    async def test_direct_search_rejects_stale_pages_before_sending_the_query(self):
+        manager = self._cloning("fish_audio")
+        manager.settings = NS(revision=lambda: {"body": "new"})
+        manager.discovery._request_json = AsyncMock(return_value={"items": []})
+        body = dict(action="discover", source="m:voice", query="原搜索词", page=2)
+        self.enterContext(patch.object(cloning, "web_request", NS(json=AsyncMock(return_value=body))))
+        self.enterContext(patch.object(cloning, "json_response", lambda result: result))
+        self.assertEqual(await manager.api_library(), {"conflict": True})
+        body["config_revision"] = "old"
+        self.assertEqual(await manager.api_library(), {"conflict": True})
+        manager.discovery._request_json.assert_not_called()
+
+        body.update(config_revision="new", query="新搜索词", page=1)
+        await manager.api_library()
+        manager.discovery._request_json.assert_awaited_once()
+        self.assertIn(("title", "新搜索词"), manager.discovery._request_json.await_args.kwargs["params"])
+
+    async def test_shared_voice_distinguishes_a_changed_connection_from_a_local_save_failure(self):
+        manager = self._cloning("elevenlabs", mock_save=False)
+        model = dict(MODEL, protocol="elevenlabs")
+        self.plans.get_active_custom_tts_model = lambda _: dict(model)
+        body = dict(source="m:voice", voice="shared", public_owner_id="owner")
+
+        async def add(*args, before_send, **kwargs):
+            await before_send()
+            model["api_key"] = "replacement"
+            return "added"
+
+        manager.discovery.add_elevenlabs_shared = add
+        with patch.object(self.library, "execute", side_effect=OSError) as save:
+            self.assertEqual(await manager._add_shared_voice(body), {"voice": "added", "target_changed": True})
+            save.assert_not_called()
+            self.assertEqual(await manager._add_shared_voice(body), {"voice": "added", "unsaved": True})
+            save.assert_called_once()
+
     async def test_hosted_library_rejects_missing_or_changed_destination_before_read_or_upload(self):
         host = self._host()
         host.update(type="elevenlabs_tts_api", model="eleven_multilingual_v2")
