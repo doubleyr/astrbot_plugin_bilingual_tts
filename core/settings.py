@@ -34,7 +34,9 @@ from ..providers import (
     sanitize_extra,
     volume_bounds,
 )
-from .catalog import ProviderCatalog, clone_identity, clone_tag, hosted_model, saved_audio_options
+from .catalog import (
+    ProviderCatalog, clone_identity, clone_tag, connection_identity, hosted_model, saved_audio_options,
+)
 from .cleaning import SpeechCleaner
 from .files import AudioFiles
 from .library import VoiceLibrary
@@ -251,8 +253,9 @@ class Settings:
                     and self.plans.routes.models.get(mid, {}).get("protocol") == protocol
                 )
             profile = effective_profile(protocol, model_name) if protocol else None
+            tone_error = ""
             if protocol == "gpt_sovits" and preset.get("use_default_tone"):
-                raise ValueError("GPT-SoVITS 没有默认音色，请填写服务端参考音频路径")
+                tone_error = "GPT-SoVITS 没有默认音色，请填写服务端参考音频路径"
             if v.get("sample_id"):
                 sample = check_text(v["sample_id"], 32, True)
                 if sample in self.library.deleting_samples:
@@ -261,17 +264,22 @@ class Settings:
                     raise ValueError(f"请为「{name}」重新选择参考音频或音色")
                 if v.get("sample_text"):
                     preset["sample_text"] = check_text(v["sample_text"], 2000, True).strip()
-                if protocol and (error := sample_error(
-                    protocol, model_name, preset.get("sample_text"), service.get("base_url")
-                )):
-                    # AstrBot can change the model outside this page. Preserve an
-                    # untouched recording on unrelated saves, never on activation.
-                    if (provider and ref not in activating and v == previous
-                            and shared.get(provider, "") == hosted_model(self.config, provider, "")):
-                        presets[ref] = dict(previous)
-                        continue
-                    raise ValueError(error)
+                if protocol:
+                    tone_error = sample_error(protocol, model_name, preset.get("sample_text"), service.get("base_url"))
                 preset["sample_id"] = sample
+
+            if tone_error:
+                # Full saves include untouched voices from older versions and hosts
+                # whose model changed outside this page. Keep them silent and intact.
+                unchanged_host = provider and shared.get(provider, "") == hosted_model(self.config, provider, "")
+                legacy_sovits = (
+                    mid and protocol == "gpt_sovits"
+                    and self.plans.routes.identities.get(mid) == connection_identity(service)
+                )
+                if ref in activating or v != previous or not (unchanged_host or legacy_sovits):
+                    raise ValueError(tone_error)
+                presets[ref] = dict(previous)
+                continue
 
             self._apply_tuning(preset, v, protocol, model_name, profile, previous if same_service else {})
             presets[ref] = preset

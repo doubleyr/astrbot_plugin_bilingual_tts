@@ -6,6 +6,7 @@ import {
   impactedPlans,
   modelFor,
   modelUsers,
+  needsTone,
   sourceKey,
   serviceLabel,
   voiceUsers,
@@ -96,6 +97,9 @@ function chooseSound(p) {
   dialog.querySelectorAll('[data-voice]').forEach((btn) => {
     const n = Number(btn.dataset.voice),
       row = btn.parentElement;
+    const voice = state.voices[n];
+    // Legacy GPT-SoVITS voices can still be repaired with the adjacent edit button.
+    btn.disabled = controlsFor(voice)?.protocol === 'gpt_sovits' && needsTone(voice);
     btn.onclick = () => {
       p.voice = n;
       refresh(p);
