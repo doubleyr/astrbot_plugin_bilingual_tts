@@ -49,13 +49,10 @@ export const tendencies = [
   ['频繁', '含信息说明和长回答的各类对话。'],
 ];
 const outputs = {
-  text_then_voice: { label: '文字优先', hint: '等语音合成后，先发文字，再发语音。' },
-  voice_then_text: { label: '语音优先', hint: '等语音合成后，先发语音，再发文字。' },
-  text_async_voice: { label: '独立发送', hint: '文字不用等语音，谁先准备好就先发谁。' },
-  voice_only: {
-    label: '仅发语音',
-    hint: '确认语音发送成功后省去正文。未发送或未确认成功时保留文字。',
-  },
+  text_then_voice: { label: '文字在前', hint: '等语音合成后，先发文字，再发语音。' },
+  voice_then_text: { label: '语音在前', hint: '等语音合成后，先发语音，再发文字。' },
+  text_async_voice: { label: '独立发送', hint: '文字和语音互不等待，谁先准备好就先发谁。' },
+  voice_only: { label: '仅发语音', hint: '只发语音，失败时自动回退到文字。' },
 };
 const languages = ['跟随正文', '中文', '日语', '英语', '韩语', '粤语'];
 const fresh = () => ({

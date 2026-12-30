@@ -890,8 +890,8 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_status_matches_plan_output_and_smart_tiers(self):
         for mode, label in (
-            ("text_then_voice", "文字优先"),
-            ("voice_then_text", "语音优先"),
+            ("text_then_voice", "文字在前"),
+            ("voice_then_text", "语音在前"),
             ("text_async_voice", "独立发送"),
             ("voice_only", "仅发语音"),
         ):

@@ -137,7 +137,7 @@ test('a specific conversation and all conversations cannot be newly selected tog
 test('an unassigned plan keeps its scope and needs a voice in every output mode', () => {
   const row = { ...savedPlan(), preset_id: '' };
   assert.deepEqual(Object.keys(outputs), ['text_then_voice', 'voice_then_text', 'text_async_voice', 'voice_only']);
-  assert.deepEqual(Object.values(outputs).map(mode => mode.label), ['文字优先', '语音优先', '独立发送', '仅发语音']);
+  assert.deepEqual(Object.values(outputs).map(mode => mode.label), ['文字在前', '语音在前', '独立发送', '仅发语音']);
   for (const output_mode of Object.keys(outputs)) {
     row.settings.output_mode = output_mode;
     const plan = makePlan(row, 0);

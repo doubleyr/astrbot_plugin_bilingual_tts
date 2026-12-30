@@ -22,6 +22,9 @@ test('About keeps guides readable offline and links back to each settings page',
   const route = about.getByText('/azure/eastus', { exact: true });
   await route.waitFor();
   await about.locator('details').evaluateAll(topics => topics.forEach(topic => { topic.open = true; }));
+  const { outputs } = await import('../views/settings/models.js');
+  assert.deepEqual(await about.locator('.output-guide :is(dt, dd)').allTextContents(),
+    Object.values(outputs).flatMap(({ label, hint }) => [label, hint]));
   for (const width of [320, 1024]) {
     await page.setViewportSize({ width, height: 720 });
     const overflow = await about.evaluate(root => [root, ...root.querySelectorAll('dl, dd, pre')]

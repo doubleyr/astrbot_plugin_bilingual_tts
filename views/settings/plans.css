@@ -219,7 +219,7 @@
 .delivery > .control { flex: 1; min-width: 0; gap: 7px; flex-direction: column; align-items: stretch; }
 .delivery .select-wrap { flex: auto; }
 .delivery select { font-size: 13px; padding-left: 9px; padding-right: 25px; }
-.output-hint { margin-bottom: 16px; }
+.output-hint { margin-bottom: 16px; text-wrap: balance; }
 .effect { display: block; line-height: 1.6; color: var(--dim); font-size: 12.5px; }
 
 .plan-advanced { border-top: 1px solid var(--line); }

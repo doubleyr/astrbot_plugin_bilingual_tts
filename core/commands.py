@@ -100,10 +100,10 @@ class Commands:
             model = self.plans.get_active_custom_tts_model()
             pid = model["name"] if model else "自定义模型已失效"
         out_text = {
-            "text_then_voice": "文字优先（等合成，先文字后语音）",
-            "voice_then_text": "语音优先（等合成，先语音后文字）",
-            "text_async_voice": "独立发送（文字不用等语音，顺序不固定）",
-            "voice_only": "仅发语音（语音确认发送成功后省去正文）",
+            "text_then_voice": "文字在前（等语音合成后，先发文字，再发语音）",
+            "voice_then_text": "语音在前（等语音合成后，先发语音，再发文字）",
+            "text_async_voice": "独立发送（文字和语音互不等待，谁先准备好就先发谁）",
+            "voice_only": "仅发语音（失败时自动回退到文字）",
         }[self.plans.get_output_mode()]
         seconds = self.plans.get_group_cooldown()
         interval = f"{seconds} 秒" if seconds else "不限"
