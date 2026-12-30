@@ -198,13 +198,17 @@ test('direct preview uses only text, service and voice parameters', async t => {
 
 function previewFixture(config) {
   const header = atob('UklGRmQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUADAAA=');
-  const audio_base64 = btoa(header + '\\0'.repeat(832));
+  const audio_base64 = btoa(header + '\0'.repeat(832));
   window.previews = [];
   window.host = config.tts_providers[0];
+  window.rechecks = [];
   if (host) host.revision = 'v1';
   window.AstrBotPluginView = {
     ready: async () => {},
-    apiGet: async () => structuredClone(config),
+    apiGet: async (path, query) => {
+      if (path === 'config' && query?.providers_only) rechecks.push(host.revision);
+      return structuredClone(config);
+    },
     apiPost: async (path, body) => {
       if (path !== 'tts/preview') throw Error('仅允许试听');
       previews.push(body);
@@ -373,8 +377,11 @@ test('host recheck happens before cache reuse and a new revision cannot replay a
   await page.click('#scriptPlay');
   await page.waitForSelector('#resultDownload[href]');
   assert.equal(await page.evaluate(() => previews.length), 1);
+  assert.deepEqual(await page.evaluate(() => rechecks), ['v1', 'v1']);
   await page.evaluate(() => { host.revision = 'v2'; });
-  await page.click('#scriptPlay');
+  // The download link appears at playback start, while the same button still pauses the clip.
+  await page.getByRole('button', { name: '核对并试听', exact: true }).click();
   await page.waitForSelector('#takes .take-card:nth-child(2)', { state: 'attached' });
+  assert.deepEqual(await page.evaluate(() => rechecks), ['v1', 'v1', 'v2']);
   assert.deepEqual(await page.evaluate(() => previews.map(p => p.voice_options.host_revision)), ['v1', 'v2']);
 });
