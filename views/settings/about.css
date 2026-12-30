@@ -17,11 +17,48 @@
 #about section > div { justify-content: space-between; }
 #about h2 { margin: 0; font-size: 18px; }
 #about a { color: var(--strong); font-weight: 600; font-size: 14px; text-underline-offset: 4px; }
-#about :is(p, ul, ol) { margin: 12px 0 0; }
-#about ul { padding-left: 1.35em; }
+#about :is(p, ol, pre, dl) { margin: 12px 0 0; }
 #about li + li { margin-top: 9px; }
-#about details { padding: 10px 0; border-bottom: 1px solid var(--border); }
-#about summary { cursor: pointer; color: var(--ink); font-weight: 600; }
+#about details { border-bottom: 1px solid var(--border); }
+#about details:first-of-type { margin-top: 8px; }
+#about details[open] { padding-bottom: 16px; }
+#about summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 46px;
+  padding: 10px 3px 10px 0;
+  cursor: pointer;
+  font-weight: 600;
+  list-style: none;
+}
+#about summary::-webkit-details-marker { display: none; }
+#about summary::after {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: solid var(--dim);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+#about details[open] summary, #about summary:hover { color: var(--strong); }
+#about details[open] summary::after { transform: translateY(2px) rotate(225deg); border-color: currentColor; }
+#about summary + :is(p, dl) { margin-top: 2px; }
+#about dl {
+  display: grid;
+  grid-template-columns: minmax(9em, 21%) minmax(0, 1fr);
+  gap: 12px 18px;
+}
+#about dt { font-weight: 600; }
+#about dd { margin: 0; }
+#about pre {
+  padding: 12px 14px;
+  border-radius: var(--r-sm);
+  background: var(--field);
+  white-space: pre-wrap;
+}
 #about ol { counter-reset: step; list-style: none; padding: 0; }
 #about ol li { position: relative; padding-left: 34px; }
 #about ol li::before {
@@ -30,17 +67,17 @@
   position: absolute;
   left: 0;
   width: 24px;
+  line-height: 24px;
   text-align: center;
   background: var(--tint);
   border-radius: 50%;
   color: var(--strong);
   font-weight: 700;
 }
-#about code { color: var(--strong); background: var(--tint); padding: 2px 5px; border-radius: 5px; user-select: all; }
-.guide-important {
-  padding: 11px 14px;
-  border-radius: var(--r-md);
-  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
-  border-left: 3px solid var(--danger);
-  background: color-mix(in srgb, var(--danger) 8%, var(--paper));
+#about code { user-select: all; }
+#about :not(pre) > code { color: var(--strong); background: var(--tint); padding: 2px 5px; border-radius: 5px; }
+@media (max-width: 560px) {
+  #about dl { display: block; }
+  #about dd { margin-top: 3px; }
+  #about dd + dt { margin-top: 14px; }
 }

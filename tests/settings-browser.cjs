@@ -4,6 +4,40 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { openSettings } = require('./settings-fixture.cjs');
 
+test('About keeps guides readable offline and links back to each settings page', async t => {
+  const page = await openSettings(t, config => {
+    window.calls = [];
+    window.AstrBotPluginView = {
+      ready: async () => {},
+      apiGet: async path => {
+        calls.push(path);
+        return path === 'diagnostics' ? { recent: [], counts: {}, environment: {} } : structuredClone(config);
+      },
+      apiPost: async path => calls.push(path),
+    };
+  });
+  await page.click('[data-page=about]');
+  const about = page.locator('#about');
+  await about.locator('summary').filter({ hasText: 'Cloudflare Workers' }).click();
+  const route = about.getByText('/azure/eastus', { exact: true });
+  await route.waitFor();
+  await about.locator('details').evaluateAll(topics => topics.forEach(topic => { topic.open = true; }));
+  for (const width of [320, 1024]) {
+    await page.setViewportSize({ width, height: 720 });
+    const overflow = await about.evaluate(root => [root, ...root.querySelectorAll('dl, dd, pre')]
+      .filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent.slice(0, 40)));
+    assert.deepEqual(overflow, [], `overflow at ${width}px`);
+  }
+  assert.deepEqual(await page.evaluate(() => calls), ['config']);
+  for (const id of ['plans', 'studio', 'general']) {
+    await about.locator(`a[href="#/${id}"]`).click();
+    await page.waitForSelector(`#${id}`);
+    await page.click('[data-page=about]');
+    await about.waitFor();
+  }
+  assert.ok(await route.isVisible());
+});
+
 test('service dialogs isolate pending credentials and external help keeps both drafts open', async t => {
   const page = await openSettings(t, config => {
     window.calls = [];
