@@ -82,7 +82,7 @@ function showServices() {
 }
 
 export function selectSavedVoice(id) {
-  tabs.voices.reveal = id;
+  tabs.voices.reveal = { key: id };
   tab = 'voices';
 }
 
@@ -380,7 +380,7 @@ function manualTone() {
       if (!data?.items) throw Error();
       state.library = data.items;
       if (!save.isConnected) return displayVoice();
-      tabs.tones.reveal = toneKey(source, voice);
+      tabs.tones.reveal = { key: toneKey(source, voice) };
       dialog.close();
     } catch {
       if (save.isConnected) {
@@ -402,8 +402,8 @@ function manageLibrary(row, action, online = false) {
     source: source || first?.key, online, clips: clones(), selected: row?.clip?.id, voice: row?.id,
     manage: action && { id: (row.clip || row.preset).id, action },
     results(key, items, query) { directories.set(key, { items: items.slice(), query }); },
-    uploaded(id) {
-      tabs.recordings.reveal = recordingKey(id);
+    uploaded(source, id) {
+      tabs.recordings.reveal = { key: recordingKey(id), source };
     },
     choose(key, id) {
       const entry = directories.get(key);
@@ -413,7 +413,7 @@ function manageLibrary(row, action, online = false) {
       if (!saved && !items.some(item => item.voice === id))
         directories.set(key, { ...entry, items: [...items, { voice: id }] });
       tab = libraryTab = 'tones';
-      tabs.tones.reveal = toneKey(key, id);
+      tabs.tones.reveal = { key: toneKey(key, id) };
     },
     close: displayVoice,
   });
@@ -426,9 +426,10 @@ export function displayVoice() {
   catalog = buildCatalog(services, directories);
   const v = view();
   if (v.filters.source && !services.some(s => s.key === v.filters.source)) v.filters.source = '';
-  const reveal = v.reveal && catalog[tab].find(row => row.key === v.reveal);
-  v.reveal = '';
-  if (reveal) revealRow(tab, v, reveal);
+  const target = v.reveal;
+  v.reveal = null;
+  const reveal = target && catalog[tab].find(row => row.key === target.key);
+  if (reveal) revealRow(tab, v, reveal, target.source);
   if (mine() && !v.selection) v.selection = state.voices[state.test.voice]?.id;
   const searchLabel = mine() ? '搜索声音、音色或方案' : clones() ? '搜索录音名称' : '搜索音色、语言或 ID';
   const online = !mine() && !clones() && services.some(s => supportsDiscovery(s.protocol));

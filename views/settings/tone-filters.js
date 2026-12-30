@@ -11,7 +11,7 @@ export function tabState(tab) {
       if (typeof stored?.[k] === typeof filters[k]) filters[k] = stored[k];
   } catch { /* Opaque plugin frames can still remember filters while mounted. */ }
   if (tab === 'recordings' && filters.status === 'linked') filters.status = '';
-  return { filters, selection: '', reveal: '', query: '', scroll: 0 };
+  return { filters, selection: '', reveal: null, query: '', scroll: 0 };
 }
 
 export function resetFilters(tab, view) {
@@ -47,14 +47,18 @@ function matchesFilters(row, f) {
 }
 
 // Only explicit choices can relax filters. Keep each condition that still fits.
-export function revealRow(tab, view, row) {
+export function revealRow(tab, view, row, source) {
   view.selection = row.key;
   view.query = '';
   view.scroll = 0;
-  if (matchesFilters(row, view.filters)) return;
+  // A recording can match a filter on another service. Reveal the one used for this upload.
+  const choice = row.bindings?.find(b => b.service.key === source);
+  if (choice) view.cloneService = source;
+  const matches = f => choice ? cloneOptions(row, f).includes(choice) : matchesFilters(row, f);
+  if (matches(view.filters)) return;
   const filters = initial();
   for (const [key, value] of Object.entries(view.filters)) {
-    if (value && matchesFilters(row, { ...filters, [key]: value })) filters[key] = value;
+    if (value && matches({ ...filters, [key]: value })) filters[key] = value;
   }
   view.filters = filters;
   persist(tab, filters);

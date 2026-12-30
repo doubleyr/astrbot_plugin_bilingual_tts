@@ -1358,7 +1358,7 @@ function cloneManager(box, d, choices, visit, show) {
           search.value = '';
           changeClip(r.id);
           q('#clipName').value = '';
-          visit.uploaded?.(r.id);
+          visit.uploaded?.(source, r.id);
           stop();
           render();
           msg.textContent = '已上传并选中';

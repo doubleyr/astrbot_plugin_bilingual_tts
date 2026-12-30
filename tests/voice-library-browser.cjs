@@ -26,6 +26,12 @@ function fixture(config) {
       }] };
       if (body.action === 'preview_sample') return { audio, mime: 'audio/wav' };
       if (body.action === 'read') return { audio: recording(), mime: 'audio/wav' };
+      if (body.action === 'upload') {
+        if (window.failUpload) return { error: '上传失败' };
+        const id = 'new-clip';
+        config.library.unshift({ id, name: body.name, mime: 'audio/wav', size: atob(body.audio).length });
+        return { id, items: structuredClone(config.library) };
+      }
       if (body.action === 'clone') {
         const voice = 'cloud-' + calls.filter(c => c.body.action === 'clone').length;
         if (window.pending) return { voice, pending: true, saved: false };
@@ -44,6 +50,7 @@ async function library(t, mobile = false) {
   const page = await openSettings(t, fixture, false, config => {
     for (const [protocol, name, cloning] of [
       ['edge_tts', 'Edge TTS', 'none'], ['fish_audio', 'Fish', 'instant'], ['minimax', '云服务', 'cloud'],
+      ['mimo', 'MiMo', 'instant'],
     ]) {
       config.config.custom_tts_models.push({ id: protocol, name, protocol, model: 'model' });
       config.audio_profiles[protocol] = { formats: ['mp3'], rates: [0], speed: true, cloning };
@@ -219,6 +226,81 @@ test('filtering recordings leaves the selected clone service intact until the ro
   await page.click('[data-op=recordings]');
   assert.equal(await page.inputValue('#toneDetail [data-service]'), 'm:minimax');
   assert.match(await page.innerText('.tone-row[aria-current=true]'), /云端创建/);
+});
+
+async function uploadRecording(page, message = '已上传并选中') {
+  await page.fill('#clipName', '新录音');
+  await page.setInputFiles('#clipInput', {
+    name: 'sample.wav', mimeType: 'audio/wav',
+    buffer: Buffer.from('UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==', 'base64'),
+  });
+  await page.waitForSelector('#cloneManager .tone-msg:has-text("' + message + '")');
+}
+
+test('uploading from a filtered recording list selects the new clip on the displayed cloud service', async t => {
+  const page = await library(t);
+  await page.click('[data-op=recordings]');
+  await page.selectOption('#toneDetail [data-service]', 'm:mimo');
+  await page.click('#filterTones');
+  await page.click('[data-filter=source][value="m:minimax"]');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.inputValue('#toneDetail [data-service]'), 'm:mimo');
+  await page.click('[data-op=upload]');
+  assert.equal(await page.inputValue('#librarySource'), 'm:minimax');
+  await uploadRecording(page);
+  await page.click('#closeLibrary');
+  await page.waitForSelector('#toneDetail h3:has-text("新录音")');
+  assert.equal(await page.inputValue('#toneDetail [data-service]'), 'm:minimax');
+  assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '新录音');
+  assert.match(await page.innerText('#toneDetail [data-op=manage]'), /云端创建/);
+  assert.equal(await page.isVisible('#scriptPlay'), false);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.recordings')).source), 'm:minimax');
+  assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action)), ['list', 'upload']);
+});
+
+test('switching service in the upload dialog keeps compatible filters and previews the exact new recording', async t => {
+  const page = await library(t);
+  await page.click('[data-op=recordings]');
+  await page.selectOption('#toneDetail [data-service]', 'm:minimax');
+  await page.click('#filterTones');
+  await page.click('[data-filter=source][value="m:fish_audio"]');
+  await page.click('[data-filter=status][value=ready]');
+  await page.keyboard.press('Escape');
+  await page.click('[data-op=upload]');
+  assert.equal(await page.inputValue('#librarySource'), 'm:fish_audio');
+  await page.selectOption('#librarySource', 'm:mimo');
+  await uploadRecording(page);
+  await page.click('#doneLibrary');
+  await page.waitForSelector('#toneDetail h3:has-text("新录音")');
+  assert.equal(await page.inputValue('#toneDetail [data-service]'), 'm:mimo');
+  assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '新录音');
+  const filters = await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.recordings')));
+  assert.deepEqual([filters.source, filters.status], ['', 'ready']);
+  await page.click('#scriptPlay');
+  await page.waitForSelector('.take-card');
+  assert.deepEqual(await page.evaluate(() => calls.map(({ endpoint, body }) =>
+    body.action || [endpoint, body.custom_tts_model.id, body.voice_options.sample_id])),
+    ['list', 'list', 'upload', ['tts/preview', 'mimo', 'new-clip']]);
+});
+
+test('failed or deleted uploads leave the previous recording and service selected', async t => {
+  const page = await library(t);
+  await page.click('[data-op=recordings]');
+  for (const fail of [true, false]) {
+    await page.click('[data-op=upload]');
+    await page.selectOption('#librarySource', 'm:minimax');
+    await page.evaluate(value => { window.failUpload = value; }, fail);
+    await uploadRecording(page, fail ? '上传失败' : '已上传并选中');
+    if (!fail) {
+      await page.click('#toneList .selected .trash');
+      await page.click('#editOK');
+      await page.waitForSelector('#cloneManager .tone-msg:has-text("已删除")');
+    }
+    await page.click('#closeLibrary');
+    await page.waitForSelector('#cloneManager', { state: 'detached' });
+    assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '录音');
+    assert.equal(await page.inputValue('#toneDetail [data-service]'), 'm:fish_audio');
+  }
 });
 
 test('mobile selection, dock and detail sample are separate actions; stale replies cannot play', async t => {
