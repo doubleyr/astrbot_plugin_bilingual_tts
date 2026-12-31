@@ -185,7 +185,7 @@ function protocolNotice(proto, url = '', proxy = '') {
     return {
       warn: false,
       title: '支持免费转发',
-      body: '直连失败点「没有 API？」部署免费转发，地址末尾加 /fish。',
+      body: '直连失败点「没有 API？」部署免费转发，地址末尾加 /fishaudio。',
     };
   }
   if (proto === 'openai' && !hasProxy && (!lowUrl || lowUrl.includes('api.openai.com'))) {
@@ -434,7 +434,7 @@ function editModel(existing, done, back, draft) {
     urlInput.placeholder = isEdge
       ? '免填地址'
       : proto === 'fish_audio'
-        ? '默认 https://api.fish.audio，或 Worker 地址 + /fish'
+        ? '默认 https://api.fish.audio，或 Worker 地址 + /fishaudio'
         : '官方地址或兼容中转/反代地址';
     // Show the destination before a key is entered, even when its URL field is folded.
     $('#officialAddress').textContent = '服务地址 · ' + urlInput.value.trim();
