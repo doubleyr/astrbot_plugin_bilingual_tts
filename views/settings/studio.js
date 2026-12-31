@@ -405,13 +405,14 @@ function manageLibrary(row, action, online = false) {
     uploaded(source, id) {
       tabs.recordings.reveal = { key: recordingKey(id), source };
     },
-    choose(key, id) {
+    choose(key, id, online) {
       const entry = directories.get(key);
       const items = entry?.items || [];
-      // Keep a typed, unsaved ID visible without caching a second copy of a saved preset.
+      // An explicit choice can be outside the last page of results.
       const saved = state.library.some(item => item.source === key && item.voice === id);
-      if (!saved && !items.some(item => item.voice === id))
-        directories.set(key, { ...entry, items: [...items, { voice: id }] });
+      const choice = online?.voice === id ? online : null;
+      if ((choice || !saved) && !items.some(item => item.voice === id))
+        directories.set(key, { ...entry, items: [...items, choice || { voice: id }] });
       tab = libraryTab = 'tones';
       tabs.tones.reveal = { key: toneKey(key, id) };
     },

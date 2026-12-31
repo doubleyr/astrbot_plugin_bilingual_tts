@@ -24,7 +24,7 @@ function fixture(config) {
       if (body.action === 'discover') return { items: [{
         voice: 'remote', name: '在线样本', preview_url: 'https://sample.invalid/audio',
       }] };
-      if (body.action === 'preview_sample') return { audio, mime: 'audio/wav' };
+      if (body.action === 'preview_sample') return { audio: window.longPreview ? recording() : audio, mime: 'audio/wav' };
       if (body.action === 'read') return { audio: recording(), mime: 'audio/wav' };
       if (body.action === 'upload') {
         if (window.failUpload) return { error: '上传失败' };
@@ -122,6 +122,48 @@ test('live filters survive dismissal, tab switches and reload without persisting
   assert.equal(await page.inputValue('#findTone'), '');
   assert.equal(await page.inputValue('#scriptText'), '');
   assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
+test('online language and gender filters keep playing the selected tone through one and zero matches', async t => {
+  const page = await library(t);
+  await page.evaluate(() => {
+    window.longPreview = true;
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    api.apiPost = async (endpoint, body) => {
+      const result = await post(endpoint, body);
+      if (body.action !== 'discover') return result;
+      return { items: [
+        { voice: 'ja-JP-TestANeural', name: '在线甲', language: 'ja-JP', gender: '女' },
+        { voice: 'en-US-TestBNeural', name: '在线乙', language: 'en-US', gender: '男' },
+      ] };
+    };
+  });
+  await page.click('[data-op=online]');
+  await page.selectOption('#librarySource', 'm:edge_tts');
+  await page.click('#onlineSearchBtn');
+  await page.fill('#toneSearch', '女声');
+  assert.deepEqual(await page.locator('.online-row strong').allTextContents(), ['在线甲']);
+  await page.click('.online-row .option-main');
+  await page.click('#toneApply');
+  await page.waitForSelector('#toneDetail h3:has-text("在线甲")');
+  await page.click('#scriptPlay');
+  await page.waitForFunction(() => document.querySelector('.preview-wave input').valueAsNumber > 0);
+  await page.fill('#findTone', '在线');
+  await page.click('#filterTones');
+  await page.click('[data-filter=language][value="英语"]');
+  assert.deepEqual(await page.locator('.tone-pick strong').allTextContents(), ['在线乙']);
+  await page.click('[data-filter=gender][value="女声"]');
+  assert.equal(await page.locator('.tone-row').count(), 0);
+  assert.equal(await page.innerText('#toneDetail h3'), '在线甲');
+  await page.keyboard.press('Escape');
+  const progress = await page.inputValue('.preview-wave input');
+  await page.click('.catalog-empty [data-op=reset]');
+  await page.waitForFunction(p => document.querySelector('.preview-wave input').valueAsNumber > p, Number(progress));
+  assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '在线甲');
+  await page.fill('#findTone', '在线 日语 女声');
+  assert.deepEqual(await page.locator('.tone-pick strong').allTextContents(), ['在线甲']);
+  assert.deepEqual(await page.evaluate(() => calls.filter(c => c.body.action !== 'list').map(c => c.body.action || c.endpoint)),
+    ['discover', 'tts/preview']);
 });
 
 test('filtering out the playing tone keeps its panel and playback even with zero results', async t => {
@@ -397,6 +439,31 @@ test('manual IDs and explicit online directory results feed the same list; sampl
     ['preset', 'discover', 'preview_sample']);
 });
 
+test('a remote filter can hide the selected sample without cancelling playback or losing its details', async t => {
+  const page = await library(t);
+  await page.evaluate(() => {
+    window.longPreview = true;
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    api.apiPost = async (endpoint, body) => {
+      if (body.action === 'discover' && body.language) return { items: [] };
+      return post(endpoint, body);
+    };
+  });
+  await page.click('[data-op=online]');
+  await page.selectOption('#librarySource', 'm:fish_audio');
+  await page.click('#onlineSearchBtn');
+  await page.click('.online-row .option-main');
+  await page.click('.online-play');
+  await page.waitForFunction(() => document.querySelector('#onlinePlayer').currentTime > 0);
+  await page.selectOption('#onlineLang', 'ja');
+  await page.waitForSelector('#toneList .tone-empty');
+  assert.equal(await page.innerText('#toneSelected strong'), '在线样本');
+  assert.equal(await page.locator('#onlinePlayer').evaluate(audio => audio.paused), false);
+  await page.click('#toneApply');
+  await page.waitForSelector('#toneDetail h3:has-text("在线样本")');
+  assert.equal(await page.isVisible('#toneDetail [data-op=sample]'), true);
+});
+
 test('manual cross-service selection survives filters through preview, voice save and plan serialization', async t => {
   const page = await library(t);
   await page.click('#myVoices');
@@ -648,12 +715,32 @@ async function openCommunity(t) {
   return page;
 }
 
+test('changing online filters during a query cannot restore results from the previous filters', async t => {
+  const page = await openCommunity(t);
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    api.apiPost = async (endpoint, body) => {
+      if (body.action !== 'discover') return post(endpoint, body);
+      if (!body.gender) await new Promise(resolve => { window.finishQuery = resolve; });
+      return { items: [{ voice: 'filtered', name: body.language + '-' + body.gender }] };
+    };
+  });
+  await page.selectOption('#onlineLang', 'ja');
+  await page.waitForFunction(() => !!window.finishQuery);
+  await page.selectOption('#onlineGender', 'female');
+  await page.evaluate(() => finishQuery());
+  await page.waitForSelector('#onlineSearchBtn:enabled');
+  assert.equal(await page.innerText('.online-row strong'), 'ja-female');
+});
+
 test('a stale page drops the previous search and directory on a pagination conflict', async t => {
   const page = await openCommunity(t);
+  await page.click('.online-row .option-main');
   await page.click('.online-more');
   await page.waitForSelector('.tone-error:has-text("刷新页面")');
   assert.equal(await page.inputValue('#toneSearch'), '');
   assert.equal(await page.locator('.online-row, .online-more').count(), 0);
+  assert.doesNotMatch(await page.innerText('#toneSelected'), /社区音色/);
   await page.click('#closeLibrary');
   await page.waitForSelector('#cloneManager', { state: 'detached' });
   assert.doesNotMatch(await page.innerText('#toneRows'), /社区音色/);

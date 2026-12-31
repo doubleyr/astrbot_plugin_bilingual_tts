@@ -15,6 +15,7 @@ import {
   usesText,
 } from './models.js';
 import { builtinVoicesFor } from './presets.js';
+import { toneMetadata } from './tone-metadata.js';
 import { $, esc, icon, opt } from './components.js';
 import { bounded, bridge } from './bridge.js';
 import { flushChanges, showConflict, snapshot } from './sync.js';
@@ -358,6 +359,7 @@ function cloneManager(box, d, choices, visit, show) {
   const officialVoices = source
     ? builtinVoicesFor(serviceProto, sharedModel(d), m?.base_url || '')
     : [];
+  const officialById = new Map(officialVoices.map(t => [t.voice, t]));
   const featuredVoices = officialVoices.filter((t) => t.featured);
   const tagCounts = new Map();
   for (const t of officialVoices) {
@@ -387,7 +389,7 @@ function cloneManager(box, d, choices, visit, show) {
   }
   let activeTag = featuredVoices.length > 0 ? '__featured__' : '__all__';
   if (hasTagFilters && input.value.trim()) {
-    const initialHit = officialVoices.find((t) => t.voice === input.value.trim());
+    const initialHit = officialById.get(input.value.trim());
     if (initialHit && activeTag === '__featured__' && !initialHit.featured) {
       activeTag = tagCounts.size >= 2 && initialHit.tag ? initialHit.tag : '__all__';
     }
@@ -404,6 +406,7 @@ function cloneManager(box, d, choices, visit, show) {
     loaded: false,
     error: '',
     items: [],
+    selected: null,
     hasMore: false,
     nextPage: null,
     nextPageToken: '',
@@ -452,31 +455,20 @@ function cloneManager(box, d, choices, visit, show) {
       );
     }
     onlineControls.innerHTML = ctrlParts.join('');
-    q('#onlineScope')?.addEventListener('change', (e) => {
-      onlineState.scope = e.target.value;
-      const sortWrap = q('#onlineSortWrap');
-      if (sortWrap && serviceProto === 'elevenlabs') {
-        sortWrap.hidden = onlineState.scope === 'account';
-      }
-      if (onlineState.loaded) fetchOnline({ append: false });
-      else render();
-    });
-    q('#onlineLang')?.addEventListener('change', (e) => {
-      onlineState.language = e.target.value;
-      if (onlineState.loaded) fetchOnline({ append: false });
-    });
+    const filters = { onlineScope: 'scope', onlineLang: 'language', onlineGender: 'gender', onlineSort: 'sort' };
+    for (const [id, key] of Object.entries(filters)) {
+      q('#' + id)?.addEventListener('change', e => {
+        onlineState[key] = e.target.value;
+        if (key === 'scope' && serviceProto === 'elevenlabs')
+          q('#onlineSortWrap').hidden = onlineState.scope === 'account';
+        // Keep initial discovery explicit. Later changes supersede even a pending first page.
+        if (onlineState.loaded || onlineState.loading) fetchOnline({ replace: true });
+      });
+    }
     q('#onlineLocalLang')?.addEventListener('change', (e) => {
       onlineState.localLang = e.target.value;
       list.scrollTop = 0;
       render();
-    });
-    q('#onlineGender')?.addEventListener('change', (e) => {
-      onlineState.gender = e.target.value;
-      if (onlineState.loaded) fetchOnline({ append: false });
-    });
-    q('#onlineSort')?.addEventListener('change', (e) => {
-      onlineState.sort = e.target.value;
-      if (onlineState.loaded) fetchOnline({ append: false });
     });
     q('#modeLocal').onclick = () => {
       if (busy || !onlineMode) return;
@@ -560,8 +552,8 @@ function cloneManager(box, d, choices, visit, show) {
     }
   }
 
-  async function fetchOnline({ append = false } = {}) {
-    if (!discCfg || onlineState.loading) return;
+  async function fetchOnline({ append = false, replace = false } = {}) {
+    if (!discCfg || (onlineState.loading && !replace)) return;
     const seq = ++onlineState.reqSeq;
     const query = discCfg.clientFilter ? '' : search.value.trim();
     if (!append) {
@@ -599,15 +591,15 @@ function cloneManager(box, d, choices, visit, show) {
       }
       const r = await discover(body);
       if (!live() || seq !== onlineState.reqSeq) return;
-      if (r?.conflict) {
-        directories.delete(source);
+      if (r?.conflict || hostRevision !== providerFor(d)?.revision) {
+        if (r?.conflict) directories.delete(source);
         search.value = onlineState.lastQuery = '';
         onlineState.items = [];
+        onlineState.selected = null;
         onlineState.firstPage = null;
         onlineState.loaded = onlineState.hasMore = false;
-        throw Error(directoryConflict);
+        throw Error(r?.conflict ? directoryConflict : '托管服务已变更，请刷新页面后重新选择');
       }
-      if (hostRevision !== providerFor(d)?.revision) throw Error('托管服务已变更，请刷新页面后重新选择');
       if (!r || r.error) throw Error(r?.error || '在线查询失败');
       const incoming = Array.isArray(r.items) ? r.items : [];
       if (append) {
@@ -654,7 +646,7 @@ function cloneManager(box, d, choices, visit, show) {
   q('#toneApply').onclick = () => {
     if (busy || q('#toneApply').disabled || q('#toneApply').hidden) return;
     if (!apply) {
-      visit.choose?.(source, input.value.trim());
+      visit.choose?.(source, input.value.trim(), onlineState.selected);
       return box.close();
     }
     const text = clips && (needsText || protocol === 'gpt_sovits') ? transcript().trim() : '';
@@ -694,10 +686,10 @@ function cloneManager(box, d, choices, visit, show) {
     if (!val) return null;
     const customHit = state.library.find((t) => t.source === source && !t.mime && t.voice === val);
     if (customHit) return { title: customHit.name, sub: val, tag: '收藏预设', note: '' };
-    const officialHit = officialVoices.find((t) => t.voice === val);
+    const officialHit = officialById.get(val);
     if (officialHit)
       return { title: officialHit.name, sub: val, tag: officialHit.tag || '官方', note: officialHit.note || '' };
-    const onlineHit = onlineState.items.find((t) => t.voice === val);
+    const onlineHit = onlineState.selected;
     if (onlineHit)
       return {
         title: onlineHit.name,
@@ -770,9 +762,14 @@ function cloneManager(box, d, choices, visit, show) {
     tagsBar.scrollLeft = prevLeft;
   }
   function renderSelectedCard() {
+    // Online filters replace the page, not the current selection or its playing sample.
+    const id = input.value.trim();
+    const hit = onlineState.items.find(item => item.voice === id);
+    if (onlineState.selected?.voice !== id || (hit && !playingPreviewUrl && !loadingPreviewUrl))
+      onlineState.selected = hit;
     const info = !clips && !archive ? currentToneInfo() : null;
     selectedCard.hidden = !info;
-    const sample = onlineState.items.find(item => item.voice === input.value.trim())?.preview_url;
+    const sample = onlineState.selected?.preview_url;
     if (playingPreviewUrl && playingPreviewUrl !== sample || loadingPreviewUrl && loadingPreviewUrl !== sample)
       stopOnlinePreview();
     if (!info) return;
@@ -977,25 +974,13 @@ function cloneManager(box, d, choices, visit, show) {
             ? '点选内置音色或手填 ID。'
             : '可手填 ID 并存为本地预设。';
     const term = search.value.trim().toLowerCase();
-    const match = (t) =>
-      !term ||
-      (
-        (t.name || '') +
-        ' ' +
-        (t.voice || '') +
-        ' ' +
-        (t.tag || '') +
-        ' ' +
-        (t.meta || '') +
-        ' ' +
-        (t.note || '') +
-        ' ' +
-        (t.language || '') +
-        ' ' +
-        (t.desc || '')
-      )
-        .toLowerCase()
-        .includes(term);
+    const match = t => {
+      if (!term) return true;
+      const preset = clips || archive ? null : officialById.get(t.voice);
+      const { languages, gender } = toneMetadata(serviceProto, preset, inOnline ? t : null);
+      return [t.name, t.voice, t.tag, t.meta, t.note, t.language, t.desc, ...languages, gender]
+        .join(' ').toLowerCase().includes(term);
+    };
 
     renderTagBar(term);
     renderSelectedCard();

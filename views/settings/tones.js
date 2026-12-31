@@ -1,5 +1,6 @@
 import { state } from './store.js';
 import { builtinVoicesFor } from './presets.js';
+import { toneMetadata } from './tone-metadata.js';
 import {
   audioValues, cloneProtocol, controlsFor, effectiveProfile, needsTone, playbackVolume,
   remoteSovits, sharedModel, sourceKey, usesText, voiceUsers,
@@ -46,14 +47,6 @@ export function recordingFor(v) {
   return v.sample_id || '';
 }
 
-function metadata(item) {
-  if (!item?.builtin) return { languages: [], gender: '' };
-  const meta = [item.tag, item.meta].join(' ');
-  const languages = [...new Set(meta.match(/粤语|中文|英语|日语|韩语|多语种/g) || [])];
-  const gender = meta.match(/[男女]声/g) || [];
-  return { languages, gender: new Set(gender).size === 1 ? gender[0] : '' };
-}
-
 // Do not retain connection objects with credentials in the searchable index.
 // Remote results belong to the explicit search and live only in this tab.
 export function buildCatalog(services, remote) {
@@ -82,10 +75,11 @@ export function buildCatalog(services, remote) {
       const preset = official.get(id);
       const hit = onlineById.get(id);
       const name = item.builtin ? item.name.split(' · ')[0] : item.name || id;
+      const { languages, gender } = toneMetadata(protocol, preset, hit);
       const tone = {
         key, name, id, service, preset: item.source === source ? item : null, family: [], preview: hit?.preview_url,
-        info: [preset?.name, preset?.tag, preset?.meta, hit?.desc].filter(Boolean).join(' '),
-        ...metadata(preset),
+        info: [preset?.name, preset?.tag, preset?.meta, hit?.desc, ...languages, gender].filter(Boolean).join(' '),
+        languages, gender,
       };
       byKey.set(key, tone);
       items.push(tone);
