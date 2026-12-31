@@ -1,12 +1,15 @@
 // Optional offline UI regression. Run with Playwright and Chromium available:
 // CHROMIUM_PATH=/usr/bin/chromium node --test tests/settings-browser.cjs
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
 const test = require('node:test');
 const { openSettings } = require('./settings-fixture.cjs');
 
 test('About keeps guides readable offline and links back to each settings page', async t => {
   const page = await openSettings(t, config => {
     window.calls = [];
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text; } } });
     window.AstrBotPluginView = {
       ready: async () => {},
       apiGet: async path => {
@@ -21,6 +24,10 @@ test('About keeps guides readable offline and links back to each settings page',
   await about.locator('summary').filter({ hasText: 'Cloudflare Workers' }).click();
   const route = about.getByText('/azure/eastus', { exact: true });
   await route.waitFor();
+  await about.getByRole('button', { name: '复制 Worker 代码' }).click();
+  assert.equal(await page.evaluate(() => window.copied), readFileSync(join(__dirname, '../docs/tts-worker.mjs'), 'utf8'));
+  await about.getByRole('button', { name: '一键复制' }).click();
+  assert.equal(await page.evaluate(() => window.copied), await about.locator('#workerPrompt').textContent());
   await about.locator('details').evaluateAll(topics => topics.forEach(topic => { topic.open = true; }));
   const { outputs } = await import('../views/settings/models.js');
   assert.deepEqual(await about.locator('.output-guide :is(dt, dd)').allTextContents(),
