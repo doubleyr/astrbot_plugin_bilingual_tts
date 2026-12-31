@@ -1396,6 +1396,45 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         manager.discovery._request_json.assert_awaited_once()
         self.assertIn(("title", "新搜索词"), manager.discovery._request_json.await_args.kwargs["params"])
 
+    async def test_search_rechecks_each_connection_before_returning_private_results(self):
+        request = NS(json=AsyncMock())
+        self.enterContext(patch.object(cloning, "web_request", request))
+        self.enterContext(patch.object(cloning, "json_response", lambda result: result))
+        result = {"items": [{"voice": "private-A"}], "next_page": 2}
+
+        for source in ("m:voice", "p:A"):
+            for change in ("none", "key", "disabled", "config"):
+                with self.subTest(source=source, change=change):
+                    host = self._host()
+                    host["type"] = "fishaudio_tts_api"
+                    manager = self._cloning("fish_audio")
+                    model = dict(MODEL, protocol="fish_audio")
+                    self.plans.get_active_custom_tts_model = lambda _: dict(model) if model else None
+                    revision = {"body": "original"}
+                    manager.settings = NS(revision=lambda: revision)
+                    direct = source == "m:voice"
+                    guard = ({"config_revision": revision["body"]} if direct else
+                             {"host_revision": self.catalog.list_tts_providers()[0]["revision"]})
+                    request.json.return_value = dict(action="discover", source=source, scope="self", **guard)
+
+                    async def search(cfg, req):
+                        if change == "key":
+                            (model if direct else host)["api_key"] = "replacement"
+                        elif change == "disabled":
+                            if direct:
+                                model.clear()
+                            else:
+                                host["enable"] = False
+                        elif change == "config":
+                            # Only direct connections share the plugin configuration revision.
+                            revision["body"] = "other-service-updated"
+                        return result
+
+                    manager.discovery.discover = AsyncMock(side_effect=search)
+                    stale = change in ("key", "disabled") or (direct and change == "config")
+                    self.assertEqual(await manager.api_library(), {"conflict": True} if stale else result)
+                    manager.discovery.discover.assert_awaited_once()
+
     async def test_online_preset_requires_its_original_connection_but_manual_ids_do_not(self):
         cfg = self._host()
         manager = self._cloning("openai")

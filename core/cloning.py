@@ -228,6 +228,17 @@ class VoiceManager:
             return {"voice": voice, "target_changed": True}
         return await self._save_cloud_voice(source, name, voice)
 
+    def _search_connection(self, req):
+        source = req.get("source")
+        # Direct services share a configuration revision. Hosts have individual revisions.
+        if isinstance(source, str) and source.startswith("m:"):
+            if req.get("config_revision") != self.settings.revision()["body"]:
+                return None
+        try:
+            return self._library_connection(source, target=req)
+        except HostedRevisionChanged:
+            return None
+
     async def api_library(self):
         req = await web_request.json(default=None)
         if not isinstance(req, dict):
@@ -249,16 +260,19 @@ class VoiceManager:
                 if "config_revision" in req and req["config_revision"] != self.settings.revision()["body"]:
                     return json_response({"conflict": True})
             if action == "discover":
-                source = req.get("source")
-                # A different tab can replace a direct endpoint while keeping its ID.
-                if isinstance(source, str) and source.startswith("m:"):
-                    if req.get("config_revision") != self.settings.revision()["body"]:
-                        return json_response({"conflict": True})
-                try:
-                    cfg = self._library_connection(source, target=req)
-                except HostedRevisionChanged:
+                cfg = self._search_connection(req)
+                if cfg is None:
                     return json_response({"conflict": True})
-                return json_response(await asyncio.wait_for(self.discovery.discover(cfg, req), 25))
+                destination = connection_identity(cfg)
+                result = await asyncio.wait_for(self.discovery.discover(cfg, req), 25)
+                # Another tab may have replaced or disabled this service during the search.
+                try:
+                    current = self._search_connection(req)
+                except ValueError:
+                    current = None
+                if connection_identity(current) != destination:
+                    return json_response({"conflict": True})
+                return json_response(result)
             if action == "add_shared":
                 return json_response(await self._add_shared_voice(req))
             if action == "preview_sample":

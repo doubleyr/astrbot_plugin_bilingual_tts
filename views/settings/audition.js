@@ -69,7 +69,7 @@ function historyRows(takes, allowReuse) {
 }
 
 // The gallery and both voice editors share one in-memory preview text.
-export function mountAudition(root, { draft, buildVoice, createFrom, title, subtitle, serviceSelect = '', onExpired }) {
+export function mountAudition(root, { draft, buildVoice, createFrom, subtitle, serviceSelect = '', onExpired }) {
   const gallery = !!createFrom;
   const line = state.test;
   const takes = line.takes ??= [];
@@ -95,7 +95,7 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
   <div class="listen-controls">
     ${gallery ? `<div class="listen-title">
       <button type="button" class="listen-picked" aria-controls="auditionStage">
-        <strong class="cut">${esc(title)}</strong><small class="cut"></small>
+        <strong class="cut"></strong><small class="cut"></small>
       </button>
       <button type="button" class="listen-snippet" aria-label="编辑试听台词"><span class="cut"></span>${icon('pen')}</button>
       ${waveform}
@@ -167,7 +167,7 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
     const warning = !action.replay && voice.sample_id ? '上传录音' +
       (usesText(cloneProtocol(voice)) ? '和原文' : '') : '';
     const fee = action.hint.includes('计费') && '可能计费';
-    const picked = warning && subtitle ? subtitle + ' · ' + title : title;
+    const picked = warning && subtitle ? subtitle + ' · ' + voice.name : voice.name;
     get('.listen-picked strong').textContent = previous?.voice.name || picked;
     const meta = get('.listen-picked small');
     // Keep the fee visible even when a long service name has to be truncated.
@@ -289,6 +289,7 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
   textArea.value = line.text;
   refreshDraft();
   return {
+    render,
     refreshDraft,
     dispose() {
       disposed = true;

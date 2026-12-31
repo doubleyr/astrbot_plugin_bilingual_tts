@@ -188,16 +188,17 @@ function renderDetail() {
     return;
   }
   const row = selected;
-  const voice = previewVoice(draftFor(row));
+  // Each take keeps the name and directory it was made with, even if a
+  // later search updates the display name of the same tone.
+  const draft = () => rememberOnlineOrigin(previewVoice(draftFor(selected)), selected.onlineOrigin);
   const choice = row.clip && binding(row);
-  const playable = !row.missing && !needsTone(voice) && (!row.clip || !!choice?.tone);
+  const playable = !row.missing && !needsTone(draft()) && (!row.clip || !!choice?.tone);
   root.innerHTML = `${detailHeader(row, choice, playable)}
     <div class="listen" id="auditionStage" ${playable ? '' : 'hidden'}></div>${related(row)}`;
   if (row.voice) state.test.voice = row.index;
   if (playable) {
-    rememberOnlineOrigin(voice, row.onlineOrigin);
     audition = mountAudition($('#auditionStage'), {
-      draft: () => voice, buildVoice: () => voice, title: row.name,
+      draft, buildVoice: draft,
       subtitle: row.service?.name || choice?.service.name, createFrom: createVoice,
       serviceSelect: row.clip ? cloneSelector(row, choice) : '',
     });
@@ -279,12 +280,11 @@ function viewPlan(id) {
 }
 
 function bindDetail(root, row) {
-  const node = root.querySelector('.sample-player');
   if (row.clip && row.clip.id === sample?.id) {
-    node.replaceWith(sample.node);
+    root.querySelector('.sample-player').replaceWith(sample.node);
   } else {
     sample?.dispose();
-    sample = node && { node, id: row.clip?.id, dispose: mountSample(root, row) };
+    sample = mountSample(root, row);
   }
   const menu = root.querySelector('.tone-menu');
   if (menu) {
@@ -490,28 +490,46 @@ function closeOnline() {
   box.remove();
 }
 
+// The header owns the supplier sample. The synthesized audition beside it
+// keeps its transport, pending request and script while the directory changes.
+function refreshToneHeader() {
+  const root = $('#toneDetail');
+  root.querySelector('.tone-info').outerHTML = detailHeader(selected);
+  bindDetail(root, selected);
+}
+
 // Rebuild list data without replacing the transport or a focused script.
 function refreshLibrary({ preservePlayback, connectionChanged = false }) {
   const next = buildCatalog(services, directories);
   const row = selected && next.byKey.get(selected.key);
-  const unchanged = row && row.name === selected.name && row.preview === selected.preview &&
-    row.clip?.transcript === selected.clip?.transcript && row.preset?.id === selected.preset?.id;
+  // The key includes the service and tone ID. A new sample URL or label
+  // changes the inspector, but neither is an input to synthesis.
+  const sameTone = row && tab === 'tones' && row.onlineOrigin === selected.onlineOrigin &&
+    row.preset?.id === selected.preset?.id;
+  const sameRecording = row?.clip && row.name === selected.name && row.clip.transcript === selected.clip.transcript;
   // A changed transcript also changes the next synthesis. Never attach new
   // metadata to controls that are still bound to the previous recording.
-  if (preservePlayback && selected && !unchanged) {
+  if (preservePlayback && selected && !sameTone && !sameRecording) {
     message(row ? '当前音色有变化，请在播放结束后更新。' : '当前音色已被移除，请切换音色后再更新列表。');
     return false;
   }
   catalog = next;
   if (connectionChanged && selected && !row) view().selection = null;
-  if (unchanged) selected = row;
+  const previous = selected;
+  if (sameTone || sameRecording) selected = row;
+  if (sameTone && (row.preview !== previous.preview || row.name !== previous.name ||
+      row.kind !== previous.kind || row.info !== previous.info || row.duplicate !== previous.duplicate)) {
+    if (sample && !connectionChanged) sample.whenIdle(refreshToneHeader);
+    else refreshToneHeader();
+    if (row.name !== previous.name) audition?.render();
+  }
   renderList();
 }
 
 function browseOnline(available) {
   const source = $('#onlineSource').value;
   const picker = $('.tone-picker');
-  const providers = state.providers;
+  const providers = JSON.stringify(state.providers);
   const box = searchOnline({
     services: available, source, keyword: view().query.trim(), choose: chooseTone,
     // Reconcile immediately: the non-modal inspector can still synthesize,
@@ -532,7 +550,7 @@ function browseOnline(available) {
   });
   box.addEventListener('close', () => {
     if (!picker.isConnected || tab !== 'tones' || dialog.open || $('#toneAction')) return;
-    if (view().reveal || state.providers !== providers) return displayVoice();
+    if (view().reveal || JSON.stringify(state.providers) !== providers) return displayVoice();
     refreshLibrary({ preservePlayback: false });
     $('#findTone').focus({ preventScroll: true });
   }, { once: true });
