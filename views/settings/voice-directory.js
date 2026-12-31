@@ -47,6 +47,7 @@ export function updateProviders(providers) {
   if (!Array.isArray(providers)) return;
   const previous = state.providers || [];
   state.providers = providers;
+  viewState.checkLibraryConnection?.();
   for (const old of previous) {
     const source = 'p:' + old.id;
     const cached = directories.get(source);

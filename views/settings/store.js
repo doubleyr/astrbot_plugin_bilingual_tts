@@ -29,6 +29,7 @@ export const viewState = {
   dockExpanded: false,
   refreshServices: null,
   refreshTones: null,
+  checkLibraryConnection: null,
   audition: null,
   desk: null,
   generation: 0,

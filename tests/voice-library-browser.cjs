@@ -745,23 +745,23 @@ test('rotating a key refreshes just that directory from its first page through e
   assert.deepEqual(calls[6].body, { ...calls[1].body, config_revision: 'saved-2' });
 });
 
-async function openCommunity(t) {
+async function openCommunity(t, addResult = { target_changed: true, voice: 'original-id' }) {
   const page = await openSettings(t, fixture, false, config => {
     Object.assign(config.config.custom_tts_models[0], { protocol: 'elevenlabs', model: 'eleven_multilingual_v2' });
     config.audio_profiles.elevenlabs = { formats: ['mp3'], rates: [0], cloning: 'cloud' };
     config.library = [];
   });
-  await page.evaluate(() => {
+  await page.evaluate(addResult => {
     const api = window.AstrBotPluginView, post = api.apiPost;
     api.apiPost = async (endpoint, body) => {
-      if (body.action === 'add_shared') return { target_changed: true, voice: 'original-id' };
+      if (body.action === 'add_shared') return addResult;
       const result = await post(endpoint, body);
       if (body.action !== 'discover') return result;
       if (body.page === 1) return { conflict: true };
       return { items: [{ voice: 'public', name: '社区音色', can_add: true, public_owner_id: 'owner' }],
         has_more: true, next_page: 1 };
     };
-  });
+  }, addResult);
   await page.click('[data-page=studio]');
   await page.click('[data-op=online]');
   await page.fill('#toneSearch', '示例词');
@@ -794,11 +794,62 @@ test('a stale page drops the previous search and directory on a pagination confl
   await page.click('.online-more');
   await page.waitForSelector('.tone-error:has-text("刷新页面")');
   assert.equal(await page.inputValue('#toneSearch'), '');
+  assert.equal(await page.inputValue('#libraryValue'), '');
+  assert.equal(await page.isDisabled('#toneApply'), true);
   assert.equal(await page.locator('.online-row, .online-more').count(), 0);
   assert.doesNotMatch(await page.innerText('#toneSelected'), /社区音色/);
   await page.click('#closeLibrary');
   await page.waitForSelector('#cloneManager', { state: 'detached' });
+  assert.doesNotMatch(await page.innerText('#toneRows'), /社区音色|public/);
+});
+
+test('a filter conflict cannot turn an online pick into a manual ID or change the next preview', async t => {
+  const page = await library(t);
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    api.apiPost = async (endpoint, body) =>
+      body.action === 'discover' && body.language ? { conflict: true } : post(endpoint, body);
+  });
+  await page.click('.tone-pick:has-text("第二项")');
+  await page.click('[data-op=online]');
+  await page.selectOption('#librarySource', 'm:fish_audio');
+  await page.click('#onlineSearchBtn');
+  await page.click('.online-row .option-main');
+  assert.equal(await page.inputValue('#libraryValue'), 'remote');
+  await page.selectOption('#onlineLang', 'ja');
+  await page.waitForSelector('.tone-error:has-text("刷新页面")');
+  assert.equal(await page.inputValue('#libraryValue'), '');
+  assert.equal(await page.isVisible('#toneApply'), false);
+  assert.equal(await page.isDisabled('#addTone'), true);
+  await page.click('#doneLibrary');
+  await page.waitForSelector('#cloneManager', { state: 'detached' });
+  assert.doesNotMatch(await page.innerText('#toneRows'), /在线样本|remote/);
+  await page.click('#scriptPlay');
+  await page.waitForSelector('.take-card');
+  assert.deepEqual(await page.evaluate(() => calls.filter(c => c.endpoint !== 'library').map(({ endpoint, body }) =>
+    [endpoint, body.custom_tts_model?.id, body.voice_options?.voice_id])), [['tts/preview', 'fish_audio', 'same']]);
+});
+
+test('a conflict preserves a manually entered ID even if it matches an online result', async t => {
+  const page = await openCommunity(t);
+  await page.click('.online-row .option-main');
+  await page.fill('#libraryValue', '');
+  await page.fill('#libraryValue', 'public');
+  await page.click('.online-more');
+  await page.waitForSelector('.tone-error:has-text("刷新页面")');
+  assert.equal(await page.inputValue('#libraryValue'), 'public');
+  await page.click('#toneApply');
+  await page.waitForSelector('#toneDetail h3:has-text("public")');
   assert.doesNotMatch(await page.innerText('#toneRows'), /社区音色/);
+});
+
+test('a conflict while adding a shared voice also drops the online pick', async t => {
+  const page = await openCommunity(t, { conflict: true });
+  await page.click('.online-row .option-main');
+  await page.click('.online-add-account');
+  await page.waitForSelector('.tone-msg:has-text("本次操作已取消")');
+  assert.equal(await page.inputValue('#libraryValue'), '');
+  assert.equal(await page.isDisabled('#toneApply'), true);
 });
 
 test('a shared ID from a replaced connection is copyable without replacing the selection', async t => {
@@ -806,6 +857,7 @@ test('a shared ID from a replaced connection is copyable without replacing the s
   await page.fill('#idField input', 'my-choice');
   await page.click('.online-add-account');
   await page.waitForSelector('.tone-msg:has-text("连接已变更")');
+  assert.equal(await page.locator('.online-row').count(), 0);
   assert.equal(await page.inputValue('.tone-msg input[readonly]'), 'original-id');
   assert.equal(await page.inputValue('#idField input'), 'my-choice');
   assert.doesNotMatch(await page.innerText('.tone-msg'), /本地保存失败/);
@@ -844,7 +896,7 @@ test('a pending key cannot query the old directory and a failed refresh does not
   assert.equal(await page.evaluate(() => calls.filter(c => c.body.action === 'discover').length), 1);
 });
 
-test('a hosted clone dialog keeps its opening revision even when a save supplies a newer provider', async t => {
+async function pendingHostUpdate(t) {
   const page = await openSettings(t, fixture, false, config => {
     config.tts_providers = [{ id: 'host', protocol: 'elevenlabs', model: 'eleven_multilingual_v2', revision: 'initial' }];
     config.audio_profiles.elevenlabs = { formats: ['mp3'], rates: [0], cloning: 'cloud' };
@@ -874,6 +926,25 @@ test('a hosted clone dialog keeps its opening revision even when a save supplies
   await page.click('#dialog .action [data-a=ok]');
   await page.waitForFunction(() => !!window.ack);
   await page.click('#toneLibrary');
+  return page;
+}
+
+test('a hosted connection update clears the open online choice before it can be applied', async t => {
+  const page = await pendingHostUpdate(t);
+  await page.click('[data-op=online]');
+  await page.click('#onlineSearchBtn:enabled');
+  await page.click('.online-row .option-main');
+  assert.equal(await page.inputValue('#libraryValue'), 'remote');
+  await page.evaluate(() => ack());
+  await page.waitForSelector('#sync[data-state=saved]', { state: 'attached' });
+  assert.equal(await page.inputValue('#libraryValue'), '');
+  assert.equal(await page.isDisabled('#toneApply'), true);
+  assert.equal(await page.locator('.online-row').count(), 0);
+  assert.match(await page.innerText('#toneList'), /托管服务已变更/);
+});
+
+test('a hosted clone dialog keeps its opening revision even when a save supplies a newer provider', async t => {
+  const page = await pendingHostUpdate(t);
   await page.click('[data-op=recordings]');
   await page.selectOption('#toneDetail [data-service]', 'p:host');
   await page.click('#toneDetail [data-op=manage]');
