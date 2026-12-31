@@ -1,5 +1,6 @@
 import { state } from './store.js';
 import { builtinVoicesFor } from './presets.js';
+import { toneMetadata } from './tone-metadata.js';
 import {
   audioValues, cloneProtocol, controlsFor, effectiveProfile, needsTone, playbackVolume,
   remoteSovits, sharedModel, sourceKey, usesText, voiceUsers,
@@ -46,14 +47,6 @@ export function recordingFor(v) {
   return v.sample_id || '';
 }
 
-function metadata(item) {
-  if (!item?.builtin) return { languages: [], gender: '' };
-  const meta = [item.tag, item.meta].join(' ');
-  const languages = [...new Set(meta.match(/粤语|中文|英语|日语|韩语|多语种/g) || [])];
-  const gender = meta.match(/[男女]声/g) || [];
-  return { languages, gender: new Set(gender).size === 1 ? gender[0] : '' };
-}
-
 // Do not retain connection objects with credentials in the searchable index.
 // Remote results belong to the explicit search and live only in this tab.
 export function buildCatalog(services, remote) {
@@ -67,28 +60,36 @@ export function buildCatalog(services, remote) {
   }
   const groups = services.map(service => {
     const { key: source, protocol, model, base } = service;
-    const online = remote.get(source)?.items || [];
+    const { items: online = [], current } = remote.get(source) || {};
     const onlineById = new Map(online.map(item => [item.voice, item]));
     const saved = state.library.filter(t => t.source === source && t.voice);
     const builtin = builtinVoicesFor(protocol, model, base);
     const official = new Map(builtin.map(item => [item.voice, item]));
     const referenced = state.voices.filter(v => sourceKey(v) === source && v.voice_id)
       .map(v => ({ voice: v.voice_id }));
+    const rows = [...saved, ...builtin, ...online, ...referenced];
+    // The active tone can still be auditioned without appearing in unrelated results.
+    const retained = current && !onlineById.has(current.voice) ? current : null;
+    if (retained) {
+      onlineById.set(retained.voice, retained);
+      rows.push(retained);
+    }
     const items = [];
-    for (const item of [...saved, ...builtin, ...online, ...referenced]) {
+    for (const item of rows) {
       const id = item.voice;
       const key = toneKey(source, id);
       if (!id || byKey.has(key)) continue;
       const preset = official.get(id);
       const hit = onlineById.get(id);
-      const name = item.builtin ? item.name.split(' · ')[0] : item.name || id;
+      const name = item.builtin ? item.name.split(' · ')[0] : item.name || hit?.name || id;
+      const { languages, gender } = toneMetadata(protocol, preset, hit);
       const tone = {
         key, name, id, service, preset: item.source === source ? item : null, family: [], preview: hit?.preview_url,
-        info: [preset?.name, preset?.tag, preset?.meta, hit?.desc].filter(Boolean).join(' '),
-        ...metadata(preset),
+        info: [preset?.name, preset?.tag, preset?.meta, hit?.desc, ...languages, gender].filter(Boolean).join(' '),
+        languages, gender,
       };
       byKey.set(key, tone);
-      items.push(tone);
+      if (item !== retained) items.push(tone);
     }
     return items;
   });
@@ -110,7 +111,7 @@ export function buildCatalog(services, remote) {
     recording?.family.push(row);
     return row;
   }).reverse();
-  return { tones, recordings, voices };
+  return { tones, recordings, voices, byKey };
 }
 
 export function previewVoice(voice) {

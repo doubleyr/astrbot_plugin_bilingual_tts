@@ -2,7 +2,7 @@ import { bounded, bridge } from './bridge.js';
 import { message } from './components.js';
 import { state, syncState, viewState } from './store.js';
 
-// Only the results and first-page query live in this tab. Never cache a service or its key.
+// Keep search results, the first-page query and the current online choice in this tab only.
 export const directories = new Map();
 export const directoryConflict = '设置已变更，请刷新页面后重新选择语音服务。';
 
@@ -47,6 +47,7 @@ export function updateProviders(providers) {
   if (!Array.isArray(providers)) return;
   const previous = state.providers || [];
   state.providers = providers;
+  viewState.checkLibraryConnection?.();
   for (const old of previous) {
     const source = 'p:' + old.id;
     const cached = directories.get(source);

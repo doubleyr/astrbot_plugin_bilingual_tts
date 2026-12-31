@@ -12,7 +12,7 @@ from astrbot.api import AstrBotConfig
 from ..compat import error_response, json_response, web_request
 from ..providers import codec, effective_profile, endpoint, minimax
 from ..providers.common import response_object
-from .catalog import ProviderCatalog, connection_identity, hosted_model
+from .catalog import HostedRevisionChanged, ProviderCatalog, connection_identity, hosted_model
 from .http import Transport
 from .library import VoiceLibrary
 from .plans import VoicePlans
@@ -245,7 +245,10 @@ class VoiceManager:
                 if isinstance(source, str) and source.startswith("m:"):
                     if req.get("config_revision") != self.settings.revision()["body"]:
                         return json_response({"conflict": True})
-                cfg = self._library_connection(source, target=req)
+                try:
+                    cfg = self._library_connection(source, target=req)
+                except HostedRevisionChanged:
+                    return json_response({"conflict": True})
                 return json_response(await asyncio.wait_for(self.discovery.discover(cfg, req), 25))
             if action == "add_shared":
                 return json_response(await self._add_shared_voice(req))

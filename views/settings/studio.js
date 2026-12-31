@@ -164,8 +164,7 @@ function renderList() {
   const v = view();
   const previous = selected;
   matches = catalog[tab].filter(row => matchesRow(row, v));
-  // A hidden selection still owns the player. Only fall back if it left the catalog.
-  selected = catalog[tab].find(row => row.key === v.selection);
+  selected = tab === 'tones' ? catalog.byKey.get(v.selection) : catalog[tab].find(row => row.key === v.selection);
   if (!selected && matches.length) {
     selected = matches[0];
     v.selection = selected.key;
@@ -401,17 +400,25 @@ function manageLibrary(row, action, online = false) {
   openLibrary({
     source: source || first?.key, online, clips: clones(), selected: row?.clip?.id, voice: row?.id,
     manage: action && { id: (row.clip || row.preset).id, action },
-    results(key, items, query) { directories.set(key, { items: items.slice(), query }); },
+    results(key, items, query) {
+      // Keep the current online choice separate from the latest search results.
+      const previous = directories.get(key);
+      const current = previous && [...previous.items, previous.current].find(
+        item => item && toneKey(key, item.voice) === tabs.tones.selection
+      );
+      directories.set(key, { items: items.slice(), query, current });
+    },
     uploaded(source, id) {
       tabs.recordings.reveal = { key: recordingKey(id), source };
     },
-    choose(key, id) {
+    choose(key, id, online) {
       const entry = directories.get(key);
       const items = entry?.items || [];
-      // Keep a typed, unsaved ID visible without caching a second copy of a saved preset.
+      // An explicit choice can be outside the last page of results.
       const saved = state.library.some(item => item.source === key && item.voice === id);
-      if (!saved && !items.some(item => item.voice === id))
-        directories.set(key, { ...entry, items: [...items, { voice: id }] });
+      const choice = online?.voice === id ? online : null;
+      if ((choice || !saved) && !items.some(item => item.voice === id))
+        directories.set(key, { ...entry, items: [...items, choice || { voice: id }] });
       tab = libraryTab = 'tones';
       tabs.tones.reveal = { key: toneKey(key, id) };
     },
@@ -490,7 +497,7 @@ export function displayVoice() {
     catalog = buildCatalog(services, directories);
     // Rebuilding the list must not stop an audition on another service.
     if (selected && selected.service.key !== source)
-      selected = catalog.tones.find(row => row.key === selected.key);
+      selected = catalog.byKey.get(selected.key);
     renderList();
   };
 }

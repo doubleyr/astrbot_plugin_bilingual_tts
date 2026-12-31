@@ -1389,6 +1389,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         manager = self._cloning("elevenlabs")
         manager.settings = NS(revision=lambda: "same")
         manager._voice_api = AsyncMock(return_value={"voice_id": "new-voice"})
+        manager.discovery.discover = AsyncMock()
         manager.discovery.add_elevenlabs_shared = AsyncMock()
         read = self.enterContext(patch.object(self.library, "read_clip", wraps=self.library.read_clip))
         request = NS(json=AsyncMock())
@@ -1401,12 +1402,15 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             if change:
                 body["host_revision"] = manager.catalog.list_tts_providers()[0]["revision"]
                 host.update(change)
+            request.json.return_value = dict(body, action="discover")
+            self.assertEqual(await manager.api_library(), {"conflict": True})
             for action in ("read", "clone", "add_shared"):
                 request.json.return_value = dict(body, action=action)
                 message, code = await manager.api_library()
                 self.assertEqual(code, 400)
                 self.assertIn("刷新", message)
         read.assert_not_called()
+        manager.discovery.discover.assert_not_called()
         manager._voice_api.assert_not_called()
         manager.discovery.add_elevenlabs_shared.assert_not_called()
         manager._save_cloud_voice.assert_not_called()

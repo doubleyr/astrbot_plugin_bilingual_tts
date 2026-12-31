@@ -8,6 +8,7 @@ import {
 } from '../views/settings/models.js';
 import { loadState, targetIndex } from '../views/settings/store.js';
 import { builtinVoiceName, builtinVoicesFor } from '../views/settings/presets.js';
+import { buildCatalog } from '../views/settings/tones.js';
 
 function savedPlan() {
   loadState({ voices: [{ id: 'voice' }], rules: [{ id: 'rule' }] });
@@ -200,6 +201,57 @@ test('voice search uses the catalog of the selected service, model and region', 
     for (const { voice, name } of voices) {
       assert.equal(builtinVoiceName(protocol, model, voice, url), name);
     }
+  }
+});
+
+test('tone filters recognize provider IDs, localized labels and abbreviated language lists', () => {
+  loadState({ voices: [], library: [] });
+  for (const [service, id, gender, languages] of [
+    [CTTS_PRESETS.volcengine, 'zh_female_vv_uranus_bigtts', '女声', ['中文', '英语', '日语', '多语种']],
+    [CTTS_PRESETS.volcengine, 'ICL_uranus_zh_male_zhuanyefuwu_xiaodai_tob', '男声', ['中文']],
+    [{ protocol: 'volcengine', model: 'seed-tts-1.0' }, 'multi_zh_male_youyoujunzi_moon_bigtts', '男声', ['日语']],
+    [{ protocol: 'volcengine', base: '/api/v1/tts' }, 'BV524_streaming', '男声', ['日语']],
+    [CTTS_PRESETS.azure, 'zh-TW-HsiaoChenNeural', '女声', ['中文']],
+    [CTTS_PRESETS.dashscope, 'longanyang', '男声', ['中文', '英语']],
+    [CTTS_PRESETS.dashscope, 'longjiaxin_v3', '女声', ['粤语', '英语']],
+    [{ protocol: 'dashscope', model: 'qwen3-tts' }, 'Kiki', '女声', ['中文', '英语', '日语', '韩语', '粤语', '多语种']],
+    [CTTS_PRESETS.siliconflow, CTTS_PRESETS.siliconflow.model + ':alex', '男声', ['中文', '英语', '日语', '韩语']],
+    [CTTS_PRESETS.stepfun, 'kailangqingnian', '男声', ['中文', '英语']],
+    [CTTS_PRESETS.dashscope, 'longjiqi_v3', '', ['中文', '英语']],
+  ]) {
+    const { tones } = buildCatalog([{ ...service, key: 'm:test' }], new Map());
+    const tone = tones.find(t => t.id === id);
+    assert.equal(tone.gender, gender, id);
+    for (const language of languages) assert.ok(tone.languages.includes(language), id + ' ' + language);
+  }
+});
+
+test('online tone filters use structured fields only within the same service and preserve saved names', () => {
+  const services = ['edge_tts', 'gemini', 'elevenlabs', 'fish_audio'].map(protocol => ({ key: 'm:' + protocol, protocol }));
+  const id = 'zh_female_example';
+  loadState({ voices: [], library: [
+    { source: 'm:gemini', name: '别名', voice: id },
+    { source: 'm:edge_tts', name: '自填男声', voice: id },
+  ] });
+  const online = new Map([
+    ['m:edge_tts', { items: [{ voice: 'en-US-TestMultilingualNeural', language: 'en-US', gender: '男' }] }],
+    ['m:gemini', { items: [{ voice: id, language: 'ja-JP, en-US', gender: '女' }] }],
+    ['m:elevenlabs', { items: [{ voice: id, language: 'ko', gender: '男', desc: '中文女声' }] }],
+    ['m:fish_audio', { items: [{ voice: id, name: '中文女声', tag: '男声', desc: '粤语' }] }],
+  ]);
+  const { tones } = buildCatalog(services, online);
+  const find = (protocol, voice = id) => tones.find(t => t.service.protocol === protocol && t.id === voice);
+  const edge = find('edge_tts', 'en-US-TestMultilingualNeural');
+  assert.equal(edge.gender, '男声');
+  assert.deepEqual(edge.languages, ['英语', '多语种']);
+  assert.equal(find('gemini').name, '别名');
+  assert.equal(find('gemini').gender, '女声');
+  assert.deepEqual(find('gemini').languages, ['日语', '英语', '多语种']);
+  assert.equal(find('elevenlabs').gender, '男声');
+  assert.deepEqual(find('elevenlabs').languages, ['韩语']);
+  for (const p of ['fish_audio', 'edge_tts']) {
+    assert.equal(find(p).gender, '');
+    assert.deepEqual(find(p).languages, []);
   }
 });
 

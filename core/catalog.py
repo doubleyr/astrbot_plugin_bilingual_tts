@@ -66,6 +66,10 @@ def saved_audio_options(protocol, opts, model):
         return audio_options(protocol, {}, model)
 
 
+class HostedRevisionChanged(ValueError):
+    """The panel selected a different revision of the hosted connection."""
+
+
 class ProviderCatalog:
     def __init__(self, *, context: Context):
         self.context = context
@@ -297,7 +301,7 @@ class ProviderCatalog:
     def connection_request(self, provider, opts):
         service = self._connection(provider)
         if "host_revision" in opts and opts["host_revision"] != self._preview_revision(service):
-            raise ValueError("托管服务已变更，请刷新页面后重新选择")
+            raise HostedRevisionChanged("托管服务已变更，请刷新页面后重新选择")
         if not service["base_url"].startswith(("http://", "https://")):
             raise ValueError("请在 AstrBot 检查语音服务的 API 地址")
         if service["proxy"] and normalize_proxy_url(service["proxy"]) != service["proxy"]:
