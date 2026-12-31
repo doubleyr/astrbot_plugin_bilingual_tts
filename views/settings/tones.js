@@ -60,21 +60,28 @@ export function buildCatalog(services, remote) {
   }
   const groups = services.map(service => {
     const { key: source, protocol, model, base } = service;
-    const online = remote.get(source)?.items || [];
+    const { items: online = [], current } = remote.get(source) || {};
     const onlineById = new Map(online.map(item => [item.voice, item]));
     const saved = state.library.filter(t => t.source === source && t.voice);
     const builtin = builtinVoicesFor(protocol, model, base);
     const official = new Map(builtin.map(item => [item.voice, item]));
     const referenced = state.voices.filter(v => sourceKey(v) === source && v.voice_id)
       .map(v => ({ voice: v.voice_id }));
+    const rows = [...saved, ...builtin, ...online, ...referenced];
+    // The active tone can still be auditioned without appearing in unrelated results.
+    const retained = current && !onlineById.has(current.voice) ? current : null;
+    if (retained) {
+      onlineById.set(retained.voice, retained);
+      rows.push(retained);
+    }
     const items = [];
-    for (const item of [...saved, ...builtin, ...online, ...referenced]) {
+    for (const item of rows) {
       const id = item.voice;
       const key = toneKey(source, id);
       if (!id || byKey.has(key)) continue;
       const preset = official.get(id);
       const hit = onlineById.get(id);
-      const name = item.builtin ? item.name.split(' · ')[0] : item.name || id;
+      const name = item.builtin ? item.name.split(' · ')[0] : item.name || hit?.name || id;
       const { languages, gender } = toneMetadata(protocol, preset, hit);
       const tone = {
         key, name, id, service, preset: item.source === source ? item : null, family: [], preview: hit?.preview_url,
@@ -82,7 +89,7 @@ export function buildCatalog(services, remote) {
         languages, gender,
       };
       byKey.set(key, tone);
-      items.push(tone);
+      if (item !== retained) items.push(tone);
     }
     return items;
   });
@@ -104,7 +111,7 @@ export function buildCatalog(services, remote) {
     recording?.family.push(row);
     return row;
   }).reverse();
-  return { tones, recordings, voices };
+  return { tones, recordings, voices, byKey };
 }
 
 export function previewVoice(voice) {

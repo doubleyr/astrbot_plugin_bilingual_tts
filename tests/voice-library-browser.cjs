@@ -464,6 +464,61 @@ test('a remote filter can hide the selected sample without cancelling playback o
   assert.equal(await page.isVisible('#toneDetail [data-op=sample]'), true);
 });
 
+test('online searches preserve the audition and creation target until a choice is applied', async t => {
+  const page = await openSettings(t, fixture, false, config => {
+    Object.assign(config.config.custom_tts_models[0], { protocol: 'fish_audio', model: 's1' });
+    config.audio_profiles.fish_audio = { formats: ['mp3'], rates: [0], cloning: 'instant' };
+    config.library = [];
+    config.routing.voice_presets = [];
+    config.routing.voice_plans = [];
+  });
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    api.apiPost = async (route, body) => {
+      const result = await post(route, body);
+      if (body.action !== 'discover') return result;
+      return { items: body.query === '空' ? [] : [{ voice: body.query, name: '在线' + body.query }] };
+    };
+  });
+  async function search(query, close) {
+    await page.click('[data-op=online]');
+    await page.fill('#toneSearch', query);
+    await page.click('#onlineSearchBtn:enabled');
+    if (query === '空') await page.waitForSelector('#toneList .tone-empty:has-text("没有匹配")');
+    else if (close === '#toneApply') await page.click('.online-row .option-main');
+    else await page.waitForSelector('.online-row');
+    await page.click(close);
+    await page.waitForSelector('#cloneManager', { state: 'detached' });
+  }
+  await page.click('[data-page=studio]');
+  await search('A', '#toneApply');
+  await page.fill('#scriptText', '保留台词');
+  await search('B', '#closeLibrary');
+  assert.deepEqual(await page.locator('.tone-pick strong').allTextContents(), ['在线B']);
+  assert.equal(await page.locator('.tone-row[aria-current=true]').count(), 0);
+  assert.equal(await page.innerText('#toneDetail h3'), '在线A');
+  await search('空', '#doneLibrary');
+  assert.equal(await page.locator('.tone-row').count(), 0);
+  await page.click('#myVoices');
+  await page.click('#toneLibrary');
+  assert.equal(await page.innerText('#toneDetail h3'), '在线A');
+  await page.click('#scriptPlay');
+  await page.waitForSelector('.take-card');
+  await page.click('#toneDetail [data-op=edit]');
+  assert.equal(await page.inputValue('#voiceId'), 'A');
+  await page.click('#dialog .action [data-a=cancel]');
+  await search('A', '#closeLibrary');
+  assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '在线A');
+  await search('B', '#toneApply');
+  assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '在线B');
+  await page.click('#scriptPlay');
+  await page.waitForSelector('.take-card:nth-child(2)');
+  assert.deepEqual(await page.evaluate(() => calls.filter(c => c.endpoint !== 'library').map(({ endpoint, body }) =>
+    [endpoint, body.custom_tts_model?.id, body.voice_options?.voice_id, body.text])), [
+    ['tts/preview', 'direct', 'A', '保留台词'], ['tts/preview', 'direct', 'B', '保留台词'],
+  ]);
+});
+
 test('manual cross-service selection survives filters through preview, voice save and plan serialization', async t => {
   const page = await library(t);
   await page.click('#myVoices');
