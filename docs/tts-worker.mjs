@@ -1,10 +1,10 @@
 const routes = [
-  ['fish', 'api.fish.audio', /^(GET \/model(\/[\w-]+)?|POST \/v1\/tts)$/, 'authorization', 'model'],
+  ['fishaudio', 'api.fish.audio', /^(GET \/model(\/[\w-]+)?|POST \/v1\/tts)$/, 'authorization', 'model'],
   ['openai', 'api.openai.com', /^(GET \/v1\/models|POST \/v1\/audio\/(speech|voices|voice_consents))$/, 'authorization'],
   ['elevenlabs', 'api.elevenlabs.io', /^(GET \/v1\/(models|shared-voices)|GET \/v2\/voices|POST \/v1\/(voices\/add(\/[\w-]+\/[\w-]+)?|text-to-speech\/[\w.-]+))$/, 'xi-api-key'],
   ['gemini', 'generativelanguage.googleapis.com', /^(GET \/v1beta\/(models|voices)|POST \/v1beta\/models\/[\w.-]+:generateContent)$/, 'x-goog-api-key'],
   ['minimax', 'api.minimax.io', /^POST \/v1\/(t2a_v2|get_voice|files\/upload|voice_clone)$/, 'authorization'],
-  ['azure', 'tts.speech.microsoft.com', /^POST \/cognitiveservices\/v1$/, 'ocp-apim-subscription-key', 'x-microsoft-outputformat']
+  ['azure', 'tts.speech.microsoft.com', /^(GET \/cognitiveservices\/voices\/list|POST \/cognitiveservices\/v1)$/, 'ocp-apim-subscription-key', 'x-microsoft-outputformat']
 ];
 
 // Restrict sample sources to known vendor hosts and storage paths.
@@ -14,7 +14,7 @@ function sampleAllowed(service, raw, fishR2Host) {
   const url = new URL(raw);
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) return false;
   const { hostname, pathname } = url;
-  if (service === 'fish') {
+  if (service === 'fishaudio') {
     return hostname === 'platform.r2.fish.audio' || hostname === 'public-platform.r2.fish.audio' ||
       hostname === 'cdn.fish.audio' ||
       // Bucket names alone don't identify the owner of a shared R2 host.
@@ -51,7 +51,7 @@ async function relayCatalog(response, service, prefix, fishR2Host) {
   const data = await new Response(new Blob(chunks)).json();
   const sample = raw => sampleAllowed(service, raw, fishR2Host)
     ? prefix + '/__tts_sample?url=' + encodeURIComponent(raw) : raw;
-  if (service === 'fish') {
+  if (service === 'fishaudio') {
     for (const item of Array.isArray(data?.items) ? data.items : [data]) {
       for (const row of Array.isArray(item?.samples) ? item.samples : []) {
         if (row?.audio) row.audio = sample(row.audio);
@@ -85,7 +85,7 @@ export default {
     }
     let path = '/' + parts.join('/');
     const fishR2Host = String(env?.FISH_R2_HOST || '').trim().toLowerCase();
-    if (method === 'GET' && path === '/__tts_sample' && ['fish', 'elevenlabs'].includes(service)) {
+    if (method === 'GET' && path === '/__tts_sample' && ['fishaudio', 'elevenlabs'].includes(service)) {
       return sampleResponse(service, url.searchParams.get('url'), fishR2Host);
     }
     if (service === 'openai' && /^\/v1\/(voices|voice_consents)$/.test(path)) {
@@ -109,7 +109,7 @@ export default {
     if (response.status >= 300 && response.status < 400) {
       return new Response('Unexpected redirect', { status: 502 });
     }
-    if (method === 'GET' && (service === 'fish' ||
+    if (method === 'GET' && (service === 'fishaudio' ||
         (service === 'elevenlabs' && ['/v1/shared-voices', '/v2/voices'].includes(path)))) {
       return relayCatalog(response, service, url.origin + '/' + service, fishR2Host);
     }

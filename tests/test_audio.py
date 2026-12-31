@@ -932,15 +932,15 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         manager = self._cloning("fish_audio")
         origin = "https://relay.example"
         vid = "a" * 32
-        fish = origin + "/fish/__tts_sample?url=https%3A%2F%2Fcdn.fish.audio%2Fdemo.mp3%3Fsig%3Da%252Bb"
+        fish = origin + "/fishaudio/__tts_sample?url=https%3A%2F%2Fcdn.fish.audio%2Fdemo.mp3%3Fsig%3Da%252Bb"
         eleven = origin + "/elevenlabs/__tts_sample?url=https%3A%2F%2Fcdn.elevenlabs.io%2Fdemo.mp3"
         session = MagicMock()
         self.http.get_http_session = lambda: session
         session.request.return_value.__aenter__.return_value = NS(status=200)
         session.get.return_value.__aenter__.return_value = NS(status=200)
         for kind, base, query, path, sample in (
-            ("fishaudio_tts_api", "/fish/v1", {"query": "test"}, "/fish/model", fish),
-            ("fishaudio_tts_api", "/fish/v1", {"query": vid}, "/fish/model/" + vid, fish),
+            ("fishaudio_tts_api", "/fishaudio/v1", {"query": "test"}, "/fishaudio/model", fish),
+            ("fishaudio_tts_api", "/fishaudio/v1", {"query": vid}, "/fishaudio/model/" + vid, fish),
             ("fishaudio_tts_api", "/v1", {"query": vid}, "/model/" + vid, "https://cdn.fish.audio/demo.mp3"),
             ("elevenlabs_tts_api", "/elevenlabs/v1", {"scope": "shared"}, "/elevenlabs/v1/shared-voices", eleven),
             ("elevenlabs_tts_api", "/elevenlabs", {"scope": "account"}, "/elevenlabs/v2/voices", eleven),
@@ -992,12 +992,12 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_sample_rejects_foreign_host_even_after_relay_redirect(self):
         service = cloning.VoiceDiscovery(http=self.http)
-        cfg = dict(MODEL, protocol="fish_audio", base_url="https://relay.example/fish", proxy="http://proxy.invalid")
+        cfg = dict(MODEL, protocol="fish_audio", base_url="https://relay.example/fishaudio", proxy="http://proxy.invalid")
         session = MagicMock()
         self.http.get_http_session = lambda: session
         foreign = "https://relay.example.invalid/sample"
         session.get.return_value.__aenter__.return_value = NS(status=302, headers={"Location": foreign})
-        relay = "https://relay.example/fish/__tts_sample"
+        relay = "https://relay.example/fishaudio/__tts_sample"
         for url in (foreign, "http://relay.example/sample", relay):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 await service.fetch_preview_audio(cfg, url)

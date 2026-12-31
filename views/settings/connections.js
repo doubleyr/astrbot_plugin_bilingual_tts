@@ -185,7 +185,7 @@ function protocolNotice(proto, url = '', proxy = '') {
     return {
       warn: false,
       title: '支持免费转发',
-      body: '直连失败点「没有 API？」部署免费转发，地址末尾加 /fish。',
+      body: '直连失败点「没有 API？」部署免费转发，地址末尾加 /fishaudio。',
     };
   }
   if (proto === 'openai' && !hasProxy && (!lowUrl || lowUrl.includes('api.openai.com'))) {
@@ -384,7 +384,7 @@ function editModel(existing, done, back, draft) {
      ${Object.entries(protocols).map(([id, label]) => opt(id, label, id === m.protocol)).join('')}
    </select>${icon('down')}</div></label>
    <div class="field" id="urlField">
-    <div class="conn-url-head"><label for="url">API 地址 / 转发反代地址</label><a class="link conn-guide-link" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/README.md#没有-api语音服务选型" target="_blank" rel="noopener noreferrer">没有 API？↗</a></div>
+    <div class="conn-url-head"><label for="url">API 地址 / 转发反代地址</label><a class="link conn-guide-link" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/refactor/README.md#没有-api语音服务选型" target="_blank" rel="noopener noreferrer">没有 API？↗</a></div>
     <input autocomplete="off" type="url" maxlength="500" id="url" value="${esc(m.base_url)}">
    </div>
   </div>
@@ -434,7 +434,7 @@ function editModel(existing, done, back, draft) {
     urlInput.placeholder = isEdge
       ? '免填地址'
       : proto === 'fish_audio'
-        ? '默认 https://api.fish.audio，或 Worker 地址 + /fish'
+        ? '默认 https://api.fish.audio，或 Worker 地址 + /fishaudio'
         : '官方地址或兼容中转/反代地址';
     // Show the destination before a key is entered, even when its URL field is folded.
     $('#officialAddress').textContent = '服务地址 · ' + urlInput.value.trim();

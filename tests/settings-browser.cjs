@@ -80,7 +80,7 @@ test('service dialogs isolate pending credentials and external help keeps both d
   await page.click('[data-a=modify]');
   const guide = page.locator('#urlField a.conn-guide-link');
   assert.equal(await guide.getAttribute('target'), '_blank');
-  assert.match(await guide.getAttribute('href'), /\/blob\/main\/README\.md#没有-api语音服务选型$/);
+  assert.match(await guide.getAttribute('href'), /\/blob\/refactor\/README\.md#没有-api语音服务选型$/);
   // Intercept the external link without leaving the local test page.
   await page.evaluate(() => document.addEventListener('click', e => {
     if (e.target.closest('.conn-guide-link')) e.preventDefault();

@@ -10,14 +10,14 @@ const trusted = { FISH_R2_HOST: new URL(signed).hostname };
 const eleven = 'https://storage.googleapis.com/eleven-public-prod/v/clip.mp3';
 
 for (const [route, source] of [
-  ['/fish/model?title=voice', cdn], ['/fish/model/voice', signed],
-  ['/fish/model?title=public', cdn.replace('platform.', 'public-platform.')],
-  ['/fish/model?title=cdn', 'https://cdn.fish.audio/task/clip.mp3'],
-  ['/fish/model?title=dated', signed.replace('/task/', '/tasks/2026-11-01/')],
+  ['/fishaudio/model?title=voice', cdn], ['/fishaudio/model/voice', signed],
+  ['/fishaudio/model?title=public', cdn.replace('platform.', 'public-platform.')],
+  ['/fishaudio/model?title=cdn', 'https://cdn.fish.audio/task/clip.mp3'],
+  ['/fishaudio/model?title=dated', signed.replace('/task/', '/tasks/2026-11-01/')],
   ['/elevenlabs/v1/shared-voices?page=0', eleven], ['/elevenlabs/v2/voices?search=voice', eleven],
 ]) {
   test('Worker routes catalog samples through the same service ' + route, async t => {
-    const fish = route.startsWith('/fish/');
+    const fish = route.startsWith('/fishaudio/');
     const key = fish ? 'authorization' : 'xi-api-key';
     const item = fish ? { samples: [{ audio: source }] } : { preview_url: source };
     const catalog = fish ? (route.includes('/model/') ? item : { items: [item, null, { samples: {} }] }) : { voices: [item] };
@@ -51,9 +51,9 @@ test('Shared R2 samples require an explicit matching host at search and download
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ samples: [{ audio: signed }] }));
   const headers = { authorization: 'Bearer test' };
   for (const env of [{}, { FISH_R2_HOST: trusted.FISH_R2_HOST.replace(/^a/, 'b') }]) {
-    const result = await relay.fetch(new Request(base + '/fish/model/id', { headers }), env);
+    const result = await relay.fetch(new Request(base + '/fishaudio/model/id', { headers }), env);
     assert.equal((await result.json()).samples[0].audio, signed);
-    const download = new Request(base + '/fish/__tts_sample?url=' + encodeURIComponent(signed));
+    const download = new Request(base + '/fishaudio/__tts_sample?url=' + encodeURIComponent(signed));
     assert.equal((await relay.fetch(download, env)).status, 400);
   }
   assert.equal(fetch.mock.callCount(), 2);
@@ -61,7 +61,7 @@ test('Shared R2 samples require an explicit matching host at search and download
 
 test('Sample routes reject untrusted hosts, cross-service links and redirects', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.redirect('https://other.invalid/'));
-  const sample = raw => relay.fetch(new Request(base + '/fish/__tts_sample?url=' + encodeURIComponent(raw)), trusted);
+  const sample = raw => relay.fetch(new Request(base + '/fishaudio/__tts_sample?url=' + encodeURIComponent(raw)), trusted);
   for (const invalid of [
     eleven, 'http://platform.r2.fish.audio/clip.mp3', 'https://platform.r2.fish.audio.other.invalid/',
     'https://public-platform.r2.fish.audio.other.invalid/', 'https://other.r2.fish.audio/',
@@ -81,8 +81,8 @@ test('API authentication and synthesis stay separate from sample downloads', asy
     assert.equal(init.headers.get('model'), 's1');
     return new Response(init.body);
   });
-  assert.equal((await relay.fetch(new Request(base + '/fish/model'))).status, 401);
-  const response = await relay.fetch(new Request(base + '/fish/v1/tts', {
+  assert.equal((await relay.fetch(new Request(base + '/fishaudio/model'))).status, 401);
+  const response = await relay.fetch(new Request(base + '/fishaudio/v1/tts', {
     method: 'POST', headers: { authorization: 'Bearer test', model: 's1' }, body: 'payload',
   }));
   assert.equal(await response.text(), 'payload');
