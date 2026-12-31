@@ -15,7 +15,7 @@ export function updateProviders(providers) {
   if (!Array.isArray(providers)) return;
   const previous = state.providers || [];
   state.providers = providers;
-  viewState.checkLibraryConnection?.();
+  const previousSize = directories.size;
   for (const old of previous) {
     const source = 'p:' + old.id;
     if (!directories.has(source)) continue;
@@ -23,4 +23,7 @@ export function updateProviders(providers) {
     if (!live?.revision || live.protocol !== old.protocol || live.revision !== old.revision)
       directories.delete(source);
   }
+  // The inline search and the audition beside it can use different providers.
+  // Both must see the updated directory when they check their selections.
+  viewState.checkLibraryConnection?.(directories.size !== previousSize);
 }

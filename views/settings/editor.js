@@ -40,7 +40,7 @@ import { flushChanges } from './sync.js';
 import { refresh } from './plans.js';
 import { guardVoice, selectSavedVoice } from './studio.js';
 import { mountAudition } from './audition.js';
-import { cloneChoice, extraDisabled, recordingFor, toneServices } from './tones.js';
+import { cloneChoice, extraDisabled, recordingFor, rememberOnlineOrigin, toneServices } from './tones.js';
 import { bindToneInput, toneInput } from './tone-input.js';
 import { endSample } from './player.js';
 import { detachConnection } from './voices.js';
@@ -632,7 +632,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map() } = {}
       ...(volumeSupported && d.volume !== '' ? { volume: Number(d.volume) } : {}),
       ...(d.extra && Object.keys(d.extra).length ? { extra: d.extra } : {}),
     };
-    return saving ? retainPreferences(voice, state.voices[i]) : voice;
+    return saving ? retainPreferences(voice, state.voices[i]) : rememberOnlineOrigin(voice, known.get(voice.voice_id));
   };
   viewState.audition = mountAudition($('.listen-editor'), { draft: read, buildVoice });
   const resetPreview = event => {

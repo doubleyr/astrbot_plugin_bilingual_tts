@@ -118,10 +118,10 @@ const filter = (id, label, items) => !items ? '' :
     opt(value, name, false)).join('')}</select>${icon('down')}</div>`;
 
 // Online discovery only. Saved tones and recordings are edited in the main catalog.
-export function searchOnline({ services, source, keyword = '', results, choose }) {
+export function searchOnline({ services, source, keyword = '', results, choose, onInvalidate }) {
   const { box, q, submit, msg, request } = toneAction({
     title: '在线搜索', confirm: '选用音色', cancel: '返回本地', inline: true,
-    className: 'online-search', conflict: invalidate,
+    className: 'online-search', conflict: () => invalidate(true),
     content: `<div class="online-query">
       ${filter('librarySource', '语音服务', services.map(s => [s.key, s.name]))}
       <input type="search" id="toneSearch" aria-label="在线搜索关键词" maxlength="200" autocomplete="off">
@@ -147,7 +147,10 @@ export function searchOnline({ services, source, keyword = '', results, choose }
   };
   box.addEventListener('close', () => disposeSample?.());
   const changed = () => hostRevision !== providerFor(service.ref)?.revision;
-  viewState.checkLibraryConnection = () => { if (changed()) invalidate(); };
+  viewState.checkLibraryConnection = removed => {
+    if (changed()) invalidate();
+    else if (removed) onInvalidate();
+  };
 
   function select(item) {
     disposeSample?.();
@@ -179,12 +182,18 @@ export function searchOnline({ services, source, keyword = '', results, choose }
     search.value = error = msg.textContent = '';
     select(null);
   }
-  function invalidate() {
+  function invalidate(configConflict = false) {
     const replaced = changed();
-    if (!replaced) directories.delete(service.key);
+    // Direct services share a config revision. A conflict on B may mean A's
+    // credentials changed. Hosted discovery uses a per-provider revision.
+    if (configConflict) {
+      for (const key of directories.keys()) if (key.startsWith('m:')) directories.delete(key);
+    }
+    directories.delete(service.key);
     reset();
     error = replaced ? '托管服务已变更，请刷新页面后重新选择。' : directoryConflict;
     render();
+    onInvalidate();
   }
   function switchService() {
     reset();
@@ -230,7 +239,8 @@ export function searchOnline({ services, source, keyword = '', results, choose }
       }
       const data = await discover(body);
       if (!live()) return;
-      if (data?.conflict || changed()) return invalidate();
+      if (data?.conflict) return invalidate(service.key.startsWith('m:'));
+      if (changed()) return invalidate();
       if (!Array.isArray(data?.items) || data.error) throw Error(data?.error || '在线查询失败');
       if (!append) firstPage = body;
       const ids = new Set(items.map(t => t.voice));

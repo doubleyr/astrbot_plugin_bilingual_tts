@@ -1068,6 +1068,78 @@ test('a stale page drops the previous search and directory on a pagination confl
   assert.doesNotMatch(await page.innerText('#toneRows'), /社区音色|public/);
 });
 
+test('an inline search conflict immediately revokes a private online audition until another tone is chosen', async t => {
+  const page = await library(t);
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    let changed = false;
+    api.apiPost = async (endpoint, body) => {
+      const result = await post(endpoint, body);
+      if (body.action !== 'discover') return result;
+      if (changed) return { conflict: true };
+      if (body.scope !== 'self') return { items: [] };
+      changed = true;
+      return { items: [{ voice: 'private-A', name: '账号 A 私有音色' }] };
+    };
+  });
+  await searchDirectory(page, 'm:fish_audio');
+  await page.waitForSelector('#onlineSearchBtn:enabled');
+  await page.selectOption('#onlineScope', 'self');
+  await page.click('.online-row .option-main');
+  await page.click('#toneApply');
+  await page.waitForSelector('#toneDetail h3:has-text("账号 A 私有音色")');
+  await page.fill('#scriptText', '保留台词');
+  assert.equal(await page.isVisible('#scriptPlay:enabled'), true);
+
+  await searchDirectory(page, 'm:fish_audio');
+  await page.waitForSelector('#toneAction .tone-error:has-text("刷新页面")');
+  const previews = () => page.evaluate(() => calls.filter(c => c.endpoint === 'tts/preview').map(({ body }) =>
+    [body.custom_tts_model?.id, body.voice_options?.voice_id, body.text]));
+  // Keep the inline panel open. A fallback voice would send the text to the wrong target too.
+  if (await page.isVisible('#scriptPlay:enabled')) await page.click('#scriptPlay');
+  assert.deepEqual(await previews(), []);
+  assert.doesNotMatch(await page.innerText('#toneDetail'), /账号 A 私有音色|private-A/);
+  assert.equal(await page.isDisabled('#toneApply'), true);
+  await page.click('#doneToneAction');
+  await page.waitForSelector('#toneAction', { state: 'detached' });
+  assert.doesNotMatch(await page.innerText('#toneRows'), /账号 A 私有音色|private-A/);
+  assert.equal(await page.locator('.tone-row[aria-current=true], #toneDetail #scriptPlay:enabled').count(), 0);
+  await page.click('.tone-pick:has-text("第二项")');
+  await page.click('#scriptPlay');
+  await page.waitForSelector('.take-card');
+  assert.deepEqual(await previews(), [['fish_audio', 'same', '保留台词']]);
+});
+
+test('a shared config conflict on another direct service revokes a private tone and its unsaved editor draft', async t => {
+  const page = await library(t);
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    api.apiPost = async (endpoint, body) => {
+      const result = await post(endpoint, body);
+      return body.action === 'discover' && body.source === 'm:minimax' ? { conflict: true } : result;
+    };
+  });
+  await searchDirectory(page, 'm:fish_audio');
+  await page.click('.online-row .option-main');
+  await page.click('#toneApply');
+  await page.waitForSelector('#toneDetail h3:has-text("在线样本")');
+  await page.click('#toneDetail [data-op=edit]');
+  await page.fill('#words', '草稿试听');
+  await page.click('#play');
+  await page.waitForSelector('#recentTakes:visible');
+  await page.click('#dialog .action [data-a=cancel]');
+  await page.waitForSelector('#dialog', { state: 'hidden' });
+  await searchDirectory(page, 'm:minimax');
+  await page.waitForSelector('#toneAction .tone-error:has-text("刷新页面")');
+  assert.equal(await page.locator('#toneDetail #scriptPlay').count(), 0);
+  await page.click('#doneToneAction');
+  await page.click('.tone-pick:has-text("第二项")');
+  await page.click('#takes [data-reuse]');
+  await page.waitForSelector('#toast:has-text("已失效")');
+  assert.equal(await page.isVisible('#voiceId'), false);
+  assert.equal(await page.evaluate(() => calls.filter(c => c.endpoint === 'tts/preview').length), 1);
+});
+
 test('a filter conflict cannot turn an online pick into a manual ID or change the next preview', async t => {
   const page = await library(t);
   await page.evaluate(() => {
@@ -1084,6 +1156,8 @@ test('a filter conflict cannot turn an online pick into a manual ID or change th
   assert.equal(await page.isVisible('#toneSelected'), false);
   assert.equal(await page.isDisabled('#toneApply'), true);
   assert.equal(await page.locator('#addTone').count(), 0);
+  assert.equal(await page.innerText('#toneDetail h3'), '第二项');
+  assert.equal(await page.isEnabled('#scriptPlay'), true);
   await page.click('#doneToneAction');
   await page.waitForSelector('#toneAction', { state: 'detached' });
   assert.doesNotMatch(await page.innerText('#toneRows'), /在线样本|remote/);
@@ -1209,6 +1283,43 @@ test('a hosted connection update clears the open online choice before it can be 
   assert.equal(await page.locator('.online-row').count(), 0);
   assert.match(await page.innerText('#toneList'), /托管服务已变更/);
   assert.equal(await page.evaluate(() => calls.filter(c => c.body.action === 'discover').length), 1);
+});
+
+test('a replaced host revokes the outer audition but keeps a different directory and cached audio usable', async t => {
+  const page = await openSettings(t, fixture, false, config => {
+    const fish = { id: 'direct', protocol: 'fish_audio', model: 'model' };
+    Object.assign(config.config.custom_tts_models[0], fish);
+    config.tts_providers = [{ ...fish, revision: 'initial' }];
+    config.audio_profiles.fish_audio = { formats: ['mp3'], rates: [0] };
+    config.library = [];
+  });
+  await page.click('[data-page=studio]');
+  await searchDirectory(page, 'p:direct');
+  await page.click('.online-row .option-main');
+  await page.click('#toneApply');
+  await page.waitForSelector('#toneDetail h3:has-text("在线样本")');
+  await page.click('#scriptPlay');
+  await page.waitForSelector('.take-card');
+  await page.click('.preview-regenerate summary');
+  await searchDirectory(page, 'm:direct');
+  await page.click('.online-row .option-main');
+  // Both services expose the same ID. Only the host used by the inspector changed.
+  await page.evaluate(async () => {
+    const { updateProviders } = await import('./voice-directory.js');
+    const { tts_providers } = await window.AstrBotPluginView.apiGet('config');
+    updateProviders([{ ...tts_providers[0], revision: 'changed' }]);
+  });
+  assert.equal(await page.locator('#toneDetail :is(#scriptPlay, .preview-regenerate, [data-op=sample], [data-op=edit])').count(), 0);
+  assert.equal(await page.innerText('#toneSelected small'), 'remote');
+  await page.click('#toneApply');
+  await page.waitForSelector('#toneAction', { state: 'detached' });
+  await page.click('#takes [data-replay]');
+  assert.match(await page.getAttribute('#resultDownload', 'href'), /^blob:/);
+  await page.click('#takes [data-reuse]');
+  await page.waitForSelector('#toast:has-text("已失效")');
+  assert.equal(await page.isVisible('#voiceId'), false);
+  assert.deepEqual(await page.evaluate(() => calls.filter(c => c.endpoint === 'tts/preview')
+    .map(c => [c.body.tts_provider_id, c.body.voice_options.voice_id])), [['direct', 'remote']]);
 });
 
 test('a hosted clone dialog keeps its opening revision even when a save supplies a newer provider', async t => {

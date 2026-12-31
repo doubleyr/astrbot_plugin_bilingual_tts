@@ -13,6 +13,20 @@ export const serviceRef = entry => entry.model
   ? { active_custom_tts_id: entry.model.id }
   : { tts_provider_id: entry.host.id };
 
+// Cached audio can outlive a private tone. Track its directory independently
+// from the voice payload so neither links nor credentials enter the draft.
+const onlineOrigins = new WeakMap();
+export function rememberOnlineOrigin(voice, row) {
+  if (row?.onlineOrigin && !row.family.length) onlineOrigins.set(voice, row.onlineOrigin);
+  return voice;
+}
+
+export function expiredOnlineTone(voice, catalog, directories) {
+  const origin = onlineOrigins.get(voice);
+  const source = sourceKey(voice);
+  return origin && origin !== directories.get(source)?.origin && !catalog.byKey.has(toneKey(source, voice.voice_id));
+}
+
 export function toneServices(entries) {
   return entries.map(entry => {
     const ref = serviceRef(entry);
@@ -82,7 +96,7 @@ export function buildCatalog(services, remote) {
   }
   const groups = services.map(service => {
     const { key: source, protocol, model, base } = service;
-    const { items: online = [], current, samples } = remote.get(source) || {};
+    const { items: online = [], current, samples, origin } = remote.get(source) || {};
     const onlineById = new Map(online.map(item => [item.voice, item]));
     const saved = savedTones(source);
     const builtin = builtinVoicesFor(protocol, model, base);
@@ -112,6 +126,7 @@ export function buildCatalog(services, remote) {
         key, name, id, service,
         kind: item.source === source ? '已保存' : preset ? '预设音色' : hit ? '在线音色' : '音色 ID',
         preset: item.source === source ? item : null, family: [],
+        onlineOrigin: hit && !preset && item.source !== source ? origin : undefined,
         preview: hit ? hit.preview_url : samples?.get(id),
         info: [preset?.name, preset?.tag, preset?.meta, note, hit?.desc, ...languages, gender].filter(Boolean).join(' '),
         languages, gender, note,

@@ -13,7 +13,9 @@ import { serviceEntries } from './connections.js';
 import { searchOnline, supportsDiscovery } from './online-tones.js';
 import { editTone } from './tone-action.js';
 import { importRecording, editTranscript, createClone } from './recordings.js';
-import { buildCatalog, previewVoice, recordingKey, retainSamples, toneKey, toneServices } from './tones.js';
+import {
+  buildCatalog, expiredOnlineTone, previewVoice, recordingKey, rememberOnlineOrigin, retainSamples, toneKey, toneServices,
+} from './tones.js';
 import { cloneOptions, filterLabel, matchesRow, openFilters, resetFilters, revealRow, tabState } from './tone-filters.js';
 import { controlPlan, refresh } from './plans.js';
 import { directories } from './voice-directory.js';
@@ -108,6 +110,8 @@ function draftFor(row) {
 }
 
 function createVoice(draft, options) {
+  if (expiredOnlineTone(draft, catalog, directories))
+    return message('该在线音色已失效，请重新选择音色。');
   closeOnline();
   const ref = services.find(s => s.key === view().filters.source) || services[0];
   editVoice(null, undefined, {
@@ -142,7 +146,8 @@ function renderList() {
   const previous = selected;
   matches = catalog[tab].filter(row => matchesRow(row, v));
   selected = tab === 'tones' ? catalog.byKey.get(v.selection) : catalog[tab].find(row => row.key === v.selection);
-  if (!selected && matches.length) {
+  // An invalidated online selection stays empty until the user chooses a tone.
+  if (!selected && v.selection !== null && matches.length) {
     selected = matches[0];
     v.selection = selected.key;
     if (selected.clip && (v.filters.source || v.filters.status))
@@ -172,6 +177,7 @@ function renderDetail() {
   const root = $('#toneDetail');
   root.scrollTop = 0;
   if (!selected) {
+    root.onclick = null;
     root.innerHTML = `<div class="tone-paper catalog-empty">${icon('wave')}选择一个${mine() ? '声音' : '音色'}查看详情</div>`;
     return;
   }
@@ -183,6 +189,7 @@ function renderDetail() {
     <div class="listen" id="auditionStage" ${playable ? '' : 'hidden'}></div>${related(row)}`;
   if (row.voice) state.test.voice = row.index;
   if (playable) {
+    rememberOnlineOrigin(voice, row);
     audition = mountAudition($('#auditionStage'), {
       draft: () => voice, buildVoice: () => voice, title: row.name,
       subtitle: row.service?.name || choice?.service.name, createFrom: createVoice,
@@ -478,7 +485,7 @@ function closeOnline() {
 }
 
 // Rebuild list data without replacing the transport or a focused script.
-function refreshLibrary({ preservePlayback }) {
+function refreshLibrary({ preservePlayback, connectionChanged = false }) {
   const next = buildCatalog(services, directories);
   const row = selected && next.byKey.get(selected.key);
   const unchanged = row && row.name === selected.name && row.preview === selected.preview &&
@@ -490,6 +497,7 @@ function refreshLibrary({ preservePlayback }) {
     return false;
   }
   catalog = next;
+  if (connectionChanged && selected && !row) view().selection = null;
   if (unchanged) selected = row;
   renderList();
 }
@@ -500,13 +508,19 @@ function browseOnline(available) {
   const providers = state.providers;
   const box = searchOnline({
     services: available, source, keyword: view().query.trim(), choose: chooseTone,
+    // Reconcile immediately: the non-modal inspector can still synthesize,
+    // regenerate or open a voice editor before the search panel is closed.
+    onInvalidate() {
+      refreshLibrary({ connectionChanged: true });
+    },
     results(key, items) {
       const previous = directories.get(key);
       const current = previous && [...previous.items, previous.current].find(
         item => item && toneKey(key, item.voice) === tabs.tones.selection
       );
       const samples = retainSamples(key, previous, items);
-      directories.set(key, { items: items.slice(), current, samples });
+      // Paging or searching again on this connection keeps previous takes reusable.
+      directories.set(key, { items: items.slice(), current, samples, origin: previous?.origin ?? Symbol() });
     },
   });
   box.addEventListener('close', () => {
