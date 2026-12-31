@@ -19,6 +19,9 @@ sys.path.insert(0, str(ROOT.parent))
 
 
 REPLIES = {
+    "raw_script": ("请看示例", "**TTS**  *微笑*\n`go` https://example.org；"),
+    "raw_code": ("请看代码", "    print(1)"),
+    "raw_link": ("请看链接", "https://example.org"),
     "link": ("下载地址 https://example.org/file", "ダウンロード先は example ドット org スラッシュ file です。"),
     "code": ("打开 `config.ini`。", "コンフィグドットイニを開いてください。"),
     "table": ("| 时间 | 地点 |\n| --- | --- |\n| 明天 | 公园 |", "明日、公園で会いましょう。"),
@@ -106,6 +109,8 @@ async def replay(
     if not smart or problem == "missing_score":
         score = None
     config = voice_config(mode, tool=tool, smart=smart, probability=0 if problem == "zero_probability" else 100)
+    if problem in ("code_only", "mixed_code"):
+        config["voice_rules"][0]["custom_clean_rules"] = "@跳过代码"
     if problem == "short_translation":
         config["voice_plans"][0]["settings"]["voice_language"] = "中文"
     if tool_body == "plain":
@@ -254,7 +259,7 @@ async def replay(
         if problem == "missing_script":
             return LLMResponse(role="assistant", completion_text=body + "<voice></voice>")
         attrs = f' score="{score}"' if score is not None else ""
-        line = f"\n{supplied}\n" if problem in ("code_only", "mixed_code") else supplied
+        line = f"\n{supplied}\n" if problem in ("code_only", "mixed_code", "raw_code") else supplied
         return LLMResponse(role="assistant", completion_text=body + f"<voice{attrs}>{line}{indent}</voice>")
 
     # In independent mode, stall each side in turn until the other finishes.

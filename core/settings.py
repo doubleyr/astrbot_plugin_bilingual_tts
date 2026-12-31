@@ -46,6 +46,7 @@ from .validation import (
     normalize_proxy_url,
     parse_globals,
     parse_plan,
+    rule_fields,
 )
 
 
@@ -77,7 +78,9 @@ class Settings:
         return {
             "voice_plans": self.config["voice_plans"],
             "voice_presets": self.config["voice_presets"],
-            "voice_rules": self.config["voice_rules"],
+            "voice_rules": [
+                dict(id=r["id"], name=r["name"], **rule_fields(r)) for r in self.config["voice_rules"]
+            ],
             "rule_template": RULE_DEFAULTS,
         }
 
@@ -184,6 +187,9 @@ class Settings:
         if not isinstance(raw_rules, list):
             raise ValueError("语音规则格式错误")
         library = {}
+        # Keep old disabled drafts on disk until the user replaces the condition.
+        drafts = {r["id"]: r["custom_judge_rules"] for r in self.config["voice_rules"]
+                  if r.get("enable_custom_judge") is False and r["custom_judge_rules"]}
         for raw in raw_rules:
             if not isinstance(raw, dict):
                 raise ValueError("语音规则格式错误")
@@ -196,6 +202,8 @@ class Settings:
                 fields = self._validate_rule(raw)
             except ValueError as exc:
                 raise ValueError(f"规则「{label}」{exc}") from exc
+            if rid in drafts and not fields["custom_judge_rules"]:
+                fields.update(enable_custom_judge=False, custom_judge_rules=drafts[rid])
             library[rid] = dict(id=rid, name=label, **fields)
         return library
 
@@ -459,11 +467,11 @@ class Settings:
         )
 
     def _validate_rule(self, raw):
-        rule = {key: raw[key].strip() if isinstance(raw[key], str) else raw[key] for key in RULE_DEFAULTS}
+        rule = rule_fields(raw)
         for key, label in (
-            ("custom_judge_rules", "自定义判断规则"),
-            ("custom_clean_rules", "自定义文本处理"),
-            ("custom_prompt_template", "自定义提示词模板"),
+            ("custom_judge_rules", "智能判断"),
+            ("custom_clean_rules", "文本处理"),
+            ("custom_prompt_template", "双语提示词"),
         ):
             if len(rule[key]) > MAX_TEXT_FIELD_LEN:
                 raise ValueError(f"{label}长度不能超过 {MAX_TEXT_FIELD_LEN} 字符")

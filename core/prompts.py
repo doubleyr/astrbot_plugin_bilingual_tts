@@ -34,9 +34,9 @@ class PromptBuilder:
     def _bilingual_guidance(self, lang: str) -> str:
         # Keep formatting instructions in the mode-specific prompt, even for custom rules.
         template = self.plans.get_custom_prompt_template()
-        if not template:
+        text = re.sub(r"</?voice\b[^>]*>", "", template, flags=re.I).strip()
+        if not text:
             return ""
-        text = re.sub(r"</?voice\b[^>]*>", "", template, flags=re.I)
         return "\n在满足上述完整性和格式要求的前提下，按以下双语要求措辞。\n" + text.replace("{lang}", lang)
 
     @staticmethod
@@ -124,6 +124,7 @@ class PromptBuilder:
         plans = self.plans
         split = plans.is_split_language_mode()
         lang = plans.get_target_language() if split else "与正文相同的语言"
+        rubric = plans.get_custom_judge_rules() if smart else ""
         hint, guidance = VOICE_ONLY_SCRIPT if plans.get_output_mode() == "voice_only" else COMPANION_SCRIPT
         # Only exceptional turn state and actual quotes need temporary context.
         if tool:
@@ -134,17 +135,18 @@ class PromptBuilder:
             prompt = TOOL_CALLING_PROMPT_TEMPLATE.format(score="按实际场景填整数 score（1–5）。" if smart else "")
         else:
             self._disable_voice_tool_in_request(req)
-            tag = ('`<voice score="3">台词</voice>`。3 是问候示例，按实际场景填 1–5 的整数。'
-                   if smart else '`<voice>台词</voice>`。')
+            tag = '`<voice>台词</voice>`。'
+            if smart:
+                example = "3 为示例" if rubric else "3 是问候示例"
+                tag = f'`<voice score="3">台词</voice>`。{example}，按实际场景填 1–5 的整数。'
             prompt = SIMPLE_PROMPT_TEMPLATE.format(tag=tag)
         if smart:
-            prompt += "同时提交评分，低分也要提交。\n" + VOICE_RUBRIC
-            if plans.get_enable_custom_judge() and (rule := plans.get_custom_judge_rules()):
-                prompt += f"附加评分规则为“{rule}”。"
-        prompt += f"\n台词用{lang}，符合人设，最多 {plans.get_max_voice_length()} 字。用自然口语，不写动作、链接或代码。"
-        prompt += hint + guidance
-        if split:
-            prompt += self._bilingual_guidance(lang)
+            prompt += "同时提交评分，低分也要提交。\n" + (rubric or VOICE_RUBRIC)
+        prompt += f"\n台词用{lang}，符合人设，最多 {plans.get_max_voice_length()} 字。"
+        custom = self._bilingual_guidance(lang) if split else ""
+        if not custom:
+            prompt += "用自然口语，不写动作、链接或代码。"
+        prompt += hint + guidance + custom
         return prompt
 
     def _decision(self, event, category, *, probability=None):

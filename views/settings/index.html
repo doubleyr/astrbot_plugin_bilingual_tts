@@ -60,7 +60,7 @@
           <ol>
             <li>关闭 AstrBot「配置 → AI → 语音回复」，避免重复发声。</li>
             <li>点「新建方案」，选择人格、会话或发言人。</li>
-            <li>在「选择声音 → 创建声音」里添加语音服务并选音色。日语可用 Edge TTS 的 <code>Nanami</code>，免费且无需密钥。</li>
+            <li>添加语音服务并创建声音。Edge TTS 免费且无需密钥，日语音色可用 <code>Nanami</code>。</li>
             <li>设置语音语言、输出方式和发声策略，点「启用」。</li>
           </ol>
         </section>
@@ -103,7 +103,7 @@
               <dd>等语音合成后，先发文字，再发语音。</dd>
               <dt>语音在前</dt>
               <dd>等语音合成后，先发语音，再发文字。</dd>
-              <dt>独立发送</dt>
+              <dt>独立发送（默认）</dt>
               <dd>文字和语音互不等待，谁先准备好就先发谁。</dd>
               <dt>仅发语音</dt>
               <dd>只发语音，失败时自动回退到文字。</dd>
@@ -112,10 +112,13 @@
             <p><a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/docs/workflow.svg">发声流程图 ↗</a></p>
           </details>
           <details>
-            <summary>台词清洗与替换示例</summary>
-            <p>台词按「跳过代码和链接 → 自定义文本处理 → 文本清洗」的顺序处理，正文保持原样。</p>
-            <p>自定义规则每行一条，<code>#</code> 开头为注释，<code>/…/</code> 表示正则，右侧留空表示删除。</p>
-            <pre><code>TTS =&gt; 语音合成
+            <summary>语音规则与文本处理</summary>
+            <p>默认提示模型用自然口语写台词，省略动作、链接和代码。智能判断和双语提示词可分别自定义，<code>{lang}</code> 代表指定的语音语言。</p>
+            <p>「文本处理」留空时，插件原样使用模型提交的台词。需要二次处理时，每行一条，按顺序执行，正文不受影响。<code>/…/</code> 表示正则，右侧留空表示删除，<code>#</code> 开头为注释。</p>
+            <pre><code>@跳过代码
+@跳过链接
+@清理格式和动作
+TTS =&gt; 语音合成
 不必朗读 =&gt;
 /编号[0-9]+/ =&gt; 单号</code></pre>
           </details>
@@ -124,17 +127,19 @@
         <section>
           <div><h2>声音库与语音服务</h2><a href="#/studio">打开声音库 →</a></div>
           <details>
-            <summary>选择音色、试听与保存声音</summary>
-            <p>声音库支持 13 种语音协议。在「探索音色」按服务、语言或性别筛选。音色缺少语言或性别标注时，把对应条件设为「全部」，再按名称或 ID 搜索。</p>
-            <p>输入关键词只筛选本地列表。要在线查询，点进搜索框，在下方选择服务，点「在线搜」或「浏览在线音色」。首批最多显示 5 条，可点「加载更多」。点「返回本地」保留原选择，点「选用音色」才会切换。</p>
-            <p>重新进入音色库或切回本页时，距上次检查满 60 秒会检查本地列表。播放或编辑期间如有变化，稍后可点「音色库有更新」。更换密钥后需手动重新查询在线音色。</p>
-            <p>选中音色或手动添加音色 ID 后，点「创建声音」。同一音色可以保存多套调音参数，在「我的声音 → 用于方案」里选用。</p>
-            <p>调音滑块居中时使用默认值。「恢复默认」只重置语速、音量和音调，保留音频格式、采样率和高级参数。</p>
-            <p>电脑上，焦点在列表时可用上下方向键切换音色。手机上点「详情」查看关联声音或方案，点底部试听栏展开台词与历史。</p>
-            <p>「播放样音」播放服务商提供的录音。Fish Audio 或 ElevenLabs 的在线结果有样音时，音色详情里才会出现这个按钮。刷新页面或链接过期后，可重新在线搜索。</p>
-            <p>「加入 ElevenLabs 账号并保存」会把公共音色加入当前密钥对应的云端账号，并在插件里保存返回的 ID。手动添加 ID 只保存在本地。</p>
-            <p>「合成试听」每次最多 300 字，留空时朗读示例。本页最多保留 10 条试听历史，相同服务版本、音色、参数和台词共用一条。「回放」直接播放本页缓存，不会请求合成。刷新前可下载要保留的音频。</p>
-            <p>要听后台更新设置后的效果，点「重新合成」并确认。首次合成和重新合成都可能计费。</p>
+            <summary>音色搜索、调音与试听</summary>
+            <dl>
+              <dt>音色搜索</dt>
+              <dd>输入关键词只筛选本地列表。更换密钥后，之前的在线结果会失效。</dd>
+              <dt>调音</dt>
+              <dd>同一音色可保存多套调音参数。「恢复默认」只重置语速、音量和音调。</dd>
+              <dt>ElevenLabs</dt>
+              <dd>「加入 ElevenLabs 账号并保存」会把公共音色加入当前密钥对应的账号。手动添加 ID 只保存在本地。</dd>
+              <dt>样音与合成</dt>
+              <dd>Fish Audio 和 ElevenLabs 的样音由服务商提供。合成试听每次最多 300 字，留空时朗读示例。首次合成和重新合成都可能计费。</dd>
+              <dt>试听历史</dt>
+              <dd>本页最多保留 10 条，合计不超过 24 MiB，刷新后清空。回放和下载不会重新合成。</dd>
+            </dl>
           </details>
           <details>
             <summary>上传录音、即时克隆与云端创建</summary>
@@ -409,13 +414,7 @@ export default {
             <summary>安装与升级</summary>
             <p>在 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Soulter/AstrBot">AstrBot</a> 插件管理页上传 <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases">ZIP 安装包</a>。从 1.x 升级到 2.x 需要重装并重新配置。卸载时只勾选「同时删除插件配置文件」，保留持久化数据。</p>
           </details>
-          <p class="guide-links">
-            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/refactor/README.md">GitHub 说明 ↗</a>
-            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/CHANGELOG.md">更新日志 ↗</a>
-            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/docs/maintenance.md">维护与自测 ↗</a>
-            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/issues">问题反馈 ↗</a>
-            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/LICENSE">MIT License ↗</a>
-          </p>
+          <p><a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts">GitHub 项目主页 ↗</a></p>
         </section>
       </section>
     </div>

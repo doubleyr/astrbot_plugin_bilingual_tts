@@ -142,10 +142,7 @@ PLAN_FIELDS = frozenset({
 SOUND_FIELDS = ("tts_provider_id", "active_custom_tts_id", "voice_id")
 TUNING_FIELDS = ("format", "sample_rate", "speed", "volume", "pitch", "sample_id", "sample_text", "extra")
 RULE_DEFAULTS = {
-    "enable_custom_judge": False,
     "custom_judge_rules": "",
-    "enable_text_clean": True,
     "custom_clean_rules": "",
-    "skip_code_and_url": True,
     "custom_prompt_template": "",
 }

@@ -22,12 +22,14 @@ PLAN_KEYS = {
     "plan_id", "name", "status", "personas", "sessions", "users", "all_sessions",
     "preset_id", "rule_id", "settings",
 }
+# Early format-4 rules stored switches alongside the text.
+_OLD_RULE_SWITCHES = {"enable_custom_judge", "enable_text_clean", "skip_code_and_url"}
 # Required and optional fields in each persisted row.
 _CONFIG_TABLES = {
     "custom_tts_models": ({"id", "name", "protocol", "model", "base_url", "api_key"}, {"proxy"}),
     "provider_models": ({"id", "model"}, set()),
     "voice_presets": ({"id", "name", *SOUND_FIELDS}, {"use_default_tone", "tone_missing", *TUNING_FIELDS}),
-    "voice_rules": ({"id", "name", *RULE_DEFAULTS}, set()),
+    "voice_rules": ({"id", "name", *RULE_DEFAULTS}, _OLD_RULE_SWITCHES),
     "voice_plans": (PLAN_KEYS, set()),
 }
 
@@ -54,10 +56,22 @@ def validate_config(config):
             ids.add(key)
     try:
         parse_globals(config)
+        for row in config["voice_rules"]:
+            if (any(not isinstance(row[k], str) for k in RULE_DEFAULTS)
+                    or any(type(row[k]) is not bool for k in _OLD_RULE_SWITCHES & row.keys())):
+                raise ValueError("语音规则格式错误")
         for row in config["voice_plans"]:
             parse_plan(row)
     except ValueError as exc:
         raise ValueError(f"{error} {exc}") from None
+
+
+def rule_fields(row):
+    """The editor and runtime must see the same active text, including on upgrade."""
+    fields = {key: row[key].strip() for key in RULE_DEFAULTS}
+    if row.get("enable_custom_judge") is False:
+        fields["custom_judge_rules"] = ""
+    return fields
 
 
 def check_text(value, limit, required=False):

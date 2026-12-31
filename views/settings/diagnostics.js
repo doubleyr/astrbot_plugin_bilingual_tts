@@ -15,7 +15,7 @@ const decisions = {
   cooldown: '群聊合成间隔内',
 };
 const skips = {
-  invalid_rule: '清洗规则无效', conflicting_voice: '语音参数冲突，已保留正文',
+  invalid_rule: '文本处理规则无效', conflicting_voice: '语音参数冲突，已保留正文',
   streaming_order: '流式输出无法保留指定顺序',
   no_tool: '无语音工具调用', no_tag: '无语音标签', score: '缺少评分或分数不足',
   probability: '发声概率未命中', unfinished: '缺少完整正文',
@@ -93,7 +93,7 @@ function describe(row, report) {
       (typeof v !== 'object' || Object.keys(v).length)).map(([k, v]) =>
       fields[k] + ' ' + (k === 'probability' ? v + '%' : k === 'draw' ? v.toFixed(4) :
         typeof v === 'object' ? JSON.stringify(v) : v));
-    const status = s.stage === 'clean' && s.status === 'changed' ? '已清洗' : label(s.status);
+    const status = s.stage === 'clean' && s.status === 'changed' ? '已处理' : label(s.status);
     const callback = s.stage === 'body' && ['confirmed', 'unconfirmed'].includes(s.status);
     const elapsed = callback
       ? (s.status === 'confirmed' && report.times.callbackGap != null

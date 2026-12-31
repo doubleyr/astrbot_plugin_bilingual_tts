@@ -83,7 +83,7 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
   /* Rule editor mobile */
   .rule-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .rule-part { padding: 13px; }
-  .rule-input textarea { min-height: 76px; }
+  .rule-part textarea { min-height: 76px; }
 
   /* Floating Back-to-Top */
   .back-top {

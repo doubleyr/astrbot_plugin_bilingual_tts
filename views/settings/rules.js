@@ -12,7 +12,6 @@ import {
   numbered,
   ok,
   popup,
-  toggle,
   warn,
 } from './components.js';
 import { state, syncState, viewState } from './store.js';
@@ -21,14 +20,14 @@ import { refresh } from './plans.js';
 import { flushChanges, retryChanges } from './sync.js';
 const ruleBadge = (r) =>
   `<span class="tile ${r.id === 'default' ? '' : 'hosted'}">${icon(r.id === 'default' ? 'shield' : 'rule')}</span>`;
+const ruleFields = [
+  ['custom_judge_rules', 'chat', '智能判断', '信息说明 1 分，简短问答 2 分，闲聊 3 分，明显情绪 4 分，强烈情绪 5 分。'],
+  ['custom_prompt_template', 'rule', '双语提示词', '用自然的{lang}口语，不写动作、链接或代码。'],
+  ['custom_clean_rules', 'pen', '文本处理', '@跳过代码\n@跳过链接\n@清理格式和动作\nTTS => 语音合成\n/编号[0-9]+/ =>'],
+];
 function ruleSummary(r) {
-  const features = [];
-  if (r.enable_custom_judge) features.push('自定义判断');
-  if (r.enable_text_clean) features.push('文本清洗');
-  if (r.skip_code_and_url) features.push('跳过代码和链接');
-  if (r.custom_clean_rules) features.push('自定义文本处理');
-  if (r.custom_prompt_template) features.push('提示词');
-  return features.join(' · ') || '不清洗或跳过文本';
+  const custom = ruleFields.filter(([key]) => r[key].trim()).map(([, , title]) => title);
+  return custom.length ? '自定义 · ' + custom.join(' · ') : '沿用默认提示词，台词不作处理';
 }
 function ruleRows(p) {
   return state.rules
@@ -88,9 +87,7 @@ function bindRules(root, p) {
 function chooseRule(p) {
   popup(
     '选择语音规则',
-    (state.rules.length
-      ? '<small class="builtin-note">点名称选用，点铅笔修改共用规则。</small>' + ruleRows(p)
-      : '<small class="empty-library">暂无规则，新建后即可选用。</small>'),
+    state.rules.length ? ruleRows(p) : '<small class="empty-library">暂无规则，新建后即可选用。</small>',
     `<button class="btn primary" id="createRule">${icon('plus')}新建规则</button>`
   );
   $('#createRule').onclick = () => editRule(null, p, () => chooseRule(p));
@@ -100,64 +97,31 @@ function editRule(existing, p, back, copy) {
   const r = existing || copy || state.template;
   const users = existing ? ruleUsers(existing) : [];
   const name = existing ? r.name : copy ? r.name.slice(0, 250) + ' 副本' : '';
-  const section = (symbol, title, hint, body, key = '') => `<section class="rule-part" data-switch="${key}">
-  <div class="control"><div class="gather">${icon(symbol)}<strong>${title}</strong></div>
-  ${key ? toggle('ruleSwitch', r[key], title) : ''}</div>
-  <small>${hint}</small>${body}</section>`;
-  const area = (label, key, placeholder) => `<label class="rule-input">${label}
-  <textarea maxlength="5000" rows="3" data-field="${key}" placeholder="${esc(placeholder)}">${esc(r[key] ?? '')}</textarea></label>`;
-  const optional = (label, key, body) =>
-    `<details ${String(r[key] || '').trim() ? 'open' : ''}><summary>${label}</summary>${body}</details>`;
+  const fields = ruleFields.map(([key, symbol, title, example]) => `
+    <label class="rule-part">
+      <span class="gather">${icon(symbol)}<strong>${title}</strong></span>
+      <textarea maxlength="5000" rows="${Math.max(3, example.split('\n').length)}" data-field="${key}"
+        placeholder="${esc(example)}">${esc(r[key])}</textarea>
+    </label>`).join('');
   const info =
     field('规则名称', 'rule-name', name, 255) +
     (existing?.id === 'default' ? '<small class="builtin-note">新建方案默认选用。</small>' : '');
-  const custom = area('判断条件', 'custom_judge_rules', '触发语音的条件');
-  const clean = area('替换或删除文本', 'custom_clean_rules', 'TTS => 语音合成');
-  const prompt = area(
-    '台词要求',
-    'custom_prompt_template',
-    '台词的内容、长度或语气'
-  );
   popup(
     existing ? '编辑共用规则' : copy ? '复制语音规则' : '新建语音规则',
-    `<div class="rule-editor">${info}${impact('受影响的方案', users)}<div class="rule-grid">
-  ${section('chat', '自定义判断', '智能判断开启时参考这些条件评分。', custom, 'enable_custom_judge')}
-  ${section('rule', '双语提示词', '指定语音语言后生效，{lang} 为目标语种。', optional('自定义台词要求', 'custom_prompt_template', prompt))}
-  ${section('spark', '文本清洗', '去格式符号和动作描写。', '', 'enable_text_clean')}
-  ${section('shield', '跳过代码和链接', '去台词中的代码和网址。', '', 'skip_code_and_url')}
-  ${section('pen', '自定义文本处理', '每行一条：「原词 => 替换词」，留空右侧删除，正则用 /.../，# 注释。', clean)}
-  </div>${errorBox}</div>`,
+    `<div class="rule-editor">${info}${impact('受影响的方案', users)}
+    <small class="builtin-note">留空用默认提示词，不做二次清理。</small>
+    <div class="rule-grid">${fields}</div>${errorBox}</div>`,
     ok(existing ? '保存共用规则' : '创建并选用'),
     back
   );
   $('#rule-name').placeholder = '留空使用' + numbered('规则', state.rules, existing);
-  const values = { ...r };
-  dialog.querySelectorAll('[data-a=ruleSwitch]').forEach((btn) => {
-    const key = btn.closest('.rule-part').dataset.switch;
-    const input = btn.closest('.rule-part').querySelector('.rule-input');
-    function update() {
-      btn.setAttribute('aria-checked', String(values[key]));
-      if (!input) return;
-      const hasText = !!input.querySelector('textarea').value.trim();
-      input.hidden = !values[key] && !hasText;
-      input.classList.toggle('inactive-rule', !values[key] && hasText);
-    }
-    btn.onclick = () => {
-      values[key] = !values[key];
-      update();
-    };
-    update();
-  });
   finish(() => {
     const title = $('#rule-name').value.trim() || numbered('规则', state.rules, existing);
     if (title !== existing?.name && state.rules.some(item => item.name === title))
       return warn('已有同名规则，请换一个名称');
-    for (const t of dialog.querySelectorAll('textarea[data-field]')) {
-      const key = t.dataset.field;
-      if (t.value.trim() !== (r[key] || '').trim()) values[key] = t.value.trim();
-    }
-    if (existing && title === existing.name && Object.keys(values).every(k => values[k] === existing[k])) return;
-    values.name = title;
+    const values = { ...r, name: title };
+    for (const t of dialog.querySelectorAll('textarea[data-field]')) values[t.dataset.field] = t.value.trim();
+    if (existing && Object.keys(values).every(k => values[k] === existing[k])) return;
     if (existing) Object.assign(existing, values);
     else {
       values.id = uid();

@@ -150,7 +150,7 @@ test('an unassigned plan keeps its scope and needs a voice in every output mode'
 
 test('plans contain only local choices, with independent score threshold and probability', () => {
   assert.deepEqual(fresh(), {
-    voice_language: '中文', output_mode: 'text_then_voice', threshold: 3,
+    voice_language: '中文', output_mode: 'text_async_voice', threshold: 3,
     speak_probability: 50, enable_smart_judge: true, enable_advanced_tts: true,
     max_voice_length: 200, group_cooldown: 0,
   });

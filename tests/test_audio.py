@@ -84,7 +84,6 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             config={"tts_concurrency": 1},
             voice={"tts_provider_id": "A"},
             get_enable_advanced_tts=lambda: True,
-            get_enable_text_clean=lambda: False,
             get_target_language=lambda: "中文",
             get_active_custom_tts_model=lambda _: None,
         )

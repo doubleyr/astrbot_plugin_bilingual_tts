@@ -15,7 +15,6 @@ from astrbot.api.star import Context
 
 from ..defaults import (
     PLUGIN_DISPLAY_NAME,
-    RULE_DEFAULTS,
     SAME_LANG_LABEL,
     SOUND_FIELDS,
     SPEAK_TENDENCY_TIERS,
@@ -26,7 +25,7 @@ from .catalog import ProviderCatalog, connection_identity, hosted_model, saved_a
 from .platforms import extract_platform_name
 from .sessions import SessionDirectory, event_text, scoped_sender
 from .turn import reply_state
-from .validation import apply_voice, normalize_custom_tts_models
+from .validation import apply_voice, normalize_custom_tts_models, rule_fields
 
 
 @dataclass(eq=False, repr=False)
@@ -76,8 +75,7 @@ class _Routes:
         self.models = {m["id"]: m for m in models}
         self.identities = {mid: connection_identity(model) for mid, model in self.models.items()}
         self.presets = {preset["id"]: preset for preset in config["voice_presets"]}
-        self.rules = {rule["id"]: {key: rule[key] for key in RULE_DEFAULTS}
-                      for rule in config["voice_rules"]}
+        self.rules = {rule["id"]: rule_fields(rule) for rule in config["voice_rules"]}
         self.targets = []
         for row in config["voice_plans"]:
             if row["status"] != "enabled":
@@ -330,9 +328,6 @@ class VoicePlans:
     def get_tendency_tier(threshold: int) -> tuple[str, str]:
         return SPEAK_TENDENCY_TIERS[threshold]
 
-    def get_enable_custom_judge(self) -> bool:
-        return self.voice["enable_custom_judge"]
-
     def get_custom_judge_rules(self) -> str:
         return self.voice["custom_judge_rules"]
 
@@ -360,16 +355,10 @@ class VoicePlans:
         return dict(stored) if override_id else apply_voice(stored, self.voice)
 
     def get_output_mode(self) -> str:
-        return self.voice.get("output_mode", "text_then_voice")
-
-    def get_enable_text_clean(self) -> bool:
-        return self.voice["enable_text_clean"]
+        return self.voice.get("output_mode", "text_async_voice")
 
     def get_custom_clean_rules(self) -> str:
         return self.voice["custom_clean_rules"]
-
-    def get_skip_code_and_url(self) -> bool:
-        return self.voice["skip_code_and_url"]
 
     def get_max_voice_length(self) -> int:
         return self.voice["max_voice_length"]

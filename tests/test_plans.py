@@ -694,6 +694,34 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.payload()["voice_rules"], [])
         self.assertEqual(self.config.writes, 1)
 
+    async def test_old_switches_never_filter_text_or_reactivate_a_disabled_judge(self):
+        original = self.config["voice_rules"][0]
+        original.update(enable_custom_judge=False, custom_judge_rules="旧草稿",
+                        enable_text_clean=True, skip_code_and_url=True, custom_clean_rules="TTS => 语音")
+        validate_config(self.config)
+        payload = self.payload()
+        rule, = payload["voice_rules"]
+        self.assertEqual(rule, dict(defaults.RULE_DEFAULTS, id="standard", name="规则", custom_clean_rules="TTS => 语音"))
+        self.assertEqual(self.plans.get_output_mode(), "text_async_voice")
+        async with self.plans.voice_scope(event()):
+            self.assertEqual(self.plans.get_output_mode(), "text_then_voice")
+            self.assertEqual(self.plans.get_custom_judge_rules(), "")
+            line = "**TTS**  *笑* `go` https://example.org；"
+            self.assertEqual(self.settings.cleaning.prepare_speech(line), line.replace("TTS", "语音"))
+        rule["name"] = "改名"
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertEqual(self.config["voice_rules"][0]["custom_judge_rules"], "旧草稿")
+        self.assertEqual(self.reload_plans()._plan_voice("p", event())["custom_judge_rules"], "")
+        for value in ("问候打 4 分", "   "):
+            payload = self.payload()
+            payload["voice_rules"][0].update(custom_judge_rules=value, custom_clean_rules=value,
+                                             custom_prompt_template=value)
+            self.assertTrue((await self.save(payload))["saved"])
+            reloaded = self.reload_plans()._plan_voice("p", event())
+            for field in defaults.RULE_DEFAULTS:
+                self.assertEqual(reloaded[field], value.strip())
+            self.assertEqual(reloaded["output_mode"], "text_then_voice")
+
     def test_incompatible_files_rejected_without_guessing_or_modifying_values(self):
         validate_config(self.config)
         for key, fields in (

@@ -13,8 +13,7 @@
   padding: clamp(16px, 3vw, 24px);
 }
 #about .guide-intro { background: linear-gradient(125deg, var(--tint), transparent 82%), var(--paper); }
-#about section > div, #about .guide-links { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; }
-#about section > div { justify-content: space-between; }
+#about section > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; justify-content: space-between; }
 #about h2 { margin: 0; font-size: 18px; }
 #about a { color: var(--strong); font-weight: 600; font-size: 14px; text-underline-offset: 4px; }
 #about :is(p, ol, pre, dl) { margin: 12px 0 0; }
