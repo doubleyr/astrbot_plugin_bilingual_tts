@@ -694,6 +694,14 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.payload()["voice_rules"], [])
         self.assertEqual(self.config.writes, 1)
 
+    async def test_text_first_default_preserves_saved_independent_delivery(self):
+        self.row["settings"]["output_mode"] = "text_async_voice"
+        await self.edit_plan(name="改名")
+        plans = self.reload_plans()
+        self.assertEqual(plans.get_output_mode(), "text_then_voice")
+        async with plans.voice_scope(event()):
+            self.assertEqual(plans.get_output_mode(), "text_async_voice")
+
     async def test_old_switches_never_filter_text_or_reactivate_a_disabled_judge(self):
         original = self.config["voice_rules"][0]
         original.update(enable_custom_judge=False, custom_judge_rules="旧草稿",
@@ -702,9 +710,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         payload = self.payload()
         rule, = payload["voice_rules"]
         self.assertEqual(rule, dict(defaults.RULE_DEFAULTS, id="standard", name="规则", custom_clean_rules="TTS => 语音"))
-        self.assertEqual(self.plans.get_output_mode(), "text_async_voice")
         async with self.plans.voice_scope(event()):
-            self.assertEqual(self.plans.get_output_mode(), "text_then_voice")
             self.assertEqual(self.plans.get_custom_judge_rules(), "")
             line = "**TTS**  *笑* `go` https://example.org；"
             self.assertEqual(self.settings.cleaning.prepare_speech(line), line.replace("TTS", "语音"))
