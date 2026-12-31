@@ -113,7 +113,7 @@ function synthesisNode({ status, steps }, skip, pending) {
   if (queue && status === 'cooldown') return ['群聊间隔内', 'skip'];
   if (queue === 'submitted' && pending) return ['排队中', 'pending'];
   if (queue === 'ready' && pending) return ['准备合成', 'pending'];
-  if (skip === 'invalid_rule') return ['清洗失败', 'error'];
+  if (skip === 'invalid_rule') return ['文本处理失败', 'error'];
   if (skip === 'long') return ['台词过长', 'warn'];
   if (skip === 'short' && steps.some(s => s.stage === 'clean')) return ['无可读内容', 'warn'];
   if (pending && steps.some(s => s.stage === 'clean')) return ['等待合成', 'pending'];

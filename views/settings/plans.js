@@ -51,7 +51,9 @@ function snapProb(val) {
   for (const n of probSnaps) if (Math.abs(v - n) <= 3) return n;
   return v;
 }
-function strategyHint({ smart, threshold, prob }) {
+function strategyHint(p) {
+  const { smart, threshold, prob } = p;
+  if (smart && ruleFor(p)?.custom_judge_rules) return `按自定义规则评分，达到 ${threshold} 分时合成。`;
   if (smart) return tendencies[5 - threshold][1];
   const hint = '同轮生成正文和台词，不按场景评分。';
   if (!prob) return hint + '0% 只发文字，不合成。';

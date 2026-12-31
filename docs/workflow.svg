@@ -66,7 +66,7 @@
   <path d="M 170 262 V 296" fill="none" stroke="#38bdf8" stroke-width="1.75" marker-end="url(#arrowSky)" />
 
   <rect x="28" y="300" width="284" height="46" rx="12" fill="url(#accentSky)" stroke="#0ea5e9" stroke-width="1.5" />
-  <text x="170" y="328" text-anchor="middle" class="title">清洗台词并检查字数</text>
+  <text x="170" y="328" text-anchor="middle" class="title">按规则处理台词并检查字数</text>
 
   <!-- 跳过合成 -->
   <rect x="438" y="136" width="134" height="106" rx="16" fill="#1a2133" stroke="#475569" stroke-width="1.5" />

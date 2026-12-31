@@ -47,11 +47,8 @@
       {
         "id": "default",
         "name": "默认规则",
-        "enable_custom_judge": false,
         "custom_judge_rules": "",
-        "enable_text_clean": true,
         "custom_clean_rules": "",
-        "skip_code_and_url": true,
         "custom_prompt_template": ""
       }
     ],

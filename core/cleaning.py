@@ -25,6 +25,19 @@ from .plans import VoicePlans
 from .tags import may_have_code
 
 
+# Shortcuts are whole lines. An explicit "=>" still matches the literal text.
+_SHORTCUTS = {
+    "@跳过代码": ((CODE_PATTERN, " "),),
+    "@跳过链接": ((MD_LINK_PATTERN, r"\1"), (URL_PATTERN, " ")),
+    "@清理格式和动作": (
+        (MD_BOLD_PATTERN, r"\1"),
+        (STAR_ACTION_PATTERN, " "),
+        (MD_HEADING_QUOTE_PATTERN, ""),
+        (MD_EMPHASIS_PATTERN, ""),
+    ),
+}
+
+
 class SpeechCleaner:
     def __init__(self, *, plans: VoicePlans):
         self.plans = plans
@@ -55,9 +68,12 @@ class SpeechCleaner:
             value = line.strip()
             if not value or value.startswith("#"):
                 continue
+            if value in _SHORTCUTS:
+                rules.append((_SHORTCUTS[value], None))
+                continue
             source, _, replacement = value.partition("=>")
             source, replacement = source.strip(), replacement.strip()
-            prefix = f"自定义文本处理第 {number} 行"
+            prefix = f"文本处理第 {number} 行"
             if not source or source == "//":
                 raise ValueError(f"{prefix}缺少匹配内容")
             if not (source.startswith("/") and source.endswith("/") and len(source) > 2):
@@ -85,27 +101,22 @@ class SpeechCleaner:
             return str(exc)
         return None
 
-    @staticmethod
-    def _remove_code_and_links(text: str) -> str:
-        if may_have_code(text):
-            text = CODE_PATTERN.sub(" ", text)
-        if "](" in text:
-            text = MD_LINK_PATTERN.sub(r"\1", text)
-        return URL_PATTERN.sub(" ", text)
-
     def prepare_speech(self, text: str) -> str:
-        """Custom substitutions are independent of automatic formatting."""
-        if self.plans.get_skip_code_and_url():
-            text = self._remove_code_and_links(text)
+        """Only the lines in the editor change speech, in the order shown."""
+        removed = False
         for source, replacement in self._rules(self.plans.get_custom_clean_rules()):
-            if isinstance(source, str):
+            if replacement is None:
+                before = text
+                for pattern, sub in source:
+                    if pattern is CODE_PATTERN and not may_have_code(text):
+                        continue
+                    text = pattern.sub(sub, text)
+                removed |= before != text
+            elif isinstance(source, str):
                 text = text.replace(source, replacement)
             else:
                 text = source.sub(replacement, text)
-        if self.plans.get_enable_text_clean():
-            text = MD_BOLD_PATTERN.sub(r"\1", text)
-            text = STAR_ACTION_PATTERN.sub(" ", text)
-            text = MD_HEADING_QUOTE_PATTERN.sub("", text)
-            text = MD_EMPHASIS_PATTERN.sub("", text)
-        text = WHITESPACE_PATTERN.sub(" ", text).strip()
-        return re.sub(r"[，、,；; ]+(?=[，。！？、,!?；;]|$)", "", text).lstrip("，、,；; ")
+        if removed:
+            text = WHITESPACE_PATTERN.sub(" ", text).strip()
+            text = re.sub(r"[，、,；; ]+(?=[，。！？、,!?；;]|$)", "", text).lstrip("，、,；; ")
+        return text

@@ -174,17 +174,23 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("saved value", json.dumps(old))
 
     async def test_length_uses_cleaned_line_and_limit_from_that_turn(self):
-        plans, rhythm, _, _, delivery, event = reply_cases.ProductTests().stack()
-        plans.get_max_voice_length.return_value = 10
-        self.assertEqual(delivery.clean_line(event, "一二三四五六七八九十百 https://example.invalid"), "")
-        plans.get_max_voice_length.return_value = 50
-        row, = rhythm.logs.export()
-        self.assertEqual(row["status"], "long")
-        clean = next(s for s in row["steps"] if s["stage"] == "clean")
-        self.assertEqual((clean["after"], clean["max_length"]), (11, 10))
-        self.assertGreater(clean["before"], clean["after"])
-        self.assertNotIn("content", row)
-        self.assertNotIn("example.invalid", json.dumps(row))
+        words = "一二三四五六七八九十百"
+        script = words + " https://example.invalid"
+        for rule, status, expected in (("", "unchanged", script), ("@跳过链接", "changed", words)):
+            with self.subTest(rule=rule):
+                plans, rhythm, _, _, delivery, event = reply_cases.ProductTests().stack()
+                plans.get_custom_clean_rules.return_value = rule
+                plans.get_max_voice_length.return_value = 10
+                self.assertEqual(delivery.clean_line(event, script), "")
+                plans.get_max_voice_length.return_value = 50
+                row, = rhythm.logs.export()
+                self.assertEqual(row["status"], "long")
+                clean = next(s for s in row["steps"] if s["stage"] == "clean")
+                self.assertEqual(clean["status"], status)
+                self.assertEqual((clean["before"], clean["after"]), (len(script), len(expected)))
+                self.assertEqual(clean["max_length"], 10)
+                self.assertNotIn("content", row)
+                self.assertNotIn("example.invalid", json.dumps(row))
 
     async def test_recording_content_is_opt_in_and_takes_effect_on_next_turn(self):
         plans, rhythm, _, _, delivery, event = reply_cases.ProductTests().stack()

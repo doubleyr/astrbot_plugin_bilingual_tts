@@ -71,7 +71,7 @@ const outcomes = {
   changed: ['skipped', '设置已变更，本轮停止发声'],
   blocked: ['attention', '本轮已停止发声', '检查方案、服务或会话权限是否变更。'],
   cancelled: ['attention', '语音任务已取消'],
-  short: ['attention', '台词为空或清洗后没有可朗读内容', '检查语音规则中的格式清洗、代码链接过滤和自定义文本处理。'],
+  short: ['attention', '台词没有可朗读内容'],
   unfinished: ['attention', '正文尚不完整或仍有其他工具任务'],
   conflicting_voice: ['attention', '语音参数冲突，已保留文字', '检查模型是否重复提交了不同的台词。'],
   streaming_order: ['attention', '流式输出无法保证所选顺序', '检查聊天模型的流式输出设置。'],
@@ -80,7 +80,7 @@ const outcomes = {
   incomplete_turn: ['attention', '超过一分钟没有后续记录', '核对聊天和 AstrBot 日志，稍后刷新查看进展。'],
   unknown: ['attention', '语音发送结果未知', '为避免重复发送，本轮没有重发。请在聊天端核对。'],
   body_expired: ['error', '等待正文回调超时，语音任务已过期', '检查文字发送结果和平台回调。'],
-  invalid_rule: ['error', '台词清洗失败', '检查语音规则中的替换内容和正则表达式。'],
+  invalid_rule: ['error', '文本处理失败', '检查语音规则中的替换内容和正则表达式。'],
   busy: ['error', '语音排队失败', '查看运行统计中的等候数量，稍后再试。'],
   expired: ['error', '语音排队超时', '查看运行统计中的等候数量和服务响应速度。'],
 };
@@ -129,7 +129,8 @@ export function turnReport(row) {
     }
     case 'short':
       if (empty) result = ['text', '模型提交的台词为空'];
-      else if (step('clean')) result = ['attention', '清洗后没有可朗读内容', outcomes.short[2]];
+      else if (step('clean')?.status === 'changed')
+        result = ['attention', '处理后没有可朗读内容', '检查语音规则中的「文本处理」。'];
       break;
     case 'no_tool':
     case 'no_tag': {
@@ -165,7 +166,7 @@ export function turnReport(row) {
     case 'long': {
       const clean = step('clean');
       const reason = Number.isFinite(clean?.after) && Number.isFinite(clean.max_length)
-        ? `清洗后台词 ${clean.after} 字，超过本轮 ${clean.max_length} 字的上限` : '台词超过本轮字数上限';
+        ? `台词 ${clean.after} 字，超过本轮 ${clean.max_length} 字的上限` : '台词超过本轮字数上限';
       result = ['attention', reason, '请缩短台词或调整方案高级设置中的字数上限。'];
       break;
     }

@@ -57,7 +57,7 @@ const outputs = {
 const languages = ['跟随正文', '中文', '日语', '英语', '韩语', '粤语'];
 const fresh = () => ({
   voice_language: '中文',
-  output_mode: 'text_then_voice',
+  output_mode: 'text_async_voice',
   threshold: 3,
   speak_probability: 50,
   enable_smart_judge: true,

@@ -296,6 +296,8 @@ test('a new plan stays a draft through target and voice selection until enabled 
   await page.click('#dialog [data-voice="0"]');
   const [draft] = await lastPlans(page);
   assert.equal(draft.preset_id, 'one');
+  assert.equal(await page.inputValue('select[data-key=out]'), 'text_async_voice');
+  assert.equal(draft.settings.output_mode, 'text_async_voice');
   assert.equal(draft.status, 'draft');
   assert.ok(await page.evaluate(() => calls.every(c => c.voice_plans[0].status === 'draft')));
   assert.match(await page.textContent('.caption'), /草稿/);
@@ -329,6 +331,8 @@ test('creating from a voice and duplicating an active plan both require explicit
   assert.equal(draft.status, 'draft');
   assert.equal(draft.all_sessions, true);
   assert.equal(draft.preset_id, 'one');
+  assert.equal(draft.settings.output_mode, 'text_async_voice');
+  await page.selectOption('[data-key=out]', 'text_then_voice');
   await page.click('[data-a=enabled]');
   await page.click('[data-a=copy]');
   await page.press('article input[aria-label="方案名称"]', 'Enter');
@@ -337,6 +341,7 @@ test('creating from a voice and duplicating an active plan both require explicit
   assert.ok(original.status === 'enabled');
   assert.ok(copy.plan_id && copy.plan_id !== original.plan_id);
   assert.ok(copy.status === 'draft' && copy.all_sessions);
+  assert.equal(copy.settings.output_mode, 'text_then_voice');
   assert.equal(copy.preset_id, original.preset_id);
   assert.equal(await page.isHidden('#planCheck'), true);
 });

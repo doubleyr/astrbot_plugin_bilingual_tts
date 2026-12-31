@@ -87,6 +87,9 @@ test('a blank script is missing even with a score, while a cleaned-away script k
   assert.equal(turnFlow(cleaned)[3].value, '无可读内容');
   assert.equal(turnReport(blank).group, 'text');
   assert.equal(turnReport(cleaned).group, 'attention');
+  assert.match(turnReport(cleaned).hint, /文本处理/);
+  const unchanged = turn('short', mode(4), { stage: 'clean', status: 'unchanged' }, skip('short'));
+  assert.equal(turnReport(unchanged).hint, '');
   const rows = [blank, turn('short', mode(null), skip('short')), cleaned,
     { ...blank, steps: [random, mode(null), skip('short')] }];
   assert.equal(ratingFor(blank), null);

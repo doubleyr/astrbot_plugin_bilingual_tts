@@ -97,7 +97,9 @@ def make_plans():
     plans.still_allowed.return_value = True
     plans.get_enable_advanced_tts.return_value = True
     plans.get_enable_smart_judge.return_value = False
-    plans.get_enable_text_clean.return_value = False
+    plans.get_custom_judge_rules.return_value = ""
+    plans.get_custom_prompt_template.return_value = ""
+    plans.get_custom_clean_rules.return_value = ""
     plans.get_max_voice_length.return_value = 100
     plans.get_output_mode.return_value = "text_then_voice"
     plans.get_active_custom_tts_model.return_value = None
@@ -1353,11 +1355,6 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         plans, rhythm, prompts, tool, delivery, event, _ = (
             AstrBot4305RuntimeRegressionTests()._build_stack(output_mode=output, smart=smart)
         )
-        plans.get_custom_prompt_template.return_value = ""
-        plans.get_custom_judge_rules.return_value = ""
-        plans.get_skip_code_and_url.return_value = True
-        plans.get_custom_clean_rules.return_value = ""
-        plans.get_enable_text_clean.return_value = True
         delivery.cleaning = delivery_module.SpeechCleaner(plans=plans)
         event.get_self_id = lambda: "A"
         rhythm.logs.begin(event, plans)
@@ -1410,7 +1407,8 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(parsed.script, "台词")
                     self.assertEqual(parsed.score, 3 if smart else None)
                 self.assertEqual(message.count("最多 100 字"), 1)
-                self.assertEqual("按完整回复选一档" in message, smart)
+                self.assertNotIn("按完整回复选一档", message)
+                self.assertEqual("用自然口语，不写动作、链接或代码。" in message, not split)
                 self.assertEqual("用日语" in message, split)
                 self.assertEqual("按自定义规则" in message, smart)
                 self.assertEqual("使用日语" in message, split)
@@ -1421,6 +1419,30 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("sad", message)
                 self.assertFalse(any(name in message for name in old))
                 self.assertIs(shared.tools[0].parameters["properties"], old)
+
+    async def test_empty_rules_restore_default_prompts_and_keep_submitted_text(self):
+        script = "，**示例**  *微笑*\n    print(1)\n`TTS` https://example.org；"
+        for tool, split in product((True, False), repeat=2):
+            plans, _, prompts, _, delivery, event = self.stack(smart=True)
+            plans.get_enable_advanced_tts.return_value = tool
+            plans.is_split_language_mode.return_value = split
+            req = NS(system_prompt="", extra_user_content_parts=[])
+            await prompts.inject_voice_prompt_scoped(event, req)
+            original = req.system_prompt
+            self.assertIn("按完整回复选一档", original)
+            self.assertIn("用自然口语，不写动作、链接或代码。", original)
+            self.assertEqual(delivery.clean_line(event, script), script)
+            plans.get_custom_judge_rules.return_value = "问候打 4 分"
+            plans.get_custom_prompt_template.return_value = "用{lang}表达"
+            await prompts.inject_voice_prompt_scoped(event, req)
+            self.assertIn("问候打 4 分", req.system_prompt)
+            self.assertNotIn("3 是问候示例", req.system_prompt)
+            self.assertNotIn("按完整回复选一档", req.system_prompt)
+            self.assertEqual("用日语表达" in req.system_prompt, split)
+            plans.get_custom_judge_rules.return_value = ""
+            plans.get_custom_prompt_template.return_value = ""
+            await prompts.inject_voice_prompt_scoped(event, req)
+            self.assertEqual(req.system_prompt, original)
 
     async def test_removing_voice_controls_preserves_original_spacing_and_attachments(self):
         for first, second in (("前一行\n", "下一行"), ("前一行", "\n下一行"), ("See ", "photo")):
@@ -1495,7 +1517,8 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
     async def test_voice_only_filters_the_script_and_keeps_text_when_nothing_remains(self):
         for script, spoken in (("请看 https://example.org", "请看"), ("https://example.org", "")):
             with self.subTest(script=script):
-                _, _, _, _, delivery, event = self.stack(output="voice_only")
+                plans, _, _, _, delivery, event = self.stack(output="voice_only")
+                plans.get_custom_clean_rules.return_value = "@跳过链接"
                 reply_state(event).mode = "simple"
                 event.result = NS(chain=[Plain(f"正文<voice>{script}</voice>")], result_content_type="llm")
                 with patch.object(delivery_module, "send_record", AsyncMock(return_value=True)) as send:
@@ -1595,7 +1618,9 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(validate(r"/(hi)/ => \1"))
 
     def test_code_examples_are_literal_in_body_and_silent_in_speech(self):
-        cleaner = self.stack()[4].cleaning
+        plans, _, _, _, delivery, _ = self.stack()
+        plans.get_custom_clean_rules.return_value = "@跳过代码"
+        cleaner = delivery.cleaning
         for wrapper in ("    %s", "\t%s", "~~~py\n%s\n~~~", "\x60\x60%s\x60\x60"):
             raw = "开始\n" + wrapper % '<voice score="5">x=3</voice>' + "\n结束"
             self.assertEqual(parse_reply(raw).body, raw)
@@ -1703,7 +1728,9 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((answer.body, answer.script), ("正文", "晚安\n" + examples.rstrip()))
 
     def test_script_code_and_padding_at_every_component_boundary(self):
-        cleaner = self.stack()[4].cleaning
+        plans, _, _, _, delivery, _ = self.stack()
+        plans.get_custom_clean_rules.return_value = "@跳过代码"
+        cleaner = delivery.cleaning
         for script in ("晚安    `说明`", "\n    print(1)\n晚安", "\n\tprint(1)\n晚安"):
             for cut in range(len(script) + 1):
                 result = NS(chain=[
@@ -1727,10 +1754,10 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
                 script = f"\n{indent}print(1)\n{tail}"
                 for prefix in ("", "<voice>早安</voice>"):
                     answer = parse_reply(f"正文{prefix}<voice>{script}</voice>")
-                    plans.get_skip_code_and_url.return_value = True
+                    plans.get_custom_clean_rules.return_value = "@跳过代码"
                     expected = ("早安 " if prefix else "") + tail
                     self.assertEqual(delivery.cleaning.prepare_speech(answer.script), expected.strip())
-                    plans.get_skip_code_and_url.return_value = False
+                    plans.get_custom_clean_rules.return_value = ""
                     self.assertIn("print(1)", delivery.cleaning.prepare_speech(answer.script))
 
     def test_long_fence_without_newline_does_not_consume_following_controls(self):
@@ -1756,15 +1783,23 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((answer.script, answer.score), ("再见", 5))
         self.assertEqual(answer.body, '`<voice>代码</voice>` 正文')
 
-    def test_code_filter_is_independent_of_general_cleanup(self):
+    def test_only_explicit_text_rules_apply_in_line_order(self):
         plans, _, _, _, delivery, _ = self.stack()
-        for clean in (False, True):
-            for skip in (False, True):
-                plans.get_enable_text_clean.return_value = clean
-                plans.get_skip_code_and_url.return_value = skip
-                line = delivery.cleaning.prepare_speech("前 `foo` https://example.org 后")
-                self.assertEqual("foo" in line, not skip)
-                self.assertEqual("https://example.org" in line, not skip)
+        raw = "**TTS** *微笑* `foo` https://example.org"
+        for rule, spoken in (
+            ("", raw),
+            ("   \n# 注释", raw),
+            ("TTS => 语音", raw.replace("TTS", "语音")),
+            ("@跳过代码", "**TTS** *微笑* https://example.org"),
+            ("@跳过链接", "**TTS** *微笑* `foo`"),
+            ("@清理格式和动作", "TTS `foo` https://example.org"),
+            ("@跳过代码\n@跳过链接\n@清理格式和动作\nTTS => 语音", "语音"),
+            ("@跳过代码\nTTS => `示例`", "**`示例`** *微笑* https://example.org"),
+            ("TTS => `示例`\n@跳过代码", "** ** *微笑* https://example.org"),
+            ("", raw),
+        ):
+            plans.get_custom_clean_rules.return_value = rule
+            self.assertEqual(delivery.cleaning.prepare_speech(raw), spoken, rule)
 
     def test_rule_changes_apply_immediately_and_reject_overflow(self):
         plans, _, _, _, delivery, _ = self.stack()
@@ -1773,8 +1808,6 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         for replacement in ("猫", "狗", "猫"):
             plans.get_custom_clean_rules.return_value = f"宠物=>{replacement}"
             self.assertEqual(clean.prepare_speech("宠物"), replacement)
-        plans.get_enable_text_clean.return_value = False
-        self.assertEqual(clean.prepare_speech("宠物"), "猫")
 
     async def test_fragments_keep_attachments_and_quotes_in_place(self):
         *_, delivery, event = self.stack()
@@ -1996,7 +2029,7 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         for simple in (True, False):
             plans, rhythm, prompts, _, delivery, event = self.stack()
             plans.get_enable_advanced_tts.return_value = not simple
-            plans.get_custom_clean_rules.return_value = "/编号[0-9]+/"
+            plans.get_custom_clean_rules.return_value = "@跳过链接\n/编号[0-9]+/"
             await prompts.inject_voice_prompt_scoped(event, NS(system_prompt="", extra_user_content_parts=[]))
             body = "正文有编号123，也有 https://example.com"
             response = NS(completion_text=body + "<voice>好，编号9，https://example.org。再见</voice>")
@@ -2115,11 +2148,11 @@ class ProductTests(unittest.IsolatedAsyncioTestCase):
         plans.get_custom_clean_rules.return_value = "测试\nBot => 助手"
         self.assertEqual(clean(NS(), "Bot测试"), "助手")
         self.assertEqual(clean(NS(), "嗯"), "嗯")
+        self.assertEqual(clean(NS(), "https://example.com"), "https://example.com")
+        plans.get_custom_clean_rules.return_value = "@跳过代码\n@跳过链接"
         self.assertEqual(clean(NS(), "https://example.com"), "")
         ticks = chr(96) * 3
         self.assertEqual(clean(NS(), "早呀" + ticks + "code" + ticks + "晚安"), "早呀 晚安")
-        plans.get_enable_text_clean.return_value = False
-        self.assertEqual(clean(NS(), "Bot测试"), "助手")
 
     async def test_service_limits_are_independent_and_preserve_budget(self):
         plans = make_plans()

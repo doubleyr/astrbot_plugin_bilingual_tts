@@ -248,28 +248,47 @@ test('adding a voice explicitly selects a separate item only for the current pla
   assert.ok(!('copy_from_id' in added));
 });
 
-test('custom replacements and deletions work independently from both built-in cleaning switches', async t => {
+test('rule fields are visible and empty by default and clearing them restores the placeholders', async t => {
   const page = await openSettings(t, { count: 1 });
-  const lines = 'TTS => 语音合成\n/说明.*/ =>\n# 注释\n删除词';
+  const fields = {
+    custom_judge_rules: '问候给 4 分',
+    custom_prompt_template: '用{lang}说一句话',
+    custom_clean_rules: '@跳过代码\nTTS => 语音合成\n/说明.*/ =>\n# 注释\n删除词',
+  };
+  const input = key => page.locator(`.rule-editor textarea[data-field="${key}"]`);
   await rules(page);
-  for (const key of ['enable_text_clean', 'skip_code_and_url'])
-    await page.click('[data-switch=' + key + '] [data-a=ruleSwitch]');
-  const replacements = page.locator('[data-field=custom_clean_rules]');
+  assert.equal(await page.locator('.rule-editor details, .rule-editor [role=switch]').count(), 0);
+  assert.equal(await page.locator('.rule-editor textarea:visible').count(), 3);
+  for (const key of Object.keys(fields)) {
+    assert.equal(await input(key).inputValue(), '');
+    assert.ok(await input(key).evaluate(el => el.matches(':placeholder-shown')));
+  }
+  const replacements = input('custom_clean_rules');
+  const example = await replacements.getAttribute('placeholder');
+  for (const line of ['@跳过代码', '@跳过链接', 'TTS => 语音合成']) assert.ok(example.includes(line));
+  assert.ok(await replacements.evaluate(el => getComputedStyle(el, '::placeholder').color !== getComputedStyle(el).color));
   assert.ok(await replacements.evaluate(el => el.clientWidth > el.closest('.rule-grid').clientWidth * .8));
   await page.setViewportSize({ width: 320, height: 720 });
   assert.ok(await page.locator('#dialog').evaluate(el => el.scrollWidth <= el.clientWidth));
-  await replacements.fill(lines);
+  for (const [key, value] of Object.entries(fields)) await input(key).fill(value);
   await page.click(accept);
   const { voice_plans: [plan], voice_rules } = await saved(page);
   assert.equal(plan.rule_id, rule.id);
-  assert.deepEqual(voice_rules, [{
-    ...rule, enable_text_clean: false, skip_code_and_url: false, custom_clean_rules: lines,
-  }]);
+  assert.deepEqual(voice_rules, [{ ...rule, ...fields }]);
+  assert.match(await page.innerText('.speak-card .effect'), /自定义规则.*3 分/);
   const { fresh } = await import('../views/settings/models.js');
   assert.deepEqual(plan.settings, fresh());
   await rules(page);
-  assert.equal(await page.inputValue('[data-field=custom_clean_rules]'), lines);
+  for (const [key, value] of Object.entries(fields)) {
+    assert.equal(await input(key).inputValue(), value);
+    await input(key).fill('');
+  }
   assert.equal(await page.evaluate(() => saves.length), 1);
+  await page.click(accept);
+  assert.deepEqual((await saved(page)).voice_rules, [rule]);
+  assert.match(await page.innerText('.speak-card .effect'), /闲聊/);
+  await rules(page);
+  for (const key of Object.keys(fields)) assert.ok(await input(key).evaluate(el => el.matches(':placeholder-shown')));
 });
 
 test('the card pencil edits the default and named shared rules in place', async t => {
@@ -286,26 +305,27 @@ test('the card pencil edits the default and named shared rules in place', async 
     await rules(page);
     assert.equal(await page.inputValue('#rule-name'), rule.name);
     await page.fill('#rule-name', '更新规则');
-    await page.click('[data-switch=enable_text_clean] [data-a=ruleSwitch]');
+    await page.fill('[data-field=custom_clean_rules]', '@跳过代码');
     await page.click(accept);
     const first = await saved(page);
     assert.deepEqual(first.voice_plans.map(p => p.rule_id), [ruleId, ruleId]);
-    assert.deepEqual(first.voice_rules, [{ ...rule, id: ruleId, name: '更新规则', enable_text_clean: false }]);
+    assert.deepEqual(first.voice_rules, [{ ...rule, id: ruleId, name: '更新规则', custom_clean_rules: '@跳过代码' }]);
     assert.equal(await page.innerText('article.open [data-a=rules]'), '更新规则');
     await page.click('article:not(.open) .name');
     await rules(page);
     assert.equal(await page.inputValue('#rule-name'), '更新规则');
-    await page.click('[data-switch=skip_code_and_url] [data-a=ruleSwitch]');
+    assert.equal(await page.inputValue('[data-field=custom_clean_rules]'), '@跳过代码');
+    await page.fill('[data-field=custom_clean_rules]', '@跳过链接');
     await page.click(accept);
     const second = await saved(page);
     assert.deepEqual(second.voice_plans, first.voice_plans);
-    assert.deepEqual(second.voice_rules, [{ ...first.voice_rules[0], skip_code_and_url: false }]);
+    assert.deepEqual(second.voice_rules, [{ ...first.voice_rules[0], custom_clean_rules: '@跳过链接' }]);
   }
 });
 
 for (const [action, copy] of [['#createRule', false], ['[data-a=cloneRule]', true]]) {
   test(`${copy ? 'copying' : 'creating'} a rule binds a separate rule only to the current plan`, async t => {
-    const source = { ...rule, custom_clean_rules: 'TTS => 语音' };
+    const source = { ...rule, custom_clean_rules: 'TTS => 语音', custom_judge_rules: '问候', custom_prompt_template: '简短' };
     const page = await openSettings(t, { prepare(config) {
       config.routing.voice_rules = [source];
     } });
@@ -313,13 +333,12 @@ for (const [action, copy] of [['#createRule', false], ['[data-a=cloneRule]', tru
     const expected = copy ? source : rule;
     assert.equal(await page.inputValue('[data-field=custom_clean_rules]'), expected.custom_clean_rules);
     await page.fill('#rule-name', '独立规则');
-    await page.click('[data-switch=enable_text_clean] [data-a=ruleSwitch]');
     await page.click(accept);
     const { voice_plans: [mine, other], voice_rules } = await saved(page);
     assert.ok(mine.rule_id && mine.rule_id !== source.id);
     assert.equal(other.rule_id, source.id);
     assert.deepEqual(voice_rules, [source, {
-      ...expected, id: mine.rule_id, name: '独立规则', enable_text_clean: false,
+      ...expected, id: mine.rule_id, name: '独立规则',
     }]);
   });
 }
@@ -328,10 +347,10 @@ test('shared rule and studio editors list affected plans and update one shared o
   const page = await openSettings(t);
   await rules(page, '[data-a=inspect]');
   await checkImpact(page, '#dialog');
-  await page.click('[data-switch=enable_text_clean] [data-a=ruleSwitch]');
+  await page.fill('[data-field=custom_judge_rules]', '问候给 4 分');
   await page.click(accept);
   const first = await saved(page);
-  assert.deepEqual(first.voice_rules, [{ ...rule, enable_text_clean: false }]);
+  assert.deepEqual(first.voice_rules, [{ ...rule, custom_judge_rules: '问候给 4 分' }]);
   assert.ok(first.voice_plans.every(p => p.rule_id === rule.id));
   await page.click('[data-page=studio]');
   await page.click('#myVoices');
