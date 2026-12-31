@@ -29,9 +29,14 @@ test('About keeps guides readable offline and links back to each settings page',
   await about.getByRole('button', { name: '一键复制' }).click();
   assert.equal(await page.evaluate(() => window.copied), await about.locator('#workerPrompt').textContent());
   await about.locator('details').evaluateAll(topics => topics.forEach(topic => { topic.open = true; }));
-  const { outputs } = await import('../views/settings/models.js');
+  const { fresh, outputs } = await import('../views/settings/models.js');
+  const defaultMode = fresh().output_mode;
   assert.deepEqual(await about.locator('.output-guide :is(dt, dd)').allTextContents(),
-    Object.values(outputs).flatMap(({ label, hint }) => [label, hint]));
+    Object.entries(outputs).flatMap(([mode, { label, hint }]) =>
+      [mode === defaultMode ? label + '（默认）' : label, hint]));
+  const footerLinks = about.locator('section:last-child > p:last-child a');
+  assert.equal(await footerLinks.count(), 1);
+  assert.equal(await footerLinks.getAttribute('href'), 'https://github.com/doubleyr/astrbot_plugin_bilingual_tts');
   for (const width of [320, 1024]) {
     await page.setViewportSize({ width, height: 720 });
     const overflow = await about.evaluate(root => [root, ...root.querySelectorAll('dl, dd, pre')]
