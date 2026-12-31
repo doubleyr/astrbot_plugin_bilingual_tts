@@ -2,7 +2,7 @@ import { bounded, bridge } from './bridge.js';
 import { audioValues, effectiveProfile, modelFor, playbackVolume, providerFor, serviceProfile } from './models.js';
 import { state } from './store.js';
 
-// The modal and the one-line studio editor own the very same draft. Once a
+// The plan and the one-line studio share a script. Once a
 // second segment is added the studio works on a detached script instead.
 export const singleLine = () => state.test.single ??= { text: '', language: state.test.language, pause: 300 };
 export const example = row => state.samples[row.language] || state.samples.中文 || '';
@@ -16,6 +16,8 @@ export async function hostedPreviewVoice(voice) {
   const { tts_providers } = await bounded(bridge.apiGet('config', { providers_only: '1' }));
   const live = tts_providers?.find(p => p.id === voice.tts_provider_id);
   if (!live || live.protocol !== provider?.protocol) throw Error('托管服务已停用或协议已变更，请刷新设置页');
+  if (voice.onlineVersion != null && (!live.revision || provider.revision !== live.revision))
+    throw Error('托管服务已变更，请重新选择在线音色');
   const model_id = state.hostModels.get(live.id) || live.model;
   const result = { ...voice, model_id, host_revision: live.revision };
   const profile = serviceProfile(live.protocol, model_id);
@@ -79,14 +81,18 @@ export function previewError(err) {
   return reason.replace(/^试听(合成)?失败[：:]?\s*/, '').slice(0, 220) || '请检查模型和音色。';
 }
 
-// The voice dialog and up to four script rows can share the same line.
+// The voice dialog and up to four script rows can reuse matching audio.
 // Keeping only live owners bounds this cache without a separate eviction list.
 const previews = new WeakMap();
+// Suspended per-service drafts are weakly held. A key rotation must also
+// invalidate entries which were not mounted when the connection changed.
+const versions = new Map();
 function activeLines() {
   const test = state?.test;
-  return [test, test?.single, ...(test?.script?.rows || [])].map(row => previews.get(row)).filter(Boolean);
+  return [test, test?.single, test?.editorPreview, ...(test?.script?.rows || [])].map(row => previews.get(row)).filter(Boolean);
 }
 export function invalidateServicePreviews(id) {
+  versions.set(id, (versions.get(id) || 0) + 1);
   for (const { sounds } of activeLines())
     for (const [key, entry] of sounds)
       if (entry.service === id) {
@@ -99,7 +105,8 @@ function requestKey(body) {
   const profile = service?.protocol && serviceProfile(service.protocol, body.voice_options?.model_id || service.model);
   // Replacing credentials explicitly invalidates this service. Never keep a
   // plaintext key here or miss the cache when the server acknowledges it.
-  return JSON.stringify(body, (field, value) => {
+  const version = versions.get(body.custom_tts_model?.id) || 0;
+  return version + ':' + JSON.stringify(body, (field, value) => {
     if (field === 'custom_tts_model' && value)
       return { ...value, name: undefined, api_key: undefined, has_api_key: undefined, proxy: value.proxy || undefined };
     // Keep dB in the request. Only the cache compares the service's discrete gain levels.
@@ -137,7 +144,7 @@ export async function previewAudio(row, body, { force = false, replayOnly = fals
   const cached = cacheable && lookup(row, key);
   if (replayOnly && !cached?.ready) throw Error('参数已更改，请确认后再合成。');
   const entry = cached && !(force && cached.ready) ? cached : {
-    service: body.custom_tts_model?.id,
+    service: body.custom_tts_model?.id, version: versions.get(body.custom_tts_model?.id),
     request: bounded(bridge.apiPost('tts/preview', body), 69000),
   };
   sounds.delete(key);
@@ -145,7 +152,7 @@ export async function previewAudio(row, body, { force = false, replayOnly = fals
   if (sounds.size > 2) sounds.delete(sounds.keys().next().value);
   try {
     const result = await entry.request;
-    if (entry.invalidated) throw Error('语音服务已更改，请重新试听。');
+    if (entry.invalidated || entry.version !== versions.get(entry.service)) throw Error('语音服务已更改，请重新试听。');
     if (!result?.audio_base64)
       throw Error(result?.error?.message || result?.message || result?.error || '未收到音频，请检查服务响应。');
     entry.ready = true;

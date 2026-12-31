@@ -1,14 +1,20 @@
+import { bounded, bridge } from './bridge.js';
+import { icon } from './components.js';
 import { viewState } from './store.js';
 
 // The gallery and its editor share one transport. Every owner change also
 // invalidates pending requests, including the next segment of a script.
 let current;
+const observers = new Set();
+function notify() {
+  for (const update of observers) update();
+}
 const player = new Audio();
 player.preload = 'metadata';
 
 export function endSample(except) {
   viewState.generation++;
-  for (const media of document.querySelectorAll('.tone-info audio'))
+  for (const media of document.querySelectorAll('audio'))
     if (media !== except && !media.paused) media.pause();
   const previous = current;
   current = null;
@@ -18,6 +24,7 @@ export function endSample(except) {
     player.load();
   }
   previous?.reset();
+  notify();
 }
 
 window.addEventListener('pagehide', endSample);
@@ -67,7 +74,7 @@ async function peaksFor(clip) {
   return values.map(value => Math.pow(value / max, .75));
 }
 
-function draw(canvas, peaks, progress) {
+function draw(canvas, peaks, progress, duration) {
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
   if (!w || !h) return;
@@ -77,6 +84,14 @@ function draw(canvas, peaks, progress) {
   const ctx = canvas.getContext('2d');
   ctx.scale(scale, scale);
   const color = getComputedStyle(canvas).color;
+  if (duration && !peaks) {
+    ctx.fillStyle = color;
+    ctx.globalAlpha = .22;
+    ctx.fillRect(0, h / 2 - 2, w, 4);
+    ctx.globalAlpha = 1;
+    ctx.fillRect(0, h / 2 - 2, w * progress, 4);
+    return;
+  }
   const gap = h < 42 ? 3 : 5;
   const count = Math.floor(w / gap);
   for (let i = 0; i < count; i++) {
@@ -111,7 +126,7 @@ export function transport(root, update, fail) {
     seek.value = Math.round(1000 * ratio);
     start.textContent = time(elapsed);
     finish.textContent = duration ? time(duration) : '--:--';
-    for (const canvas of canvases) draw(canvas, take?.peaks, ratio);
+    for (const canvas of canvases) draw(canvas, take?.peaks, ratio, duration);
   }
   function tick() {
     cancelAnimationFrame(frame);
@@ -151,6 +166,7 @@ export function transport(root, update, fail) {
     changed() {
       tick();
       update();
+      notify();
     },
     reset() {
       take = null;
@@ -167,3 +183,85 @@ export function transport(root, update, fail) {
 
 for (const event of ['loadedmetadata', 'playing', 'pause', 'ended', 'seeked'])
   player.addEventListener(event, () => current?.changed());
+
+// This secondary control can pause the existing player while its panel is hidden.
+export function watchPlayback(root, except) {
+  const label = document.createElement('small');
+  label.className = 'cut';
+  const pause = document.createElement('button');
+  pause.type = 'button';
+  pause.className = 'link';
+  pause.textContent = '暂停';
+  pause.onclick = () => player.pause();
+  root.replaceChildren(label, pause);
+  function update() {
+    root.hidden = !current?.playing || !!except?.();
+    label.textContent = root.hidden ? '' : '正在播放 ' + (current.take.voice.name || '试听');
+  }
+  observers.add(update);
+  update();
+  return () => observers.delete(update);
+}
+
+// Reading a sample never falls back to synthesis, even on decode failure.
+export function mountSample(root, { body, name, label = '播放样音' }) {
+  root.classList.add('sample-controls');
+  root.innerHTML = '<button type="button" class="btn sample-play"></button>' + waveform;
+  const button = root.querySelector('button');
+  const wave = root.querySelector('.preview-wave');
+  const audio = transport(root, update, failed);
+  let pending, take, disposed, error;
+  const loading = () => pending !== undefined && pending === viewState.generation;
+  function update() {
+    button.disabled = loading();
+    wave.hidden = !audio.take;
+    button.innerHTML = loading() ? '加载中…' : error ? '加载失败，重试' :
+      icon(audio.playing ? 'pause' : 'play') + (audio.playing ? '暂停' : audio.paused ? '继续' : label);
+  }
+  function release() {
+    if (take) URL.revokeObjectURL(take.url);
+    take = null;
+  }
+  function failed() {
+    error = true;
+    if (audio.take) endSample();
+    release();
+    update();
+  }
+  button.onclick = async () => {
+    if (loading() || disposed) return;
+    if (take) return audio.play(take);
+    endSample();
+    error = false;
+    const token = pending = viewState.generation;
+    update();
+    const valid = () => !disposed && root.isConnected && viewState.generation === token;
+    try {
+      const data = await bounded(bridge.apiPost('library', body), 22000);
+      if (!valid()) return;
+      if (!data?.audio) throw Error();
+      const voice = { name };
+      const clip = makeClip({ mime: data.mime || 'audio/mpeg', audio_base64: data.audio }, voice, '样音');
+      take = { clip, voice, url: URL.createObjectURL(clip.blob) };
+      audio.play(take);
+    } catch {
+      if (valid()) failed();
+    } finally {
+      if (pending === token) {
+        pending = undefined;
+        update();
+      }
+    }
+  };
+  observers.add(update);
+  update();
+  return {
+    get active() { return loading() || !!audio.take; },
+    dispose() {
+      disposed = true;
+      observers.delete(update);
+      audio.dispose();
+      release();
+    },
+  };
+}
