@@ -727,11 +727,11 @@ export function guardVoice(next) {
         leave.close('');
     }
   };
-  leave.onclose = () => {
+  leave.onclose = async () => {
     const choice = leave.returnValue;
     leave.returnValue = '';
     if (choice === 'save') {
-      if (editor.commit() === false) return;
+      if (await editor.commit() === false) return;
     } else if (choice !== 'discard') return;
     viewState.desk = null;
     next();

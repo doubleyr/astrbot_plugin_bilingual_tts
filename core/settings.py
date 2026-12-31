@@ -420,7 +420,7 @@ class Settings:
         return self._persist(previous)
 
     async def api_get_config(self):
-        # One lightweight local check per hosted audition, including cache hits.
+        # Check the live host locally before synthesis or saving a temporary tone.
         # Direct calls during host startup have no web request context.
         try:
             query = getattr(web_request, "query", None)
@@ -531,6 +531,13 @@ class Settings:
                 parsed.update(self._access_values())
             deletion = self.library.deletion_revision
             parsed.update(await self._parse_routes(payload, models))
+            # A provider can change after the editor checked it, including while
+            # waiting for sample validation. The guard is never stored in config.
+            for voice in payload["voice_presets"]:
+                if "host_revision" in voice and not self.catalog.matches_host_revision(
+                    voice.get("tts_provider_id"), voice["host_revision"]
+                ):
+                    return json_response(conflict)
             if (
                 self.plans.closing
                 or save_id in self._cancelled_writes

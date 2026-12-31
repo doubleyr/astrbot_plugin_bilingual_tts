@@ -154,10 +154,17 @@ function adoptHostedAudio(sent, values) {
   const accepted = new Map((values || []).filter(v => v.tts_provider_id).map(v => [v.id, v]));
   const models = new Map(sent.provider_models.map(m => [m.id, m.model]));
   for (const v of sent.voice_presets) {
+    const current = state.voices.find(x => x.id === v.id);
+    // Keep the original guard through queued writes and retries. A confirmed
+    // voice is local, so future edits must not depend on its old connection.
+    if (v.host_revision) {
+      if (current?.host_revision === v.host_revision && current.tts_provider_id === v.tts_provider_id &&
+          current.voice_id === v.voice_id) delete current.host_revision;
+      delete v.host_revision;
+    }
     const saved = accepted.get(v.id);
     if (!saved || saved.tts_provider_id !== v.tts_provider_id || !saved.format || !Number.isInteger(saved.sample_rate))
       continue;
-    const current = state.voices.find(x => x.id === v.id);
     const audio = { format: saved.format, sample_rate: saved.sample_rate };
     if (current?.tts_provider_id === v.tts_provider_id && current.format === v.format &&
         current.sample_rate === v.sample_rate && state.hostModels.get(v.tts_provider_id) === models.get(v.tts_provider_id)) Object.assign(current, audio);

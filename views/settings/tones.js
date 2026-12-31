@@ -16,7 +16,15 @@ export const serviceRef = entry => entry.model
 // Cached audio can outlive a private tone. Track its directory independently
 // from the voice payload so neither links nor credentials enter the draft.
 const onlineOrigins = new WeakMap();
-export const onlineOriginFor = voice => onlineOrigins.get(voice);
+export function onlineOriginFor(voice) {
+  const origin = onlineOrigins.get(voice);
+  if (origin || !voice?.tts_provider_id || !voice.voice_id) return origin;
+  // Optimistic edits are visible before config/save replies. A new draft or
+  // preview of the same ID must keep its guard until the write is confirmed.
+  const pending = state.voices.find(v => v.host_revision &&
+    v.tts_provider_id === voice.tts_provider_id && v.voice_id === voice.voice_id);
+  return onlineOrigins.get(pending);
+}
 export function rememberOnlineOrigin(voice, origin) {
   if (origin) onlineOrigins.set(voice, origin);
   return voice;

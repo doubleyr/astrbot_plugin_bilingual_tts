@@ -768,6 +768,8 @@ test('online searches preserve the audition and creation target until a choice i
   await page.click('#toneDetail [data-op=edit]');
   assert.equal(await page.inputValue('#voiceId'), 'A');
   await page.click('#dialog .action [data-a=cancel]');
+  // The queued close handler replaces the search input after the dialog hides.
+  await page.waitForSelector('#dialog .studio-page', { state: 'detached' });
   await search('A', '#closeToneAction');
   assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '在线A');
   await search('B', '#toneApply');
@@ -1286,7 +1288,7 @@ test('a hosted connection update clears the open online choice before it can be 
   assert.equal(await page.evaluate(() => calls.filter(c => c.body.action === 'discover').length), 1);
 });
 
-async function privateHostedTone(t) {
+async function privateHostedTone(t, { select = true } = {}) {
   const page = await openSettings(t, fixture, false, config => {
     config.tts_providers = [{ id: 'host', protocol: 'fish_audio', model: 's1', revision: 'A' }];
     config.audio_profiles.fish_audio = { formats: ['mp3'], rates: [0], cloning: 'instant' };
@@ -1312,8 +1314,10 @@ async function privateHostedTone(t) {
   await page.waitForSelector('#onlineSearchBtn:enabled');
   await page.selectOption('#onlineScope', 'self');
   await page.click('.online-row .option-main');
-  await page.click('#toneApply');
-  await page.waitForSelector('#toneDetail h3:has-text("私有音色 A")');
+  if (select) {
+    await page.click('#toneApply');
+    await page.waitForSelector('#toneDetail h3:has-text("私有音色 A")');
+  }
   const requests = () => page.evaluate(() => calls.map(({ endpoint, body }) =>
     endpoint === 'tts/preview' ? [endpoint, body.tts_provider_id, body.voice_options.host_revision, body.voice_options.voice_id]
       : [endpoint, body.action || body.providers_only, body.host_revision || body.revision]));
@@ -1358,7 +1362,128 @@ for (const regenerate of [false, true]) {
   });
 }
 
-test('a live revision check clears a private hosted ID from the editor before preview or save', async t => {
+test('the online preset shortcut checks the selected host before saving a private ID', async t => {
+  const { page, requests, expected, replaceHost } = await privateHostedTone(t, { select: false });
+  await replaceHost();
+  await page.click('.online-save-preset');
+  await page.waitForSelector('.tone-error:has-text("刷新")');
+  assert.deepEqual(await requests(), [...expected, ['config', '1', 'B']]);
+  assert.equal(await page.locator('.online-row').count(), 0);
+  assert.equal(await page.isDisabled('#toneApply'), true);
+});
+
+test('a private tone reused from history keeps its source after an empty search', async t => {
+  const { page, replaceHost } = await privateHostedTone(t);
+  await page.click('#scriptPlay');
+  await page.waitForSelector('#takes .take-card');
+  await page.click('.tone-pick:has-text("本地预设")');
+  await searchDirectory(page, 'p:host');
+  await page.waitForSelector('#toneList:has-text("没有匹配")');
+  await page.click('#doneToneAction');
+  await page.waitForSelector('#toneAction', { state: 'detached' });
+  await page.click('#takes [data-reuse]');
+  assert.equal(await page.inputValue('#voiceId'), 'private-A');
+  await replaceHost();
+  await page.click('#saveVoice');
+  await page.waitForSelector('#error:has-text("已失效")');
+  assert.equal(await page.inputValue('#voiceId'), '');
+  assert.deepEqual(await page.evaluate(() => calls.filter(c => c.endpoint === 'config/save' ||
+    c.endpoint === 'tts/preview').map(c => c.endpoint)), ['tts/preview']);
+});
+
+test('only the first save of a temporary hosted voice carries the directory revision', async t => {
+  const { page, replaceHost } = await privateHostedTone(t);
+  await page.click('#toneDetail [data-op=edit]');
+  await page.click('#saveVoice');
+  await page.waitForSelector('#dialog .studio-page', { state: 'detached' });
+  await replaceHost();
+  await page.click('#toneDetail [data-op=edit]');
+  await page.fill('#voice-name', '新名称');
+  await page.click('#saveVoice');
+  await page.waitForSelector('#dialog .studio-page', { state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => calls.slice(2).map(({ endpoint, body }) => {
+    const v = body.voice_presets?.at(-1);
+    return v ? [endpoint, v.voice_id, v.host_revision] : [endpoint, body.revision];
+  })), [['config', 'A'], ['config/save', 'private-A', 'A'], ['config/save', 'private-A', undefined]]);
+});
+
+test('an unconfirmed hosted save cannot turn a private ID into a local preview target', async t => {
+  const { page, replaceHost } = await privateHostedTone(t);
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    api.apiPost = async (endpoint, body) => {
+      const result = await post(endpoint, body);
+      if (endpoint === 'config/save') return { conflict: true };
+      return result;
+    };
+  });
+  await page.click('#toneDetail [data-op=edit]');
+  await page.click('#saveVoice');
+  await page.waitForSelector('#dialog .studio-page', { state: 'detached' });
+  await page.waitForSelector('#failure');
+  await replaceHost();
+  await page.click('#scriptPlay');
+  await page.waitForSelector('#toast:has-text("已失效")');
+  assert.equal(await page.evaluate(() => calls.filter(c => c.endpoint === 'tts/preview').length), 0);
+});
+
+test('a delayed provider check cannot overwrite a newer manual ID or commit a cancelled editor', async t => {
+  const { page, requests, expected } = await privateHostedTone(t);
+  await page.click('#toneDetail [data-op=edit]');
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, get = api.apiGet;
+    api.apiGet = async (...args) => {
+      const result = await get(...args);
+      await new Promise(resolve => { window.releaseCheck = resolve; });
+      return result;
+    };
+  });
+  for (const cancel of [false, true]) {
+    await page.click('#saveVoice');
+    await page.waitForFunction(() => !!window.releaseCheck);
+    if (cancel) await page.click('#dialog .action [data-a=cancel]');
+    else await page.fill('#voiceId', 'manual');
+    await page.evaluate(() => { releaseCheck(); delete window.releaseCheck; });
+    if (!cancel) {
+      await page.waitForSelector('#saveVoice:enabled');
+      assert.equal(await page.inputValue('#voiceId'), 'manual');
+      await page.fill('#voiceId', 'private-A');
+    }
+    expected.push(['config', '1', 'A']);
+  }
+  await page.waitForSelector('#dialog .studio-page', { state: 'detached' });
+  assert.deepEqual(await requests(), expected);
+});
+
+for (const leaving of [false, true]) {
+  test('a stale private tone cannot be saved without preview ' + (leaving ? 'on exit' : 'in the editor'), async t => {
+    const { page, requests, expected, replaceHost } = await privateHostedTone(t);
+    await page.click('#toneDetail [data-op=edit]');
+    await page.fill('#voice-name', '保留这份草稿');
+    await replaceHost();
+    if (leaving) {
+      await page.keyboard.press('Escape');
+      await page.click('#leaveVoice [value=save]');
+    } else await page.click('#saveVoice');
+    await page.waitForFunction(() => calls.some(c => c.endpoint === 'config/save' || c.body.providers_only));
+    expected.push(['config', '1', 'B']);
+    assert.deepEqual(await requests(), expected);
+    await page.waitForSelector('#error:has-text("已失效")');
+    assert.equal(await page.inputValue('#voiceId'), '');
+    assert.equal(await page.inputValue('#voice-name'), '保留这份草稿');
+    assert.equal(await page.isDisabled('#play'), true);
+    await page.click('#voiceId');
+    assert.equal(await page.locator('#knownTones [title="private-A"]').count(), 0);
+    await page.click('#knownTones [title="saved"]');
+    await page.click('#saveVoice');
+    await page.waitForSelector('#dialog', { state: 'hidden' });
+    assert.deepEqual(await page.evaluate(() => calls.filter(c => c.endpoint === 'config/save')
+      .map(c => c.body.voice_presets.at(-1).voice_id)), ['saved']);
+    assert.equal(await page.evaluate(() => calls.some(c => c.endpoint === 'tts/preview')), false);
+  });
+}
+
+test('a live revision check clears a private hosted ID on preview and keeps it out of a later save', async t => {
   const { page, requests, expected, replaceHost } = await privateHostedTone(t);
   await page.click('#toneDetail [data-op=edit]');
   const service = await page.innerText('#model');

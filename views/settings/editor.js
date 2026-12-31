@@ -7,7 +7,6 @@ import {
   errorBox,
   esc,
   field,
-  finish,
   help,
   icon,
   mobile,
@@ -40,8 +39,10 @@ import { flushChanges } from './sync.js';
 import { refresh } from './plans.js';
 import { guardVoice, selectSavedVoice } from './studio.js';
 import { mountAudition } from './audition.js';
-import { cloneChoice, extraDisabled, recordingFor, rememberOnlineOrigin, toneKey, toneServices } from './tones.js';
-import { directories } from './voice-directory.js';
+import {
+  cloneChoice, extraDisabled, onlineOriginFor, recordingFor, rememberOnlineOrigin, toneKey, toneServices,
+} from './tones.js';
+import { directories, discardHostedDirectory, HostedToneExpired, liveHostedProvider } from './voice-directory.js';
 import { bindToneInput, toneInput } from './tone-input.js';
 import { endSample } from './player.js';
 import { detachConnection } from './voices.js';
@@ -205,9 +206,10 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
     inLibrary ? () => guardVoice(() => dialog.close()) : back
   );
   const nameField = $('#voice-name');
+  const saveButton = dialog.querySelector('[data-a=ok]');
   if (!mobile.matches) nameField.focus({ preventScroll: true });
   if (inLibrary) {
-    dialog.querySelector('[data-a=ok]').id = 'saveVoice';
+    saveButton.id = 'saveVoice';
     // Explicit cancellation drops just this draft. Escape/backdrop still guard edits.
     dialog.querySelector('.action [data-a=cancel]').onclick = event => {
       event.stopPropagation();
@@ -594,17 +596,22 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
       );
     };
   }
+  const showError = (reason, scroll = false) => {
+    $('#error').textContent = reason;
+    if (scroll) $('#error').scrollIntoView({ block: 'nearest' });
+    return false;
+  };
+  const onExpired = (reason, saving = false) => {
+    applyTone('', '', '');
+    return showError(reason, saving);
+  };
   const buildVoice = (saving = false) => {
-    const warn = (reason) => {
-      $('#error').textContent = reason;
-      if (saving) $('#error').scrollIntoView({ block: 'nearest' });
-      return false;
-    };
+    const warn = reason => showError(reason, saving);
     const d = read();
     if (!controls) return warn('请先选择或添加语音服务');
     const onlineOrigin = origins.get(toneKey(current, d.voice_id.trim()));
     if (onlineOrigin && onlineOrigin !== directories.get(current)?.origin)
-      return warn('该在线音色已失效，请重新选择音色。');
+      return onExpired('该在线音色已失效，请重新选择音色。', saving);
     if (serverPath && (d.sample_id || !d.voice_id.trim())) return warn('请填写 GPT-SoVITS 服务端参考音频路径。');
     if (clips && cloneIssue) return warn(cloneIssue);
     if (clips && !d.sample_id) return warn('请先选择可用录音。');
@@ -639,25 +646,42 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
       ...(volumeSupported && d.volume !== '' ? { volume: Number(d.volume) } : {}),
       ...(d.extra && Object.keys(d.extra).length ? { extra: d.extra } : {}),
     };
-    return saving ? retainPreferences(voice, state.voices[i]) : rememberOnlineOrigin(voice, onlineOrigin);
+    if (saving) retainPreferences(voice, state.voices[i]);
+    return rememberOnlineOrigin(voice, onlineOrigin || onlineOriginFor(voice));
   };
-  viewState.audition = mountAudition($('.listen-editor'), {
-    draft: read, buildVoice,
-    onExpired(reason) {
-      applyTone('', '', '');
-      $('#error').textContent = reason;
-    },
-  });
+  viewState.audition = mountAudition($('.listen-editor'), { draft: read, buildVoice, onExpired });
   const resetPreview = event => {
     if (event.target !== nameField && !event.target.closest('.listen-editor'))
       viewState.audition?.refreshDraft();
   };
   root.querySelector('.studio-page').oninput = resetPreview;
   const changed = () => i == null || signature(readDraft()) !== signature(initial) || !!root.querySelector(':invalid');
-  const commit = () => {
+  let checking = false;
+  const commit = async () => {
+    if (checking) return false;
     if (!changed()) return;
     const voice = buildVoice(true);
     if (!voice) return false;
+    const origin = host && onlineOriginFor(voice);
+    if (origin) {
+      const before = signature(readDraft());
+      const stillEditing = () => dialog.open && saveButton.isConnected && !$('#leaveVoice').open &&
+        !root.querySelector(':invalid') && signature(readDraft()) === before;
+      checking = saveButton.disabled = true;
+      try {
+        await liveHostedProvider(voice, origin);
+        if (!stillEditing()) return false;
+        voice.host_revision = origin.hostRevision;
+      } catch (error) {
+        if (!stillEditing()) return false;
+        if (!(error instanceof HostedToneExpired)) return showError('无法核对托管服务，请稍后重试。', true);
+        discardHostedDirectory(voice, origin);
+        return onExpired(error.message, true);
+      } finally {
+        checking = false;
+        if (saveButton.isConnected) saveButton.disabled = inLibrary && !changed();
+      }
+    }
     const index = i ?? state.voices.length;
     state.voices[index] = voice;
     if (!original && p) p.voice = index;
@@ -683,14 +707,16 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
       viewState.desk.changed = changed();
       $('#error').textContent = '';
       $('#voiceState').textContent = viewState.desk.changed ? '未保存' : '';
-      $('#saveVoice').disabled = !controls || !viewState.desk.changed;
+      saveButton.disabled = checking || !controls || !viewState.desk.changed;
     };
     const form = root.querySelector('.studio-page');
     form.addEventListener('input', update);
     form.addEventListener('change', update);
     update();
   }
-  finish(commit);
+  saveButton.onclick = async () => {
+    if (await commit() !== false) dialog.close();
+  };
 }
 
 export { editVoice };

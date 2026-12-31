@@ -1,7 +1,7 @@
 import { esc, icon, opt } from './components.js';
 import { modelFor, providerFor, sameKeyTarget } from './models.js';
 import { state, syncState, viewState } from './store.js';
-import { directories, directoryConflict, discover } from './voice-directory.js';
+import { directories, directoryConflict, discover, HostedToneExpired, liveHostedProvider } from './voice-directory.js';
 import { toneMetadata } from './tone-metadata.js';
 import { builtinVoicesFor } from './presets.js';
 import { mountSample, samplePlayer } from './tone-details.js';
@@ -317,11 +317,22 @@ export function searchOnline({ services, source, keyword = '', results, choose, 
   function save(item) {
     if (changed()) return invalidate();
     const body = { action: item.can_add ? 'add_shared' : 'preset', source: service.key, voice: item.voice, name: item.name };
-    if (item.can_add) {
-      body.public_owner_id = item.public_owner_id;
-      if (service.key.startsWith('p:')) body.host_revision = hostRevision;
-    }
+    if (item.can_add) body.public_owner_id = item.public_owner_id;
+    const hosted = service.key.startsWith('p:');
+    if (hosted) body.host_revision = hostRevision;
+    else if (!item.can_add) body.config_revision = syncState.revision.body;
+    const origin = directories.get(service.key)?.origin;
+    if (hosted && !item.can_add && (!hostRevision || origin?.hostRevision !== hostRevision)) return invalidate();
+    const checkPreset = async () => {
+      try {
+        await liveHostedProvider(service.ref, origin);
+      } catch (error) {
+        if (error instanceof HostedToneExpired) invalidate();
+        throw error;
+      }
+    };
     request(body, result => {
+      if (!item.can_add && result.target_changed) return invalidate();
       if (item.can_add && !result.voice) throw Error('未返回音色 ID');
       if (result.target_changed || changed()) {
         invalidate();
@@ -339,7 +350,7 @@ export function searchOnline({ services, source, keyword = '', results, choose, 
       msg.textContent = result.unsaved ? '已加入 ElevenLabs 账号，本地保存失败。音色 ID 为 ' + voice
         : item.can_add ? '已加入 ElevenLabs 账号并保存到音色库。' : '已保存到音色库。';
       render(true);
-    });
+    }, hosted && !item.can_add ? checkPreset : undefined);
   }
   list.onclick = e => {
     if (e.target.closest('.online-more')) {

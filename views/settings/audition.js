@@ -1,11 +1,11 @@
 import {
-  canReplay, clearPreviewHistory, example, HostedToneExpired, maxPreviewTakes, previewError, requestPreview, spoken,
+  canReplay, clearPreviewHistory, example, maxPreviewTakes, previewError, requestPreview, spoken,
 } from './preview-audio.js';
 import { makeClip, endSample, transport, waveform } from './player.js';
 import { esc, icon, message } from './components.js';
 import { state, viewState } from './store.js';
 import { onlineOriginFor } from './tones.js';
-import { directories } from './voice-directory.js';
+import { discardHostedDirectory, HostedToneExpired } from './voice-directory.js';
 import { languages, cloneProtocol, controlsFor, needsTone, serviceLabel, usesText } from './models.js';
 
 function previewAction(voice, line) {
@@ -273,13 +273,7 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
     } catch (err) {
       if (!valid()) return;
       if (err instanceof HostedToneExpired) {
-        const key = 'p:' + voice.tts_provider_id;
-        // A late preflight must never clear a newer directory.
-        if (directories.get(key)?.origin === onlineOriginFor(voice)) {
-          directories.delete(key);
-          if (viewState.checkLibraryConnection) viewState.checkLibraryConnection(true, key);
-          else if (gallery) viewState.refreshServices?.();
-        }
+        discardHostedDirectory(voice, onlineOriginFor(voice));
         if (gallery) message(err.message);
         else onExpired(err.message);
       } else tell('试听失败 · ' + previewError(err).slice(0, 180));

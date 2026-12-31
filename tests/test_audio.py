@@ -1365,6 +1365,28 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         manager.discovery._request_json.assert_awaited_once()
         self.assertIn(("title", "新搜索词"), manager.discovery._request_json.await_args.kwargs["params"])
 
+    async def test_online_preset_requires_its_original_connection_but_manual_ids_do_not(self):
+        cfg = self._host()
+        manager = self._cloning("openai")
+        manager.settings = NS(revision=lambda: {"body": "current"})
+        request = NS(json=AsyncMock())
+        self.enterContext(patch.object(cloning, "web_request", request))
+        self.enterContext(patch.object(cloning, "json_response", lambda result: result))
+        write = self.enterContext(patch.object(self.library, "execute", return_value={"items": []}))
+        manual = dict(action="preset", source="p:A", voice="private", name="本地预设")
+        revision = self.catalog.list_tts_providers()[0]["revision"]
+        request.json.return_value = dict(manual, host_revision=revision)
+        cfg["api_key"] = "changed"
+        self.assertEqual(await manager.api_library(), {"target_changed": True})
+        request.json.return_value = dict(manual, source="m:voice", config_revision="old")
+        self.assertEqual(await manager.api_library(), {"conflict": True})
+        write.assert_not_called()
+        for body in (manual, dict(manual, host_revision=self.catalog.list_tts_providers()[0]["revision"]),
+                     dict(manual, source="m:voice", config_revision="current")):
+            request.json.return_value = body
+            self.assertEqual(await manager.api_library(), {"items": []})
+        self.assertEqual(write.call_count, 3)
+
     async def test_shared_voice_distinguishes_a_changed_connection_from_a_local_save_failure(self):
         manager = self._cloning("elevenlabs", mock_save=False)
         model = dict(MODEL, protocol="elevenlabs")

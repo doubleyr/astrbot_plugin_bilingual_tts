@@ -239,6 +239,15 @@ class VoiceManager:
             if action == "read" and req.get("source"):
                 # A cloud creation dialog reads the clip locally to check its duration.
                 self._library_connection(req["source"], target=req)
+            if action == "preset":
+                # Only online results carry a revision. Manually entered IDs
+                # are local presets and don't require a connected service.
+                source = req.get("source")
+                if isinstance(source, str) and source.startswith("p:") and "host_revision" in req:
+                    if not self.catalog.matches_host_revision(source[2:], req["host_revision"]):
+                        return json_response({"target_changed": True})
+                if "config_revision" in req and req["config_revision"] != self.settings.revision()["body"]:
+                    return json_response({"conflict": True})
             if action == "discover":
                 source = req.get("source")
                 # A different tab can replace a direct endpoint while keeping its ID.

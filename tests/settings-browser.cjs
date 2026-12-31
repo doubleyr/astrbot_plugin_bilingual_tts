@@ -424,9 +424,11 @@ test('the last ten recordings replay locally, and using their settings preserves
   assert.equal(await page.inputValue('#words'), '临时草稿');
   assert.equal(await page.innerText('#dialog [data-language][aria-pressed=true]'), '日语');
   await page.click('#dialog .action [data-a=cancel]');
-  await page.waitForSelector('#dialog', { state: 'hidden' });
+  // The queued close handler replaces #scriptText after the dialog is hidden.
+  await page.waitForSelector('#dialog .studio-page', { state: 'detached' });
   assert.equal(await page.inputValue('#scriptText'), '临时草稿');
   await page.fill('#scriptText', '台词1');
+  assert.equal(await page.inputValue('#scriptText'), '台词1');
   assert.equal(await page.innerText('#scriptPlay'), '回放');
   await page.click('#clearHistory');
   assert.equal(await page.locator('.take-card').count(), 0);
