@@ -1,5 +1,5 @@
 import { bounded, bridge } from './bridge.js';
-import { providerFor } from './models.js';
+import { providerFor, sourceKey } from './models.js';
 import { state, syncState, viewState } from './store.js';
 
 // Keep search results and sample links in this tab only. A service change
@@ -7,9 +7,9 @@ import { state, syncState, viewState } from './store.js';
 export const directories = new Map();
 export const directoryConflict = '设置已变更，请刷新页面后重新选择语音服务。';
 
-export class HostedToneExpired extends Error {
-  constructor() {
-    super('托管服务已变更，临时在线音色已失效。请刷新页面后重新选择。');
+export class OnlineToneExpired extends Error {
+  constructor(reason) {
+    super(reason + '，临时在线音色已失效。请刷新页面后重新选择。');
   }
 }
 
@@ -21,16 +21,22 @@ export async function liveHostedProvider(voice, origin) {
   const live = tts_providers?.find(p => p.id === voice.tts_provider_id);
   if (origin && (!live?.revision || live.revision !== origin.hostRevision ||
       live.protocol !== provider?.protocol || origin !== directories.get('p:' + voice.tts_provider_id)?.origin))
-    throw new HostedToneExpired();
+    throw new OnlineToneExpired('托管服务已变更');
   if (!live || live.protocol !== provider?.protocol) throw Error('托管服务已停用或协议已变更，请刷新设置页');
   return live;
 }
 
-export function discardHostedDirectory(voice, origin) {
-  const key = 'p:' + voice.tts_provider_id;
+// A direct configuration conflict doesn't identify which connection changed.
+export function clearDirectDirectories() {
+  for (const key of directories.keys()) if (key.startsWith('m:')) directories.delete(key);
+}
+
+export function discardOnlineDirectory(voice, origin) {
+  const key = sourceKey(voice);
   // A late check must never clear a newer directory.
   if (!origin || directories.get(key)?.origin !== origin) return;
-  directories.delete(key);
+  if (key.startsWith('m:')) clearDirectDirectories();
+  else directories.delete(key);
   if (viewState.checkLibraryConnection) viewState.checkLibraryConnection(true, key);
   else viewState.refreshServices?.();
 }

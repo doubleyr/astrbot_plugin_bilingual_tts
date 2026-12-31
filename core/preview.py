@@ -185,6 +185,8 @@ class Preview:
             return error_response("每段试听台词不能超过 300 字", status_code=400)
         try:
             model, service = self._preview_model(payload)
+        except _ServiceChanged:
+            return json_response({"conflict": True})
         except (ValueError, TypeError) as exc:
             return error_response(str(exc), status_code=400)
         check_service = self._service_guard(service)
@@ -207,6 +209,8 @@ class Preview:
         except asyncio.TimeoutError:
             return error_response("试听合成超时，请检查语音服务", status_code=504)
         except _ServiceChanged as exc:
+            if "config_revision" in payload:
+                return json_response({"conflict": True})
             return error_response(str(exc), status_code=400)
         except Exception as exc:
             return error_response(preview_error(exc, bool(model.get("sample_id"))), status_code=502)
@@ -217,7 +221,8 @@ class Preview:
         direct = payload.get("custom_tts_model")
         hosted = payload.get("tts_provider_id")
         if (not isinstance(options, dict)
-                or set(payload) - {"text", "voice_options", "custom_tts_model", "tts_provider_id"}
+                or set(payload) - {"text", "voice_options", "custom_tts_model", "tts_provider_id", "config_revision"}
+                or (hosted is not None and "config_revision" in payload)
                 or (direct is not None) == (hosted is not None)):
             raise ValueError("试听参数有误，请刷新设置页")
         if hosted is not None:
@@ -226,6 +231,10 @@ class Preview:
                 raise ValueError("请先选择可用的语音服务")
             return self.synthesis.provider_model(provider, options=options), ("host", hosted)
 
+        # A temporary online ID was selected under the page's saved configuration.
+        # Check before resolving a masked key, even if the endpoint is unchanged.
+        if "config_revision" in payload and payload["config_revision"] != self.settings.revision()["body"]:
+            raise _ServiceChanged("语音服务已变更，请重新选择音色")
         model = self._direct_service(direct)
         audio = audio_options(model["protocol"], options, model["model"])
         model = apply_voice(model, {**options, **audio})

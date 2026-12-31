@@ -1,7 +1,9 @@
 import { esc, icon, opt } from './components.js';
 import { modelFor, providerFor, sameKeyTarget } from './models.js';
 import { state, syncState, viewState } from './store.js';
-import { directories, directoryConflict, discover, HostedToneExpired, liveHostedProvider } from './voice-directory.js';
+import {
+  clearDirectDirectories, directories, directoryConflict, discover, liveHostedProvider, OnlineToneExpired,
+} from './voice-directory.js';
 import { toneMetadata } from './tone-metadata.js';
 import { builtinVoicesFor } from './presets.js';
 import { mountSample, samplePlayer } from './tone-details.js';
@@ -148,7 +150,8 @@ export function searchOnline({ services, source, keyword = '', results, choose, 
   box.addEventListener('close', () => disposeSample?.());
   const changed = () => hostRevision !== providerFor(service.ref)?.revision;
   viewState.checkLibraryConnection = (removed, expiredSource) => {
-    if (changed() || expiredSource === service.key) invalidate();
+    if (changed() || expiredSource === service.key ||
+        (expiredSource?.startsWith('m:') && service.key.startsWith('m:'))) invalidate();
     else if (removed) onInvalidate();
   };
 
@@ -184,11 +187,7 @@ export function searchOnline({ services, source, keyword = '', results, choose, 
   }
   function invalidate(configConflict = false) {
     const replaced = changed();
-    // Direct services share a config revision. A conflict on B may mean A's
-    // credentials changed. Hosted discovery uses a per-provider revision.
-    if (configConflict) {
-      for (const key of directories.keys()) if (key.startsWith('m:')) directories.delete(key);
-    }
+    if (configConflict) clearDirectDirectories();
     directories.delete(service.key);
     reset();
     error = replaced ? '托管服务已变更，请刷新页面后重新选择。' : directoryConflict;
@@ -327,7 +326,7 @@ export function searchOnline({ services, source, keyword = '', results, choose, 
       try {
         await liveHostedProvider(service.ref, origin);
       } catch (error) {
-        if (error instanceof HostedToneExpired) invalidate();
+        if (error instanceof OnlineToneExpired) invalidate();
         throw error;
       }
     };

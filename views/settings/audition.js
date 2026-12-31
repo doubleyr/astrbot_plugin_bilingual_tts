@@ -5,7 +5,7 @@ import { makeClip, endSample, transport, waveform } from './player.js';
 import { esc, icon, message } from './components.js';
 import { state, viewState } from './store.js';
 import { onlineOriginFor } from './tones.js';
-import { discardHostedDirectory, HostedToneExpired } from './voice-directory.js';
+import { discardOnlineDirectory, OnlineToneExpired } from './voice-directory.js';
 import { languages, cloneProtocol, controlsFor, needsTone, serviceLabel, usesText } from './models.js';
 
 function previewAction(voice, line) {
@@ -272,8 +272,8 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
       play(next);
     } catch (err) {
       if (!valid()) return;
-      if (err instanceof HostedToneExpired) {
-        discardHostedDirectory(voice, onlineOriginFor(voice));
+      if (err instanceof OnlineToneExpired) {
+        discardOnlineDirectory(voice, onlineOriginFor(voice));
         if (gallery) message(err.message);
         else onExpired(err.message);
       } else tell('试听失败 · ' + previewError(err).slice(0, 180));

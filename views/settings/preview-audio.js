@@ -1,8 +1,8 @@
 import { bounded, bridge } from './bridge.js';
-import { audioValues, effectiveProfile, modelFor, playbackVolume, providerFor, serviceProfile } from './models.js';
-import { state } from './store.js';
+import { audioValues, effectiveProfile, modelFor, playbackVolume, providerFor, serviceProfile, sourceKey } from './models.js';
+import { state, syncState } from './store.js';
 import { onlineOriginFor } from './tones.js';
-import { liveHostedProvider } from './voice-directory.js';
+import { directories, liveHostedProvider, OnlineToneExpired } from './voice-directory.js';
 
 export const example = row => state.samples[row.language] || state.samples.中文 || '';
 export const spoken = row => row.text.trim() || example(row);
@@ -55,7 +55,8 @@ function localPayload(draft, row) {
   } : draft, spoken(row));
 }
 
-// A changed input or selection invalidates both the hosted lookup and its result.
+// Direct discovery and synthesis share the page's confirmed configuration.
+// Only the host can change independently and needs a separate live lookup.
 export async function requestPreview(draft, line, { valid, force, replayOnly, makeTake }) {
   if (!valid()) return;
   let body = localPayload(draft, line);
@@ -65,6 +66,13 @@ export async function requestPreview(draft, line, { valid, force, replayOnly, ma
     const voice = await hostedPreviewVoice(draft);
     if (!valid()) return;
     body = previewPayload(voice, body.text);
+  } else if (body.custom_tts_model && !replayOnly) {
+    const origin = onlineOriginFor(draft);
+    if (origin) {
+      if (origin !== directories.get(sourceKey(draft))?.origin || !syncState.revision?.body)
+        throw new OnlineToneExpired('设置已变更');
+      body.config_revision = syncState.revision.body;
+    }
   }
   const audio = await previewAudio(line, body, { valid, force, replayOnly, localKey, makeTake });
   if (valid()) return audio;
@@ -123,6 +131,8 @@ function requestKey(body) {
   // Replacing credentials explicitly invalidates this service. Never keep a
   // plaintext key here or miss the cache when the server acknowledges it.
   return JSON.stringify(body, (field, value) => {
+    // Saving an unrelated setting must not turn local replay into a paid request.
+    if (field === 'config_revision') return undefined;
     if (field === 'custom_tts_model' && value) {
       const { id, protocol, model, base_url, proxy } = value;
       return { id, protocol, model, base_url, proxy: proxy || undefined };
@@ -206,6 +216,7 @@ export async function previewAudio(row, body, { force, replayOnly, localKey, val
     if (entry.invalidated) throw Error('语音服务已更改，请重新试听。');
     if (valid && !valid()) return;
     if (entry.take) return entry.take;
+    if (result?.conflict) throw new OnlineToneExpired('设置已变更');
     if (!result?.audio_base64)
       throw Error(result?.error?.message || result?.message || result?.error || '未收到音频，请检查服务响应。');
     // Only replace a playable take after the new request and conversion succeed.

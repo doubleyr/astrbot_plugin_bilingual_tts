@@ -18,16 +18,19 @@ export const serviceRef = entry => entry.model
 const onlineOrigins = new WeakMap();
 export function onlineOriginFor(voice) {
   const origin = onlineOrigins.get(voice);
-  if (origin || !voice?.tts_provider_id || !voice.voice_id) return origin;
+  if (origin || !voice?.voice_id) return origin;
   // Optimistic edits are visible before config/save replies. A new draft or
   // preview of the same ID must keep its guard until the write is confirmed.
-  const pending = state.voices.find(v => v.host_revision &&
-    v.tts_provider_id === voice.tts_provider_id && v.voice_id === voice.voice_id);
+  const pending = state.voices?.find(v => onlineOrigins.has(v) &&
+    v.voice_id === voice.voice_id && sourceKey(v) === sourceKey(voice));
   return onlineOrigins.get(pending);
 }
 export function rememberOnlineOrigin(voice, origin) {
   if (origin) onlineOrigins.set(voice, origin);
   return voice;
+}
+export function forgetOnlineOrigin(voice) {
+  onlineOrigins.delete(voice);
 }
 
 export function expiredOnlineTone(voice, catalog, directories) {

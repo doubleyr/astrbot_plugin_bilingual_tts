@@ -42,7 +42,7 @@ import { mountAudition } from './audition.js';
 import {
   cloneChoice, extraDisabled, onlineOriginFor, recordingFor, rememberOnlineOrigin, toneKey, toneServices,
 } from './tones.js';
-import { directories, discardHostedDirectory, HostedToneExpired, liveHostedProvider } from './voice-directory.js';
+import { directories, discardOnlineDirectory, liveHostedProvider, OnlineToneExpired } from './voice-directory.js';
 import { bindToneInput, toneInput } from './tone-input.js';
 import { endSample } from './player.js';
 import { detachConnection } from './voices.js';
@@ -674,8 +674,8 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
         voice.host_revision = origin.hostRevision;
       } catch (error) {
         if (!stillEditing()) return false;
-        if (!(error instanceof HostedToneExpired)) return showError('无法核对托管服务，请稍后重试。', true);
-        discardHostedDirectory(voice, origin);
+        if (!(error instanceof OnlineToneExpired)) return showError('无法核对托管服务，请稍后重试。', true);
+        discardOnlineDirectory(voice, origin);
         return onExpired(error.message, true);
       } finally {
         checking = false;

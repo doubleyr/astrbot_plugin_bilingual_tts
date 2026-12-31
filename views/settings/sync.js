@@ -1,8 +1,9 @@
-import { sameKeyTarget, serializePlan, uid } from './models.js';
+import { sameKeyTarget, serializePlan, sourceKey, uid } from './models.js';
 import { state, syncState, viewState } from './store.js';
 import { $, dialog, message } from './components.js';
 import { bounded, bridge } from './bridge.js';
 import { updateProviders } from './voice-directory.js';
+import { forgetOnlineOrigin } from './tones.js';
 function payload() {
   return {
     config_version: 4,
@@ -150,18 +151,19 @@ async function saveOrCheck(snap) {
   }
 }
 
-function adoptHostedAudio(sent, values) {
+function confirmVoices(sent, values) {
   const accepted = new Map((values || []).filter(v => v.tts_provider_id).map(v => [v.id, v]));
   const models = new Map(sent.provider_models.map(m => [m.id, m.model]));
   for (const v of sent.voice_presets) {
     const current = state.voices.find(x => x.id === v.id);
     // Keep the original guard through queued writes and retries. A confirmed
     // voice is local, so future edits must not depend on its old connection.
-    if (v.host_revision) {
-      if (current?.host_revision === v.host_revision && current.tts_provider_id === v.tts_provider_id &&
-          current.voice_id === v.voice_id) delete current.host_revision;
-      delete v.host_revision;
+    if (current && current.voice_id === v.voice_id && sourceKey(current) === sourceKey(v) &&
+        current.host_revision === v.host_revision) {
+      forgetOnlineOrigin(current);
+      delete current.host_revision;
     }
+    delete v.host_revision;
     const saved = accepted.get(v.id);
     if (!saved || saved.tts_provider_id !== v.tts_provider_id || !saved.format || !Number.isInteger(saved.sample_rate))
       continue;
@@ -206,7 +208,7 @@ async function flushChanges() {
     }
     syncState.revision = result.revision;
     syncState.confirmedEnable = result.access.enable;
-    adoptHostedAudio(sent, result.hosted_audio);
+    confirmVoices(sent, result.hosted_audio);
     if (Array.isArray(result.tts_providers)) {
       const previous = state.providers;
       updateProviders(result.tts_providers);

@@ -308,6 +308,35 @@ test('manual searches use the latest configuration revision only for direct conn
   ]);
 });
 
+test('a direct online ID becomes local only on save confirmation without losing the cached take', async t => {
+  const { rememberOnlineOrigin } = await import('../views/settings/tones.js');
+  const { requestPreview, canReplay } = await import('../views/settings/preview-audio.js');
+  setup();
+  state.models = [{ id: 'fish', protocol: 'fish_audio', model: 's1', has_api_key: true }];
+  state.audioProfiles = { fish_audio: { formats: ['mp3'], rates: [0] } };
+  const origin = {};
+  directories.set('m:fish', { origin });
+  t.after(() => directories.delete('m:fish'));
+  const draft = { id: 'voice', active_custom_tts_id: 'fish', voice_id: 'private' };
+  state.voices.push(rememberOnlineOrigin({ ...draft }, origin));
+  const line = { text: '台词' };
+  const calls = [];
+  bridge.apiPost = async (path, body) => {
+    if (path === 'config/save') return { saved: true, revision: { body: 'new', access: 'off' }, access: { enable: false } };
+    calls.push(body.config_revision);
+    return { audio_base64: 'YQ==' };
+  };
+  const play = options => requestPreview(draft, line, { valid: () => true, ...options });
+  const take = await play();
+  await flushChanges();
+  directories.delete('m:fish');
+  assert.equal(canReplay(draft, line), true);
+  assert.equal(await play({ replayOnly: true }), take);
+  await play({ force: true });
+  assert.deepEqual(calls, ['plans', undefined]);
+  assert.equal(line.takes.length, 1);
+});
+
 test('provider sync drops only stale hosted choices and sample links without a lookup', t => {
   setup();
   t.after(() => directories.clear());

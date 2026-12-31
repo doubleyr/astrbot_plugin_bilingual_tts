@@ -1288,29 +1288,38 @@ test('a hosted connection update clears the open online choice before it can be 
   assert.equal(await page.evaluate(() => calls.filter(c => c.body.action === 'discover').length), 1);
 });
 
-async function privateHostedTone(t, { select = true } = {}) {
+async function privateFishTone(t, { select = true, direct = false } = {}) {
+  const source = direct ? 'm:direct' : 'p:host';
+  const initial = direct ? 'plans' : 'A';
   const page = await openSettings(t, fixture, false, config => {
-    config.tts_providers = [{ id: 'host', protocol: 'fish_audio', model: 's1', revision: 'A' }];
+    const fish = { protocol: 'fish_audio', model: 's1' };
+    if (direct) Object.assign(config.config.custom_tts_models[0], fish);
+    else config.tts_providers = [{ ...fish, id: 'host', revision: initial }];
     config.audio_profiles.fish_audio = { formats: ['mp3'], rates: [0], cloning: 'instant' };
-    config.library = [{ id: 'local', source: 'p:host', voice: 'saved', name: '本地预设' }];
+    config.library = [{ id: 'local', source, voice: 'saved', name: '本地预设' }];
   });
-  await page.evaluate(() => {
+  await page.evaluate(initial => {
     const api = window.AstrBotPluginView, get = api.apiGet, post = api.apiPost;
-    window.revision = 'A';
+    window.revision = initial;
     api.apiGet = async (endpoint, body) => {
       const config = await get(endpoint, body);
       calls.push({ endpoint, body: { ...body, revision } });
-      if (body?.providers_only) config.tts_providers[0].revision = revision;
+      if (body?.providers_only && config.tts_providers.length) config.tts_providers[0].revision = revision;
       return config;
     };
     api.apiPost = async (endpoint, body) => {
+      // As in the API, requests from older clients omit the optional revision.
+      if (endpoint === 'tts/preview' && 'config_revision' in body && body.config_revision !== revision) {
+        calls.push({ endpoint, body: structuredClone(body) });
+        return { conflict: true };
+      }
       const result = await post(endpoint, body);
       if (body.action !== 'discover') return result;
       return { items: body.scope === 'self' ? [{ voice: 'private-A', name: '私有音色 A' }] : [] };
     };
-  });
+  }, initial);
   await page.click('[data-page=studio]');
-  await searchDirectory(page, 'p:host');
+  await searchDirectory(page, source);
   await page.waitForSelector('#onlineSearchBtn:enabled');
   await page.selectOption('#onlineScope', 'self');
   await page.click('.online-row .option-main');
@@ -1318,39 +1327,59 @@ async function privateHostedTone(t, { select = true } = {}) {
     await page.click('#toneApply');
     await page.waitForSelector('#toneDetail h3:has-text("私有音色 A")');
   }
-  const requests = () => page.evaluate(() => calls.map(({ endpoint, body }) =>
-    endpoint === 'tts/preview' ? [endpoint, body.tts_provider_id, body.voice_options.host_revision, body.voice_options.voice_id]
-      : [endpoint, body.action || body.providers_only, body.host_revision || body.revision]));
-  const expected = [['library', 'discover', 'A'], ['library', 'discover', 'A']];
-  // Only the next providers_only lookup can observe B. No directory refresh or save.
+  const requests = () => page.evaluate(() => calls.map(({ endpoint, body }) => {
+    if (endpoint === 'tts/preview') {
+      const { host_revision, voice_id } = body.voice_options;
+      return body.custom_tts_model ? [endpoint, body.custom_tts_model.id, body.config_revision, voice_id]
+        : [endpoint, body.tts_provider_id, host_revision, voice_id];
+    }
+    return [endpoint, body.action || body.providers_only, body.config_revision || body.host_revision || body.revision];
+  }));
+  const expected = [['library', 'discover', initial], ['library', 'discover', initial]];
+  const preview = ['tts/preview', direct ? 'direct' : 'host', initial, 'private-A'];
+  // Only the next direct preview or providers_only lookup can observe the other tab's change.
   const replaceHost = () => page.evaluate(() => { window.revision = 'B'; });
-  return { page, requests, expected, replaceHost };
+  return {
+    page, requests, expected, replaceHost, direct,
+    success: direct ? [preview] : [['config', '1', 'A'], preview],
+    rejected: direct ? preview : ['config', '1', 'B'],
+  };
+}
+
+function testPrivatePreview(title, run) {
+  for (const service of ['hosted', 'direct']) {
+    test(title(service), async t => run(await privateFishTone(t, { direct: service === 'direct' })));
+  }
 }
 
 for (const regenerate of [false, true]) {
-  test('a live revision check protects a private hosted tone on ' + (regenerate ? 'regeneration' : 'first synthesis'), async t => {
-    const { page, requests, expected, replaceHost } = await privateHostedTone(t);
-    let cached;
+  const action = regenerate ? 'regeneration' : 'first synthesis';
+  testPrivatePreview(s => `a live revision check protects a private ${s} tone on ${action}`, async setup => {
+    const { page, requests, expected, replaceHost, success, rejected } = setup;
+    let cached, beforeReplay;
     if (regenerate) {
       await page.click('#scriptPlay');
       await page.waitForSelector('#scriptPlay:has-text("回放")');
       cached = await page.getAttribute('.take-download', 'href');
-      expected.push(['config', '1', 'A'], ['tts/preview', 'host', 'A', 'private-A']);
+      beforeReplay = await requests();
+      expected.push(...success);
     }
     await replaceHost();
     await page.click('#scriptPlay');
     if (regenerate) {
       await page.waitForSelector('#scriptPlay:has-text("回放")');
       await page.click('.preview-regenerate summary');
-      assert.deepEqual(await requests(), expected);
+      assert.deepEqual(await requests(), beforeReplay);
       await page.click('.preview-regenerate button');
     }
     await page.waitForFunction(() => !document.querySelector('#scriptPlay[aria-busy=true]'));
-    expected.push(['config', '1', 'B']);
+    expected.push(rejected);
     assert.deepEqual(await requests(), expected);
     assert.equal(await page.locator('.tone-row[aria-current=true], #toneDetail #scriptPlay:enabled').count(), 0);
+    assert.doesNotMatch(await page.innerText('#toneRows'), /私有音色 A|private-A/);
+    await page.click('.tone-pick:has-text("本地预设")');
+    assert.equal(await page.locator('#takes .take-card').count(), regenerate ? 1 : 0);
     if (regenerate) {
-      await page.click('.tone-pick:has-text("本地预设")');
       await page.click('#takes [data-replay]');
       assert.match(cached, /^blob:/);
       assert.equal(await page.getAttribute('#resultDownload', 'href'), cached);
@@ -1363,7 +1392,7 @@ for (const regenerate of [false, true]) {
 }
 
 test('the online preset shortcut checks the selected host before saving a private ID', async t => {
-  const { page, requests, expected, replaceHost } = await privateHostedTone(t, { select: false });
+  const { page, requests, expected, replaceHost } = await privateFishTone(t, { select: false });
   await replaceHost();
   await page.click('.online-save-preset');
   await page.waitForSelector('.tone-error:has-text("刷新")');
@@ -1373,7 +1402,7 @@ test('the online preset shortcut checks the selected host before saving a privat
 });
 
 test('a private tone reused from history keeps its source after an empty search', async t => {
-  const { page, replaceHost } = await privateHostedTone(t);
+  const { page, replaceHost } = await privateFishTone(t);
   await page.click('#scriptPlay');
   await page.waitForSelector('#takes .take-card');
   await page.click('.tone-pick:has-text("本地预设")');
@@ -1392,7 +1421,7 @@ test('a private tone reused from history keeps its source after an empty search'
 });
 
 test('only the first save of a temporary hosted voice carries the directory revision', async t => {
-  const { page, replaceHost } = await privateHostedTone(t);
+  const { page, replaceHost } = await privateFishTone(t);
   await page.click('#toneDetail [data-op=edit]');
   await page.click('#saveVoice');
   await page.waitForSelector('#dialog .studio-page', { state: 'detached' });
@@ -1407,8 +1436,8 @@ test('only the first save of a temporary hosted voice carries the directory revi
   })), [['config', 'A'], ['config/save', 'private-A', 'A'], ['config/save', 'private-A', undefined]]);
 });
 
-test('an unconfirmed hosted save cannot turn a private ID into a local preview target', async t => {
-  const { page, replaceHost } = await privateHostedTone(t);
+testPrivatePreview(s => `an unconfirmed ${s} save cannot turn a private ID into a local preview target`, async setup => {
+  const { page, requests, rejected, replaceHost, direct } = setup;
   await page.evaluate(() => {
     const api = window.AstrBotPluginView, post = api.apiPost;
     api.apiPost = async (endpoint, body) => {
@@ -1424,11 +1453,13 @@ test('an unconfirmed hosted save cannot turn a private ID into a local preview t
   await replaceHost();
   await page.click('#scriptPlay');
   await page.waitForSelector('#toast:has-text("已失效")');
-  assert.equal(await page.evaluate(() => calls.filter(c => c.endpoint === 'tts/preview').length), 0);
+  const previews = (await requests()).filter(([endpoint]) => endpoint === 'tts/preview');
+  assert.deepEqual(previews, direct ? [rejected] : []);
+  assert.equal(await page.locator('#takes .take-card').count(), 0);
 });
 
 test('a delayed provider check cannot overwrite a newer manual ID or commit a cancelled editor', async t => {
-  const { page, requests, expected } = await privateHostedTone(t);
+  const { page, requests, expected } = await privateFishTone(t);
   await page.click('#toneDetail [data-op=edit]');
   await page.evaluate(() => {
     const api = window.AstrBotPluginView, get = api.apiGet;
@@ -1457,7 +1488,7 @@ test('a delayed provider check cannot overwrite a newer manual ID or commit a ca
 
 for (const leaving of [false, true]) {
   test('a stale private tone cannot be saved without preview ' + (leaving ? 'on exit' : 'in the editor'), async t => {
-    const { page, requests, expected, replaceHost } = await privateHostedTone(t);
+    const { page, requests, expected, replaceHost } = await privateFishTone(t);
     await page.click('#toneDetail [data-op=edit]');
     await page.fill('#voice-name', '保留这份草稿');
     await replaceHost();
@@ -1483,15 +1514,15 @@ for (const leaving of [false, true]) {
   });
 }
 
-test('a live revision check clears a private hosted ID on preview and keeps it out of a later save', async t => {
-  const { page, requests, expected, replaceHost } = await privateHostedTone(t);
+testPrivatePreview(s => `a live revision check clears a private ${s} ID on preview and keeps it out of a later save`, async setup => {
+  const { page, requests, expected, replaceHost, rejected } = setup;
   await page.click('#toneDetail [data-op=edit]');
   const service = await page.innerText('#model');
   assert.equal(await page.inputValue('#voiceId'), 'private-A');
   await replaceHost();
   await page.click('#play');
   await page.waitForFunction(() => !document.querySelector('#play[aria-busy=true]'));
-  expected.push(['config', '1', 'B']);
+  expected.push(rejected);
   assert.deepEqual(await requests(), expected);
   assert.match(await page.innerText('#error'), /已失效/);
   assert.equal(await page.innerText('#model'), service);
