@@ -355,7 +355,7 @@ class VoicePlans:
         return dict(stored) if override_id else apply_voice(stored, self.voice)
 
     def get_output_mode(self) -> str:
-        return self.voice.get("output_mode", "text_async_voice")
+        return self.voice.get("output_mode", "text_then_voice")
 
     def get_custom_clean_rules(self) -> str:
         return self.voice["custom_clean_rules"]

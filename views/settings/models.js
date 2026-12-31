@@ -57,7 +57,8 @@ const outputs = {
 const languages = ['跟随正文', '中文', '日语', '英语', '韩语', '粤语'];
 const fresh = () => ({
   voice_language: '中文',
-  output_mode: 'text_async_voice',
+  // 爱钻牛角尖的ai总觉得文字等待语音合成影响了性能，然而在实际使用情景中，比起多等两秒，大多数人更希望语音和文字不要被其他人的发言截断。
+  output_mode: 'text_then_voice',
   threshold: 3,
   speak_probability: 50,
   enable_smart_judge: true,
