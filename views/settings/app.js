@@ -161,6 +161,18 @@ dialog.addEventListener('close', () => {
     updateBackTop();
   }
 });
+async function copyWorkerPrompt() {
+  const code = $('#workerPrompt');
+  try {
+    await navigator.clipboard.writeText(code.textContent);
+  } catch {
+    const selection = window.getSelection();
+    selection.selectAllChildren(code);
+    if (!document.execCommand?.('copy')) return message('请手动复制部署指令');
+    selection.removeAllRanges();
+  }
+  message('部署指令已复制');
+}
 function showExternalLink(url) {
   const note = document.createElement('dialog');
   note.setAttribute('aria-label', '外部链接');
@@ -236,6 +248,7 @@ document.addEventListener('click', (e) => {
   const p = getPlan(btn.closest('article')?.dataset.id),
     a = btn.dataset.a;
   if (a === 'cancel') return dismiss();
+  if (a === 'copyWorkerPrompt') return copyWorkerPrompt();
   if (a === 'retry' && syncState.conflict) {
     // Do not destroy a voice editor's unsaved controls while explaining a conflict.
     viewState.dialogBack = null;
