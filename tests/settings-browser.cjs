@@ -1,17 +1,40 @@
 // Optional offline UI regression. Run with Playwright and Chromium available:
 // CHROMIUM_PATH=/usr/bin/chromium node --test tests/settings-browser.cjs
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
 const test = require('node:test');
 const { openSettings } = require('./settings-fixture.cjs');
 
-async function guideUrl(page) {
-  const href = await page.locator('#about a', { hasText: 'GitHub 说明' }).getAttribute('href');
-  const file = new URL(href);
-  assert.equal(file.origin, 'https://github.com');
-  assert.match(file.pathname, /^\/doubleyr\/astrbot_plugin_bilingual_tts\/blob\/(refactor|[0-9a-f]{40})\/README\.md$/);
-  // CI exercises the installed archive. Its links must point to that exact checkout.
-  if (process.env.GITHUB_SHA) assert.equal(file.pathname.split('/')[4], process.env.GITHUB_SHA);
-  return href;
+async function checkGuide(page, link, path, section = '') {
+  assert.equal(await link.getAttribute('target'), '_blank');
+  const href = await link.getAttribute('href');
+  const { default: source } = await import('../views/settings/guide-source.js');
+  if (process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_REPOSITORY === 'doubleyr/astrbot_plugin_bilingual_tts') {
+    assert.equal(source, process.env.GITHUB_SHA);
+  }
+  if (typeof source === 'string') {
+    const ref = source === '$Format:%H$' ? 'refactor' : source;
+    assert.match(ref, /^(refactor|[a-f0-9]{40})$/);
+    const base = 'https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/';
+    assert.equal(href, base + ref + '/' + path + section);
+    if (section) {
+      // Exercise the help link without contacting GitHub.
+      await link.evaluate(a => a.addEventListener('click', e => e.preventDefault(), { once: true }));
+      await link.click();
+    }
+    return;
+  }
+
+  assert.match(href, /^blob:/);
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), link.click()]);
+  await tab.waitForLoadState();
+  const file = readFileSync(join(__dirname, '..', path), 'utf8');
+  const start = section ? file.indexOf('## 没有 API？语音服务选型') : 0;
+  assert.ok(start >= 0);
+  assert.equal(await tab.evaluate(() => document.contentType), 'text/plain');
+  assert.equal(await tab.locator('body').textContent(), file.slice(start));
+  await tab.close();
 }
 
 test('About keeps guides readable offline and links back to each settings page', async t => {
@@ -31,8 +54,8 @@ test('About keeps guides readable offline and links back to each settings page',
   await about.locator('summary').filter({ hasText: 'Cloudflare Workers' }).click();
   const route = about.getByText('/azure/eastus', { exact: true });
   await route.waitFor();
-  const worker = about.getByRole('link', { name: 'Worker 模板' });
-  assert.equal(await worker.getAttribute('href'), new URL('docs/tts-worker.mjs', await guideUrl(page)).href);
+  await checkGuide(page, about.getByRole('link', { name: 'Worker 模板' }), 'docs/tts-worker.mjs');
+  await checkGuide(page, about.getByRole('link', { name: '使用说明' }), 'README.md');
   assert.ok(await about.locator('dd > code', { hasText: '/fishaudio' }).isVisible());
   await about.locator('details').evaluateAll(topics => topics.forEach(topic => { topic.open = true; }));
   const { outputs } = await import('../views/settings/models.js');
@@ -92,14 +115,8 @@ test('service dialogs isolate pending credentials and external help keeps both d
   assert.equal(await page.textContent('#voiceState'), '未保存');
   await page.click('[data-a=modify]');
   const guide = page.locator('#urlField a.conn-guide-link');
-  assert.equal(await guide.getAttribute('target'), '_blank');
-  assert.equal(await guide.getAttribute('href'), (await guideUrl(page)) + '#没有-api语音服务选型');
-  // Intercept the external link without leaving the local test page.
-  await page.evaluate(() => document.addEventListener('click', e => {
-    if (e.target.closest('.conn-guide-link')) e.preventDefault();
-  }, true));
   await page.fill('#m-name', '未保存的连接名称');
-  await guide.click();
+  await checkGuide(page, guide, 'README.md', '#没有-api语音服务选型');
   assert.equal(await page.inputValue('#m-name'), '未保存的连接名称');
   await page.click('#dialog .dialog-title [data-a=cancel]');
   assert.equal(await page.inputValue('#speed'), '1.5');

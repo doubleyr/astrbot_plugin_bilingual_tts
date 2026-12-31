@@ -1,6 +1,6 @@
 import { serviceImpact } from './bindings.js';
 import { flushChanges } from './sync.js';
-import { $, action, dialog, docsRoot, errorBox, esc, field, icon, ok, opt, popup, warn } from './components.js';
+import { $, action, dialog, errorBox, esc, field, guides, icon, ok, opt, popup, warn } from './components.js';
 import { state } from './store.js';
 import {
   CTTS_PRESETS,
@@ -384,7 +384,7 @@ function editModel(existing, done, back, draft) {
      ${Object.entries(protocols).map(([id, label]) => opt(id, label, id === m.protocol)).join('')}
    </select>${icon('down')}</div></label>
    <div class="field" id="urlField">
-    <div class="conn-url-head"><label for="url">API 地址 / 转发反代地址</label><a class="link conn-guide-link" href="${docsRoot}README.md#没有-api语音服务选型" target="_blank" rel="noopener noreferrer">没有 API？↗</a></div>
+    <div class="conn-url-head"><label for="url">API 地址 / 转发反代地址</label><a class="link conn-guide-link" href="${guides.services}" target="_blank" rel="noopener noreferrer">没有 API？↗</a></div>
     <input autocomplete="off" type="url" maxlength="500" id="url" value="${esc(m.base_url)}">
    </div>
   </div>
