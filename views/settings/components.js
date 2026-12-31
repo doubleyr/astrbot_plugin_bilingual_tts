@@ -19,11 +19,17 @@ const paths = {
   reset: 'M4 5v6h6M4 11a8 8 0 1 1 2 6',
   bookmark: 'M5 3h14v18l-7-5-7 5z',
   compass: 'M2 12a10 10 0 1 1 20 0 10 10 0 1 1-20 0M16 8l-2.5 5.5L8 16l2.5-5.5z',
+  globe: 'M2 12a10 10 0 1 1 20 0 10 10 0 1 1-20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20',
   mic: 'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0zM5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6',
   filter: 'M3 5h18M6 12h12M10 19h4',
   hash: 'M10 3 6 21M18 3l-4 18M4 9h17M3 15h17',
   search: 'M17 17l4 4M3 10.5a7.5 7.5 0 1 1 15 0 7.5 7.5 0 1 1-15 0',
   pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
+  upload: 'M12 16V3m-5 5 5-5 5 5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
+  branch: 'M5 4v8a4 4 0 0 0 4 4h10m-5-5 5 5-5 5',
+  link: 'm10 13 4-4m-1 7-3 3a5 5 0 0 1-7-7l3-3m5-1 3-3a5 5 0 0 1 7 7l-3 3',
+  back: 'M19 12H4m7-7-7 7 7 7',
+  history: 'M3 11a9 9 0 1 1 2.4 7M3 5v6h5m4-4v5l3.5 2',
   download: 'M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
   eye: 'M2 12q10-16 20 0-10 16-20 0Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   shield: 'M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8.5 11.5l2.5 2.5 4.5-5',
@@ -110,8 +116,8 @@ dialog.addEventListener('cancel', (e) => {
     dismiss();
   }
 });
-function popup(title, content, footer = '', back = null) {
-  beforeDialog();
+function popup(title, content, footer = '', back = null, options = {}) {
+  beforeDialog(options);
   viewState.dialogBack = back;
   dialog.innerHTML = `<div class="dialog-title"><h3 id="dialog-title">${esc(title)}</h3>${action('cancel', 'x', '关闭')}</div><div class="dialog-body">${content}</div>${footer ? `<div class="action">${footer}</div>` : ''}`;
   if (!dialog.open) dialog.showModal();

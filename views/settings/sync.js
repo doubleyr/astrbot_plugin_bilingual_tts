@@ -1,8 +1,9 @@
-import { sameKeyTarget, serializePlan, uid } from './models.js';
-import { state, syncState, textDrafts, viewState } from './store.js';
+import { sameKeyTarget, serializePlan, sourceKey, uid } from './models.js';
+import { state, syncState, viewState } from './store.js';
 import { $, dialog, message } from './components.js';
 import { bounded, bridge } from './bridge.js';
-import { refreshDirectory, updateProviders } from './voice-directory.js';
+import { updateProviders } from './voice-directory.js';
+import { forgetOnlineOrigin } from './tones.js';
 function payload() {
   return {
     config_version: 4,
@@ -25,7 +26,7 @@ export function setBaseline(saved = payload()) {
 }
 function dirty() {
   return !!syncState.baseline && Boolean(
-    textDrafts.size || syncState.deleting || syncState.saving || syncState.failed || viewState.desk?.changed ||
+    viewState.transcriptDirty || syncState.deleting || syncState.saving || syncState.failed || viewState.desk?.changed ||
     snapshot() !== syncState.baseline
   );
 }
@@ -150,14 +151,22 @@ async function saveOrCheck(snap) {
   }
 }
 
-function adoptHostedAudio(sent, values) {
+function confirmVoices(sent, values) {
   const accepted = new Map((values || []).filter(v => v.tts_provider_id).map(v => [v.id, v]));
   const models = new Map(sent.provider_models.map(m => [m.id, m.model]));
   for (const v of sent.voice_presets) {
+    const current = state.voices.find(x => x.id === v.id);
+    // Keep the original guard through queued writes and retries. A confirmed
+    // voice is local, so future edits must not depend on its old connection.
+    if (current && current.voice_id === v.voice_id && sourceKey(current) === sourceKey(v) &&
+        current.host_revision === v.host_revision) {
+      forgetOnlineOrigin(current);
+      delete current.host_revision;
+    }
+    delete v.host_revision;
     const saved = accepted.get(v.id);
     if (!saved || saved.tts_provider_id !== v.tts_provider_id || !saved.format || !Number.isInteger(saved.sample_rate))
       continue;
-    const current = state.voices.find(x => x.id === v.id);
     const audio = { format: saved.format, sample_rate: saved.sample_rate };
     if (current?.tts_provider_id === v.tts_provider_id && current.format === v.format &&
         current.sample_rate === v.sample_rate && state.hostModels.get(v.tts_provider_id) === models.get(v.tts_provider_id)) Object.assign(current, audio);
@@ -199,7 +208,7 @@ async function flushChanges() {
     }
     syncState.revision = result.revision;
     syncState.confirmedEnable = result.access.enable;
-    adoptHostedAudio(sent, result.hosted_audio);
+    confirmVoices(sent, result.hosted_audio);
     if (Array.isArray(result.tts_providers)) {
       const previous = state.providers;
       updateProviders(result.tts_providers);
@@ -217,8 +226,6 @@ async function flushChanges() {
       ) {
         current.api_key = '';
         current.has_api_key = true;
-        // Only the acknowledged key may trigger a lookup, never a queued or rejected edit.
-        refreshDirectory('m:' + m.id);
       }
       m.api_key = '';
       m.has_api_key = true;

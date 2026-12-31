@@ -1,0 +1,130 @@
+/* The live filters sit below the toolbar on a desktop and open as a sheet on small screens. */
+#toneFilters {
+  --filter-text: color-mix(in srgb, var(--dim) 78%, var(--ink));
+  position: fixed;
+  margin: 0;
+  width: min(460px, 100vw - 32px);
+  max-height: calc(100dvh - 26px);
+  border: 1px solid var(--border);
+  border-radius: 17px;
+  box-shadow: 0 14px 48px #12133f20, 0 2px 9px #12133f10;
+  animation: filter-pop .13s ease-out;
+}
+@keyframes filter-pop { from { opacity: .2; transform: translateY(-4px); } }
+#toneFilters::backdrop { background: rgb(28 27 65 / 3%); }
+#toneFilters .dialog-title { padding: 13px 15px 6px 21px; }
+#toneFilters h3 { font-size: 16px; }
+#toneFilters .dialog-body { padding: 5px 21px 20px; scrollbar-width: thin; }
+#toneFilters fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+#toneFilters fieldset + fieldset { margin-top: 17px; }
+#toneFilters legend { padding: 0; font-size: 13px; font-weight: 550; margin-bottom: 9px; }
+#toneFilters fieldset div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; min-width: 0; }
+#toneFilters [data-group=language] > div { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+#toneFilters [data-group=status] > div { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#toneFilters #extraLanguages { display: flex; flex-wrap: wrap; grid-column: 1 / -1; }
+#toneFilters [data-group=source] button { padding-inline: 6px; }
+#toneFilters [data-group=status] button { padding-inline: 3px; }
+#toneFilters [data-group=language] > div > button { padding-inline: 2px; }
+#toneFilters fieldset button {
+  min-height: 34px;
+  max-width: 100%;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--filter-text);
+  background: color-mix(in srgb, var(--ink) 2.8%, var(--paper));
+  font-size: 12.5px;
+  font-weight: 450;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#toneFilters fieldset button[aria-pressed=true] {
+  border-color: color-mix(in srgb, var(--brand) 40%, var(--paper));
+  color: var(--strong);
+  background: var(--tint);
+  font-weight: 600;
+}
+#toneFilters #moreLanguages { background: none; gap: 3px; }
+#toneFilters fieldset button:hover { border-color: var(--edge); color: var(--strong); }
+#moreLanguages svg { width: 13px; height: 13px; }
+#moreLanguages[aria-expanded=true] svg { transform: rotate(180deg); }
+.filter-checks { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 25px; margin-top: 18px; }
+.filter-checks label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--filter-text);
+  min-height: 25px;
+}
+.filter-checks input {
+  appearance: none;
+  border: 1px solid color-mix(in srgb, var(--dim) 72%, var(--paper));
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  background: var(--paper);
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+.filter-checks input:checked { background: var(--brand-solid); border-color: var(--brand-solid); }
+.filter-checks input:checked::before {
+  content: '';
+  width: 7px;
+  height: 4px;
+  border-bottom: 2px solid white;
+  border-left: 2px solid white;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.filter-checks label:has(:checked) { color: var(--strong); }
+#filterHint:not(:empty) { display: block; margin-top: 9px; }
+#toneFilters .action { justify-content: space-between; padding: 13px 21px 15px; box-shadow: none; }
+#toneFilters .primary { font-size: 13px; min-width: 136px; height: 38px; }
+#toneFilters .link { min-height: 38px; font-weight: 500; color: var(--dim); padding: 0 4px; }
+#toneFilters .link:hover { color: var(--strong); background: none; }
+@media (max-width: 620px) {
+  #toneFilters {
+    inset: auto 0 0;
+    width: 100%;
+    max-width: none;
+    max-height: min(90dvh, 700px);
+    border: 0;
+    border-radius: 20px 20px 0 0;
+    animation: filter-sheet .15s ease-out;
+  }
+  @keyframes filter-sheet { from { transform: translateY(15px); } }
+  #toneFilters::backdrop { background: rgb(15 18 40 / 38%); backdrop-filter: blur(2px); }
+  #toneFilters .dialog-title { padding: 13px 14px 10px 19px; }
+  #toneFilters .dialog-body { padding: 3px 19px 21px; }
+  #toneFilters .action { padding: 12px 19px max(15px, env(safe-area-inset-bottom)); }
+  #toneFilters .primary { height: 41px; }
+  #toneFilters fieldset button { min-height: 36px; font-size: 13px; }
+  #toneFilters [data-group=language] > div { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #toneFilters [data-group=status] > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #toneFilters #extraLanguages { display: grid; }
+  #toneFilters #extraLanguages button { padding-inline: 3px; }
+  #moreLanguages { grid-column: span 2; }
+}
+@media (max-width: 365px) {
+  #toneFilters [data-group=source] button { font-size: 12.5px; }
+}
+@media (min-width: 621px) and (max-height: 779px), (max-width: 620px) and (max-height: 640px) {
+  #toneFilters .dialog-title { padding-block: 8px 3px; }
+  #toneFilters .dialog-body { padding-block: 4px 13px; }
+  #toneFilters fieldset + fieldset, .filter-checks { margin-top: 12px; }
+  #toneFilters legend { margin-bottom: 6px; }
+  #toneFilters .action { padding-block: 9px max(9px, env(safe-area-inset-bottom)); }
+}
+@media (min-width: 621px) and (max-height: 779px) {
+  #toneFilters fieldset button { min-height: 31px; padding-block: 4px; }
+}
+@media (max-width: 620px) and (max-height: 640px) {
+  #toneFilters { max-height: 96dvh; }
+  #toneFilters .action { padding-block: 8px max(8px, env(safe-area-inset-bottom)); }
+  #toneFilters fieldset div { gap: 6px; }
+  #toneFilters [data-group=gender] button { padding-inline: 10px; }
+}

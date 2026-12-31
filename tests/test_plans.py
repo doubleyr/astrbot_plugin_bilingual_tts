@@ -833,6 +833,31 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "已变更"):
             self.settings.catalog.connection_request(host, opts)
 
+    async def test_temporary_hosted_tone_is_checked_at_write_but_the_guard_is_not_persisted(self):
+        cfg = dict(type="fishaudio_tts_api", id="host", model="s1", api_key="first")
+        self.context.get_all_tts_providers = lambda: [NS(provider_config=cfg)]
+        payload = self.payload()
+        revision = self.settings.catalog.list_tts_providers()[0]["revision"]
+        payload["voice_presets"].append(dict(
+            id="new", name="新声音", tts_provider_id="host", voice_id="private-A", host_revision=revision
+        ))
+
+        async def rotate_during_validation(*args):
+            cfg["api_key"] = "second"
+
+        with patch.object(self.settings, "_check_samples", rotate_during_validation):
+            self.assertTrue((await self.save(payload))["conflict"])
+        self.assertEqual(self.config.writes, 0)
+        self.assertEqual(len(self.config["voice_presets"]), 1)
+        cfg["api_key"] = "first"
+        self.assertTrue((await self.save(payload))["saved"])
+        self.assertNotIn("host_revision", self.config["voice_presets"][-1])
+        cfg["api_key"] = "second"
+        renamed = self.payload()
+        renamed["voice_presets"][-1]["name"] = "已保存的声音"
+        self.assertTrue((await self.save(renamed))["saved"])
+        self.assertEqual(self.config["voice_presets"][-1]["voice_id"], "private-A")
+
     async def test_disable_only_keeps_even_invalid_settings_and_checks_revision(self):
         self.config["voice_presets"][0].update(format="invalid")
         before = deepcopy(self.config)

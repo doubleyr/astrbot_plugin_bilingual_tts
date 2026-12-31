@@ -1,0 +1,55 @@
+#consentPanel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.recording-action small { color: var(--dim); }
+.recording-action textarea { min-height: 68px; max-height: 160px; font-size: 13.5px; background: var(--paper); }
+#uploadClip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: 138px;
+  padding: 0 10px;
+  border: 1px dashed var(--edge);
+  border-radius: 13px;
+  color: var(--strong);
+  background: linear-gradient(120deg, color-mix(in srgb, var(--brand) 6%, var(--paper)), color-mix(in srgb, var(--ink) 2.8%, var(--paper)));
+  white-space: normal;
+}
+#uploadClip > * { pointer-events: none; }
+#uploadClip > svg { width: 31px; height: 31px; margin-bottom: 3px; }
+#uploadClip strong { max-width: 100%; }
+#uploadClip:hover, #uploadClip.over { background: var(--tint); }
+#clipPreview { width: 100%; min-width: 0; height: 40px; }
+.recording-note svg { color: var(--chat); margin-top: 2px; width: 16px; height: 16px; }
+.recording-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.recording-heading > strong { min-width: 0; overflow-wrap: anywhere; }
+#inspectClip { flex: none; min-height: 32px; }
+#inspectClip svg { width: 16px; height: 16px; }
+#discardTranscript { width: min(380px, calc(100vw - 28px)); }
+#discardTranscript .action .btn { min-width: 0; }
+#toneAction.recording-action > .sample-player {
+  flex: none;
+  margin: 16px clamp(12px, 5vw, 24px) 0;
+  gap: 6px;
+}
+.recording-action .sample-player button { min-height: 36px; }
+.recording-action .sample-player .preview-wave { min-width: 124px; }
+.recording-action .sample-player small { font-size: 11px; }
+@media (max-height: 440px) {
+  #toneAction.recording-action > .sample-player { margin-top: 6px; padding-block: 0; }
+}
+#consentFile { width: 100%; padding: 9px; border-radius: 10px; border: 1px solid var(--border); }
+.recording-warning {
+  display: grid;
+  gap: 5px;
+  padding: 12px 14px;
+  font-size: 13px;
+  border: 1px solid color-mix(in srgb, var(--warn) 22%, transparent);
+  border-radius: 12px;
+  color: var(--warn);
+  background: var(--warn-bg);
+}

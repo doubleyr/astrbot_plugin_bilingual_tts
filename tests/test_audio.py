@@ -558,15 +558,46 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("停用或变更", message)
         self.http.request.assert_not_called()
 
+    async def test_direct_online_preview_checks_revision_before_resolving_the_saved_key(self):
+        model = dict(MODEL, protocol="fish_audio", model="s1", api_key="", has_api_key=True)
+        saved = dict(model, api_key="account-B")
+        self.plans.get_active_custom_tts_model = lambda _: saved
+        self.preview.settings = NS(
+            revision=lambda: {"body": "B"}, resolve_saved_key=MagicMock(return_value=saved)
+        )
+        self.http.request = AsyncMock(return_value=(200, MP3))
+        payload = dict(custom_tts_model=model, text="试听", voice_options={"voice_id": "private-A"})
+        for revision in ("A", "", None):
+            result = await self.preview._preview_voice(dict(payload, config_revision=revision))
+            self.assertEqual(result, {"conflict": True})
+        self.preview.settings.resolve_saved_key.assert_not_called()
+        self.http.request.assert_not_called()
+
+        for voice, guard in (("private-B", {"config_revision": "B"}), ("manual", {})):
+            payload["voice_options"]["voice_id"] = voice
+            result = await self.preview._preview_voice({**payload, **guard})
+            self.assertTrue(result["audio_base64"])
+            sent = self.http.request.await_args.kwargs
+            self.assertEqual(sent["headers"]["Authorization"], "Bearer account-B")
+            self.assertEqual(json.loads(sent["data"])["reference_id"], voice)
+        self.assertEqual(self.http.request.await_count, 2)
+
     async def test_saved_preview_rechecks_connection_after_queue(self):
         self.http.request = AsyncMock(return_value=(200, MP3))
-        self.plans.get_active_custom_tts_model = lambda _: dict(MODEL)
+        self.preview.settings.revision = lambda: {"body": "current"}
         service = ("direct", "voice")
-        async with self.syn.speech_slot(service=service):
-            task = asyncio.create_task(self.preview._preview_voice({"custom_tts_model": MODEL, "voice_options": {}, "text": "好"}))
-            await asyncio.wait_for(self._wait_until(lambda: len(self.syn._slots[service]) == 2), 1)
-            self.plans.get_active_custom_tts_model = lambda _: None
-        self.assertEqual((await task)[1], 400)
+        for guard in ({}, {"config_revision": "current"}):
+            self.plans.get_active_custom_tts_model = lambda _: dict(MODEL)
+            payload = {"custom_tts_model": MODEL, "voice_options": {"voice_id": "A"}, "text": "好", **guard}
+            async with self.syn.speech_slot(service=service):
+                task = asyncio.create_task(self.preview._preview_voice(payload))
+                await asyncio.wait_for(self._wait_until(lambda: len(self.syn._slots[service]) == 2), 1)
+                self.plans.get_active_custom_tts_model = lambda _: dict(MODEL, api_key="replaced") if guard else None
+            result = await task
+            if guard:
+                self.assertEqual(result, {"conflict": True})
+            else:
+                self.assertEqual(result[1], 400)
         self.http.request.assert_not_called()
 
     async def test_explicit_preview_uses_model_default_format(self):
@@ -1364,6 +1395,28 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         await manager.api_library()
         manager.discovery._request_json.assert_awaited_once()
         self.assertIn(("title", "新搜索词"), manager.discovery._request_json.await_args.kwargs["params"])
+
+    async def test_online_preset_requires_its_original_connection_but_manual_ids_do_not(self):
+        cfg = self._host()
+        manager = self._cloning("openai")
+        manager.settings = NS(revision=lambda: {"body": "current"})
+        request = NS(json=AsyncMock())
+        self.enterContext(patch.object(cloning, "web_request", request))
+        self.enterContext(patch.object(cloning, "json_response", lambda result: result))
+        write = self.enterContext(patch.object(self.library, "execute", return_value={"items": []}))
+        manual = dict(action="preset", source="p:A", voice="private", name="本地预设")
+        revision = self.catalog.list_tts_providers()[0]["revision"]
+        request.json.return_value = dict(manual, host_revision=revision)
+        cfg["api_key"] = "changed"
+        self.assertEqual(await manager.api_library(), {"target_changed": True})
+        request.json.return_value = dict(manual, source="m:voice", config_revision="old")
+        self.assertEqual(await manager.api_library(), {"conflict": True})
+        write.assert_not_called()
+        for body in (manual, dict(manual, host_revision=self.catalog.list_tts_providers()[0]["revision"]),
+                     dict(manual, source="m:voice", config_revision="current")):
+            request.json.return_value = body
+            self.assertEqual(await manager.api_library(), {"items": []})
+        self.assertEqual(write.call_count, 3)
 
     async def test_shared_voice_distinguishes_a_changed_connection_from_a_local_save_failure(self):
         manager = self._cloning("elevenlabs", mock_save=False)

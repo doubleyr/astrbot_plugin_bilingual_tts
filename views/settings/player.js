@@ -1,15 +1,16 @@
 import { viewState } from './store.js';
 
 // The gallery and its editor share one transport. Every owner change also
-// invalidates pending requests, including the next segment of a script.
+// invalidates pending requests from the previous selection.
 let current;
 const player = new Audio();
 player.preload = 'metadata';
 
-export function endSample(except) {
+// Retain the seek position even when the user has paused the shared player.
+export const playbackActive = () => !!current && !player.ended && !player.error;
+
+export function endSample() {
   viewState.generation++;
-  for (const media of document.querySelectorAll('.tone-info audio'))
-    if (media !== except && !media.paused) media.pause();
   const previous = current;
   current = null;
   player.pause();
@@ -27,7 +28,7 @@ export function time(seconds) {
   return Math.floor(value / 60) + ':' + String(value % 60).padStart(2, '0');
 }
 
-export function makeClip(res, voice, language, suffix = '') {
+export function makeClip(res, voice, language) {
   const mime = (res.mime || 'audio/wav').split(';')[0].toLowerCase();
   const ext =
     {
@@ -46,7 +47,7 @@ export function makeClip(res, voice, language, suffix = '') {
   const name =
       (voice.name || '试听').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) +
       '-' +
-      language + suffix +
+      language +
       '.' +
       ext;
   return { blob: new Blob([bytes], { type: mime }), name };
@@ -67,6 +68,15 @@ async function peaksFor(clip) {
   return values.map(value => Math.pow(value / max, .75));
 }
 
+// The v4.7 placeholder is just a graphic. Only real audio enables seeking
+// and supplies the duration and decoded amplitudes.
+const idleBars = [
+  0, 3, 80, 89, 73, 58, 29, 32, 62, 88, 91, 82, 65, 75, 72, 73, 78, 71, 51, 23, 3,
+  1, 0, 0, 0, 0, 0, 7, 40, 95, 99, 75, 41, 38, 79, 79, 82, 80, 59, 15, 94, 97,
+  75, 78, 100, 88, 66, 57, 49, 67, 85, 87, 64, 34, 39, 46, 79, 59, 14, 15, 56, 87, 81,
+  30, 17, 39, 78, 81, 56, 33, 37, 39, 39, 71, 86, 41, 6, 1, 0, 0, 0, 0, 0,
+].map(value => value / 100);
+
 function draw(canvas, peaks, progress) {
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
@@ -77,17 +87,36 @@ function draw(canvas, peaks, progress) {
   const ctx = canvas.getContext('2d');
   ctx.scale(scale, scale);
   const color = getComputedStyle(canvas).color;
-  const gap = h < 42 ? 3 : 5;
-  const count = Math.floor(w / gap);
+  const levels = peaks || idleBars;
+  const count = Math.max(1, Math.min(idleBars.length, Math.floor(w / 2.4)));
+  const gap = w / count;
+  const gradient = ctx.createLinearGradient(0, 0, w, 0);
+  gradient.addColorStop(0, 'hsl(256 90% 69%)');
+  gradient.addColorStop(1, 'hsl(216 90% 69%)');
+  ctx.lineWidth = Math.max(1, Math.min(4, gap * .64));
+  ctx.lineCap = 'round';
+  ctx.globalAlpha = .83;
+  ctx.beginPath();
   for (let i = 0; i < count; i++) {
-    const x = i / count;
-    // Before audio arrives, show the idle pattern without a duration or seek target.
-    const value = peaks ? peaks[Math.floor(x * peaks.length)] :
-      (.14 + .86 * Math.abs(Math.sin(i * 17.2))) * (.12 + .88 * Math.sin(x * 10) ** 2);
-    const bar = Math.max(3, value * (h - 3));
-    ctx.fillStyle = color;
-    ctx.globalAlpha = peaks && x <= progress ? 1 : .53;
-    ctx.fillRect(i * gap, (h - bar) / 2, gap - 1.6, bar);
+    // Preserve short peaks when the compact dock reduces the bar count.
+    const from = Math.floor(i * levels.length / count);
+    const to = Math.floor((i + 1) * levels.length / count);
+    let value = levels[from];
+    for (let j = from + 1; j < to; j++) value = Math.max(value, levels[j]);
+    const bar = Math.max(.25, value * h - ctx.lineWidth);
+    ctx.moveTo((i + .5) * gap, (h - bar) / 2);
+    ctx.lineTo((i + .5) * gap, (h + bar) / 2);
+  }
+  ctx.strokeStyle = gradient;
+  ctx.stroke();
+  if (progress > 0) {
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = ctx.strokeStyle = color;
+    ctx.fillRect(progress * w - 1, 0, 2, h);
+    const played = new Path2D();
+    played.rect(0, 0, progress * w, h);
+    ctx.clip(played);
+    ctx.stroke();
   }
 }
 
@@ -109,8 +138,11 @@ export function transport(root, update, fail) {
     const ratio = duration ? elapsed / duration : 0;
     seek.disabled = !duration;
     seek.value = Math.round(1000 * ratio);
-    start.textContent = time(elapsed);
-    finish.textContent = duration ? time(duration) : '--:--';
+    const label = time(elapsed), total = duration ? time(duration) : '--:--';
+    if (start.textContent !== label) start.textContent = label;
+    if (finish.textContent !== total) finish.textContent = total;
+    const position = label + ' / ' + total;
+    if (seek.getAttribute('aria-valuetext') !== position) seek.setAttribute('aria-valuetext', position);
     for (const canvas of canvases) draw(canvas, take?.peaks, ratio);
   }
   function tick() {
@@ -127,7 +159,8 @@ export function transport(root, update, fail) {
   const api = {
     get take() { return take; },
     get playing() { return active() && !player.paused; },
-    get paused() { return active() && player.paused && !player.ended && player.currentTime > 0; },
+    get failed() { return active() && !!player.error; },
+    get paused() { return playable() && player.paused && !player.ended && !player.error; },
     async play(next) {
       if (take !== next) {
         endSample();
@@ -144,7 +177,8 @@ export function transport(root, update, fail) {
       } else if (player.ended) player.currentTime = 0;
       try {
         await player.play();
-      } catch {
+      } catch (error) {
+        if (error.name === 'AbortError' && player.paused && !player.error) return;
         if (active() && take === next) fail('浏览器无法播放，可下载音频或改用 MP3。');
       }
     },

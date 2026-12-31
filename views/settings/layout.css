@@ -80,20 +80,6 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
   .switches, .limits-card { padding: 12px; }
   .foot { padding: 8px 0; }
 
-  /* Modal Studio full-screen on mobile */
-  #dialog:has(.studio-page) {
-    margin: 0;
-    width: 100%;
-    height: 100dvh;
-    max-height: 100dvh;
-    border-radius: 0;
-    border: 0;
-  }
-  #dialog:has(.studio-page) .dialog-body { flex: 1; }
-  #dialog:has(.studio-page) .action { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
-  .studio-page { display: block; }
-  .studio-page #words { height: 80px; }
-
   /* Rule editor mobile */
   .rule-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .rule-part { padding: 13px; }

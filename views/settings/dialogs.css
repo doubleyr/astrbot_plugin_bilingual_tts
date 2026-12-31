@@ -185,25 +185,16 @@ dialog:has(.rule-editor) { width: min(740px, 100% - 24px); }
   margin-bottom: 4px;
 }
 
-/* Modal Studio (from Plan -> Choose Sound -> Add/Edit Voice) */
-#dialog:has(.studio-page) { width: min(860px, 100% - 32px); max-width: 100%; }
-#dialog:has(.studio-page) .dialog-body { padding-top: 6px; }
-.studio-page { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
-.studio-page > section { min-width: 0; }
-.studio-page #words { height: 76px; margin-bottom: 12px; background: var(--field); }
-.studio-page .connection .icon { width: 38px; height: 38px; }
-.studio-page .usage { margin-top: 6px; }
-
 #probeStatus { font-weight: 400; line-height: 1.6; }
 #dialog:has(#catalog) .dialog-body > small { display: block; margin: 4px 0 12px; }
 
 
 /* Keep the document stationary through stacked dialogs and native select popups. */
 @media (pointer: fine) { html { scrollbar-gutter: stable; } }
-html:has(dialog[open]) { overflow: hidden; overscroll-behavior: none; }
+html:has(dialog:modal) { overflow: hidden; overscroll-behavior: none; }
 /* A picker may itself sit over a voice editor dialog. */
 dialog[open]:has(~ dialog[open]) .dialog-body { overflow-y: hidden; }
 html:has(select:open), dialog:has(select:open) :is(.dialog-body, .library-detail, #toneList) {
   overflow-y: hidden;
 }
-body:has(dialog[open]) .back-top { visibility: hidden; }
+body:has(dialog:modal) .back-top { visibility: hidden; }

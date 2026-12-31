@@ -131,6 +131,10 @@ class ProviderCatalog:
         # endpoint change without disclosing either value or a reusable digest.
         return hmac.digest(self._preview_secret, connection_identity(service).encode(), "sha256").hex()
 
+    def matches_host_revision(self, provider_id, revision):
+        provider = self.connected_provider(provider_id)
+        return provider is not None and revision == self._preview_revision(self._connection(provider))
+
     @staticmethod
     def provider_protocol(provider) -> str:
         # 只识别已核对的 AstrBot TTS 适配器，不根据用户填写的名称猜测。

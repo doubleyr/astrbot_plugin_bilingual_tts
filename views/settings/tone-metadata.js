@@ -1,5 +1,7 @@
 const languagesByCode = new Map([
   ['zh', '中文'], ['en', '英语'], ['ja', '日语'], ['ko', '韩语'], ['yue', '粤语'], ['multi', '多语种'],
+  ['fr', '法语'], ['es', '西班牙语'], ['de', '德语'], ['id', '印尼语'],
+  ['ru', '俄语'], ['it', '意大利语'], ['pt', '葡萄牙语'],
 ]);
 const genderLabels = new Map([['男', '男声'], ['女', '女声'], ['male', '男声'], ['female', '女声']]);
 
@@ -7,7 +9,7 @@ const genderLabels = new Map([['男', '男声'], ['女', '女声'], ['male', '�
 // A saved alias, a manual ID or a community description never supplies filter labels.
 export function toneMetadata(protocol, preset, online) {
   const labels = preset ? [preset.tag, preset.meta, preset.name].join(' ') : '';
-  const languages = new Set(labels.match(/粤语|中文|英语|日语|韩语|多语种/g));
+  const languages = new Set(labels.match(/粤语|中文|英语|日语|韩语|多语种|法语|西班牙语|德语|印尼语|俄语|意大利语|葡萄牙语/g));
   const genders = new Set(labels.match(/[男女]声/g));
   function addLocale(locale) {
     const code = locale.toLowerCase().split(/[-_]/)[0];
@@ -46,5 +48,6 @@ export function toneMetadata(protocol, preset, online) {
   // A single Hong Kong locale can carry both 中文 and 粤语.
   if (languages.size > 1 && !(languages.size === 2 && languages.has('中文') && languages.has('粤语')))
     languages.add('多语种');
+  if (/方言|闽南话|东北话|陕西话/.test(labels)) languages.add('方言');
   return { languages: [...languages], gender: genders.size === 1 ? [...genders][0] : '' };
 }

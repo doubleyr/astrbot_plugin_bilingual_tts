@@ -1,0 +1,191 @@
+// The same editor is used from a plan and the library. All requests stay in memory.
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { openSettings } = require('./settings-fixture.cjs');
+
+async function editor(t, prepare) {
+  const page = await openSettings(t, config => {
+    window.calls = [];
+    window.AstrBotPluginView = {
+      ready: async () => {},
+      apiGet: async () => structuredClone(config),
+      apiPost: async (path, body) => {
+        calls.push({ path, body: structuredClone(body) });
+        if (path !== 'config/save') throw Error(path);
+        return { saved: true, revision: config.revision, access: { enable: true } };
+      },
+    };
+  }, false, data => {
+    const model = data.config.custom_tts_models[0];
+    Object.assign(model, { protocol: 'fish_audio', model: 's1' });
+    data.config.custom_tts_models.push({ ...model, id: 'other', name: '服务乙' });
+    data.audio_profiles.fish_audio = {
+      formats: ['wav', 'mp3'], rates: [24000, 48000], speed: true, pitch: true, volume: true, cloning: 'instant',
+    };
+    data.extra_schemas = { fish_audio: [{ key: 'bit_rate', label: '码率', type: 'int', only_format: 'wav' }] };
+    data.library = [
+      { id: 'a', name: '日常', source: 'm:direct', voice: 'ID-A' },
+      { id: 'b', name: '日常', source: 'm:direct', voice: 'ID-B' },
+      { id: 'c', name: '日常', source: 'm:other', voice: 'ID-C' },
+      { id: 'first', name: '原声', mime: 'audio/wav' },
+      { id: 'second', name: '原声二', mime: 'audio/wav', transcript: '已有原文' },
+    ];
+    prepare?.(data);
+  });
+  await page.click('[data-a=audition]');
+  return page;
+}
+
+test('editor suggestions are scoped to the service and require an explicit selection', async t => {
+  const page = await editor(t);
+  await page.fill('#voiceId', '日常');
+  assert.deepEqual(await page.locator('#knownTones small').allTextContents(), ['ID-A', 'ID-B']);
+  await page.press('#voiceId', 'Escape');
+  assert.equal(await page.isVisible('#knownTones'), false);
+  assert.equal(await page.inputValue('#voiceId'), '日常');
+  await page.fill('#voiceId', 'id-');
+  await page.press('#voiceId', 'ArrowDown');
+  await page.press('#voiceId', 'ArrowDown');
+  await page.press('#voiceId', 'Enter');
+  assert.equal(await page.inputValue('#voiceId'), 'ID-B');
+  await page.click('.tone-input .icon');
+  await page.click('#knownTones [role=option]:has-text("ID-A")');
+  assert.equal(await page.inputValue('#voiceId'), 'ID-A');
+  // A host or key change can invalidate the online choice before click.
+  await page.evaluate(async () => {
+    const { directories } = await import('./voice-directory.js');
+    directories.set('m:direct', { items: [{ voice: 'old-result', name: '在线音色' }] });
+  });
+  await page.click('.tone-input .icon');
+  await page.evaluate(async () => (await import('./voice-directory.js')).directories.delete('m:direct'));
+  await page.click('#knownTones [role=option]:has-text("在线音色")');
+  assert.equal(await page.inputValue('#voiceId'), 'ID-A');
+  assert.equal(await page.isVisible('#knownTones'), true);
+  await page.click('#toneMode [data-kind=clip]');
+  assert.equal(await page.isVisible('#voiceRecording'), true);
+  await page.click('#toneMode [data-kind=id]');
+  await page.fill('#speed', '1.4');
+  await page.click('.voice-advanced summary');
+  await page.fill('#extra-bit_rate', '64');
+  await page.selectOption('#audioFormat', 'mp3');
+  await page.selectOption('#sampleRate', '48000');
+  await page.click('#resetTuning');
+  assert.equal(await page.inputValue('#speed'), '');
+  assert.equal(await page.inputValue('#audioFormat'), 'mp3');
+  assert.equal(await page.inputValue('#extra-bit_rate'), '64');
+  assert.equal(await page.inputValue('#sampleRate'), '48000');
+  assert.equal(await page.inputValue('#voiceId'), 'ID-A');
+  assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
+test('tuning defaults sit at the midpoint while pointer and keyboard keep the real units', async t => {
+  const page = await editor(t, data => {
+    Object.assign(data.audio_profiles.fish_audio, { speed_min: 0.7, speed_max: 1.2, volume_max: 6 });
+  });
+  const range = id => page.locator('[data-range=' + id + ']');
+  async function check(id, value, fraction) {
+    assert.equal(await range(id).inputValue(), String(value));
+    const pos = await range(id).evaluate(el => {
+      const wrap = el.parentElement;
+      const thumb = getComputedStyle(wrap, '::after');
+      return (parseFloat(thumb.left) - 9) / (wrap.clientWidth - 18);
+    });
+    assert.ok(Math.abs(pos - fraction) < 0.005, id + ': ' + pos);
+  }
+  for (const [id, value] of [['speed', 1], ['volume', 0], ['pitch', 0]]) {
+    await check(id, value, 0.5);
+  }
+  await page.fill('#speed', '0.85');
+  await check('speed', 0.85, 0.25);
+  await page.fill('#speed', '1.10');
+  await check('speed', 1.1, 0.75);
+  await range('speed').press('ArrowRight');
+  assert.equal(await page.inputValue('#speed'), '1.11');
+  await page.click('[data-reset=speed]');
+  await check('speed', 1, 0.5);
+  await range('volume').press('ArrowLeft');
+  assert.equal(await page.inputValue('#volume'), '-0.1');
+  await range('volume').press('ArrowRight');
+  await check('volume', 0, 0.5);
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  await range('volume').scrollIntoViewIfNeeded();
+  const { x, y, width, height } = await range('volume').boundingBox();
+  const move = position => page.mouse.move(x + 9 + position * (width - 18), y + height / 2);
+  await move(0.5);
+  await page.mouse.down();
+  await move(0.25);
+  await check('volume', -10, 0.25);
+  await move(0.51);
+  await check('volume', 0, 0.5);
+  await move(0.75);
+  await page.mouse.up();
+  await check('volume', 3, 0.75);
+  await range('pitch').press('Home');
+  await check('pitch', -12, 0);
+  await range('speed').press('End');
+  await check('speed', 1.2, 1);
+
+  await page.click('.voice-advanced summary');
+  await page.fill('#extra-bit_rate', '96');
+  await page.selectOption('#sampleRate', '48000');
+  await page.click('#resetTuning');
+  await check('speed', 1, 0.5);
+  await check('volume', 0, 0.5);
+  await check('pitch', 0, 0.5);
+  await page.click('#dialog [data-a=ok]');
+  await page.waitForFunction(() => calls.length === 1);
+  const [voice] = await page.evaluate(() => calls[0].body.voice_presets);
+  assert.deepEqual([voice.speed, voice.volume, voice.pitch ?? 0], [1, 0, 0]);
+  assert.deepEqual([voice.format, voice.sample_rate, voice.extra], ['wav', 48000, { bit_rate: 96 }]);
+});
+
+test('switching source preserves each draft and only the active recording is saved', async t => {
+  const page = await editor(t);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.fill('#voiceId', 'typed-id');
+  await page.click('#toneMode [data-kind=clip]');
+  await page.click('#model');
+  await page.click('#dialog .dialog-title [data-a=cancel]');
+  assert.equal(await page.isVisible('#voiceRecording'), true);
+  await page.selectOption('#voiceRecording', 'first');
+  await page.click('#dialog [data-a=ok]');
+  assert.match(await page.innerText('#error'), /原文/);
+  await page.fill('#voiceTranscript', '这是原文');
+  await page.selectOption('#voiceRecording', 'second');
+  assert.equal(await page.inputValue('#voiceTranscript'), '已有原文');
+  await page.selectOption('#voiceRecording', 'first');
+  await page.click('#toneMode [data-kind=id]');
+  assert.equal(await page.inputValue('#voiceId'), 'typed-id');
+  await page.click('#model');
+  await page.click('[data-conn="m:other"]');
+  assert.equal(await page.inputValue('#voiceId'), '');
+  await page.click('#model');
+  await page.click('[data-conn="m:direct"]');
+  await page.click('#toneMode [data-kind=clip]');
+  assert.equal(await page.inputValue('#voiceRecording'), 'first');
+  assert.equal(await page.inputValue('#voiceTranscript'), '这是原文');
+  assert.ok(await page.locator('#dialog .dialog-body').evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert.deepEqual(await page.evaluate(() => calls), []);
+  await page.click('#dialog [data-a=ok]');
+  await page.waitForFunction(() => calls.length === 1);
+  const [voice] = await page.evaluate(() => calls[0].body.voice_presets);
+  assert.deepEqual([voice.sample_id, voice.sample_text, voice.voice_id], ['first', '这是原文', '']);
+});
+
+test('empty recording picker points to the library and switching back preserves the service default', async t => {
+  const page = await editor(t, data => { data.library = []; });
+  await page.click('#toneDefault');
+  await page.click('#toneMode [data-kind=clip]');
+  assert.ok(await page.isDisabled('#voiceRecording'));
+  assert.match(await page.innerText('#voiceRecording option:checked'), /声音库.*导入录音/);
+  await page.click('#toneMode [data-kind=id]');
+  assert.match(await page.innerText('#sourceStatus'), /服务默认/);
+  assert.deepEqual(await page.evaluate(() => calls), []);
+  await page.click('#dialog [data-a=ok]');
+  await page.waitForFunction(() => calls.length === 1);
+  const [voice] = await page.evaluate(() => calls[0].body.voice_presets);
+  assert.equal(voice.use_default_tone, true);
+  assert.equal(voice.voice_id, '');
+  assert.equal(voice.sample_id, undefined);
+});

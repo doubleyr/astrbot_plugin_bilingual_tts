@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   addSession, connectionKey, controlsFor, fresh, hasTargets, makePlan, mergeTargets, selectSession, serviceLabel, serviceProfile,
-  audioValues, broadensTargets, clipText, effectiveProfile, sameKeyTarget,
+  audioValues, broadensTargets, effectiveProfile, sameKeyTarget,
   CTTS_PRESETS, missingFields, outputs, serializePlan, sharedModel, suggestPreviewLanguage,
 } from '../views/settings/models.js';
 import { loadState, targetIndex } from '../views/settings/store.js';
 import { builtinVoiceName, builtinVoicesFor } from '../views/settings/presets.js';
-import { buildCatalog } from '../views/settings/tones.js';
+import { buildCatalog, cloneChoice } from '../views/settings/tones.js';
 
 function savedPlan() {
   loadState({ voices: [{ id: 'voice' }], rules: [{ id: 'rule' }] });
@@ -164,27 +164,28 @@ test('plans contain only local choices, with independent score threshold and pro
   }
 });
 
-test('a clip can use its own transcript or the current voice text without borrowing from another voice', () => {
-  loadState({ voices: [{ sample_id: 'clip', sample_text: '别的声音' }] });
-  const draft = { sample_id: 'clip', sample_text: '当前声音' };
-  assert.equal(clipText({ id: 'clip' }, {}), '');
-  assert.equal(clipText({ id: 'clip' }, draft), draft.sample_text);
-  assert.equal(clipText({ id: 'clip', transcript: '' }, draft), '');
-  assert.equal(clipText({ id: 'clip', transcript: '库内原文' }, draft), '库内原文');
+test('creating from a recording only uses the library transcript and leaves existing voices alone', () => {
+  const voice = { sample_id: 'clip', sample_text: '已保存的声音' };
+  const service = { ref: { active_custom_tts_id: 'fish' }, profile: { cloning: 'instant' } };
+  loadState({ voices: [voice], models: [{ id: 'fish', protocol: 'fish_audio' }], audioProfiles: { fish_audio: service.profile } });
+  const choice = transcript => cloneChoice({ id: 'clip', transcript }, service);
+  assert.equal(choice().kind, 'transcript');
+  assert.equal(choice('').tone.sample_text, '');
+  assert.equal(choice('库内原文').tone.sample_text, '库内原文');
+  assert.equal(voice.sample_text, '已保存的声音');
 });
 
-test('preview examples follow the plan until the user edits a script or chooses a language', () => {
-  const draft = { language: '日语', words: '' };
+test('preview examples follow the plan until the user edits the preview text or chooses a language', () => {
+  const draft = { language: '日语', text: '' };
   loadState({ test: draft });
   suggestPreviewLanguage('中文');
   assert.equal(draft.language, '中文');
-  draft.script = { rows: [{ language: '中文', text: '' }] };
   suggestPreviewLanguage('英语');
-  assert.equal(draft.script.rows[0].language, '英语');
-  draft.script.rows[0].text = 'Keep me';
+  assert.equal(draft.language, '英语');
+  draft.text = 'Keep me';
   suggestPreviewLanguage('日语');
-  assert.deepEqual(draft.script.rows[0], { language: '英语', text: 'Keep me' });
-  draft.script.rows[0].text = '';
+  assert.deepEqual(draft, { language: '英语', text: 'Keep me' });
+  draft.text = '';
   draft.languageChosen = true;
   suggestPreviewLanguage('中文');
   assert.equal(draft.language, '英语');

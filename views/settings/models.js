@@ -179,14 +179,10 @@ export function serializePlan(p) {
   };
 }
 
-// A plan may suggest an example for an empty single line, never for a script.
+// Keep user-entered text and explicit language selections when switching plans.
 export function suggestPreviewLanguage(language) {
-  const test = state.test;
-  const rows = test.script?.rows;
-  const line = test.single || (rows?.length === 1 && rows[0]);
-  if (line?.text || line?.languageChosen || test.languageChosen || !languages.includes(language)) return;
-  if (line) line.language = language;
-  test.language = language;
+  const line = state.test;
+  if (!line.text && !line.languageChosen && languages.includes(language)) line.language = language;
 }
 
 // Refresh only the display data. Selections, including unsaved ones and offline
@@ -365,9 +361,6 @@ const isCosy = (v) =>
   controlsFor(v)?.protocol === 'openai' && effectiveProfile(v).cloning === 'instant';
 const cloneProtocol = (d) => (isCosy(d) ? 'cosy' : controlsFor(d)?.protocol);
 const usesText = (p) => ['fish_audio', 'cosy'].includes(p);
-function clipText(item, draft) {
-  return item.transcript ?? (item.id === draft.sample_id ? draft.sample_text || '' : '');
-}
 const ruleFor = (p) => state.rules.find((r) => r.id === p.ruleId);
 const ruleUsers = (r) => state.plans.filter((p) => p.ruleId === r.id);
 
@@ -394,7 +387,6 @@ export {
   uid,
   providerFor,
   connectionName,
-  clipText,
   protocols,
   CTTS_PRESETS,
   isCosy,
