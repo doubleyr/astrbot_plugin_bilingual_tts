@@ -4,6 +4,16 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { openSettings } = require('./settings-fixture.cjs');
 
+async function guideUrl(page) {
+  const href = await page.locator('#about a', { hasText: 'GitHub 说明' }).getAttribute('href');
+  const file = new URL(href);
+  assert.equal(file.origin, 'https://github.com');
+  assert.match(file.pathname, /^\/doubleyr\/astrbot_plugin_bilingual_tts\/blob\/(refactor|[0-9a-f]{40})\/README\.md$/);
+  // CI exercises the installed archive. Its links must point to that exact checkout.
+  if (process.env.GITHUB_SHA) assert.equal(file.pathname.split('/')[4], process.env.GITHUB_SHA);
+  return href;
+}
+
 test('About keeps guides readable offline and links back to each settings page', async t => {
   const page = await openSettings(t, config => {
     window.calls = [];
@@ -21,6 +31,9 @@ test('About keeps guides readable offline and links back to each settings page',
   await about.locator('summary').filter({ hasText: 'Cloudflare Workers' }).click();
   const route = about.getByText('/azure/eastus', { exact: true });
   await route.waitFor();
+  const worker = about.getByRole('link', { name: 'Worker 模板' });
+  assert.equal(await worker.getAttribute('href'), new URL('docs/tts-worker.mjs', await guideUrl(page)).href);
+  assert.ok(await about.locator('dd > code', { hasText: '/fishaudio' }).isVisible());
   await about.locator('details').evaluateAll(topics => topics.forEach(topic => { topic.open = true; }));
   const { outputs } = await import('../views/settings/models.js');
   assert.deepEqual(await about.locator('.output-guide :is(dt, dd)').allTextContents(),
@@ -80,7 +93,7 @@ test('service dialogs isolate pending credentials and external help keeps both d
   await page.click('[data-a=modify]');
   const guide = page.locator('#urlField a.conn-guide-link');
   assert.equal(await guide.getAttribute('target'), '_blank');
-  assert.match(await guide.getAttribute('href'), /\/blob\/main\/README\.md#没有-api语音服务选型$/);
+  assert.equal(await guide.getAttribute('href'), (await guideUrl(page)) + '#没有-api语音服务选型');
   // Intercept the external link without leaving the local test page.
   await page.evaluate(() => document.addEventListener('click', e => {
     if (e.target.closest('.conn-guide-link')) e.preventDefault();

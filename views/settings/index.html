@@ -185,7 +185,7 @@
             <p>直连受限时，可在服务设置中填写 <code>http://</code> 或 <code>https://</code> 代理地址。以下 6 家服务也可通过 Cloudflare Workers 转发。</p>
             <ol>
               <li>在 <a target="_blank" rel="noopener noreferrer" href="https://dash.cloudflare.com/">Cloudflare</a> 打开「Workers 和 Pages → 创建应用程序」，部署 Hello World。</li>
-              <li>在「编辑代码」中粘贴 <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/docs/tts-worker.mjs">Worker 模板</a>并部署。根路径应返回 <code>TTS Worker OK</code>。<code>workers.dev</code> 不可达时可绑定自定义域名。</li>
+              <li>在「编辑代码」中粘贴 <a target="_blank" rel="noopener noreferrer" data-doc="docs/tts-worker.mjs">Worker 模板</a>并部署。根路径应返回 <code>TTS Worker OK</code>。<code>workers.dev</code> 不可达时可绑定自定义域名。</li>
               <li>插件的「API 地址」填 Worker 地址加对应后缀，密钥填在插件里，「代理地址」留空。</li>
             </ol>
             <dl>
@@ -272,7 +272,7 @@
             <p>在 <a target="_blank" rel="noopener noreferrer" href="https://github.com/Soulter/AstrBot">AstrBot</a> 插件管理页上传 <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/releases">ZIP 安装包</a>。从 1.x 升级到 2.x 需要重装并重新配置。卸载时只勾选「同时删除插件配置文件」，保留持久化数据。</p>
           </details>
           <p class="guide-links">
-            <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/README.md">GitHub 说明 ↗</a>
+            <a target="_blank" rel="noopener noreferrer" data-doc="README.md">GitHub 说明 ↗</a>
             <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/CHANGELOG.md">更新日志 ↗</a>
             <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/main/docs/maintenance.md">维护与自测 ↗</a>
             <a target="_blank" rel="noopener noreferrer" href="https://github.com/doubleyr/astrbot_plugin_bilingual_tts/issues">问题反馈 ↗</a>

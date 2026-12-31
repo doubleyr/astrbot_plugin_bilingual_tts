@@ -6,6 +6,7 @@ import {
   copyFieldSelection,
   dialog,
   dismiss,
+  docsRoot,
   esc,
   finish,
   getPlan,
@@ -48,6 +49,10 @@ import {
 import { bounded, bridge } from './bridge.js';
 import { chooseRule, editRule } from './rules.js';
 import { drop } from './drag.js';
+for (const link of document.querySelectorAll('#about a[data-doc]')) {
+  link.href = docsRoot + link.dataset.doc;
+}
+
 // The track is an inert surface. Only a horizontal drag starting on the thumb
 // changes a range. Native inputs retain keyboard and assistive technology support.
 document.addEventListener('pointerdown', (e) => {

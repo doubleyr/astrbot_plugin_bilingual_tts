@@ -52,7 +52,11 @@ def build(output: Path):
     if installed != expected:
         raise SystemExit(f"Unexpected file list: {sorted(installed ^ expected)}")
     for name in sorted(expected):
-        if (plugin / name).read_bytes() != (ROOT / name).read_bytes():
+        content = (ROOT / name).read_bytes()
+        if name == "views/settings/components.js":
+            # .gitattributes expands only the documentation revision in this file.
+            content = content.replace(b"$Format:%H$", commit.encode(), 1)
+        if (plugin / name).read_bytes() != content:
             raise SystemExit(f"Installed file differs from checkout: {name}")
 
     required = {".gitignore", "LICENSE", "main.py", "views/settings/index.html", "_conf_schema.json"}

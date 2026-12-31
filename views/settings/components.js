@@ -1,6 +1,11 @@
 import { state, viewState } from './store.js';
 import { impactedPlans, outputs } from './models.js';
 const $ = (s) => document.querySelector(s);
+// git archive pins the guide and Worker to the installed build. Source checkouts follow refactor.
+const revision = '$Format:%H$';
+const docsRef = /^[0-9a-f]{40}$/.test(revision) ? revision : 'refactor';
+export const docsRoot = `https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/${docsRef}/`;
+
 // Embedded plugin views may only support the synchronous clipboard command.
 export function copyFieldSelection(field) {
   try {

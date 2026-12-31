@@ -110,7 +110,7 @@ cd ../tts-build
 sha256sum -c SHA256SUMS
 ```
 
-脚本从 HEAD 打包，排除 `.github`，用 AstrBot 安装器解压并逐个核对文件。工作流在解压后的 `astrbot_plugin_bilingual_tts` 目录运行上述测试，全部通过才上传单层 ZIP。
+脚本从 HEAD 打包，排除 `.github`，用 AstrBot 安装器解压并逐个核对文件。`git archive` 按 `.gitattributes` 在 `views/settings/components.js` 中填入提交号，使面板里的 README 和 Worker 模板与安装包版本一致。直接运行源码时，这两个链接指向 `refactor`。工作流在解压后的 `astrbot_plugin_bilingual_tts` 目录运行上述测试，全部通过才上传单层 ZIP。
 
 ## 在测试机器人上复核
 
