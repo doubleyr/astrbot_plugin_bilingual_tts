@@ -16,6 +16,7 @@ import weakref
 from collections import Counter
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1396,15 +1397,29 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         manager.discovery._request_json.assert_awaited_once()
         self.assertIn(("title", "新搜索词"), manager.discovery._request_json.await_args.kwargs["params"])
 
-    async def test_search_rechecks_each_connection_before_returning_private_results(self):
+    async def test_host_disabled_before_pagination_invalidates_the_previous_page(self):
+        host = self._host()
+        host["type"] = "fishaudio_tts_api"
+        manager = self._cloning("fish_audio")
+        manager.discovery.discover = AsyncMock()
+        revision = self.catalog.list_tts_providers()[0]["revision"]
+        body = dict(action="discover", source="p:A", host_revision=revision, scope="self", page=2)
+        self.enterContext(patch.object(cloning, "web_request", NS(json=AsyncMock(return_value=body))))
+        self.enterContext(patch.object(cloning, "json_response", lambda result: result))
+        host["enable"] = False
+        self.assertEqual(await manager.api_library(), {"conflict": True})
+        manager.discovery.discover.assert_not_called()
+
+    async def test_search_rechecks_each_connection_on_success_error_and_timeout(self):
         request = NS(json=AsyncMock())
         self.enterContext(patch.object(cloning, "web_request", request))
         self.enterContext(patch.object(cloning, "json_response", lambda result: result))
+        self.enterContext(patch.object(cloning, "error_response", lambda msg, status_code: (msg, status_code)))
         result = {"items": [{"voice": "private-A"}], "next_page": 2}
-
+        changes = ("none", "key", "disabled", "config")
         for source in ("m:voice", "p:A"):
-            for change in ("none", "key", "disabled", "config"):
-                with self.subTest(source=source, change=change):
+            for change, outcome in product(changes, ("success", "401", "timeout", "cancel")):
+                with self.subTest(source=source, change=change, outcome=outcome):
                     host = self._host()
                     host["type"] = "fishaudio_tts_api"
                     manager = self._cloning("fish_audio")
@@ -1415,7 +1430,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
                     direct = source == "m:voice"
                     guard = ({"config_revision": revision["body"]} if direct else
                              {"host_revision": self.catalog.list_tts_providers()[0]["revision"]})
-                    request.json.return_value = dict(action="discover", source=source, scope="self", **guard)
+                    request.json.return_value = dict(action="discover", source=source, scope="self", page=2, **guard)
 
                     async def search(cfg, req):
                         if change == "key":
@@ -1428,11 +1443,26 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
                         elif change == "config":
                             # Only direct connections share the plugin configuration revision.
                             revision["body"] = "other-service-updated"
+                        if outcome == "401":
+                            raise ValueError("鉴权失败（HTTP 401）")
+                        if outcome == "timeout":
+                            raise asyncio.TimeoutError
+                        if outcome == "cancel":
+                            raise asyncio.CancelledError
                         return result
 
                     manager.discovery.discover = AsyncMock(side_effect=search)
                     stale = change in ("key", "disabled") or (direct and change == "config")
-                    self.assertEqual(await manager.api_library(), {"conflict": True} if stale else result)
+                    if outcome == "cancel":
+                        with self.assertRaises(asyncio.CancelledError):
+                            await manager.api_library()
+                    else:
+                        expected = {
+                            "success": result,
+                            "401": ("鉴权失败（HTTP 401）", 400),
+                            "timeout": ("在线请求超时，请检查网络连接或代理设置", 504),
+                        }[outcome]
+                        self.assertEqual(await manager.api_library(), {"conflict": True} if stale else expected)
                     manager.discovery.discover.assert_awaited_once()
 
     async def test_online_preset_requires_its_original_connection_but_manual_ids_do_not(self):

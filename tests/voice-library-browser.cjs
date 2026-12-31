@@ -1106,6 +1106,7 @@ async function openCommunity(t, addResult = { target_changed: true, voice: 'orig
       if (body.action === 'add_shared') return addResult;
       const result = await post(endpoint, body);
       if (body.action !== 'discover') return result;
+      if (body.page === 1 && window.pageError) throw Error(window.pageError);
       if (body.page === 1) return { conflict: true };
       return { items: [{ voice: 'public', name: '社区音色', can_add: true, public_owner_id: 'owner' }],
         has_more: true, next_page: 1 };
@@ -1133,6 +1134,22 @@ test('changing online filters during a query cannot restore results from the pre
   await page.evaluate(() => finishQuery());
   await page.waitForSelector('#onlineSearchBtn:enabled');
   assert.equal(await page.innerText('.online-row strong'), 'ja-female');
+});
+
+test('pagination errors keep the first page and its selection on the same connection', async t => {
+  const page = await openCommunity(t);
+  await page.click('.online-row .option-main');
+  for (const error of ['鉴权失败（HTTP 401）', '在线查询超时']) {
+    await page.evaluate(message => { window.pageError = message; }, error);
+    await page.click('.online-more');
+    await page.waitForSelector('.online-more:enabled');
+    assert.equal(await page.innerText('.tone-error'), error);
+    assert.equal(await page.inputValue('#toneSearch'), '示例词');
+    assert.equal(await page.innerText('.online-row [aria-pressed=true] strong'), '社区音色');
+    assert.equal(await page.innerText('#toneSelected small'), 'public');
+  }
+  await page.click('#toneApply');
+  await page.waitForSelector('#toneDetail h3:has-text("社区音色")');
 });
 
 test('a stale page drops the previous search and directory on a pagination conflict', async t => {
