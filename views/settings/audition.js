@@ -77,7 +77,7 @@ function remember(takes, parts, rows, audio, draft) {
   return take;
 }
 
-function historyRows(takes) {
+function historyRows(takes, gallery) {
   return takes.map((take, i) => `<div class="take-card">
     <button type="button" data-replay="${i}" aria-label="回放 ${esc(take.voice.name)}">
       <span class="take-state">${icon('play')}</span>
@@ -85,7 +85,7 @@ function historyRows(takes) {
       <small class="cut">${esc(take.service)} · ${esc(take.text)}</small></span>
     </button>
     <a class="icon take-download" href="${esc(take.url)}" download="${esc(take.clip.name)}" aria-label="下载试听">${icon('download')}</a>
-    <button type="button" class="icon" data-reuse="${i}" title="用此参数创建声音" aria-label="用此参数创建声音">${icon('plus')}</button>
+    ${gallery ? `<button type="button" class="icon" data-reuse="${i}" title="用此参数创建声音" aria-label="用此参数创建声音">${icon('plus')}</button>` : ''}
   </div>`).join('') || `<small class="empty-takes">${icon('headphones')} 还没有试听记录</small>`;
 }
 
@@ -102,16 +102,17 @@ function scriptFields() {
 
 // One editor for the gallery, the creation form and the plan dialog. Only
 // the gallery can detach the single line into a multi-segment script.
-export function mountAudition(root, { draft, buildVoice, createFrom, title, subtitle }) {
+export function mountAudition(root, { draft, buildVoice, createFrom, title, subtitle, line }) {
   const gallery = !!createFrom;
   const takes = state.test.takes ??= [];
   const script = gallery ? (state.test.script ??= { index: 0, rows: [singleLine()] })
-    : { index: 0, rows: [singleLine()] };
+    : { index: 0, rows: [line || singleLine()] };
   const { rows } = script;
   const get = selector => root.querySelector(selector);
   root.innerHTML = `<div class="listen-body">
     <div class="script-bar"><strong id="${gallery ? 'segmentLabel' : 'dialogLabel'}">${gallery ? '试听台词' : '合成试听'}</strong>
       <small data-count></small>
+      ${line ? '<button type="button" class="link" data-reset-line>恢复预设</button>' : ''}
       ${gallery ? `<button type="button" class="link" id="addPart">${icon('plus')}加一段</button>` :
         `<span class="select-wrap"><select id="language" aria-label="示例语言">${languages.map(l => opt(l, l, l === rows[0].language)).join('')}</select>${icon('down')}</span>`}
     </div>
@@ -135,12 +136,13 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
   ${gallery ? `<section id="takeHistory" aria-label="试听历史">
     <div class="take-heading">${icon('reset')}<strong>试听历史</strong><small></small>
       <button type="button" class="link" id="clearHistory">清空</button></div>
-    <div id="takes"></div></section>` : ''}`;
+    <div id="takes"></div></section>` : line ?
+      '<details class="recent-takes"><summary>最近试听</summary><div data-recent></div></details>' : ''}`;
   const textArea = get('textarea');
   const playBtn = get('.listen-actions .primary');
   const download = get('a[download]');
   const statusEl = get('[role=status]');
-  const tray = get('#takes');
+  const tray = get('#takes, [data-recent]');
   const partPlay = get('#partPlay');
   const phone = matchMedia('(max-width: 860px)');
   const showRegenerate = bindRegenerate(get('.listen-options'), () => generate(false, true));
@@ -153,8 +155,9 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
   };
   const audio = transport(root, render, tell);
   function renderHistory() {
+    if (!tray) return;
+    tray.innerHTML = historyRows(gallery ? takes : takes.slice(0, 5), gallery);
     if (!gallery) return;
-    tray.innerHTML = historyRows(takes);
     get('#clearHistory').hidden = !takes.length;
     get('.take-heading small').textContent = takes.length || '';
   }
@@ -171,6 +174,11 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
     const actionLabel = audio.playing ? '暂停' : audio.paused ? '继续' : action.label;
     playBtn.innerHTML = pending ? '准备中…' : icon(audio.playing ? 'pause' : 'play') + actionLabel;
     showRegenerate(!pending && !many && (action.replay || (voice?.tts_provider_id && audio.take)));
+    if (tray) for (const button of tray.querySelectorAll('[data-replay]')) {
+      const playing = audio.playing && takes[button.dataset.replay] === audio.take;
+      button.setAttribute('aria-pressed', String(playing));
+      button.firstElementChild.innerHTML = icon(playing ? 'pause' : 'play');
+    }
     if (!gallery) return;
     const warning = !action.replay && voice.sample_id ? '上传录音' +
       (usesText(cloneProtocol(voice)) ? '和原文' : '') : '';
@@ -182,11 +190,6 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
     get('.listen-title').title = action.hint;
     for (const button of root.querySelectorAll('[data-language]'))
       button.setAttribute('aria-pressed', String(button.dataset.language === row.language));
-    for (const button of tray.querySelectorAll('[data-replay]')) {
-      const playing = audio.playing && takes[button.dataset.replay] === audio.take;
-      button.setAttribute('aria-pressed', String(playing));
-      button.firstElementChild.innerHTML = icon(playing ? 'pause' : 'play');
-    }
     partPlay.dataset.replay = String(canReplay(voice, row));
     partPlay.textContent = partPlay.dataset.replay === 'true' ? '回放本段' : '试听本段';
     partPlay.disabled = pending || action.disabled;
@@ -272,7 +275,12 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
     tray.onclick = e => {
       const button = e.target.closest('button');
       if (!button || pending) return;
-      if (button.hasAttribute('data-reuse')) return createFrom(takes[button.dataset.reuse].voice);
+      if (button.hasAttribute('data-reuse')) {
+        const { voice } = takes[button.dataset.reuse];
+        if (voice.sample_id && !state.library.some(item => item.mime && item.id === voice.sample_id))
+          return tell('原录音已删除，请重新选择录音。');
+        return createFrom(voice);
+      }
       play(takes[button.dataset.replay]);
     };
     get('#clearHistory').onclick = () => {
@@ -293,6 +301,17 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
     renderHistory();
   } else {
     get('#language').onchange = e => selectLanguage(e.target.value);
+    if (line) {
+      get('[data-reset-line]').onclick = () => {
+        line.text = '';
+        loadPart(0);
+      };
+      tray.onclick = event => {
+        const target = event.target.closest('[data-replay]');
+        if (target && !pending) play(takes[target.dataset.replay]);
+      };
+      renderHistory();
+    }
   }
 
   textArea.oninput = () => {
@@ -331,6 +350,7 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
       step = '拼接';
       const data = parts.length === 1 ? parts[0] : await montage(parts, batch);
       if (!valid()) return;
+      if (line) state.test.editorPreview = line;
       const next = remember(takes, parts, batch, data, voice);
       renderHistory();
       statusEl.textContent = '';

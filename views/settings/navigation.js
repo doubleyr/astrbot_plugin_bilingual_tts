@@ -17,17 +17,16 @@ async function showPage() {
   const id = location.hash.replace(/^#\/?/, '');
   const nextPage = Object.hasOwn(pages, id) ? id : 'plans';
   if (viewState.page === nextPage) return;
-  $('#toneFilters[open]')?.close();
-  const overlay = $('#cloneManager');
-  if (overlay) {
+  // Browser Back unwinds the innermost task before leaving either entry point.
+  const back = viewState.assetBack || viewState.pickerBack || viewState.onlineBack;
+  const filter = $('#toneFilters[open]');
+  if (viewState.libraryBusy || back || filter || (dialog.open &&
+      (viewState.page === 'studio' || viewState.desk || viewState.dialogBack))) {
     location.replace('#/' + viewState.page);
-    if (overlay.dataset.busy !== 'true') overlay.close();
-    return;
-  }
-  if (viewState.page === 'studio' && dialog.open) {
-    // Keep supplier dialogs and their captured drafts together on browser Back.
-    location.replace('#/studio');
-    dismiss();
+    if (viewState.libraryBusy) return;
+    if (back) back();
+    else if (filter) filter.close();
+    else dismiss();
     return;
   }
   if (viewState.page === 'studio') voiceTools?.closeStudio();

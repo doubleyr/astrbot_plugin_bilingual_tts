@@ -1,0 +1,57 @@
+/* A form owns one file or preset. Its parent can be the gallery or a draft. */
+#assetForm { width: min(460px, 100% - 24px); }
+#assetForm .dialog-body,
+.clip-preview,
+.cloud-fields,
+#consentPanel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#assetForm .field, .cloud-fields .field { margin: 0; }
+#assetForm small, .cloud-fields small { line-height: 1.65; }
+#assetForm .action { padding-bottom: max(13px, env(safe-area-inset-bottom)); }
+#assetMessage:empty, #cloudMessage:empty { display: none; }
+#assetMessage, #cloudMessage {
+  color: var(--warn);
+  background: var(--warn-bg);
+  border-radius: var(--r-md);
+  font-size: 13px;
+  line-height: 1.6;
+  padding: 10px 12px;
+}
+.clip-drop {
+  display: grid;
+  justify-items: center;
+  background: var(--tint);
+  color: var(--strong);
+  border: 1px dashed var(--edge);
+  border-radius: var(--r-lg);
+  padding: 20px 8px;
+  white-space: normal;
+}
+.clip-drop svg { width: 28px; height: 28px; margin-bottom: 4px; }
+.clip-drop.over, .clip-drop:hover { background: var(--tint-strong); }
+.clip-preview, .cloud-target {
+  border-radius: var(--r-md);
+  background: var(--field);
+  padding: 12px;
+  gap: 6px;
+}
+.clip-preview audio { width: 100%; min-width: 0; height: 46px; }
+.cloud-target { display: grid; font-size: 13px; }
+.cloud-target strong { color: var(--strong); }
+#consentPanel { gap: 6px; }
+#consentPanel a { color: var(--strong); }
+#consentFile { max-width: 100%; font-size: 13px; }
+#cloudMessage { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+#cloudMessage input { color: var(--ink); }
+#cloudMessage .link { justify-self: start; }
+#cloudCreate { min-height: 40px; }
+@media (max-width: 480px) {
+  #assetForm .dialog-body { padding-inline: 14px; }
+  #assetForm .dialog-title, #assetForm .action { padding-inline: 14px; }
+  #assetForm .action .btn { flex: 1; min-height: 42px; }
+}

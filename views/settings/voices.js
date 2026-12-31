@@ -16,19 +16,19 @@ import { refresh } from './plans.js';
 import { editVoice } from './editor.js';
 import { displayVoice } from './studio.js';
 import { endSample } from './player.js';
-import { directories } from './voice-directory.js';
+import { invalidateDirectory } from './voice-directory.js';
 import { $, confirmRemoval, dialog, esc, icon, optionRow, popup, wave } from './components.js';
 function detachConnection(model, draft) {
   const affected = modelUsers(model);
   state.models = state.models.filter((m) => m.id !== model.id);
-  directories.delete('m:' + model.id);
+  invalidateDirectory('m:' + model.id);
   draft?.drafts?.delete('m:' + model.id);
   const targets = [...affected, ...(draft ? [draft] : [])];
   for (const v of targets) {
     if (v.active_custom_tts_id !== model.id) continue;
     v.active_custom_tts_id = '';
     v.voice_id = '';
-    for (const k of ['sample_id', 'sample_text', 'tone_missing', 'use_default_tone', 'format', 'sample_rate', 'speed', 'volume', 'pitch', 'extra']) delete v[k];
+    for (const k of ['sample_id', 'sample_text', 'tone_missing', 'use_default_tone', 'format', 'sample_rate', 'speed', 'volume', 'pitch', 'extra', 'picker', 'onlineVersion', 'resetAudio']) delete v[k];
   }
   impactedPlans(affected).forEach(refresh);
   flushChanges();
@@ -54,9 +54,8 @@ function deleteVoice(i, back, after = back) {
   };
   confirmRemoval('声音', state.voices[i].name, users, remove, back, after);
 }
-function chooseSound(p) {
+function chooseSound(p, restore) {
   const selected = p.voice;
-  const back = () => chooseSound(p);
   const groups = new Map();
   state.voices.forEach((v, i) => {
     const k = sourceKey(v);
@@ -95,7 +94,17 @@ function chooseSound(p) {
     });
     dialog.querySelector('.empty-library').hidden = !!dialog.querySelector('.voice-group:not([hidden])');
   };
-  $('#create').onclick = () => editVoice(p, undefined, null, back);
+  const body = dialog.querySelector('.dialog-body');
+  if (search && restore) {
+    search.value = restore.query;
+    search.oninput();
+    body.scrollTop = restore.offset;
+  }
+  const returnToPicker = () => {
+    const position = { query: search?.value || '', offset: body.scrollTop };
+    return () => chooseSound(p, position);
+  };
+  $('#create').onclick = () => editVoice(p, undefined, null, returnToPicker());
   dialog.querySelectorAll('[data-voice]').forEach((btn) => {
     const n = Number(btn.dataset.voice),
       row = btn.parentElement;
@@ -111,8 +120,8 @@ function chooseSound(p) {
     const edit = row.querySelector('[data-a=modify]');
     edit.title = '试听与调音 · ' + state.voices[n].name;
     edit.setAttribute('aria-label', edit.title);
-    edit.onclick = () => editVoice(p, n, null, back);
-    row.querySelector('[data-a=removeItem]').onclick = () => deleteVoice(n, back);
+    edit.onclick = () => editVoice(p, n, null, returnToPicker());
+    row.querySelector('[data-a=removeItem]').onclick = () => deleteVoice(n, returnToPicker());
   });
 }
 

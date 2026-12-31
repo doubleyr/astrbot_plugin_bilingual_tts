@@ -324,7 +324,7 @@ test('editing a pending script prevents stale playback and further billed reques
   assert.equal(await page.locator('.take-card').count(), 0);
 });
 
-test('one line follows plan and studio in both directions without changing the voice or billing twice', async t => {
+test('voice drafts leave studio text intact and reuse matching recordings without billing twice', async t => {
   const page = await openSettings(t, previewFixture);
   await page.click('[data-a=audition]');
   await page.selectOption('#language', '日语');
@@ -335,8 +335,10 @@ test('one line follows plan and studio in both directions without changing the v
   await page.click('#dialog .action [data-a=cancel]');
   await page.click('[data-page=studio]');
   await page.click('#myVoices');
-  assert.equal(await page.inputValue('#scriptText'), '按这句原文朗读');
-  assert.equal(await page.innerText('[data-language][aria-pressed=true]'), '日语');
+  assert.equal(await page.inputValue('#scriptText'), '');
+  assert.equal(await page.innerText('[data-language][aria-pressed=true]'), '中文');
+  await page.fill('#scriptText', '按这句原文朗读');
+  await page.click('[data-language=日语]');
   assert.match(await page.innerText('#scriptPlay'), /回放/);
   await page.click('#scriptPlay');
   await page.waitForSelector('#resultDownload[href]');
@@ -352,6 +354,12 @@ test('one line follows plan and studio in both directions without changing the v
   await page.click('[data-a=audition]');
   assert.equal(await page.inputValue('#words'), '第二句');
   assert.equal(await page.inputValue('#language'), '中文');
+  await page.click('.recent-takes summary');
+  await page.click('.recent-takes [data-replay="1"]');
+  assert.equal(await page.inputValue('#words'), '第二句');
+  await page.click('[data-reset-line]');
+  assert.equal(await page.inputValue('#words'), '');
+  await page.fill('#words', '第二句');
   assert.match(await page.innerText('#play'), /回放/);
   await page.click('#play');
   await page.waitForSelector('#download[href]');

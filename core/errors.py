@@ -37,7 +37,7 @@ def preview_error(exc, sample=False):
     if "参考音频不存在" in reason:
         return "参考音频已不可用，请重新选择音色。"
     if "参考音频原文" in reason:
-        return "请在音色管理补充录音原文，再重新选用。"
+        return "请在「克隆音色」中补充录音原文。"
     if "安装 msgpack" in reason:
         return "Fish Audio 即时克隆需要安装 msgpack 依赖。"
     if "安装 edge-tts" in reason:

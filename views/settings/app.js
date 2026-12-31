@@ -128,6 +128,19 @@ function loadData(data) {
   showPage();
   updateNotices();
 }
+$('#retryLibrary').onclick = async () => {
+  const button = $('#retryLibrary');
+  button.disabled = true;
+  try {
+    const { reloadLibrary } = await import('./library-actions.js');
+    if (!await reloadLibrary()) return;
+    viewState.refreshServices?.();
+  } catch {
+    message('音色库仍无法读取，请检查数据目录后重试。');
+  } finally {
+    button.disabled = false;
+  }
+};
 async function init() {
   try {
     if (!bridge) throw Error('请从 AstrBot 侧栏打开设置页');
@@ -152,6 +165,7 @@ async function init() {
 dialog.addEventListener('close', () => {
   if (!dialog.open) {
     voiceTools?.endSample();
+    viewState.desk?.dispose?.();
     dialog.replaceChildren();
     viewState.dialogBack = null;
     viewState.audition?.dispose();
@@ -419,7 +433,7 @@ list.addEventListener('change', (e) => {
   flushChanges();
 });
 document.addEventListener('keydown', (e) => {
-  if ($('#leaveVoice').open) return;
+  if ($('#leaveVoice').open || viewState.assetBack || viewState.onlineBack || viewState.pickerBack) return;
   if (e.target.matches('[data-exact]') && !e.isComposing && e.key === 'Enter') {
     e.target.blur();
     return;
@@ -457,12 +471,13 @@ if (backTopBtn) {
 window.addEventListener('scroll', updateBackTop, { passive: true });
 window.addEventListener('resize', updateBackTop);
 window.addEventListener('beforeunload', (e) => {
-  if (!syncState.allowReload && (dirty() || $('#cloneManager')?.dataset.busy === 'true')) {
+  if (!syncState.allowReload && (dirty() || viewState.libraryBusy)) {
     e.preventDefault();
     e.returnValue = '';
   }
 });
 configureDialogs(() => {
+  viewState.desk?.dispose?.();
   viewState.audition?.dispose();
   viewState.audition = null;
   voiceTools?.endSample();

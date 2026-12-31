@@ -341,3 +341,21 @@ test('unknown services stay editable without enabling preview or erasing their s
   model.protocol = 'edge_tts';
   assert.equal(controlsFor(voice), model);
 });
+
+test('multiple aliases, retained choices and lost services stay distinct by exact service and ID', () => {
+  const services = [{ key: 'm:edge', protocol: 'edge_tts' }];
+  const library = ['甲', '乙', '丙'].map((name, i) => ({
+    id: String(i), voice: 'special', name, source: i < 2 ? 'm:edge' : 'p:edge',
+  }));
+  const hit = { voice: 'special', name: '在线名', language: 'en-US', preview_url: 'sample' };
+  loadState({ voices: [], library });
+  const { tones } = buildCatalog(services, new Map([['m:edge', { current: hit }]]));
+  const rows = tones.filter(t => t.id === 'special');
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows[0].presets, library.slice(0, 2));
+  assert.equal(rows[0].online, hit);
+  assert.match(rows[0].info, /在线名.*乙/);
+  assert.equal(rows[1].orphan, true);
+  assert.equal(rows[1].preview, undefined);
+  assert.deepEqual(rows[1].presets, [library[2]]);
+});

@@ -76,7 +76,7 @@ test('shared services can be tested, edited and removed without touching the tun
   assert.equal(after.voice_plans[0].preset_id, 'one');
   await page.click('#myVoices');
   await page.click('.tone-row[aria-current=true] [data-op=edit]');
-  assert.equal(await page.isDisabled('#toneSelect'), true);
+  assert.equal(await page.isDisabled('#voiceId'), true);
   await page.click('#dialog .action [data-a=cancel]');
   await page.click('[data-page=plans]');
   await page.waitForSelector('#plans');
@@ -118,7 +118,7 @@ test('hosted model overrides are explicit, reversible, and restricted to model f
   await page.click('#myVoices');
   await page.click('.tone-row[aria-current=true] [data-op=edit]');
   assert.equal(await page.inputValue('#speed'), '1.6');
-  await page.click('.voice-advanced summary');
+  await page.click('.voice-format summary');
   assert.equal(await page.inputValue('#audioFormat'), 'opus');
 });
 
@@ -143,18 +143,17 @@ test('a direct model change keeps tuning through an unrelated voice edit and res
   };
   await changeModel('qwen3-tts-flash');
   assert.equal(await page.locator('#speed, #volume, #pitch').count(), 0);
-  await page.click('.voice-advanced summary');
+  await page.click('.voice-format summary');
   assert.equal(await page.inputValue('#audioFormat'), 'wav');
-  await page.click('#toneSelect');
-  await page.fill('#libraryValue', 'second-tone');
-  await page.click('#toneApply');
+  await page.fill('#voiceId', 'second-tone');
+  await page.press('#voiceId', 'Enter');
   await page.click('#saveVoice');
   const { voice_id, format, sample_rate, speed, volume, pitch } = (await lastSave(page)).voice_presets[0];
   assert.deepEqual([voice_id, format, sample_rate, speed, volume, pitch], ['second-tone', 'opus', 24000, 1.6, 7, 3]);
   await changeModel('cosyvoice-v3-flash');
   for (const [key, value] of Object.entries({ speed, volume, pitch }))
     assert.equal(await page.inputValue('#' + key), String(value));
-  await page.click('.voice-advanced summary');
+  await page.click('.voice-format summary');
   assert.equal(await page.inputValue('#audioFormat'), 'opus');
   assert.match(await page.inputValue('#voiceId'), /second-tone/);
   assert.deepEqual(await page.evaluate(() => calls.map(c => c.path)), Array(3).fill('config/save'));
@@ -245,9 +244,8 @@ test('closing a dirty form guards the draft and picking a tone does not save it'
   await page.click('[data-page=studio]');
   await page.click('#myVoices');
   await page.click('.tone-row[aria-current=true] [data-op=edit]');
-  await page.click('#toneSelect');
-  await page.fill('#libraryValue', 'manual-voice');
-  await page.click('#toneApply');
+  await page.fill('#voiceId', 'manual-voice');
+  await page.press('#voiceId', 'Enter');
   assert.equal(await page.evaluate(() => calls.length), 0);
   await page.keyboard.press('Escape');
   await page.waitForSelector('#leaveVoice');

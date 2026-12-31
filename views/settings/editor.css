@@ -1,0 +1,90 @@
+/* The source field stays in the editor on both entry paths. */
+.voice-format summary small { margin-left: auto; font-weight: 400; }
+.voice-format .audio-pair { margin-top: 12px; }
+.voice-advanced:not(:has(.extra-field[aria-disabled=false])) { display: none; }
+.voice-tuning .source-label strong { font-size: 15px; }
+#resetTuning { font-size: 13px; }
+.source-picker, #recordingField, #recordingOptions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.source-input { position: relative; }
+#voiceId[role=combobox] { padding-right: 40px; }
+#sourceToggle { position: absolute; right: 3px; top: 3px; }
+#voiceId[aria-expanded=true] + #sourceToggle svg { transform: rotate(180deg); }
+#sourceStatus { line-height: 1.55; color: var(--strong); }
+#sourceStatus:empty, #recordingOptions:empty, .source-actions:empty { display: none; }
+.source-picker:has(#voiceId[aria-invalid=true]) #sourceStatus { color: var(--warn); }
+#useTypedId, #sourceConnect { justify-self: start; }
+#sourceMenu {
+  border: 1px solid var(--border);
+  background: var(--paper);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+#sourceGroups {
+  display: flex;
+  flex-wrap: wrap;
+  max-height: 90px;
+  overflow-y: auto;
+  gap: 4px;
+  padding: 7px;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--line);
+}
+#sourceGroups button { padding: 6px 10px; border-radius: var(--r-sm); font-size: 13px; color: var(--dim); }
+#sourceGroups [aria-pressed=true], #sourceList .focused {
+  color: var(--strong);
+  background: var(--tint);
+}
+#sourceList {
+  padding: 5px;
+  max-height: clamp(115px, 27dvh, 240px);
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  overflow-y: auto;
+}
+#sourceList [role=option] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  width: 100%;
+  min-height: 46px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#sourceList [aria-selected=true] { color: var(--strong); }
+#sourceList [role=option]:hover { background: var(--field); }
+#sourceList > small { display: block; padding: 10px; }
+#sourceList strong { font-size: 13.5px; font-weight: 550; }
+#sourceList small { font-weight: 400; }
+.source-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.source-actions .link { font-size: 13px; min-height: 34px; }
+#sourceMenu .source-actions { padding: 4px 8px; border-top: 1px solid var(--line); }
+#sourceOnline, #saveToRecording { margin-left: auto; }
+#voiceTranscript { resize: vertical; min-height: 70px; }
+#recordingOptions .source-actions small { flex: 1 1 8em; }
+#dialog:has(#editorOnline) #error { display: none; }
+@media (max-width: 860px) {
+  #dialog:has(#editorOnline) {
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+    border: none;
+    border-radius: 0;
+  }
+  #dialog:has(#editorOnline) > .dialog-body { flex: 1; }
+  #sourceGroups button, .source-actions .link { min-height: 38px; }
+}
+@media (max-width: 380px) {
+  #toneMode button { padding-inline: 7px; }
+  #voiceId { font-size: 13px; padding-left: 8px; }
+  #voiceId[role=combobox] { padding-right: 35px; }
+  .voice-identity .source-label { gap: 4px; }
+}

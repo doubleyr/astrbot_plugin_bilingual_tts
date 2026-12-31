@@ -92,10 +92,8 @@ for (const [protocol, model] of [['fish_audio', 's1'], ['openai', 'FunAudioLLM/C
     await page.click('[data-page=studio]');
     await page.click('#myVoices');
     await page.click('.tone-row[aria-current=true] [data-op=edit]');
-    await page.click('#toneSelect');
-    await page.click('#clips');
-    await page.click('[data-kind=custom] .option-main');
-    await page.click('#toneApply');
+    await page.click('#toneMode [data-kind=clip]');
+    await page.selectOption('#voiceRecording', sample);
     assert.equal(await page.innerText('#voiceRecording option:checked'), '原录音 · 即时克隆');
     assert.equal(await page.evaluate(() => saves.length), 0);
     await page.click('#saveVoice');
@@ -161,10 +159,8 @@ test('audition and cancel leave the voice alone; saving updates the same voice o
   await page.click('article:not(.open) .name');
   await page.click('article.open [data-a=audition]');
   assert.equal(await page.inputValue('#speed'), '0.85');
-  await page.click('#toneSelect');
-  await page.click('#tones');
-  await page.fill('#libraryValue', 'shared-tone');
-  await page.click('#toneApply');
+  await page.click('#toneMode [data-kind=id]');
+  await page.fill('#voiceId', 'shared-tone');
   await page.fill('#speed', '0.9');
   await page.click(accept);
   const second = await saved(page);
@@ -237,9 +233,7 @@ test('adding a voice explicitly selects a separate item only for the current pla
   await page.click('#create');
   await page.click('#dialog [data-api="0"]');
   await page.fill('#voice-name', '独立声音');
-  await page.click('#toneSelect');
-  await page.fill('#libraryValue', 'new-tone');
-  await page.click('#toneApply');
+  await page.fill('#voiceId', 'new-tone');
   await page.click(accept);
   const { voice_presets, voice_plans: [mine, other] } = await saved(page);
   assert.equal(voice_presets.length, 2);
@@ -483,4 +477,175 @@ test('queued hosted edits both keep the original ID, preferences and plan bindin
   assert.deepEqual(second.voice_presets, [{ ...original, name: '更新此声音' }]);
   assert.deepEqual(first.voice_plans.map(p => p.preset_id), [original.id, original.id]);
   assert.deepEqual(second.voice_plans, first.voice_plans);
+});
+
+test('source choices resolve unique names, isolate aliases and require explicit selection for ambiguous input', async t => {
+  const page = await openSettings(t, { prepare(fixture) {
+    fixture.config.custom_tts_models.push({ id: 'edge', name: 'Edge', protocol: 'edge_tts', model: 'edge-tts' });
+    fixture.audio_profiles.edge_tts = { formats: ['mp3'], rates: [0] };
+    fixture.library.push(
+      { id: 'a', source: 'm:edge', voice: 'id-x', name: '广播' },
+      { id: 'b', source: 'm:edge', voice: 'id-x', name: '播音' },
+      { id: 'c', source: 'm:edge', voice: 'id-y', name: '广播' },
+      { id: 'd', source: 'm:service', voice: 'fish-id', name: '晓晓' },
+    );
+  } });
+  await page.click('[data-a=voices]');
+  await page.click('#create');
+  await page.click('#dialog [data-api="1"]');
+  assert.equal(await page.getAttribute('#voiceId', 'role'), 'combobox');
+  await page.fill('#voiceId', '广播');
+  assert.equal(await page.locator('#sourceList [role=option]').count(), 2);
+  assert.equal(await page.isDisabled('#play'), true);
+  await page.click(accept);
+  assert.match(await page.innerText('#error'), /请选择对应音色/);
+  assert.equal(await page.evaluate(() => saves.length), 0);
+  await page.fill('#voiceId', '播音');
+  assert.match(await page.innerText('#sourceStatus'), /已匹配 · 播音 · id-x/);
+  await page.press('#voiceId', 'ArrowDown');
+  assert.equal(await page.inputValue('#voiceId'), '播音');
+  await page.press('#voiceId', 'Enter');
+  assert.equal(await page.inputValue('#voiceId'), 'id-x');
+  assert.equal(await page.isVisible('#sourceMenu'), false);
+  await page.fill('#voiceId', '播');
+  await page.press('#voiceId', 'Escape');
+  assert.equal(await page.inputValue('#voiceId'), 'id-x');
+  await page.fill('#voiceId', '广播');
+  await page.click('#useTypedId');
+  assert.match(await page.innerText('#sourceStatus'), /将使用此 ID · 广播/);
+  await page.click('#sourceToggle');
+  await page.click('#toneDefault');
+  await page.click('#play');
+  await page.waitForSelector('#download');
+  assert.equal(await page.evaluate(() => previews[0].voice_options.voice_id), '');
+  await page.locator('#voiceId').evaluate(input => {
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    input.value = '晓晓';
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+  });
+  assert.match(await page.innerText('#sourceStatus'), /服务默认/);
+  await page.dispatchEvent('#voiceId', 'compositionend');
+  assert.match(await page.innerText('#sourceStatus'), /已匹配 · 晓晓 · zh-CN-XiaoxiaoNeural/);
+  await page.click(accept);
+  const result = await saved(page);
+  const next = result.voice_presets[1];
+  assert.equal(next.voice_id, 'zh-CN-XiaoxiaoNeural');
+  assert.equal(next.use_default_tone, undefined);
+  assert.equal(next.sample_id, undefined);
+  assert.deepEqual(result.voice_plans.map(p => p.preset_id), [next.id, voice.id]);
+  assert.deepEqual(await page.evaluate(() => [previews.length, saves.length]), [1, 1]);
+});
+
+test('recording transcripts, single-line scripts and tuning survive service switches and reset independently', async t => {
+  const page = await openSettings(t, { mobile: true, prepare(config) {
+    config.library[0].transcript = '库内原文';
+    config.library.push({ id: 'second', name: '另一段', transcript: '另一段原文', mime: 'audio/mpeg' });
+    config.extra_schemas = { fish_audio: [{ key: 'temperature', type: 'float', label: '温度', step: 0.1 }] };
+    config.config.custom_tts_models.push({ id: 'mimo', name: '小米', protocol: 'mimo', model: 'mimo' });
+    config.audio_profiles.mimo = { formats: ['wav'], rates: [0], cloning: 'instant' };
+  } });
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.click('[data-a=audition]');
+  assert.equal(await page.inputValue('#voiceTranscript'), voice.sample_text);
+  await page.fill('#voice-name', '新的旁白');
+  await page.fill('#words', '只在当前草稿试听');
+  await page.fill('#voiceTranscript', '');
+  await page.selectOption('#voiceRecording', 'second');
+  assert.equal(await page.inputValue('#voiceTranscript'), '另一段原文');
+  await page.fill('#voiceTranscript', '新稿');
+  await page.selectOption('#voiceRecording', sample);
+  assert.equal(await page.inputValue('#voiceTranscript'), '');
+  await page.click(accept);
+  assert.match(await page.innerText('#error'), /请填写录音原文/);
+  await page.selectOption('#voiceRecording', 'second');
+  await page.click('.voice-advanced summary');
+  await page.fill('#extra-temperature', '0.8');
+  await page.click('#model');
+  await page.click('[data-conn="m:mimo"]');
+  assert.equal(await page.isVisible('#voiceTranscript'), false);
+  await page.fill('#words', '小米台词');
+  await page.click('#play');
+  await page.waitForSelector('#download');
+  assert.equal(await page.evaluate(() => previews[0].voice_options.sample_text), undefined);
+  await page.click('#model');
+  await page.click('[data-conn="m:service"]');
+  assert.equal(await page.inputValue('#voiceTranscript'), '新稿');
+  assert.equal(await page.inputValue('#words'), '只在当前草稿试听');
+  assert.equal(await page.inputValue('#volume'), '-2');
+  await page.click('#resetTuning');
+  assert.equal(await page.inputValue('#voice-name'), '新的旁白');
+  assert.match(await page.innerText('.voice-format summary'), /MP3 · 自动/);
+  assert.equal(await page.inputValue('#extra-temperature'), '0.8');
+  assert.equal(await page.inputValue('#voiceTranscript'), '新稿');
+  assert.equal(await page.evaluate(() => saves.length), 0);
+  assert.ok(await page.locator('#dialog .dialog-body').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await page.click(accept);
+  const result = await saved(page);
+  assert.deepEqual(result.voice_presets, [{
+    ...voice, name: '新的旁白', sample_id: 'second', sample_text: '新稿',
+    speed: 1, volume: 0, format: 'mp3', sample_rate: 0, extra: { temperature: 0.8 },
+  }]);
+});
+
+test('an editor import, transcript save and cloud creation each require a separate action', async t => {
+  const page = await openSettings(t, { prepare(config) {
+    config.config.custom_tts_models.push({ id: 'cloud', name: '云端', protocol: 'minimax', model: 's' });
+    config.audio_profiles.minimax = { formats: ['mp3'], rates: [0], cloning: 'cloud' };
+  } });
+  await page.evaluate(async () => {
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    const { library } = await api.apiGet('config');
+    window.writes = [];
+    api.apiPost = async (path, body) => {
+      if (path !== 'library') return post(path, body);
+      writes.push([body.action, body.id, body.text]);
+      if (body.action === 'upload') {
+        library.push({ id: 'uploaded', name: body.name, mime: 'audio/wav' });
+        return { items: structuredClone(library), id: 'uploaded' };
+      }
+      if (body.action === 'transcript') library.find(item => item.id === body.id).transcript = body.text;
+      if (body.action === 'read') {
+        const header = atob('UklGRiTuAgBXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQDuAgA=');
+        return { audio: btoa(header + '\0'.repeat(192000)), mime: 'audio/wav' };
+      }
+      if (body.action === 'clone') {
+        library.push({ id: 'saved', source: body.source, name: '新预设', voice: 'cloud-id' });
+        return { items: structuredClone(library), voice: 'cloud-id' };
+      }
+      return { items: structuredClone(library) };
+    };
+  });
+  await page.click('[data-a=audition]');
+  await page.fill('#voice-name', '正在编辑');
+  await page.selectOption('#voiceRecording', 'import');
+  await page.click('#assetCancel');
+  assert.equal(await page.inputValue('#voiceRecording'), sample);
+  await page.selectOption('#voiceRecording', 'import');
+  await page.setInputFiles('#clipInput', { name: 'voice.wav', mimeType: 'audio/wav',
+    buffer: Buffer.from('UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==', 'base64') });
+  await page.fill('#clipName', '新录音');
+  await page.fill('#clipTranscript', '库内原文');
+  assert.equal(await page.evaluate(() => writes.length), 0);
+  await page.click('#uploadClip');
+  await page.waitForSelector('#assetForm', { state: 'detached' });
+  assert.equal(await page.inputValue('#voiceRecording'), 'uploaded');
+  assert.equal(await page.inputValue('#voiceTranscript'), '库内原文');
+  await page.fill('#voiceTranscript', '补写原文');
+  await page.click('#saveToRecording');
+  await page.waitForSelector('#recordingOptions [role=status]:has-text("已保存")');
+  await page.click('#model');
+  await page.click('[data-conn="m:cloud"]');
+  assert.equal(await page.inputValue('#voiceRecording'), 'uploaded');
+  await page.click(accept);
+  assert.match(await page.innerText('#error'), /创建云端音色/);
+  assert.deepEqual(await page.evaluate(() => writes), [
+    ['upload', undefined, undefined], ['transcript', 'uploaded', '库内原文'], ['transcript', 'uploaded', '补写原文'],
+  ]);
+  await page.click('#cloudCreate');
+  await page.waitForSelector('#voiceId:visible');
+  assert.equal(await page.inputValue('#voiceId'), 'cloud-id');
+  assert.equal(await page.inputValue('#voice-name'), '正在编辑');
+  await page.click(cancel);
+  assert.deepEqual(await page.evaluate(() => [saves.length, previews.length, ...writes.slice(3)]),
+    [0, 0, ['read', 'uploaded', undefined], ['clone', 'uploaded', undefined]]);
 });

@@ -43,13 +43,14 @@ function matchesFilters(row, f) {
     if (f.language && !row.languages.includes(f.language) || f.gender && row.gender !== f.gender ||
         f.audio && !row.preview || f.used && !row.family.length) return false;
   }
+  if (f.source === 'orphan') return row.orphan;
   return !!row.clip || !f.source || row.service?.key === f.source;
 }
 
 // Only explicit choices can relax filters. Keep each condition that still fits.
 export function revealRow(tab, view, row, source) {
   view.selection = row.key;
-  view.query = '';
+  if (!matchesRow(row, { ...view, filters: initial() })) view.query = '';
   view.scroll = 0;
   // A recording can match a filter on another service. Reveal the one used for this upload.
   const choice = row.bindings?.find(b => b.service.key === source);

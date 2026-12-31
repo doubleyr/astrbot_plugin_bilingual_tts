@@ -146,3 +146,13 @@
   #dockToggle { width: 28px; }
   #scriptPlay { padding-inline: 6px; min-width: 79px; }
 }
+
+.sample-controls { display: flex; min-width: 0; align-items: center; gap: 10px; }
+.sample-controls .sample-play { height: 38px; font-size: 13px; padding-inline: 12px; }
+.sample-play svg { fill: currentColor; stroke: none; width: 14px; }
+.sample-controls .preview-wave { flex: 1; gap: 6px; height: 40px; }
+.sample-controls .preview-wave > div { height: 32px; }
+.sample-controls .preview-wave small { font-size: 11px; }
+.recent-takes { margin-top: 10px; }
+.recent-takes summary { color: var(--strong); cursor: pointer; font-size: 13px; }
+.recent-takes .take-card { min-height: 50px; }

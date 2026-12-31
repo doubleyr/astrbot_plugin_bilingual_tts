@@ -204,7 +204,7 @@ async function flushChanges() {
       const previous = state.providers;
       updateProviders(result.tts_providers);
       viewState.desk?.refreshHost?.();
-      if (JSON.stringify(previous) !== JSON.stringify(state.providers)) viewState.refreshServices?.();
+      if (JSON.stringify(previous) !== JSON.stringify(state.providers)) viewState.refreshServices?.(previous);
     }
     // An API key entered in this tab is only needed until the server acknowledges it.
     for (const m of sent.custom_tts_models) {

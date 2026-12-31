@@ -13,9 +13,6 @@
   padding: 12px 14px;
   margin-bottom: 14px;
 }
-#cloneManager .connection {
-  margin-bottom: 0;
-}
 .connection small { font-weight: 400; overflow-wrap: anywhere; line-height: 1.55; }
 .connection .sound { gap: 6px; }
 .source-label {
@@ -258,7 +255,7 @@
   justify-content: space-between;
   gap: 12px;
 }
-.tone-tabs { min-height: 57px; border-bottom: 1px solid var(--line); gap: 26px; font-size: 16px; }
+.tone-tabs { justify-content: flex-start; min-height: 57px; border-bottom: 1px solid var(--line); gap: 26px; font-size: 16px; }
 .tone-tabs > button[aria-pressed] {
   min-height: 57px;
   color: var(--dim);
@@ -437,4 +434,64 @@
   .tone-row svg, .tone-tabs > button svg, .studio-tabs svg, .tone-pick > span small { display: none; }
   .tone-tabs { gap: 12px; }
   .tone-tabs .btn { padding-inline: 7px; font-size: 12px; }
+}
+
+/* Local actions stay next to the recording or specific alias they affect. */
+.recording-drop {
+  width: 100%;
+  margin: 14px 0 0;
+  min-height: 62px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 12px;
+  border: 1px dashed color-mix(in srgb, var(--brand) 42%, var(--line));
+  border-radius: var(--r-md);
+  color: var(--strong);
+  background: color-mix(in srgb, var(--tint) 50%, var(--paper));
+}
+.recording-drop small { margin-left: auto; font-size: 12px; font-weight: 400; }
+.recording-drop:hover, .recording-drop.dragging { background: var(--tint); border-color: var(--brand); }
+.tone-info [data-sample] { margin-top: 12px; }
+.tone-info .tone-tools { flex-wrap: wrap; }
+.asset-line { display: flex; gap: 10px; margin-top: 6px; font-size: 13px; align-items: center; }
+.asset-line > small { flex: none; }
+.asset-menu { margin-left: auto; position: relative; }
+.asset-menu summary {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  min-height: 34px;
+  color: var(--strong);
+  cursor: pointer;
+  white-space: nowrap;
+  list-style: none;
+}
+.asset-menu summary::-webkit-details-marker { display: none; }
+.asset-menu svg { width: 15px; }
+.asset-menu[open] summary svg { transform: rotate(180deg); }
+.asset-menu > div {
+  position: absolute;
+  right: 0;
+  z-index: 2;
+  display: grid;
+  gap: 4px;
+  padding: 6px 10px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow);
+}
+.asset-menu .link { justify-content: flex-start; min-height: 36px; white-space: nowrap; }
+.transcript { margin-top: 12px; padding: 9px 12px; font-size: 14px; background: var(--field); border-radius: var(--r-md); }
+.transcript p { margin: 3px 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 112px; overflow-y: auto; }
+.clone-options { font-size: 14px; }
+.clone-options select { width: 100%; }
+[data-analysis]:not(:empty) { display: block; margin-top: 8px; overflow-wrap: anywhere; line-height: 1.6; }
+@media (max-width: 860px) {
+  #dialog:has(.tone-sheet) { margin: auto 0 0; width: 100%; max-width: 100%; border-radius: 18px 18px 0 0; max-height: 88dvh; }
+  .tone-sheet { padding-bottom: max(36px, env(safe-area-inset-bottom)); }
+  .recording-drop { margin-top: 10px; min-height: 46px; font-size: 13px; padding: 8px; }
+  .recording-drop small { font-size: 11px; }
 }

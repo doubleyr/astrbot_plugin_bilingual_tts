@@ -58,17 +58,27 @@ export function buildCatalog(services, remote) {
     tone.bindings = services.map(service => ({ service, ...cloneChoice(tone.clip, service) }));
     byKey.set(tone.key, tone);
   }
-  const groups = services.map(service => {
+  const presets = new Map();
+  const missing = new Map();
+  for (const item of state.library) {
+    if (!item.voice || item.mime) continue;
+    const key = toneKey(item.source, item.voice);
+    if (!presets.has(key)) presets.set(key, []);
+    presets.get(key).push(item);
+    if (!services.some(service => service.key === item.source))
+      missing.set(item.source, { key: item.source, name: '失效服务', orphan: true });
+  }
+  const groups = [...services, ...missing.values()].map(service => {
     const { key: source, protocol, model, base } = service;
-    const { items: online = [], current } = remote.get(source) || {};
+    const { items: online = [], current } = !service.orphan && remote.get(source) || {};
     const onlineById = new Map(online.map(item => [item.voice, item]));
-    const saved = state.library.filter(t => t.source === source && t.voice);
-    const builtin = builtinVoicesFor(protocol, model, base);
+    const saved = state.library.filter(t => !t.mime && t.source === source && t.voice);
+    const builtin = service.orphan ? [] : builtinVoicesFor(protocol, model, base);
     const official = new Map(builtin.map(item => [item.voice, item]));
-    const referenced = state.voices.filter(v => sourceKey(v) === source && v.voice_id)
+    const referenced = service.orphan ? [] : state.voices.filter(v => sourceKey(v) === source && v.voice_id)
       .map(v => ({ voice: v.voice_id }));
     const rows = [...saved, ...builtin, ...online, ...referenced];
-    // The active tone can still be auditioned without appearing in unrelated results.
+    // Keep an explicitly chosen online tone reachable after later searches.
     const retained = current && !onlineById.has(current.voice) ? current : null;
     if (retained) {
       onlineById.set(retained.voice, retained);
@@ -83,13 +93,16 @@ export function buildCatalog(services, remote) {
       const hit = onlineById.get(id);
       const name = item.builtin ? item.name.split(' · ')[0] : item.name || hit?.name || id;
       const { languages, gender } = toneMetadata(protocol, preset, hit);
+      const aliases = presets.get(key) || [];
       const tone = {
-        key, name, id, service, preset: item.source === source ? item : null, family: [], preview: hit?.preview_url,
-        info: [preset?.name, preset?.tag, preset?.meta, hit?.desc, ...languages, gender].filter(Boolean).join(' '),
+        key, name, id, service, preset: aliases[0] || null, presets: aliases,
+        builtin: preset, online: hit, orphan: !!service.orphan, family: [], preview: hit?.preview_url,
+        info: [preset?.name, preset?.tag, preset?.meta, hit?.name, hit?.desc, hit?.language,
+          ...aliases.map(t => t.name), ...languages, gender].filter(Boolean).join(' '),
         languages, gender,
       };
       byKey.set(key, tone);
-      if (item !== retained) items.push(tone);
+      items.push(tone);
     }
     return items;
   });

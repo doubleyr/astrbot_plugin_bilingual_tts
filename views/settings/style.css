@@ -425,8 +425,7 @@ nav svg { width: 16px; height: 16px; }
   to { opacity: 1; transform: translateY(0); }
 }
 
-.workspace > section > .heading,
-#cloneManager > .heading {
+.workspace > section > .heading {
   display: flex;
   align-items: center;
   justify-content: space-between;

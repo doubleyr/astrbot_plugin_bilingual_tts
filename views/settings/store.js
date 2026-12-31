@@ -23,13 +23,18 @@ export const syncState = {
   confirmedEnable: null,
   pendingVoiceSave: null,
 };
+// A service update can affect the draft, a directory and an open asset form.
+export const connectionChecks = new Set();
 export const viewState = {
   page: '',
   dialogBack: undefined,
   dockExpanded: false,
   refreshServices: null,
   refreshTones: null,
-  checkLibraryConnection: null,
+  pickerBack: null,
+  onlineBack: null,
+  assetBack: null,
+  libraryBusy: false,
   audition: null,
   desk: null,
   generation: 0,

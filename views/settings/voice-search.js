@@ -8,7 +8,9 @@ export function matchesVoice(v, term) {
   if (!term) return true;
   const model = modelFor(v);
   const protocol = controlsFor(v)?.protocol;
-  return [v.name, v.voice_id, toneName(v), serviceLabel(v), model && connectionName(model), protocol, protocols[protocol]]
+  const source = sourceKey(v);
+  const aliases = v.voice_id ? state.library.filter(t => t.source === source && t.voice === v.voice_id).map(t => t.name) : [];
+  return [v.name, v.voice_id, ...aliases, toneName(v), serviceLabel(v), model && connectionName(model), protocol, protocols[protocol]]
     .some(value => String(value ?? '').toLowerCase().includes(term));
 }
 
