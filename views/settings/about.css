@@ -60,6 +60,7 @@
   background: var(--field);
   white-space: pre-wrap;
 }
+#workerCode { display: block; margin-top: 12px; font: 12px/1.5 monospace; }
 #about ol { counter-reset: step; list-style: none; padding: 0; }
 #about ol li { position: relative; padding-left: 34px; }
 #about ol li::before {

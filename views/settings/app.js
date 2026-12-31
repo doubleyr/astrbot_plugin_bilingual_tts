@@ -161,6 +161,16 @@ dialog.addEventListener('close', () => {
     updateBackTop();
   }
 });
+async function copyWorkerCode(button) {
+  const field = $('#workerCode');
+  try {
+    await navigator.clipboard.writeText(field.value);
+  } catch {
+    if (!copyFieldSelection(field)) return message('请手动复制 Worker 代码');
+    button.focus({ preventScroll: true });
+  }
+  message('Worker 代码已复制');
+}
 async function copyWorkerPrompt() {
   const code = $('#workerPrompt');
   try {
@@ -248,6 +258,7 @@ document.addEventListener('click', (e) => {
   const p = getPlan(btn.closest('article')?.dataset.id),
     a = btn.dataset.a;
   if (a === 'cancel') return dismiss();
+  if (a === 'copyWorkerCode') return copyWorkerCode(btn);
   if (a === 'copyWorkerPrompt') return copyWorkerPrompt();
   if (a === 'retry' && syncState.conflict) {
     // Do not destroy a voice editor's unsaved controls while explaining a conflict.
