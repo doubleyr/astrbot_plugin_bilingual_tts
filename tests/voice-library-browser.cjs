@@ -1286,6 +1286,102 @@ test('a hosted connection update clears the open online choice before it can be 
   assert.equal(await page.evaluate(() => calls.filter(c => c.body.action === 'discover').length), 1);
 });
 
+async function privateHostedTone(t) {
+  const page = await openSettings(t, fixture, false, config => {
+    config.tts_providers = [{ id: 'host', protocol: 'fish_audio', model: 's1', revision: 'A' }];
+    config.audio_profiles.fish_audio = { formats: ['mp3'], rates: [0], cloning: 'instant' };
+    config.library = [{ id: 'local', source: 'p:host', voice: 'saved', name: '本地预设' }];
+  });
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, get = api.apiGet, post = api.apiPost;
+    window.revision = 'A';
+    api.apiGet = async (endpoint, body) => {
+      const config = await get(endpoint, body);
+      calls.push({ endpoint, body: { ...body, revision } });
+      if (body?.providers_only) config.tts_providers[0].revision = revision;
+      return config;
+    };
+    api.apiPost = async (endpoint, body) => {
+      const result = await post(endpoint, body);
+      if (body.action !== 'discover') return result;
+      return { items: body.scope === 'self' ? [{ voice: 'private-A', name: '私有音色 A' }] : [] };
+    };
+  });
+  await page.click('[data-page=studio]');
+  await searchDirectory(page, 'p:host');
+  await page.waitForSelector('#onlineSearchBtn:enabled');
+  await page.selectOption('#onlineScope', 'self');
+  await page.click('.online-row .option-main');
+  await page.click('#toneApply');
+  await page.waitForSelector('#toneDetail h3:has-text("私有音色 A")');
+  const requests = () => page.evaluate(() => calls.map(({ endpoint, body }) =>
+    endpoint === 'tts/preview' ? [endpoint, body.tts_provider_id, body.voice_options.host_revision, body.voice_options.voice_id]
+      : [endpoint, body.action || body.providers_only, body.host_revision || body.revision]));
+  const expected = [['library', 'discover', 'A'], ['library', 'discover', 'A']];
+  // Only the next providers_only lookup can observe B. No directory refresh or save.
+  const replaceHost = () => page.evaluate(() => { window.revision = 'B'; });
+  return { page, requests, expected, replaceHost };
+}
+
+for (const regenerate of [false, true]) {
+  test('a live revision check protects a private hosted tone on ' + (regenerate ? 'regeneration' : 'first synthesis'), async t => {
+    const { page, requests, expected, replaceHost } = await privateHostedTone(t);
+    let cached;
+    if (regenerate) {
+      await page.click('#scriptPlay');
+      await page.waitForSelector('#scriptPlay:has-text("回放")');
+      cached = await page.getAttribute('.take-download', 'href');
+      expected.push(['config', '1', 'A'], ['tts/preview', 'host', 'A', 'private-A']);
+    }
+    await replaceHost();
+    await page.click('#scriptPlay');
+    if (regenerate) {
+      await page.waitForSelector('#scriptPlay:has-text("回放")');
+      await page.click('.preview-regenerate summary');
+      assert.deepEqual(await requests(), expected);
+      await page.click('.preview-regenerate button');
+    }
+    await page.waitForFunction(() => !document.querySelector('#scriptPlay[aria-busy=true]'));
+    expected.push(['config', '1', 'B']);
+    assert.deepEqual(await requests(), expected);
+    assert.equal(await page.locator('.tone-row[aria-current=true], #toneDetail #scriptPlay:enabled').count(), 0);
+    if (regenerate) {
+      await page.click('.tone-pick:has-text("本地预设")');
+      await page.click('#takes [data-replay]');
+      assert.match(cached, /^blob:/);
+      assert.equal(await page.getAttribute('#resultDownload', 'href'), cached);
+      const download = page.waitForEvent('download');
+      await page.click('#takes .take-download');
+      assert.equal(await (await download).failure(), null);
+      assert.deepEqual(await requests(), expected);
+    }
+  });
+}
+
+test('a live revision check clears a private hosted ID from the editor before preview or save', async t => {
+  const { page, requests, expected, replaceHost } = await privateHostedTone(t);
+  await page.click('#toneDetail [data-op=edit]');
+  const service = await page.innerText('#model');
+  assert.equal(await page.inputValue('#voiceId'), 'private-A');
+  await replaceHost();
+  await page.click('#play');
+  await page.waitForFunction(() => !document.querySelector('#play[aria-busy=true]'));
+  expected.push(['config', '1', 'B']);
+  assert.deepEqual(await requests(), expected);
+  assert.match(await page.innerText('#error'), /已失效/);
+  assert.equal(await page.innerText('#model'), service);
+  assert.equal(await page.inputValue('#voiceId'), '');
+  assert.equal(await page.isDisabled('#play'), true);
+  await page.click('#saveVoice');
+  assert.equal(await page.isVisible('#voiceId'), true);
+  assert.match(await page.innerText('#error'), /选择有效音色/);
+  assert.deepEqual(await requests(), expected);
+  await page.click('#dialog .action [data-a=cancel]');
+  await page.waitForSelector('#toneDetail .catalog-empty');
+  assert.equal(await page.locator('.tone-row[aria-current=true]').count(), 0);
+  assert.doesNotMatch(await page.innerText('#toneRows'), /私有音色 A|private-A/);
+});
+
 test('a replaced host revokes the outer audition but keeps a different directory and cached audio usable', async t => {
   const page = await openSettings(t, fixture, false, config => {
     const fish = { id: 'direct', protocol: 'fish_audio', model: 'model' };

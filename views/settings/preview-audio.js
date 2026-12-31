@@ -1,16 +1,30 @@
 import { bounded, bridge } from './bridge.js';
 import { audioValues, effectiveProfile, modelFor, playbackVolume, providerFor, serviceProfile } from './models.js';
 import { state } from './store.js';
+import { onlineOriginFor } from './tones.js';
+import { directories } from './voice-directory.js';
 
 export const example = row => state.samples[row.language] || state.samples.中文 || '';
 export const spoken = row => row.text.trim() || example(row);
 
+export class HostedToneExpired extends Error {
+  constructor() {
+    super('托管服务已变更，临时在线音色已失效。请刷新页面后重新选择。');
+  }
+}
+
 // Validate the live host only when the user has requested synthesis.
 export async function hostedPreviewVoice(voice) {
   const provider = providerFor(voice);
+  const origin = onlineOriginFor(voice);
   const previous = effectiveProfile(voice);
   const { tts_providers } = await bounded(bridge.apiGet('config', { providers_only: '1' }));
   const live = tts_providers?.find(p => p.id === voice.tts_provider_id);
+  // A temporary ID belongs to the account that returned it. Never rebind
+  // it to the live revision, even on an explicitly confirmed retake.
+  if (origin && (!live?.revision || live.revision !== origin.hostRevision ||
+      live.protocol !== provider?.protocol || origin !== directories.get('p:' + voice.tts_provider_id)?.origin))
+    throw new HostedToneExpired();
   if (!live || live.protocol !== provider?.protocol) throw Error('托管服务已停用或协议已变更，请刷新设置页');
   const model_id = state.hostModels.get(live.id) || live.model;
   const result = { ...voice, model_id, host_revision: live.revision };

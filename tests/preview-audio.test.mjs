@@ -220,6 +220,34 @@ test('an unversioned hosted take permits explicit playback but rechecks for a ne
   assert.deepEqual(calls, ['原文', '原文']);
 });
 
+test('temporary hosted IDs require their original directory and revision, including confirmed retakes', async t => {
+  const { directories } = await import('../views/settings/voice-directory.js');
+  const { rememberOnlineOrigin } = await import('../views/settings/tones.js');
+  const host = { id: 'private', protocol: 'fish_audio', model: 's1', revision: 'A' };
+  const origin = { hostRevision: 'A' };
+  const source = 'p:' + host.id;
+  directories.set(source, { origin, items: [] });
+  t.after(() => directories.delete(source));
+  loadState({ providers: [host], models: [], hostModels: new Map(), voices: [],
+    audioProfiles: { fish_audio: { formats: ['mp3'], rates: [0] } } });
+  const voice = rememberOnlineOrigin({ tts_provider_id: host.id, voice_id: 'private-A' }, origin);
+  const row = { text: '试听' };
+  const calls = mockPreview();
+  const play = options => requestPreview(voice, row, { valid: () => true, ...options });
+  let live = host;
+  bridge.apiGet = async () => ({ tts_providers: live ? [live] : [] });
+  const take = await play();
+  for (live of [{ ...host, revision: 'B' }, { ...host, revision: '' }, { ...host, protocol: 'elevenlabs' }, null]) {
+    await assert.rejects(play({ force: true }), /临时在线音色已失效/);
+    assert.equal(await play({ replayOnly: true }), take);
+  }
+  live = host;
+  directories.set(source, { origin: { hostRevision: 'A' }, items: [] });
+  await assert.rejects(play({ force: true }), /临时在线音色已失效/);
+  assert.deepEqual(calls, ['试听']);
+  assert.equal(row.takes.length, 1);
+});
+
 test('cloud IDs survive hosted key rotation while cached takes still use the live revision', async () => {
   const service = { id: 'host', protocol: 'elevenlabs', model: 'model', revision: 'first' };
   loadState({ providers: [service], models: [], hostModels: new Map(), voices: [],

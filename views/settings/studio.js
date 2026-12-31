@@ -6,7 +6,7 @@ import { button, cloneSelector, detailHeader, mountSample, related, renderRow, s
 import { $, dialog, errorBox, esc, field, icon, message, ok, openSet, opt, popup, studio } from './components.js';
 import { state, viewState } from './store.js';
 import { endSample } from './player.js';
-import { needsTone, uid } from './models.js';
+import { needsTone, sourceKey, uid } from './models.js';
 import { bounded, bridge } from './bridge.js';
 import { mountAudition } from './audition.js';
 import { serviceEntries } from './connections.js';
@@ -14,7 +14,8 @@ import { searchOnline, supportsDiscovery } from './online-tones.js';
 import { editTone } from './tone-action.js';
 import { importRecording, editTranscript, createClone } from './recordings.js';
 import {
-  buildCatalog, expiredOnlineTone, previewVoice, recordingKey, rememberOnlineOrigin, retainSamples, toneKey, toneServices,
+  buildCatalog, expiredOnlineTone, onlineOriginFor, previewVoice, recordingKey, rememberOnlineOrigin,
+  retainSamples, toneKey, toneServices,
 } from './tones.js';
 import { cloneOptions, filterLabel, matchesRow, openFilters, resetFilters, revealRow, tabState } from './tone-filters.js';
 import { controlPlan, refresh } from './plans.js';
@@ -112,6 +113,10 @@ function draftFor(row) {
 function createVoice(draft, options) {
   if (expiredOnlineTone(draft, catalog, directories))
     return message('该在线音色已失效，请重新选择音色。');
+  // A history entry can already have been paged out of the editor's suggestions.
+  const origin = onlineOriginFor(draft);
+  if (origin && origin === directories.get(sourceKey(draft))?.origin)
+    options = { ...options, origins: new Map([[toneKey(sourceKey(draft), draft.voice_id), origin]]) };
   closeOnline();
   const ref = services.find(s => s.key === view().filters.source) || services[0];
   editVoice(null, undefined, {
@@ -147,6 +152,7 @@ function renderList() {
   matches = catalog[tab].filter(row => matchesRow(row, v));
   selected = tab === 'tones' ? catalog.byKey.get(v.selection) : catalog[tab].find(row => row.key === v.selection);
   // An invalidated online selection stays empty until the user chooses a tone.
+  if (!selected && previous?.onlineOrigin && previous.key === v.selection) v.selection = null;
   if (!selected && v.selection !== null && matches.length) {
     selected = matches[0];
     v.selection = selected.key;
@@ -189,7 +195,7 @@ function renderDetail() {
     <div class="listen" id="auditionStage" ${playable ? '' : 'hidden'}></div>${related(row)}`;
   if (row.voice) state.test.voice = row.index;
   if (playable) {
-    rememberOnlineOrigin(voice, row);
+    rememberOnlineOrigin(voice, row.onlineOrigin);
     audition = mountAudition($('#auditionStage'), {
       draft: () => voice, buildVoice: () => voice, title: row.name,
       subtitle: row.service?.name || choice?.service.name, createFrom: createVoice,
@@ -513,14 +519,15 @@ function browseOnline(available) {
     onInvalidate() {
       refreshLibrary({ connectionChanged: true });
     },
-    results(key, items) {
+    results(key, items, hostRevision) {
       const previous = directories.get(key);
       const current = previous && [...previous.items, previous.current].find(
         item => item && toneKey(key, item.voice) === tabs.tones.selection
       );
       const samples = retainSamples(key, previous, items);
       // Paging or searching again on this connection keeps previous takes reusable.
-      directories.set(key, { items: items.slice(), current, samples, origin: previous?.origin ?? Symbol() });
+      const origin = previous?.origin ?? { hostRevision };
+      directories.set(key, { items: items.slice(), current, samples, origin });
     },
   });
   box.addEventListener('close', () => {

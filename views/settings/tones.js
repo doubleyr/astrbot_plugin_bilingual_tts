@@ -16,8 +16,9 @@ export const serviceRef = entry => entry.model
 // Cached audio can outlive a private tone. Track its directory independently
 // from the voice payload so neither links nor credentials enter the draft.
 const onlineOrigins = new WeakMap();
-export function rememberOnlineOrigin(voice, row) {
-  if (row?.onlineOrigin && !row.family.length) onlineOrigins.set(voice, row.onlineOrigin);
+export const onlineOriginFor = voice => onlineOrigins.get(voice);
+export function rememberOnlineOrigin(voice, origin) {
+  if (origin) onlineOrigins.set(voice, origin);
   return voice;
 }
 
@@ -163,7 +164,11 @@ export function buildCatalog(services, remote) {
       key: v.id, name: v.name, service, voice: v, index, users: voiceUsers(index),
       missing: !service || needsTone(v), tone: recording || preset,
     };
-    preset?.family.push(row);
+    if (preset) {
+      preset.family.push(row);
+      // A saved voice is an independent local source for this ID.
+      preset.onlineOrigin = undefined;
+    }
     recording?.family.push(row);
     return row;
   }).reverse();

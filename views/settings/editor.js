@@ -40,7 +40,8 @@ import { flushChanges } from './sync.js';
 import { refresh } from './plans.js';
 import { guardVoice, selectSavedVoice } from './studio.js';
 import { mountAudition } from './audition.js';
-import { cloneChoice, extraDisabled, recordingFor, rememberOnlineOrigin, toneServices } from './tones.js';
+import { cloneChoice, extraDisabled, recordingFor, rememberOnlineOrigin, toneKey, toneServices } from './tones.js';
+import { directories } from './voice-directory.js';
 import { bindToneInput, toneInput } from './tone-input.js';
 import { endSample } from './player.js';
 import { detachConnection } from './voices.js';
@@ -48,7 +49,7 @@ import { audioFields, bindAudio } from './audio.js';
 import { tuningPosition } from './tuning-scale.js';
 import { editHost, editModel, openConnectionPicker, serviceEntries } from './connections.js';
 
-function editVoice(p, i, draft, back, { copy = false, sources = new Map() } = {}) {
+function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origins = new Map() } = {}) {
   const inLibrary = viewState.page === 'studio';
   const root = dialog;
   const v = draft ||
@@ -329,6 +330,9 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map() } = {}
     transcript.value = instant ? sampleText : '';
     const id = toneId.trim();
     const match = known.get(id);
+    const key = toneKey(current, id);
+    if (match?.onlineOrigin) origins.set(key, match.onlineOrigin);
+    else if (match) origins.delete(key);
     if (origin) {
       const kind = clips ? '克隆音色' : serverPath ? '服务端录音' : useDefault ? '服务默认' : match?.kind || '音色 ID';
       const title = clips ? clip?.name : useDefault ? currentLabel : match?.name || id;
@@ -465,7 +469,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map() } = {}
     return voice;
   }
   const readDraft = () => retainPreferences(read(), v);
-  const resume = (d) => editVoice(p, i, d, back, { copy, sources });
+  const resume = (d) => editVoice(p, i, d, back, { copy, sources, origins });
   const initial = inLibrary && viewState.desk?.id === v.id ? viewState.desk.initial : original || v;
   const normNum = (val, def) => {
     if (val === '' || val == null) return String(def);
@@ -598,6 +602,9 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map() } = {}
     };
     const d = read();
     if (!controls) return warn('请先选择或添加语音服务');
+    const onlineOrigin = origins.get(toneKey(current, d.voice_id.trim()));
+    if (onlineOrigin && onlineOrigin !== directories.get(current)?.origin)
+      return warn('该在线音色已失效，请重新选择音色。');
     if (serverPath && (d.sample_id || !d.voice_id.trim())) return warn('请填写 GPT-SoVITS 服务端参考音频路径。');
     if (clips && cloneIssue) return warn(cloneIssue);
     if (clips && !d.sample_id) return warn('请先选择可用录音。');
@@ -632,9 +639,15 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map() } = {}
       ...(volumeSupported && d.volume !== '' ? { volume: Number(d.volume) } : {}),
       ...(d.extra && Object.keys(d.extra).length ? { extra: d.extra } : {}),
     };
-    return saving ? retainPreferences(voice, state.voices[i]) : rememberOnlineOrigin(voice, known.get(voice.voice_id));
+    return saving ? retainPreferences(voice, state.voices[i]) : rememberOnlineOrigin(voice, onlineOrigin);
   };
-  viewState.audition = mountAudition($('.listen-editor'), { draft: read, buildVoice });
+  viewState.audition = mountAudition($('.listen-editor'), {
+    draft: read, buildVoice,
+    onExpired(reason) {
+      applyTone('', '', '');
+      $('#error').textContent = reason;
+    },
+  });
   const resetPreview = event => {
     if (event.target !== nameField && !event.target.closest('.listen-editor'))
       viewState.audition?.refreshDraft();

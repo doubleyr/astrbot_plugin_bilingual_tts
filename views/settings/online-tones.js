@@ -147,8 +147,8 @@ export function searchOnline({ services, source, keyword = '', results, choose, 
   };
   box.addEventListener('close', () => disposeSample?.());
   const changed = () => hostRevision !== providerFor(service.ref)?.revision;
-  viewState.checkLibraryConnection = removed => {
-    if (changed()) invalidate();
+  viewState.checkLibraryConnection = (removed, expiredSource) => {
+    if (changed() || expiredSource === service.key) invalidate();
     else if (removed) onInvalidate();
   };
 
@@ -278,7 +278,7 @@ export function searchOnline({ services, source, keyword = '', results, choose, 
     buffered = matches.length > limit;
     shown = matches.slice(0, limit);
     for (const item of shown) published.add(item);
-    results(service.key, [...published]);
+    results(service.key, [...published], hostRevision);
   }
   function filterLocal() {
     if (config.clientFilter && firstPage) {
