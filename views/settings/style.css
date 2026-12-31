@@ -411,10 +411,13 @@ nav svg { width: 16px; height: 16px; }
   display: block;
   margin-top: 24px;
 }
-@media (min-width: 900px) {
+@media (min-width: 761px) {
   main:has(#studio:not([hidden])) .container {
-    width: min(1120px, 100% - 40px);
+    width: min(1120px, 100% - 56px);
   }
+}
+@media (min-width: 856px) and (max-width: 1030px) {
+  main:has(#studio:not([hidden])) .container { width: calc(100% - 32px); }
 }
 .workspace > section {
   min-width: 0;
@@ -425,8 +428,7 @@ nav svg { width: 16px; height: 16px; }
   to { opacity: 1; transform: translateY(0); }
 }
 
-.workspace > section > .heading,
-#cloneManager > .heading {
+.workspace > section > .heading {
   display: flex;
   align-items: center;
   justify-content: space-between;

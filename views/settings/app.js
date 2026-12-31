@@ -51,7 +51,7 @@ import { drop } from './drag.js';
 // The track is an inert surface. Only a horizontal drag starting on the thumb
 // changes a range. Native inputs retain keyboard and assistive technology support.
 document.addEventListener('pointerdown', (e) => {
-  const wrap = e.target.closest('.slider-wrap, .prob-track-wrap, .pause-track');
+  const wrap = e.target.closest('.slider-wrap, .prob-track-wrap');
   if (!wrap || !e.isPrimary || e.button !== 0 || wrap.hasAttribute('data-held')) return;
   const slider = wrap.querySelector('input[type=range]');
   if (slider.disabled) return;
@@ -112,7 +112,7 @@ function loadData(data) {
     rules: r.voice_rules,
     template: r.rule_template,
     samples: data.preview_samples,
-    test: { voice: r.voice_presets.length ? 0 : -1, language: '日语' },
+    test: { voice: r.voice_presets.length ? 0 : -1, language: data.preview_samples.中文 ? '中文' : '日语', text: '' },
   });
   state.plans = r.voice_plans.map(makePlan);
   targetIndex.next = state.plans.length;
@@ -457,7 +457,7 @@ if (backTopBtn) {
 window.addEventListener('scroll', updateBackTop, { passive: true });
 window.addEventListener('resize', updateBackTop);
 window.addEventListener('beforeunload', (e) => {
-  if (!syncState.allowReload && (dirty() || $('#cloneManager')?.dataset.busy === 'true')) {
+  if (!syncState.allowReload && (dirty() || $('#toneAction')?.dataset.busy === 'true')) {
     e.preventDefault();
     e.returnValue = '';
   }

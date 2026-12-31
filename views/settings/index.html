@@ -7,11 +7,14 @@
 <link rel="stylesheet" href="./style.css">
 <link rel="stylesheet" href="./plans.css">
 <link rel="stylesheet" href="./studio.css">
-<link rel="stylesheet" href="./library.css">
+<link rel="stylesheet" href="./tone-action.css">
+<link rel="stylesheet" href="./recordings.css">
 <link rel="stylesheet" href="./dialogs.css">
 <link rel="stylesheet" href="./layout.css">
 <link rel="stylesheet" href="./services.css">
 <link rel="stylesheet" href="./audition.css">
+<link rel="stylesheet" href="./catalog.css">
+<link rel="stylesheet" href="./tone-filters.css">
 <link rel="stylesheet" href="./diagnostics.css">
 <link rel="modulepreload" href="./diagnostics.js">
 <link rel="modulepreload" href="./app.js">
@@ -124,11 +127,15 @@
             <summary>选择音色、试听与保存声音</summary>
             <p>声音库支持 13 种语音协议。在「探索音色」按服务、语言或性别筛选。音色缺少语言或性别标注时，把对应条件设为「全部」，再按名称或 ID 搜索。</p>
             <p>选中音色或手动添加音色 ID 后，点「创建声音」。同一音色可以保存多套调音参数，在「我的声音 → 用于方案」里选用。</p>
-            <p>「合成试听」按输入的台词朗读，可能计费。最多拼接 4 段，每段上限 300 字、2 分钟，总长不超过 3 分钟。当前页面的「试听历史」可直接回放和下载。</p>
+            <p>电脑上，焦点在列表时可用上下方向键切换音色。手机上点「详情」查看关联声音或方案，点底部试听栏展开台词与历史。</p>
+            <p>「播放样音」播放服务商提供的录音。Fish Audio 或 ElevenLabs 的在线结果有样音时，音色详情里才会出现这个按钮。刷新页面或链接过期后，可重新在线搜索。</p>
+            <p>「合成试听」按输入的台词朗读，每次最多 300 字。有匹配的本地音频时，按钮会变成「回放」。点「回放」只播放已有音频，不会发起请求。「试听历史」也可直接回放和下载。</p>
+            <p>要听后台更新设置后的效果，点「重新合成」并确认。首次合成和重新合成都可能计费。</p>
           </details>
           <details>
             <summary>上传录音、即时克隆与云端创建</summary>
-            <p>在「声音库 → 克隆音色」上传单人干声（MP3 或 WAV，最大 4 MiB）。录音保存在 AstrBot 主机，可跨服务复用。</p>
+            <p>在「声音库 → 克隆音色」选择或拖入单人干声（MP3 或 WAV，最大 4 MiB），可选填录音原文。试听后点「确认上传」，录音保存在 AstrBot 主机，可跨服务复用。</p>
+            <p>在录音详情点原文旁的铅笔可以修改原文。展开「服务关联」可查看哪些服务已有声音引用这段录音，也可切换服务。</p>
             <dl>
               <dt>即时克隆</dt>
               <dd>合成时将录音和所需原文发给所选服务。GPT-SoVITS 使用服务端文件路径。</dd>

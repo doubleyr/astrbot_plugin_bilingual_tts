@@ -1,0 +1,103 @@
+/* Library actions, plan selection and the manual ID form share the same compact dialog. */
+:is(#toneAction, dialog:has(#manualId, .plan-picker)) {
+  width: min(476px, 100vw - 32px);
+  border: 0;
+  border-radius: 21px;
+  box-shadow: 0 22px 85px #0f123443, 0 3px 7px #1513300f;
+}
+:is(#toneAction, dialog:has(#manualId, .plan-picker))::backdrop { background: rgb(16 19 43 / 42%); backdrop-filter: blur(3px); }
+:is(#toneAction, dialog:has(#manualId, .plan-picker)) .dialog-title { border-bottom: 1px solid var(--line); padding: 15px 17px 14px 24px; }
+:is(#toneAction, dialog:has(#manualId, .plan-picker)) h3 { font-size: 18px; line-height: 1.4; }
+:is(#toneAction, dialog:has(#manualId, .plan-picker)) .dialog-body {
+  padding: 22px 24px 24px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+:is(#toneAction, dialog:has(#manualId, .plan-picker)) .action { gap: 10px; padding: 16px 24px 18px; box-shadow: none; }
+:is(#toneAction, dialog:has(#manualId, .plan-picker)) .action .btn { height: 39px; padding: 0 16px; font-size: 13.5px; }
+:is(#toneAction, dialog:has(#manualId, .plan-picker)) .action .primary { min-width: 98px; }
+:is(#toneAction, #toneFilters, dialog:has(#manualId, .plan-picker)) .action .primary {
+  color: white;
+  background: linear-gradient(109deg, #7767f7, #5743d8);
+  border: 0;
+  box-shadow: 0 2px 5px #3b249a1a, inset 0 1px 0 #ffffff22;
+}
+:is(#toneAction, #toneFilters, dialog:has(#manualId, .plan-picker)) .primary:hover:not(:disabled) { filter: brightness(1.08); }
+:is(#toneAction, dialog:has(#manualId, .plan-picker)) .field { gap: 7px; margin: 0; font-weight: 550; }
+:is(#toneAction, dialog:has(#manualId, .plan-picker)) :is(small, textarea, select) { font-weight: 400; }
+:is(#toneAction, dialog:has(#manualId, .plan-picker)) .select-wrap { width: 100%; }
+#dialog:has(#manualId) .dialog-body, #toneAction.recording-action .dialog-body {
+  display: grid;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 17px;
+}
+#dialog:has(#manualId) #error:empty { display: none; }
+#manualHint, .recording-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 11px 13px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  border-radius: 11px;
+  color: var(--dim);
+  background: color-mix(in srgb, var(--ink) 2.8%, var(--paper));
+}
+#toneAction .tone-msg:not(:empty) {
+  padding: 11px 24px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#toneAction:not([data-busy=true], .online-search) .tone-msg { color: var(--danger); }
+#toneAction .tone-msg input { display: block; width: 100%; margin-top: 8px; color: var(--ink); }
+#toneAction[data-busy=true] .action { opacity: .55; }
+#toneAction :is(select, input[type=search], input[type=text]) { background: var(--paper); }
+@media (max-width: 855px) {
+  :is(#toneAction, #toneFilters, dialog:has(#manualId, .plan-picker)) .dialog-title .icon { width: 36px; height: 36px; }
+}
+@media (max-width: 725px) {
+  :is(#toneAction, dialog:has(#manualId, .plan-picker)) .dialog-title { padding: 11px 12px 11px 18px; }
+  :is(#toneAction, dialog:has(#manualId, .plan-picker)) .dialog-body { padding: 18px; }
+  :is(#toneAction, dialog:has(#manualId, .plan-picker)) .action { padding: 13px 16px max(13px, env(safe-area-inset-bottom)); gap: 7px; }
+  :is(#toneAction, dialog:has(#manualId, .plan-picker)) .action .btn { font-size: 13px; padding-inline: 12px; }
+  :is(#toneAction, dialog:has(#manualId, .plan-picker)) .action .primary { min-width: 85px; }
+}
+@media (max-width: 389px) {
+  #dialog:has(#manualId) .dialog-body, #toneAction.recording-action .dialog-body { gap: 12px; }
+  :is(#toneAction, dialog:has(#manualId, .plan-picker)) .action { padding-inline: 12px; }
+  :is(#toneAction, dialog:has(#manualId, .plan-picker)) .action .btn { padding-inline: 10px; }
+}
+
+#toneAction.online-search { width: min(630px, 100vw - 28px); }
+.online-search .dialog-body { display: flex; flex-direction: column; gap: 12px; }
+.online-query { display: grid; grid-template-columns: minmax(95px, 30%) 1fr auto; gap: 8px; }
+.online-query input, .online-search .select-wrap { min-width: 0; }
+.online-search select { width: 100%; text-overflow: ellipsis; }
+.online-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+.online-controls .select-wrap { flex: 1; }
+.online-controls select { padding: 0 25px 0 9px; height: 34px; font-size: 12px; }
+.online-controls .select-wrap svg { right: 7px; }
+#toneList { min-height: 94px; max-height: min(40dvh, 365px); overflow: auto; scrollbar-width: thin; }
+#toneList .tone-empty { display: block; text-align: center; padding: 30px 10px; }
+#toneList .tone-error { color: var(--danger); }
+#toneList .online-row { margin: 0 0 4px; min-width: 0; }
+#toneList .online-more { margin: 0 auto; display: flex; }
+#toneSelected { border-top: 1px solid var(--line); padding-top: 12px; }
+#toneSelected > div:first-child { display: grid; gap: 3px; }
+#toneSelected .sample-player { margin-top: 8px; padding: 4px 10px; }
+@media (max-width: 580px) {
+  #toneAction.online-search {
+    margin: auto auto 0;
+    border-radius: 18px 18px 0 0;
+    width: 100%;
+    max-width: 100%;
+    max-height: 93dvh;
+  }
+  .online-query { grid-template-columns: minmax(0, 1fr) auto; }
+  .online-query .select-wrap { grid-column: 1 / -1; }
+  .online-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #toneList { max-height: 32dvh; }
+}

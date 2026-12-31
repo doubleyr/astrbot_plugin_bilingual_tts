@@ -18,7 +18,7 @@ async function showPage() {
   const nextPage = Object.hasOwn(pages, id) ? id : 'plans';
   if (viewState.page === nextPage) return;
   $('#toneFilters[open]')?.close();
-  const overlay = $('#cloneManager');
+  const overlay = $('#toneAction');
   if (overlay) {
     location.replace('#/' + viewState.page);
     if (overlay.dataset.busy !== 'true') overlay.close();

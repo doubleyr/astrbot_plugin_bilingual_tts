@@ -261,18 +261,17 @@ function previewFixture(config) {
   };
 }
 
-test('script history survives layout changes, replays locally and reuses unchanged segments', async t => {
+test('each preview sends the entire text once and history replays across layout changes', async t => {
   const page = await openSettings(t, previewFixture);
   await page.click('[data-page=studio]');
   await page.click('#myVoices');
   assert.equal(await page.locator('.take-card').count(), 0);
-  await page.fill('#scriptText', '第一段');
-  await page.click('#addPart');
-  await page.click('[data-language=日语]');
+  assert.equal(await page.locator('#auditionStage textarea').count(), 1);
+  await page.fill('#scriptText', '你好。\nまたね。');
   await page.click('#scriptPlay');
   await page.waitForSelector('#resultDownload[href]');
   const first = await page.getAttribute('#resultDownload', 'href');
-  await page.fill('#scriptText', '第二段');
+  await page.fill('#scriptText', '换一句');
   await page.click('#scriptPlay');
   await page.waitForSelector('.take-card:nth-child(2)');
   assert.equal(await page.getAttribute('.take-card:last-child .take-download', 'href'), first);
@@ -283,14 +282,11 @@ test('script history survives layout changes, replays locally and reuses unchang
   await page.click('#dockToggle');
   await page.click('[data-replay="1"]');
   assert.equal(await page.getAttribute('#resultDownload', 'href'), first);
-  await page.click('[data-part="0"]');
-  await page.locator('#pauseMs').press('ArrowRight');
-  assert.equal(await page.inputValue('#pauseMs'), '350');
-  await page.click('#scriptPlay');
-  await page.waitForSelector('.take-card:nth-child(3)');
+  assert.equal(await page.inputValue('#scriptText'), '换一句');
+  assert.equal(await page.locator('#auditionStage textarea').count(), 1);
   await page.setViewportSize({ width: 1160, height: 844 });
   assert.equal(await page.getAttribute('.take-card:last-child .take-download', 'href'), first);
-  assert.deepEqual(await page.evaluate(() => previews.map(p => p.text)), ['第一段', 'テスト', '第二段']);
+  assert.deepEqual(await page.evaluate(() => previews.map(p => p.text)), ['你好。\nまたね。', '换一句']);
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(previews)), /expression_test|voice_draft|emotion_tuning/);
   assert.equal(await page.locator('.take-pin, #takeComparison').count(), 0);
 });
@@ -311,11 +307,9 @@ test('editing a pending script prevents stale playback and further billed reques
   await page.click('[data-page=studio]');
   await page.click('#myVoices');
   await page.fill('#scriptText', '一');
-  await page.click('#addPart');
-  await page.fill('#scriptText', '二');
   await page.click('#scriptPlay');
   await page.waitForFunction(() => !!window.finishFirst);
-  assert.equal(await page.isDisabled('#partPlay'), true);
+  assert.equal(await page.isDisabled('#scriptPlay'), true);
   await page.fill('#scriptText', '改动');
   await page.evaluate(() => finishFirst());
   await page.waitForSelector('#scriptPlay:enabled');
@@ -327,7 +321,7 @@ test('editing a pending script prevents stale playback and further billed reques
 test('one line follows plan and studio in both directions without changing the voice or billing twice', async t => {
   const page = await openSettings(t, previewFixture);
   await page.click('[data-a=audition]');
-  await page.selectOption('#language', '日语');
+  await page.click('#dialog [data-language=日语]');
   await page.fill('#words', '按这句原文朗读');
   assert.match(await page.innerText('#dialogHint'), /不翻译.*计费/);
   await page.click('#play');
@@ -351,40 +345,31 @@ test('one line follows plan and studio in both directions without changing the v
   await page.click('[data-page=plans]');
   await page.click('[data-a=audition]');
   assert.equal(await page.inputValue('#words'), '第二句');
-  assert.equal(await page.inputValue('#language'), '中文');
+  assert.equal(await page.innerText('#dialog [data-language][aria-pressed=true]'), '中文');
   assert.match(await page.innerText('#play'), /回放/);
   await page.click('#play');
   await page.waitForSelector('#download[href]');
   assert.deepEqual(await page.evaluate(() => previews.map(p => p.text)), ['按这句原文朗读', '第二句']);
 });
 
-test('multi-line scripts and the plan single line keep independent text, language, order and pauses', async t => {
+test('recent takes replay inside the editor without replacing the script or submitting another request', async t => {
   const page = await openSettings(t, previewFixture);
-  await page.click('[data-page=studio]');
-  await page.click('#myVoices');
-  await page.fill('#scriptText', '单句');
-  await page.click('#addPart');
-  await page.fill('#scriptText', '第二段');
-  await page.click('[data-language=日语]');
-  await page.click('[data-part="0"]');
-  await page.fill('#scriptText', '剧本开场');
-  await page.locator('#pauseMs').press('ArrowRight');
-  await page.click('[data-page=plans]');
   await page.click('[data-a=audition]');
-  assert.equal(await page.inputValue('#words'), '单句');
-  assert.equal(await page.inputValue('#language'), '中文');
-  await page.fill('#words', '修改的单句');
-  await page.selectOption('#language', '英语');
-  await page.click('#dialog .action [data-a=cancel]');
-  await page.click('[data-page=studio]');
-  await page.click('#myVoices');
-  assert.equal(await page.inputValue('#scriptText'), '剧本开场');
-  assert.equal(await page.innerText('[data-language][aria-pressed=true]'), '中文');
-  assert.equal(await page.inputValue('#pauseMs'), '350');
-  await page.click('[data-part="1"]');
-  assert.equal(await page.inputValue('#scriptText'), '第二段');
-  assert.equal(await page.innerText('[data-language][aria-pressed=true]'), '日语');
-  assert.equal(await page.evaluate(() => previews.length), 0);
+  await page.fill('#words', '第一句');
+  await page.click('#play');
+  await page.waitForSelector('#download[href]');
+  const url = await page.getAttribute('#download', 'href');
+  await page.fill('#words', '保留这句');
+  await page.click('#dialog [data-language=日语]');
+  await page.click('#recentTakes');
+  await page.click('#editorTakes [data-replay="0"]');
+  assert.equal(await page.getAttribute('#download', 'href'), url);
+  assert.equal(await page.inputValue('#words'), '保留这句');
+  await page.click('#dialog .restore-line');
+  assert.equal(await page.inputValue('#words'), '');
+  assert.equal(await page.getAttribute('#words', 'placeholder'), 'テスト');
+  assert.equal(await page.isVisible('#download'), false);
+  assert.deepEqual(await page.evaluate(() => previews.map(p => p.text)), ['第一句']);
 });
 
 test('paid regeneration requires an explicit action and preserves earlier takes', async t => {
@@ -409,23 +394,62 @@ test('paid regeneration requires an explicit action and preserves earlier takes'
   assert.equal(await page.evaluate(() => previews.length), 3);
 });
 
-test('host recheck happens before cache reuse and a new revision cannot replay an earlier result', async t => {
+test('hosted previews replay locally across editors and recheck only for a new synthesis', async t => {
   const page = await openSettings(t, previewFixture, true);
+  const requests = () => page.evaluate(() => ({
+    checks: rechecks,
+    syntheses: previews.map(p => [p.text, p.voice_options.host_revision]),
+  }));
+  const firstRequest = { checks: ['v1'], syntheses: [['第一句', 'v1']] };
+  const regenerated = { checks: ['v1', 'v2'], syntheses: [['第一句', 'v1'], ['第一句', 'v2']] };
+
   await page.click('[data-a=audition]');
-  assert.match(await page.innerText('#dialogHint'), /核对托管服务.*计费/);
+  assert.equal(await page.innerText('#play'), '合成试听');
+  assert.match(await page.innerText('#dialogHint'), /计费/);
+  await page.fill('#words', '第一句');
+  assert.deepEqual(await requests(), { checks: [], syntheses: [] });
   await page.click('#play');
   await page.waitForSelector('#download[href]');
+  const first = await page.getAttribute('#download', 'href');
+  await page.waitForSelector('#play:has-text("回放")');
+  assert.deepEqual(await requests(), firstRequest);
   await page.click('#dialog .action [data-a=cancel]');
+
+  // A remote change cannot turn a local replay into a paid request.
+  await page.evaluate(() => { host.revision = 'v2'; });
   await page.click('[data-page=studio]');
   await page.click('#myVoices');
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.innerText('#scriptPlay'), '回放');
   await page.click('#scriptPlay');
-  await page.waitForSelector('#resultDownload[href]');
-  assert.equal(await page.evaluate(() => previews.length), 1);
-  assert.deepEqual(await page.evaluate(() => rechecks), ['v1', 'v1']);
-  await page.evaluate(() => { host.revision = 'v2'; });
-  // The download link appears at playback start, while the same button still pauses the clip.
-  await page.getByRole('button', { name: '核对并试听', exact: true }).click();
-  await page.waitForSelector('#takes .take-card:nth-child(2)', { state: 'attached' });
-  assert.deepEqual(await page.evaluate(() => rechecks), ['v1', 'v1', 'v2']);
-  assert.deepEqual(await page.evaluate(() => previews.map(p => p.voice_options.host_revision)), ['v1', 'v2']);
+  await page.waitForSelector('#resultDownload[href]', { state: 'attached' });
+  assert.equal(await page.getAttribute('#resultDownload', 'href'), first);
+  assert.deepEqual(await requests(), firstRequest);
+
+  await page.setViewportSize({ width: 1160, height: 844 });
+  await page.waitForSelector('#scriptPlay:has-text("回放")');
+  await page.click('.preview-regenerate summary');
+  assert.deepEqual(await requests(), firstRequest);
+  await page.click('.preview-regenerate button:has-text("确认重新合成")');
+  await page.waitForSelector('#takes .take-card:nth-child(2)');
+  const second = await page.getAttribute('#resultDownload', 'href');
+  assert.notEqual(second, first);
+  assert.equal(await page.getAttribute('#takes .take-card:nth-child(2) .take-download', 'href'), first);
+  assert.deepEqual(await requests(), regenerated);
+
+  await page.click('[data-page=plans]');
+  await page.click('[data-a=audition]');
+  assert.equal(await page.innerText('#play'), '回放');
+  await page.click('#play');
+  await page.waitForSelector('#download[href]');
+  assert.equal(await page.getAttribute('#download', 'href'), second);
+  await page.fill('#words', '第二句');
+  assert.equal(await page.innerText('#play'), '合成试听');
+  assert.deepEqual(await requests(), regenerated);
+  await page.click('#play');
+  await page.waitForSelector('#download[href]');
+  assert.deepEqual(await requests(), {
+    checks: ['v1', 'v2', 'v2'],
+    syntheses: [['第一句', 'v1'], ['第一句', 'v2'], ['第二句', 'v2']],
+  });
 });

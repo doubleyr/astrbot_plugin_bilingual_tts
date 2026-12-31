@@ -2,14 +2,10 @@ import { bounded, bridge } from './bridge.js';
 import { audioValues, effectiveProfile, modelFor, playbackVolume, providerFor, serviceProfile } from './models.js';
 import { state } from './store.js';
 
-// The modal and the one-line studio editor own the very same draft. Once a
-// second segment is added the studio works on a detached script instead.
-export const singleLine = () => state.test.single ??= { text: '', language: state.test.language, pause: 300 };
 export const example = row => state.samples[row.language] || state.samples.中文 || '';
 export const spoken = row => row.text.trim() || example(row);
 
-// Resolve once per batch. A host can change models or rotate credentials
-// without a plugin save, so even an existing take must check its owner.
+// Validate the live host only when the user has requested synthesis.
 export async function hostedPreviewVoice(voice) {
   const provider = providerFor(voice);
   const previous = effectiveProfile(voice);
@@ -38,7 +34,7 @@ export function previewPayload(v, text) {
   const options = {
     format: v.format,
     sample_rate: v.sample_rate,
-    voice_id: v.voice_id?.trim(),
+    voice_id: v.voice_id?.trim() || '',
     sample_id: v.sample_id || undefined,
     sample_text: (v.sample_id && v.sample_text) || undefined,
     speed: v.speed != null && v.speed !== '' ? Number(v.speed) : undefined,
@@ -53,18 +49,27 @@ export function previewPayload(v, text) {
   };
 }
 
-// Both editors check a hosted connection once per play, then use the same
-// cache and cancellation checks. Never submit the next row after an edit.
-export async function previewBatch(draft, rows, { valid, force, replayOnly, onPart }) {
-  const voice = draft.tts_provider_id ? await hostedPreviewVoice(draft) : draft;
-  const parts = [];
-  for (const row of rows) {
+// Identify what the user sees independently of any later changes on AstrBot.
+function localPayload(draft, row) {
+  const host = providerFor(draft);
+  return previewPayload(host ? {
+    ...draft, model_id: state.hostModels.get(host.id) || host.model, host_revision: host.revision,
+  } : draft, spoken(row));
+}
+
+// A changed input or selection invalidates both the hosted lookup and its result.
+export async function requestPreview(draft, line, { valid, force, replayOnly }) {
+  if (!valid()) return;
+  let body = localPayload(draft, line);
+  let localKey;
+  if (draft.tts_provider_id && !replayOnly) {
+    localKey = requestKey(body);
+    const voice = await hostedPreviewVoice(draft);
     if (!valid()) return;
-    onPart?.(row);
-    const body = previewPayload(voice, spoken(row));
-    parts.push(await previewAudio(row, body, { force, replayOnly }));
+    body = previewPayload(voice, body.text);
   }
-  if (valid()) return { voice, parts };
+  const audio = await previewAudio(line, body, { force, replayOnly, localKey });
+  if (valid()) return audio;
 }
 
 export function previewError(err) {
@@ -79,21 +84,18 @@ export function previewError(err) {
   return reason.replace(/^试听(合成)?失败[：:]?\s*/, '').slice(0, 220) || '请检查模型和音色。';
 }
 
-// The voice dialog and up to four script rows can share the same line.
-// Keeping only live owners bounds this cache without a separate eviction list.
+// Both editors use the same in-memory draft and at most two readings of its text.
 const previews = new WeakMap();
-function activeLines() {
-  const test = state?.test;
-  return [test, test?.single, ...(test?.script?.rows || [])].map(row => previews.get(row)).filter(Boolean);
-}
 export function invalidateServicePreviews(id) {
-  for (const { sounds } of activeLines())
-    for (const [key, entry] of sounds)
-      if (entry.service === id) {
-        entry.invalidated = true;
-        sounds.delete(key);
-      }
+  const sounds = previews.get(state?.test)?.sounds;
+  if (!sounds) return;
+  for (const [key, entry] of sounds) {
+    if (entry.service !== id) continue;
+    entry.invalidated = true;
+    sounds.delete(key);
+  }
 }
+
 function requestKey(body) {
   const service = body.custom_tts_model || providerFor(body);
   const profile = service?.protocol && serviceProfile(service.protocol, body.voice_options?.model_id || service.model);
@@ -102,6 +104,7 @@ function requestKey(body) {
   return JSON.stringify(body, (field, value) => {
     if (field === 'custom_tts_model' && value)
       return { ...value, name: undefined, api_key: undefined, has_api_key: undefined, proxy: value.proxy || undefined };
+    if (field === 'extra' && value) return Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]]));
     // Keep dB in the request. Only the cache compares the service's discrete gain levels.
     if (field === 'voice_options' && profile?.volume && profile.volume_scale) {
       const db = playbackVolume(profile, value.volume);
@@ -110,17 +113,36 @@ function requestKey(body) {
     return value;
   });
 }
-function lookup(row, key) {
-  return previews.get(row)?.sounds.get(key) ||
-    activeLines().find(c => c.sounds.has(key))?.sounds.get(key);
+
+// The two retained results are ordered by recency. A confirmed retake can
+// resolve a newer host revision for the very same on-screen settings.
+function localRecording(row, key, touch = false) {
+  const sounds = previews.get(row)?.sounds;
+  if (!sounds) return;
+  let latest;
+  for (const [wireKey, entry] of sounds) {
+    if (entry.audio && (entry.localKey === key || wireKey === key)) latest = wireKey;
+  }
+  const recording = sounds.get(latest);
+  if (touch && recording) {
+    sounds.delete(latest);
+    sounds.set(latest, recording);
+  }
+  return recording?.audio;
 }
-// Displaying a replay button must not start a request. A host must be resolved
-// explicitly at play time because its model or credentials can change elsewhere.
+
 export function canReplay(voice, row) {
-  if (!modelFor(voice)) return false;
-  return !!lookup(row, requestKey(previewPayload(voice, spoken(row))))?.ready;
+  if (!modelFor(voice) && !providerFor(voice)) return false;
+  return !!localRecording(row, requestKey(localPayload(voice, row)));
 }
-export async function previewAudio(row, body, { force = false, replayOnly = false } = {}) {
+export async function previewAudio(row, body, { force = false, replayOnly = false, localKey } = {}) {
+  const key = requestKey(body);
+  // A stale replay click must never turn into a billable synthesis.
+  if (replayOnly) {
+    const audio = localRecording(row, key, true);
+    if (!audio) throw Error('回放已失效，请确认后再合成。');
+    return audio;
+  }
   // The example language selects placeholder text. It does not change how a
   // custom line is spoken and must not incur another charge for that line.
   const line = body.text;
@@ -129,14 +151,13 @@ export async function previewAudio(row, body, { force = false, replayOnly = fals
     cache = { line, sounds: new Map() };
     previews.set(row, cache);
   }
-  const key = requestKey(body);
   const { sounds } = cache;
-  // Borrow matching requests while bounding the cache independently of history.
-  // Without a host revision we cannot verify that credentials are unchanged.
+  // Only explicit playback can reuse unversioned hosted audio.
   const cacheable = !body.tts_provider_id || !!body.voice_options?.host_revision;
-  const cached = cacheable && lookup(row, key);
-  if (replayOnly && !cached?.ready) throw Error('参数已更改，请确认后再合成。');
-  const entry = cached && !(force && cached.ready) ? cached : {
+  const cached = sounds.get(key);
+  // Keep the prior take if a retake under a different host revision fails.
+  if (force && localKey && !cached) localRecording(row, localKey, true);
+  const entry = cacheable && cached && !(force && cached.audio) ? cached : {
     service: body.custom_tts_model?.id,
     request: bounded(bridge.apiPost('tts/preview', body), 69000),
   };
@@ -148,18 +169,12 @@ export async function previewAudio(row, body, { force = false, replayOnly = fals
     if (entry.invalidated) throw Error('语音服务已更改，请重新试听。');
     if (!result?.audio_base64)
       throw Error(result?.error?.message || result?.message || result?.error || '未收到音频，请检查服务响应。');
-    entry.ready = true;
-    if (!cacheable && sounds.get(key) === entry) sounds.delete(key);
-    if (force && cached?.ready) {
-      // Replace the cached reading for every borrower. Local history owns its
-      // previous recording and can still replay it independently.
-      for (const line of activeLines())
-        if (line.sounds.get(key) === cached) line.sounds.set(key, entry);
-    }
+    entry.audio = result;
+    entry.localKey = localKey;
     return result;
   } catch (err) {
     if (sounds.get(key) === entry) {
-      if (force && cached?.ready && !entry.invalidated) sounds.set(key, cached);
+      if (force && cached?.audio && !entry.invalidated) sounds.set(key, cached);
       else sounds.delete(key);
     }
     throw err;

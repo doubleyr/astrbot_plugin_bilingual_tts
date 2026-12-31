@@ -19,7 +19,7 @@ import { bounded, bridge } from './bridge.js';
 import { refresh } from './plans.js';
 import { displayVoice } from './studio.js';
 import { endSample } from './player.js';
-import { supportsDiscovery } from './library.js';
+import { supportsDiscovery } from './online-tones.js';
 import { directories, resetDirectory } from './voice-directory.js';
 import { invalidateServicePreviews } from './preview-audio.js';
 // Both entry points group exactly the same services. IDs from the two

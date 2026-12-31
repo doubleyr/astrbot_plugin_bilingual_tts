@@ -5,7 +5,7 @@ import { loadState } from '../views/settings/store.js';
 
 globalThis.window ??= {};
 const bridge = window.AstrBotPluginView ??= {};
-const { canReplay, previewAudio, previewPayload, previewBatch, hostedPreviewVoice, invalidateServicePreviews } = await import('../views/settings/preview-audio.js');
+const { canReplay, previewAudio, previewPayload, requestPreview, hostedPreviewVoice, invalidateServicePreviews } = await import('../views/settings/preview-audio.js');
 
 function mockPreview() {
   const calls = [];
@@ -17,18 +17,16 @@ function mockPreview() {
   return calls;
 }
 
-test('concurrent requests and unchanged segments reuse the same audio', async () => {
+test('concurrent requests and replays reuse audio until the text changes', async () => {
   const calls = mockPreview();
-  const first = {}, second = {};
-  const play = (row, text) => previewAudio(row, { text });
-  const [a, b] = await Promise.all([play(first, '一'), play(first, '一')]);
+  const draft = {};
+  const play = text => previewAudio(draft, { text });
+  const [a, b] = await Promise.all([play('一'), play('一')]);
   assert.equal(a, b);
-  await play(second, '二');
-  first.pause = 900;
-  await play(second, '改');
-  assert.equal(await play(first, '一'), a);
-  await play(second, '二');
-  assert.deepEqual(calls, ['一', '二', '改', '二']);
+  assert.equal(await play('一'), a);
+  await play('二');
+  await play('一');
+  assert.deepEqual(calls, ['一', '二', '一']);
 });
 
 test('sound changes take effect, renaming and switching back to A do not resynthesize', async () => {
@@ -57,31 +55,20 @@ test('an empty response or a failed request can be retried', async () => {
   assert.deepEqual(calls, ['重试']);
 });
 
-test('the dialog and studio share identical previews, scoped to the current service and key', async () => {
+test('changing credentials invalidates only the matching service in the shared draft', async () => {
   const calls = mockPreview();
-  const dialog = {}, row = {};
-  loadState({ test: dialog });
-  const play = (owner, id, key = '', edits) => previewAudio(owner, {
+  const draft = {};
+  loadState({ test: draft });
+  const play = (id, key = '', edits) => previewAudio(draft, {
     text: '你好', custom_tts_model: { id, api_key: key, has_api_key: !key, ...edits },
   });
-  const first = play(dialog, 'a', 'temporary');
-  dialog.script = { rows: [row] };
-  assert.equal(await play(row, 'a'), await first);
-  assert.equal(await play(row, 'a', '', { name: '改名', proxy: '' }), await first);
-  const other = await play(row, 'b');
+  const first = play('a', 'temporary');
+  assert.equal(await play('a'), await first);
+  assert.equal(await play('a', '', { name: '改名', proxy: '' }), await first);
+  const other = await play('b');
   invalidateServicePreviews('a');
-  assert.equal(await play(dialog, 'b'), other);
-  assert.notEqual(await play(row, 'a', 'replacement'), await first);
-  assert.equal(calls.length, 3);
-});
-
-test('repeated lines with three different readings do not evict one another', async () => {
-  const calls = mockPreview();
-  const rows = [{}, {}, {}];
-  loadState({ test: { script: { rows } } });
-  for (let i = 0; i < 2; i++)
-    for (const [index, row] of rows.entries())
-      await previewAudio(row, { text: '真的', voice_options: { pitch: index } });
+  assert.equal(await play('b'), other);
+  assert.notEqual(await play('a', 'replacement'), await first);
   assert.equal(calls.length, 3);
 });
 
@@ -132,6 +119,88 @@ test('ordinary previews compare the encoded volume while sending dB to the servi
   assert.deepEqual(calls, [6, -20, -19, 8, 20, -20, -19.9]);
 });
 
+test('a hosted replay is local even after a remote change, and a stale click cannot synthesize', async () => {
+  const host = { id: 'shared', protocol: 'openai', model: 'tts-1', revision: 'old' };
+  const line = { text: '这句只合成一次' };
+  const voice = { tts_provider_id: host.id, voice_id: 'alloy', speed: 1, format: 'mp3', sample_rate: 0,
+    extra: { first: 'a', second: 2 } };
+  const hostModels = new Map();
+  loadState({ providers: [host], models: [], voices: [], hostModels,
+    audioProfiles: { openai: { formats: ['mp3'], rates: [0], speed: true } } });
+  const requests = [];
+  bridge.apiGet = async () => {
+    requests.push('config');
+    return { tts_providers: [{ ...host, revision: 'new' }] };
+  };
+  bridge.apiPost = async (route, body) => {
+    requests.push([route, body.voice_options.host_revision]);
+    return { audio_base64: 'YQ==' };
+  };
+  const play = (draft, options) => requestPreview(draft, line, { valid: () => true, ...options });
+  const replay = draft => play(draft, { replayOnly: true });
+  assert.equal(canReplay(voice, line), false);
+  await assert.rejects(replay(voice), /回放已失效/);
+  assert.deepEqual(requests, []);
+  const take = await play(voice);
+  const same = { ...voice, speed: '1', extra: { second: 2, first: 'a' } };
+  assert.equal(canReplay(same, line), true);
+  assert.equal(await replay(same), take);
+  for (const changed of [{ voice_id: 'nova' }, { speed: 1.2 }, { extra: {} }]) {
+    assert.equal(canReplay({ ...voice, ...changed }, line), false);
+    await assert.rejects(replay({ ...voice, ...changed }), /回放已失效/);
+  }
+  hostModels.set(host.id, 'tts-1-hd');
+  await assert.rejects(replay(voice), /回放已失效/);
+  hostModels.clear();
+  line.text = '不同的台词';
+  await assert.rejects(replay(voice), /回放已失效/);
+  line.text = '这句只合成一次';
+  assert.equal(await replay(voice), take);
+  assert.deepEqual(requests, ['config', ['tts/preview', 'new']]);
+});
+
+test('a failed retake after host rotation preserves the earlier recording in a full cache', async () => {
+  const host = { id: 'shared', protocol: 'openai', model: 'tts-1', revision: 'first' };
+  const voice = { tts_provider_id: host.id, voice_id: 'alloy' };
+  const line = { text: '原文' };
+  loadState({ providers: [host], models: [], voices: [], hostModels: new Map(),
+    audioProfiles: { openai: { formats: ['mp3'], rates: [0] } } });
+  let revision = host.revision;
+  bridge.apiGet = async () => ({ tts_providers: [{ ...host, revision }] });
+  bridge.apiPost = async (_, body) => {
+    if (body.voice_options.host_revision === 'new') throw Error('offline');
+    return { audio_base64: 'YQ==' };
+  };
+  const play = (draft, options) => requestPreview(draft, line, { valid: () => true, ...options });
+  const first = await play(voice);
+  await play({ ...voice, voice_id: 'nova' });
+  revision = 'new';
+  await assert.rejects(play(voice, { force: true }), /offline/);
+  assert.equal(await play(voice, { replayOnly: true }), first);
+});
+
+test('an unversioned hosted take permits explicit playback but rechecks for a new synthesis', async () => {
+  const host = { id: 'shared', protocol: 'openai', model: 'tts-1' };
+  const voice = { tts_provider_id: host.id, voice_id: 'alloy' };
+  const line = { text: '原文' };
+  loadState({ providers: [host], models: [], voices: [], hostModels: new Map(),
+    audioProfiles: { openai: { formats: ['mp3'], rates: [0] } } });
+  const calls = mockPreview();
+  let checks = 0;
+  bridge.apiGet = async () => {
+    checks++;
+    return { tts_providers: [host] };
+  };
+  const play = options => requestPreview(voice, line, { valid: () => true, ...options });
+  const first = await play();
+  assert.equal(canReplay(voice, line), true);
+  assert.equal(await play({ replayOnly: true }), first);
+  assert.equal(checks, 1);
+  assert.notEqual(await play({ force: true }), first);
+  assert.equal(checks, 2);
+  assert.deepEqual(calls, ['原文', '原文']);
+});
+
 test('cloud IDs survive hosted key rotation while cached takes still use the live revision', async () => {
   const service = { id: 'host', protocol: 'elevenlabs', model: 'model', revision: 'first' };
   loadState({ providers: [service], models: [], hostModels: new Map(), voices: [],
@@ -144,7 +213,7 @@ test('cloud IDs survive hosted key rotation while cached takes still use the liv
   };
   for (const revision of ['first', 'first', 'rotated']) {
     bridge.apiGet = async () => ({ tts_providers: [{ ...service, revision }] });
-    await previewBatch({ tts_provider_id: 'host', voice_id: 'cloud' }, [row], { valid: () => true });
+    await requestPreview({ tts_provider_id: 'host', voice_id: 'cloud' }, row, { valid: () => true });
   }
   assert.deepEqual(calls, [['cloud', 'first'], ['cloud', 'rotated']]);
 });
@@ -164,7 +233,7 @@ test('live hosted playback restores preferred tuning and respects explicit model
   assert.equal(saved.volume, 7);
   const calls = mockPreview();
   const row = { text: '试听' };
-  const play = volume => previewBatch({ ...draft, volume }, [row], { valid: () => true });
+  const play = volume => requestPreview({ ...draft, volume }, row, { valid: () => true });
   provider.model = 'cosyvoice-v3-flash';
   await play(-20);
   await play(-19.9);
@@ -201,15 +270,15 @@ test('hosted auditions project partial preferences and whole fallback pairs afte
   }
 });
 
-test('cancelling a batch during host lookup or synthesis stops all remaining paid requests', async () => {
+test('cancellation blocks synthesis after host lookup and ignores a late audio result', async () => {
   const host = { id: 'host', protocol: 'openai', model: 'tts-1', revision: 'live' };
   const draft = { tts_provider_id: host.id, voice_id: 'someone' };
-  const rows = [{ text: '第一段' }, { text: '第二段' }];
+  const line = { text: '试听' };
   loadState({ providers: [host], models: [], hostModels: new Map(), voices: [], audioOverrides: [],
     audioProfiles: { openai: { formats: ['mp3'], rates: [0] } },
   });
   let valid = true;
-  const play = () => previewBatch(draft, rows, { valid: () => valid });
+  const play = () => requestPreview(draft, line, { valid: () => valid });
   const calls = mockPreview();
   bridge.apiGet = async () => {
     valid = false;
@@ -231,5 +300,5 @@ test('cancelling a batch during host lookup or synthesis stops all remaining pai
   };
   assert.equal(await play(), undefined);
   assert.equal(checks, 1);
-  assert.deepEqual(calls, ['第一段']);
+  assert.deepEqual(calls, ['试听']);
 });

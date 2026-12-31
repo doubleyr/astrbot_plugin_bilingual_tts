@@ -1,5 +1,3 @@
-// Original text drafts stay in this tab only. They never go into browser storage.
-const textDrafts = new Map();
 const pages = { plans: '语音方案', studio: '声音库', general: '运行诊断', about: '关于' };
 export let state;
 export function loadState(data) {
@@ -30,9 +28,10 @@ export const viewState = {
   refreshServices: null,
   refreshTones: null,
   checkLibraryConnection: null,
+  transcriptDirty: false,
   audition: null,
   desk: null,
   generation: 0,
 };
 
-export { textDrafts, pages };
+export { pages };

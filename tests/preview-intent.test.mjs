@@ -8,7 +8,7 @@ const { previewAudio, invalidateServicePreviews } = await import('../views/setti
 
 test('a replay cannot silently bill a service after key rotation, even for a delayed result', async () => {
   const row = {};
-  loadState({ test: { single: row } });
+  loadState({ test: row });
   let calls = 0, resolve;
   bridge.apiPost = () => {
     calls++;
@@ -24,17 +24,17 @@ test('a replay cannot silently bill a service after key rotation, even for a del
 });
 
 test('a failed manual retake keeps the last playable line for both editors', async () => {
-  const single = {}, script = {};
-  loadState({ test: { single, script: { rows: [script] } } });
-  const play = (row, options) => previewAudio(row, { text: '原文', custom_tts_model: { id: 'a' } }, options);
+  const draft = {};
+  loadState({ test: draft });
+  const play = options => previewAudio(draft, { text: '原文', custom_tts_model: { id: 'a' } }, options);
   bridge.apiPost = async () => ({ audio_base64: 'YQ==' });
-  const first = await play(script);
-  assert.equal(await play(single), first);
+  const first = await play();
+  assert.equal(await play(), first);
   bridge.apiPost = async () => { throw Error('offline'); };
-  await assert.rejects(play(single, { force: true }), /offline/);
-  assert.equal(await play(single, { replayOnly: true }), first);
+  await assert.rejects(play({ force: true }), /offline/);
+  assert.equal(await play({ replayOnly: true }), first);
   bridge.apiPost = async () => ({ audio_base64: 'Yg==' });
-  const next = await play(single, { force: true });
+  const next = await play({ force: true });
   assert.notEqual(next, first);
-  assert.equal(await play(script, { replayOnly: true }), next);
+  assert.equal(await play({ replayOnly: true }), next);
 });

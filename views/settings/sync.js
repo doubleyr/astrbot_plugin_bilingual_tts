@@ -1,5 +1,5 @@
 import { sameKeyTarget, serializePlan, uid } from './models.js';
-import { state, syncState, textDrafts, viewState } from './store.js';
+import { state, syncState, viewState } from './store.js';
 import { $, dialog, message } from './components.js';
 import { bounded, bridge } from './bridge.js';
 import { refreshDirectory, updateProviders } from './voice-directory.js';
@@ -25,7 +25,7 @@ export function setBaseline(saved = payload()) {
 }
 function dirty() {
   return !!syncState.baseline && Boolean(
-    textDrafts.size || syncState.deleting || syncState.saving || syncState.failed || viewState.desk?.changed ||
+    viewState.transcriptDirty || syncState.deleting || syncState.saving || syncState.failed || viewState.desk?.changed ||
     snapshot() !== syncState.baseline
   );
 }

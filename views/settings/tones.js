@@ -47,6 +47,28 @@ export function recordingFor(v) {
   return v.sample_id || '';
 }
 
+const savedTones = source => state.library.filter(t => t.source === source && t.voice);
+const referencedTones = source => state.voices.filter(v => sourceKey(v) === source && v.voice_id)
+  .map(v => ({ voice: v.voice_id }));
+
+// Keep just the sample links for local tones displaced by a new search.
+// The service directory owns them, so a connection reset drops them too.
+export function retainSamples(source, previous, items) {
+  if (!previous) return;
+  const local = new Set([...savedTones(source), ...referencedTones(source)].map(t => t.voice));
+  const samples = new Map(previous.samples);
+  for (const id of samples.keys()) if (!local.has(id)) samples.delete(id);
+  for (const item of [previous.current, ...previous.items]) {
+    if (!item || !local.has(item.voice)) continue;
+    samples.delete(item.voice);
+    if (item.preview_url) samples.set(item.voice, item.preview_url);
+  }
+  // A newer result supersedes an older link even if it no longer has a sample.
+  for (const item of items) samples.delete(item.voice);
+  while (samples.size > 128) samples.delete(samples.keys().next().value);
+  return samples;
+}
+
 // Do not retain connection objects with credentials in the searchable index.
 // Remote results belong to the explicit search and live only in this tab.
 export function buildCatalog(services, remote) {
@@ -60,13 +82,12 @@ export function buildCatalog(services, remote) {
   }
   const groups = services.map(service => {
     const { key: source, protocol, model, base } = service;
-    const { items: online = [], current } = remote.get(source) || {};
+    const { items: online = [], current, samples } = remote.get(source) || {};
     const onlineById = new Map(online.map(item => [item.voice, item]));
-    const saved = state.library.filter(t => t.source === source && t.voice);
+    const saved = savedTones(source);
     const builtin = builtinVoicesFor(protocol, model, base);
     const official = new Map(builtin.map(item => [item.voice, item]));
-    const referenced = state.voices.filter(v => sourceKey(v) === source && v.voice_id)
-      .map(v => ({ voice: v.voice_id }));
+    const referenced = referencedTones(source);
     const rows = [...saved, ...builtin, ...online, ...referenced];
     // The active tone can still be auditioned without appearing in unrelated results.
     const retained = current && !onlineById.has(current.voice) ? current : null;
@@ -84,7 +105,10 @@ export function buildCatalog(services, remote) {
       const name = item.builtin ? item.name.split(' · ')[0] : item.name || hit?.name || id;
       const { languages, gender } = toneMetadata(protocol, preset, hit);
       const tone = {
-        key, name, id, service, preset: item.source === source ? item : null, family: [], preview: hit?.preview_url,
+        key, name, id, service,
+        kind: item.source === source ? '已保存' : preset ? '预设音色' : hit ? '在线音色' : '音色 ID',
+        preset: item.source === source ? item : null, family: [],
+        preview: hit ? hit.preview_url : samples?.get(id),
         info: [preset?.name, preset?.tag, preset?.meta, hit?.desc, ...languages, gender].filter(Boolean).join(' '),
         languages, gender,
       };
@@ -98,6 +122,19 @@ export function buildCatalog(services, remote) {
   const tones = [];
   for (let i = 0; groups.some(group => i < group.length); i++)
     for (const group of groups) if (group[i]) tones.push(group[i]);
+  // Presets outlive a removed service. Keep their IDs accessible without
+  // ever offering them as suggestions or sending them to another service.
+  for (const preset of state.library) {
+    if (!preset.voice || preset.mime || services.some(s => s.key === preset.source)) continue;
+    const key = toneKey(preset.source, preset.voice);
+    if (byKey.has(key)) continue;
+    const tone = {
+      key, name: preset.name || preset.voice, id: preset.voice, preset, family: [],
+      kind: '已保存', languages: [], missing: true,
+    };
+    byKey.set(key, tone);
+    tones.push(tone);
+  }
   const voices = state.voices.map((v, index) => {
     const source = sourceKey(v);
     const service = services.find(s => s.key === source);
@@ -111,6 +148,14 @@ export function buildCatalog(services, remote) {
     recording?.family.push(row);
     return row;
   }).reverse();
+  // Same-name items need a visible identifier even where the ID column is hidden.
+  const names = new Map();
+  for (const row of byKey.values()) {
+    const key = toneKey(row.service?.key || row.preset?.source || '', row.name);
+    const previous = names.get(key);
+    if (previous) previous.duplicate = row.duplicate = true;
+    else names.set(key, row);
+  }
   return { tones, recordings, voices, byKey };
 }
 

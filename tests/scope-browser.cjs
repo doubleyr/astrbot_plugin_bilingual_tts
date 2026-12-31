@@ -52,7 +52,6 @@ async function openSettings(t, { mobile = false, voices = [voice], ruleId = 'def
       ready: async () => {},
       apiGet: async () => structuredClone(config),
       apiPost: async (path, body) => {
-        if (path === 'library' && body.action === 'list') return { items: config.library };
         if (path === 'tts/preview') {
           previews.push(structuredClone(body));
           const header = atob('UklGRmQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUADAAA=');
@@ -92,10 +91,9 @@ for (const [protocol, model] of [['fish_audio', 's1'], ['openai', 'FunAudioLLM/C
     await page.click('[data-page=studio]');
     await page.click('#myVoices');
     await page.click('.tone-row[aria-current=true] [data-op=edit]');
-    await page.click('#toneSelect');
-    await page.click('#clips');
-    await page.click('[data-kind=custom] .option-main');
-    await page.click('#toneApply');
+    await page.click('#toneMode [data-kind=clip]');
+    await page.selectOption('#voiceRecording', sample);
+    assert.equal(await page.inputValue('#voiceTranscript'), voice.sample_text);
     assert.equal(await page.innerText('#voiceRecording option:checked'), '原录音 · 即时克隆');
     assert.equal(await page.evaluate(() => saves.length), 0);
     await page.click('#saveVoice');
@@ -161,10 +159,8 @@ test('audition and cancel leave the voice alone; saving updates the same voice o
   await page.click('article:not(.open) .name');
   await page.click('article.open [data-a=audition]');
   assert.equal(await page.inputValue('#speed'), '0.85');
-  await page.click('#toneSelect');
-  await page.click('#tones');
-  await page.fill('#libraryValue', 'shared-tone');
-  await page.click('#toneApply');
+  await page.click('#toneMode [data-kind=id]');
+  await page.fill('#voiceId', 'shared-tone');
   await page.fill('#speed', '0.9');
   await page.click(accept);
   const second = await saved(page);
@@ -237,9 +233,7 @@ test('adding a voice explicitly selects a separate item only for the current pla
   await page.click('#create');
   await page.click('#dialog [data-api="0"]');
   await page.fill('#voice-name', '独立声音');
-  await page.click('#toneSelect');
-  await page.fill('#libraryValue', 'new-tone');
-  await page.click('#toneApply');
+  await page.fill('#voiceId', 'new-tone');
   await page.click(accept);
   const { voice_presets, voice_plans: [mine, other] } = await saved(page);
   assert.equal(voice_presets.length, 2);
