@@ -196,7 +196,7 @@
               <dt>MiniMax 国际站</dt><dd><code>/minimax</code></dd>
               <dt>微软 Azure</dt><dd><code>/azure/eastus</code>，按实际区域替换 <code>eastus</code>，支持测试连接和合成。</dd>
             </dl>
-            <p>模板也转发 Fish Audio 和 ElevenLabs 样音。更新旧版 Worker 后，请将 Fish Audio 的 API 地址后缀改为 <code>/fishaudio</code>，再重新搜索音色。</p>
+            <p>模板也转发 Fish Audio 和 ElevenLabs 样音。</p>
             <p>Fish Audio 签名样音超时，可将核实过的 <code>*.r2.cloudflarestorage.com</code> 主机名填入 Worker 环境变量 <code>FISH_R2_HOST</code> 后重新部署。可在 Worker 可观测性设置中隐藏查询参数。</p>
             <p><strong>AI 部署指令</strong>（附上 Worker 模板）</p>
             <pre><code>用 Wrangler 将 tts-worker.mjs 原样部署到我的 Cloudflare 账号。没有部署权限时给出网页操作步骤。
