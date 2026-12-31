@@ -1,26 +1,6 @@
 import { state, viewState } from './store.js';
 import { impactedPlans, outputs } from './models.js';
-import guideSource from './guide-source.js';
 const $ = (s) => document.querySelector(s);
-
-function guideLinks(source) {
-  // Local packages carry the actual files. Never interpret a Worker or Markdown as executable HTML.
-  if (typeof source === 'object') {
-    const text = value => URL.createObjectURL(new Blob([value], { type: 'text/plain;charset=utf-8' }));
-    const start = source.readme.indexOf('## 没有 API？语音服务选型');
-    return {
-      worker: text(source.worker),
-      readme: text(source.readme),
-      services: text(source.readme.slice(Math.max(0, start))),
-    };
-  }
-  const ref = /^[0-9a-f]{40}$/.test(source) ? source : 'refactor';
-  const root = `https://github.com/doubleyr/astrbot_plugin_bilingual_tts/blob/${ref}/`;
-  const readme = root + 'README.md';
-  return { worker: root + 'docs/tts-worker.mjs', readme, services: readme + '#没有-api语音服务选型' };
-}
-export const guides = guideLinks(guideSource);
-
 // Embedded plugin views may only support the synchronous clipboard command.
 export function copyFieldSelection(field) {
   try {

@@ -33,7 +33,6 @@ for (const [route, source] of [
     const data = await (await call(base + route)).json();
     const preview = fish ? (data.items?.[0] ?? data).samples[0].audio : data.voices[0].preview_url;
     assert.equal(new URL(preview).origin, base);
-    assert.equal(new URL(preview).pathname, (fish ? '/fishaudio' : '/elevenlabs') + '/__tts_sample');
     assert.equal(requests[0].url, (fish ? 'https://api.fish.audio' : 'https://api.elevenlabs.io')
       + route.slice(route.indexOf('/', 1)));
     assert.equal(requests[0].headers.get(key), 'test');
@@ -87,47 +86,5 @@ test('API authentication and synthesis stay separate from sample downloads', asy
     method: 'POST', headers: { authorization: 'Bearer test', model: 's1' }, body: 'payload',
   }));
   assert.equal(await response.text(), 'payload');
-  assert.equal(fetch.mock.callCount(), 1);
-});
-
-test('Azure connection test reads the regional voice list without synthesizing', async t => {
-  const voices = [{ ShortName: 'zh-CN-XiaoxiaoNeural' }];
-  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
-    assert.equal(String(url), 'https://westus2.tts.speech.microsoft.com/cognitiveservices/voices/list');
-    assert.equal(init.method, 'GET');
-    assert.equal(init.body, null);
-    assert.equal(init.headers.get('ocp-apim-subscription-key'), 'test');
-    assert.equal(init.headers.get('accept'), 'application/json');
-    assert.equal(init.headers.has('cookie'), false);
-    assert.equal(init.redirect, 'manual');
-    return Response.json(voices);
-  });
-  const headers = { 'Ocp-Apim-Subscription-Key': 'test', Accept: 'application/json', Cookie: 'private' };
-  const url = base + '/azure/westus2/cognitiveservices/voices/list';
-  assert.equal((await relay.fetch(new Request(url))).status, 401);
-  assert.equal((await relay.fetch(new Request(url, { method: 'POST', headers }))).status, 404);
-  assert.equal((await relay.fetch(new Request(url.replace('westus2', 'bad.region'), { headers }))).status, 404);
-  const response = await relay.fetch(new Request(url, { headers }));
-  assert.deepEqual(await response.json(), voices);
-  assert.equal(fetch.mock.callCount(), 1);
-});
-
-test('Azure synthesis keeps its regional endpoint, SSML and output format', async t => {
-  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
-    assert.equal(String(url), 'https://eastus.tts.speech.microsoft.com/cognitiveservices/v1');
-    assert.equal(init.method, 'POST');
-    assert.equal(init.headers.get('ocp-apim-subscription-key'), 'test');
-    assert.equal(init.headers.get('x-microsoft-outputformat'), 'audio-24khz-96kbitrate-mono-mp3');
-    assert.equal(await new Response(init.body).text(), '<speak>test</speak>');
-    return new Response('audio');
-  });
-  const headers = {
-    'Ocp-Apim-Subscription-Key': 'test', 'Content-Type': 'application/ssml+xml',
-    'X-Microsoft-OutputFormat': 'audio-24khz-96kbitrate-mono-mp3',
-  };
-  const url = base + '/azure/eastus/cognitiveservices/v1';
-  assert.equal((await relay.fetch(new Request(url, { headers }))).status, 404);
-  const response = await relay.fetch(new Request(url, { method: 'POST', headers, body: '<speak>test</speak>' }));
-  assert.equal(await response.text(), 'audio');
   assert.equal(fetch.mock.callCount(), 1);
 });

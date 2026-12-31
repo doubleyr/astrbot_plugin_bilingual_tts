@@ -112,8 +112,6 @@ sha256sum -c SHA256SUMS
 
 脚本从 HEAD 打包，排除 `.github`，用 AstrBot 安装器解压并逐个核对文件。工作流在解压后的 `astrbot_plugin_bilingual_tts` 目录运行上述测试，全部通过才上传单层 ZIP。
 
-本地打包无需推送提交。脚本将包内 README 和 Worker 模板写入 `views/settings/guide-source.js`，面板在新标签页以纯文本打开。可断网检查「关于」里的「使用说明」「Worker 模板」和服务设置的「没有 API？」。官方仓库的 Actions 构建和 GitHub 源码归档通过 `export-subst` 固定到对应提交。直接运行源码时使用 `refactor`。
-
 ## 在测试机器人上复核
 
 - 让两个方案共用声音与规则，复制其中一个。核对受影响的方案。试听、取消和原样保存不写入。换音色、调音或改规则后，确认三个方案同步更新，重试和刷新后仍共用一份。单独添加声音或复制规则后再改，确认其余方案不变。

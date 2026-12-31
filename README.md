@@ -71,9 +71,7 @@
 | MiniMax 国际站 | `/minimax` |
 | 微软 Azure | `/azure/eastus`（按实际区域替换 `eastus`，支持测试连接和合成） |
 
-模板也转发 Fish Audio 和 ElevenLabs 样音。更新旧版 Worker 后，请将 Fish Audio 的 API 地址后缀改为 `/fishaudio`，再重新搜索音色。
-
-Fish Audio 签名样音超时，可将核实过的 `*.r2.cloudflarestorage.com` 主机名填入 Worker 环境变量 `FISH_R2_HOST` 后重新部署。可在 Worker 可观测性设置中隐藏查询参数。
+模板也转发 Fish Audio 和 ElevenLabs 样音。更新旧版 Worker 后，请将 Fish Audio 的 API 地址后缀改为 `/fishaudio`，再重新搜索音色。Fish Audio 签名样音超时，可将核实过的 `*.r2.cloudflarestorage.com` 主机名填入 Worker 环境变量 `FISH_R2_HOST` 后重新部署。可在 Worker 可观测性设置中隐藏查询参数。
 
 **AI 部署指令**（附上 [Worker 模板](docs/tts-worker.mjs)）
 
