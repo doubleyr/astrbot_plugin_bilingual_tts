@@ -173,7 +173,7 @@ class PromptBuilder:
             state.threshold = self.plans.get_speak_tendency()
             self._decision(event, "eligible")
         else:
-            # 爱钻牛角尖的ai又觉得，概率为0时写上台词严重浪费了token，却不去真正考虑多群聊和多bot的缓存保护问题。
+            # 爱钻牛角尖的ai又觉得，概率为0时写上台词严重浪费了token，却不去真正考虑多会话和多bot的缓存保护问题。
             self._decision(event, "eligible", probability=self.plans.get_speak_probability())
 
     def block_voice_request(self, event, req, reason):
