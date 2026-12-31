@@ -7,6 +7,7 @@ import { builtinVoicesFor } from './presets.js';
 import { mountSample, samplePlayer } from './tone-details.js';
 import { toneAction } from './tone-action.js';
 
+const PAGE_SIZE = 5;
 const DISCOVERY_CFG = {
   fish_audio: {
     btnLabel: '搜索',
@@ -117,9 +118,10 @@ const filter = (id, label, items) => !items ? '' :
     opt(value, name, false)).join('')}</select>${icon('down')}</div>`;
 
 // Online discovery only. Saved tones and recordings are edited in the main catalog.
-export function searchOnline({ services, source, results, choose }) {
+export function searchOnline({ services, source, keyword = '', results, choose }) {
   const { box, q, submit, msg, request } = toneAction({
-    title: '在线搜索', confirm: '选用音色', className: 'online-search', conflict: invalidate,
+    title: '在线搜索', confirm: '选用音色', cancel: '返回本地', inline: true,
+    className: 'online-search', conflict: invalidate,
     content: `<div class="online-query">
       ${filter('librarySource', '语音服务', services.map(s => [s.key, s.name]))}
       <input type="search" id="toneSearch" aria-label="在线搜索关键词" maxlength="200" autocomplete="off">
@@ -129,7 +131,13 @@ export function searchOnline({ services, source, results, choose }) {
   const search = q('#toneSearch'), load = q('#onlineSearchBtn'), controls = q('.online-controls');
   const selector = q('#librarySource'), list = q('#toneList'), detail = q('#toneSelected');
   let service, config, hostRevision, firstPage, next, selected, disposeSample, presets;
-  let sequence = 0, items = [], shown = [], loading = false, error = '';
+  let sequence = 0, items = [], shown = [], buffered = false, loading = false, error = '';
+  const published = new Set();
+  // Saving an ID locally says nothing about ElevenLabs membership. Remember successful
+  // adds in this panel, including the account ID when it differs from the public one.
+  const joined = new Map();
+  const sharedKey = item => JSON.stringify([service.key, hostRevision, item.public_owner_id, item.voice]);
+  const joinedVoice = item => item.can_add && joined.get(sharedKey(item));
   submit.id = 'toneApply';
   submit.onclick = () => {
     if (!selected) return;
@@ -143,20 +151,31 @@ export function searchOnline({ services, source, results, choose }) {
 
   function select(item) {
     disposeSample?.();
+    const voice = item && joinedVoice(item);
+    if (voice && voice !== item.voice) item = { ...item, voice };
     selected = item;
     submit.disabled = !item;
     detail.hidden = !item;
+    const join = item?.can_add ? `<button type="button" class="link online-add-account" ${voice ? 'disabled' : ''}>
+      ${voice ? '已加入 ElevenLabs 账号' : '加入 ElevenLabs 账号并保存'}</button>` : '';
     detail.innerHTML = item ? `<div><strong class="cut">${esc(item.name || item.voice)}</strong>
-      <small class="cut" title="${esc(item.voice)}">${esc(item.voice)}</small></div>
+      <small class="cut" title="${esc(item.voice)}">${esc(item.voice)}</small>${join}</div>
       ${item.preview_url ? samplePlayer(false) : ''}` : '';
+    if (join) q('.online-add-account').onclick = () => save(item);
     disposeSample = item?.preview_url ? mountSample(detail, { name: item.name, preview: item.preview_url, service }) : null;
   }
 
+  function resetPages() {
+    items = [];
+    shown = [];
+    published.clear();
+    buffered = false;
+    firstPage = next = null;
+  }
   function reset() {
     sequence++;
     loading = false;
-    items = [];
-    firstPage = next = null;
+    resetPages();
     search.value = error = msg.textContent = '';
     select(null);
   }
@@ -186,18 +205,17 @@ export function searchOnline({ services, source, results, choose }) {
   async function query(append = false) {
     if (changed()) return invalidate();
     const token = ++sequence;
-    const live = () => box.open && token === sequence;
+    const live = () => box.open && box.isConnected && token === sequence;
     const body = append ? { ...firstPage, ...next } : {
       action: 'discover', source: service.key, query: config.clientFilter ? '' : search.value.trim(),
       scope: value('onlineScope') || 'all', language: value('onlineLang'), gender: value('onlineGender'),
-      sort: value('onlineSort'), page_size: service.protocol === 'gemini' ? 30 : 20,
+      sort: value('onlineSort'), page_size: PAGE_SIZE,
     };
     if (service.key.startsWith('p:')) body.host_revision = hostRevision;
     if (!append) {
       if (service.protocol === 'elevenlabs' && body.scope !== 'account') body.page = 0;
       if (service.protocol === 'fish_audio') body.page = 1;
-      items = [];
-      next = firstPage = null;
+      resetPages();
     }
     loading = true;
     msg.textContent = error = '';
@@ -206,7 +224,8 @@ export function searchOnline({ services, source, results, choose }) {
       const model = modelFor(service.ref);
       if (model) {
         const saved = JSON.parse(syncState.baseline).custom_tts_models.find(m => m.id === model.id);
-        if (!saved || model.api_key || !!saved.has_api_key !== !!model.has_api_key || !sameKeyTarget(saved, model))
+        if (!saved || model.api_key || !!saved.has_api_key !== !!model.has_api_key || !sameKeyTarget(saved, model) ||
+            saved.model !== model.model || (saved.proxy || '') !== (model.proxy || ''))
           throw Error('请先保存语音服务，再查询在线音色。');
       }
       const data = await discover(body);
@@ -219,9 +238,10 @@ export function searchOnline({ services, source, results, choose }) {
         items.push(item);
         ids.add(item.voice);
       }
-      results(service.key, items, firstPage);
-      next = data.has_more && (data.next_page_token ? {page_token: data.next_page_token}
-        : data.next_page != null && {page: data.next_page});
+      next = data.has_more && (data.next_page_token
+        ? data.next_page_token !== body.page_token && { page_token: data.next_page_token }
+        : data.next_page != null && data.next_page !== body.page && { page: data.next_page });
+      showResults(shown.length + PAGE_SIZE);
     } catch (e) {
       if (live()) error = e.message || '查询失败，请检查连接。';
     } finally {
@@ -232,38 +252,54 @@ export function searchOnline({ services, source, results, choose }) {
     }
   }
 
-  function localMatch(item) {
+  function showResults(limit = PAGE_SIZE) {
+    // Edge and MiniMax return a full catalog. Keep only the rows the user
+    // has seen across filters on this response in the local directory.
     const language = value('onlineLocalLang');
-    if (language && !(language === 'multi' ? item.voice.includes('Multilingual') :
-      item.language?.toLowerCase().startsWith(language))) return false;
     const term = search.value.trim().toLowerCase();
-    if (!term) return true;
-    const meta = toneMetadata(service.protocol, presets.get(item.voice), item);
-    return [item.name, item.voice, item.tag, item.desc, item.language, ...meta.languages, meta.gender]
-      .join(' ').toLowerCase().includes(term);
+    const matches = !config.clientFilter ? items : items.filter(item => {
+      if (language && !(language === 'multi' ? item.voice.includes('Multilingual') :
+        item.language?.toLowerCase().startsWith(language))) return false;
+      if (!term) return true;
+      const meta = toneMetadata(service.protocol, presets.get(item.voice), item);
+      return [item.name, item.voice, item.tag, item.desc, item.language, ...meta.languages, meta.gender]
+        .join(' ').toLowerCase().includes(term);
+    });
+    buffered = matches.length > limit;
+    shown = matches.slice(0, limit);
+    for (const item of shown) published.add(item);
+    results(service.key, [...published]);
+  }
+  function filterLocal() {
+    if (config.clientFilter && firstPage) {
+      showResults();
+      render();
+    }
   }
   function render(keepScroll = false) {
     load.disabled = loading;
     load.textContent = loading ? '查询中…' : config.clientFilter && firstPage ? '刷新' : config.btnLabel;
     const top = keepScroll ? list.scrollTop : 0;
     const saved = new Set(state.library.filter(t => t.source === service.key).map(t => t.voice));
-    shown = config.clientFilter ? items.filter(localMatch) : items;
     const rows = shown.map((item, i) => {
-      const active = selected?.voice === item.voice, done = saved.has(item.voice);
+      const joinedId = joinedVoice(item), active = selected?.voice === (joinedId || item.voice);
+      const done = saved.has(item.voice);
       const sub = [item.voice, item.desc, item.author].filter(Boolean).join(' · ');
-      const action = done ? '已保存' : item.can_add ? '加入账号并保存' : '保存到音色库';
+      const action = done ? '已保存' : '保存到音色库';
+      // A cloud write belongs in the selected voice's details, away from row navigation.
+      const localSave = item.can_add ? '' : `<button class="icon online-save-preset"
+        title="${action}" aria-label="${action}" ${done || loading ? 'disabled' : ''}>
+        ${icon(done ? 'check' : 'plus')}</button>`;
       return `<div class="option-row online-row ${active ? 'selected' : ''}" data-index="${i}">
         <button class="option-main" aria-pressed="${active}"><span class="option-copy">
           <strong class="cut">${esc(item.name || item.voice)}</strong>
-          <small class="cut" title="${esc(sub)}">${esc(sub)}</small></span></button>
-        <button class="icon ${item.can_add ? 'online-add-account' : 'online-save-preset'}"
-          title="${action}" aria-label="${action}" ${done || loading ? 'disabled' : ''}>
-          ${icon(done ? 'check' : item.can_add ? 'download' : 'plus')}</button></div>`;
+          <small class="cut" title="${esc(sub)}">${esc(sub)}</small></span>
+          ${item.can_add ? icon(joinedId ? 'check' : 'right') : ''}</button>${localSave}</div>`;
     });
     if (error) rows.push(`<small class="tone-empty tone-error" role="alert">${esc(error)}</small>`);
     if (!rows.length) rows.push(`<small class="tone-empty">${loading ? '正在查询…'
       : firstPage ? '没有匹配的在线音色' : esc(config.hint)}</small>`);
-    if (next) rows.push(`<button class="link online-more" ${loading ? 'disabled' : ''}>加载更多</button>`);
+    if (buffered || next) rows.push(`<button class="link online-more" ${loading ? 'disabled' : ''}>加载更多</button>`);
     list.innerHTML = rows.join('');
     list.scrollTop = top;
   }
@@ -288,17 +324,23 @@ export function searchOnline({ services, source, results, choose }) {
         return;
       }
       const voice = result.voice || item.voice;
-      select({ ...item, voice });
-      msg.textContent = result.unsaved ? '已加入账号，本地保存失败。音色 ID 为 ' + voice : '已保存到音色库。';
+      if (item.can_add) joined.set(sharedKey(item), voice);
+      select(item);
+      msg.textContent = result.unsaved ? '已加入 ElevenLabs 账号，本地保存失败。音色 ID 为 ' + voice
+        : item.can_add ? '已加入 ElevenLabs 账号并保存到音色库。' : '已保存到音色库。';
       render(true);
     });
   }
   list.onclick = e => {
-    if (e.target.closest('.online-more')) return query(true);
+    if (e.target.closest('.online-more')) {
+      if (!buffered) return query(true);
+      showResults(shown.length + PAGE_SIZE);
+      return render(true);
+    }
     const row = e.target.closest('.online-row');
     if (!row) return;
     const item = shown[row.dataset.index];
-    if (e.target.closest('.icon')) return save(item);
+    if (e.target.closest('.online-save-preset')) return save(item);
     if (e.target.closest('.option-main') && item !== selected) {
       msg.textContent = '';
       select(item);
@@ -306,15 +348,18 @@ export function searchOnline({ services, source, results, choose }) {
     }
   };
   controls.onchange = e => {
-    if (e.target.id === 'onlineLocalLang') return render();
+    if (e.target.id === 'onlineLocalLang') return filterLocal();
     if (service.protocol === 'elevenlabs') q('#onlineSort').parentElement.hidden = value('onlineScope') === 'account';
     if (loading || firstPage) query();
   };
-  search.oninput = () => { if (config.clientFilter) render(); };
+  search.oninput = filterLocal;
   search.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) load.click(); };
   load.onclick = () => query();
   selector.onchange = switchService;
   selector.value = source;
   switchService();
+  search.value = keyword;
+  query();
   search.focus();
+  return box;
 }

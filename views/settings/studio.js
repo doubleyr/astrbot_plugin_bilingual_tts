@@ -17,6 +17,7 @@ import { buildCatalog, previewVoice, recordingKey, retainSamples, toneKey, toneS
 import { cloneOptions, filterLabel, matchesRow, openFilters, resetFilters, revealRow, tabState } from './tone-filters.js';
 import { controlPlan, refresh } from './plans.js';
 import { directories } from './voice-directory.js';
+import { bindLibraryRefresh, libraryWritten, unbindLibraryRefresh } from './library-refresh.js';
 
 export { chooseSound } from './voices.js';
 export { editVoice, endSample };
@@ -41,10 +42,11 @@ function releasePlayer(keepRecordingId) {
 }
 
 export function closeStudio() {
+  unbindLibraryRefresh();
+  closeOnline();
   releasePlayer();
   $('#toneFilters')?.close();
   viewState.refreshServices = null;
-  viewState.refreshTones = null;
   viewState.desk = null;
   viewState.dockExpanded = false;
   studio.onclick = null;
@@ -106,6 +108,7 @@ function draftFor(row) {
 }
 
 function createVoice(draft, options) {
+  closeOnline();
   const ref = services.find(s => s.key === view().filters.source) || services[0];
   editVoice(null, undefined, {
     name: '', voice_id: '', ...(draft || ref?.ref), id: uid(),
@@ -240,6 +243,7 @@ function showBindings(root) {
 
 // Follow a relation without mutating the plan or changing the selected service.
 function followTone(next, target, source) {
+  closeOnline();
   tabs[next].reveal = { key: target.key, source, details: compact.matches };
   if (next !== 'voices') libraryTab = next;
   tab = next;
@@ -394,7 +398,7 @@ function manualTone() {
     try {
       const data = await bounded(bridge.apiPost('library', { action: 'preset', source, voice, name }));
       if (!data?.items) throw Error();
-      state.library = data.items;
+      libraryWritten(data.items);
       if (!save.isConnected || !dialog.open) return displayVoice();
       tab = libraryTab = 'tones';
       tabs.tones.reveal = { key: toneKey(source, voice) };
@@ -409,6 +413,7 @@ function manualTone() {
 }
 
 function startAction() {
+  closeOnline();
   releasePlayer();
   if (dialog.open) dialog.close();
 }
@@ -464,21 +469,52 @@ function recordingAction(row, cloud) {
   }, { once: true });
 }
 
-function browseOnline() {
-  startAction();
-  const available = services.filter(s => supportsDiscovery(s.protocol));
-  const first = available.find(s => s.key === view().filters.source) || available[0];
-  searchOnline({
-    services: available, source: first.key, choose: chooseTone,
-    results(key, items, query) {
+function closeOnline() {
+  const box = $('#toneAction.online-search');
+  if (!box) return;
+  viewState.checkLibraryConnection = null;
+  box.close();
+  box.remove();
+}
+
+// Rebuild list data without replacing the transport or a focused script.
+function refreshLibrary({ preservePlayback }) {
+  const next = buildCatalog(services, directories);
+  const row = selected && next.byKey.get(selected.key);
+  const unchanged = row && row.name === selected.name && row.preview === selected.preview &&
+    row.clip?.transcript === selected.clip?.transcript && row.preset?.id === selected.preset?.id;
+  // A changed transcript also changes the next synthesis. Never attach new
+  // metadata to controls that are still bound to the previous recording.
+  if (preservePlayback && selected && !unchanged) {
+    message(row ? '当前音色有变化，请在播放结束后更新。' : '当前音色已被移除，请切换音色后再更新列表。');
+    return false;
+  }
+  catalog = next;
+  if (unchanged) selected = row;
+  renderList();
+}
+
+function browseOnline(available) {
+  const source = $('#onlineSource').value;
+  const picker = $('.tone-picker');
+  const providers = state.providers;
+  const box = searchOnline({
+    services: available, source, keyword: view().query.trim(), choose: chooseTone,
+    results(key, items) {
       const previous = directories.get(key);
       const current = previous && [...previous.items, previous.current].find(
         item => item && toneKey(key, item.voice) === tabs.tones.selection
       );
       const samples = retainSamples(key, previous, items);
-      directories.set(key, { items: items.slice(), query, current, samples });
+      directories.set(key, { items: items.slice(), current, samples });
     },
   });
+  box.addEventListener('close', () => {
+    if (!picker.isConnected || tab !== 'tones' || dialog.open || $('#toneAction')) return;
+    if (view().reveal || state.providers !== providers) return displayVoice();
+    refreshLibrary({ preservePlayback: false });
+    $('#findTone').focus({ preventScroll: true });
+  }, { once: true });
 }
 
 export function displayVoice() {
@@ -494,7 +530,12 @@ export function displayVoice() {
   if (reveal) revealRow(tab, v, reveal, target.source);
   if (mine() && !v.selection) v.selection = state.voices[state.test.voice]?.id;
   const searchLabel = mine() ? '搜索声音、音色或方案' : clones() ? '搜索克隆音色、关联 ID' : '搜索音色、语言或 ID';
-  const online = !mine() && !clones() && services.some(s => supportsDiscovery(s.protocol));
+  const online = tab === 'tones' ? services.filter(s => supportsDiscovery(s.protocol)) : [];
+  const suggestion = online.length ? `<div class="online-suggestion">
+    <button type="button" data-op="online">${icon('globe')}<span class="cut"></span>${icon('right')}</button>
+    <span class="select-wrap"><select id="onlineSource" aria-label="在线搜索服务">
+      ${online.map(s => opt(s.key, s.name, s.key === v.filters.source)).join('')}
+    </select>${icon('down')}</span></div>` : '';
   const upload = `<button type="button" class="recording-upload" data-op="upload">
     <span>${icon('upload')}</span><span><strong>导入录音</strong><small>MP3 / WAV · 最大 4 MiB</small></span>
     <span>${icon('plus')}添加音色</span></button>
@@ -513,10 +554,11 @@ export function displayVoice() {
           ${icon('search')}<input type="search" id="findTone" autocomplete="off" value="${esc(v.query)}"
             aria-label="${searchLabel}" placeholder="${searchLabel}">
           <small id="toneStats" aria-live="polite"></small>
-          ${online ? button('online', '', '在线搜索', 'link') : ''}
         </div>
         <button type="button" id="filterTones" class="btn" aria-haspopup="dialog" aria-expanded="false" data-op="filter"></button>
       </div>
+      ${suggestion}
+      <button type="button" id="libraryUpdate" class="link" hidden></button>
       ${clones() ? upload : ''}
       <div id="toneRows" role="group" tabindex="0" aria-label="${mine() ? '已保存的声音' : clones() ? '录音' : '音色'}"></div>
     </section>
@@ -558,14 +600,29 @@ export function displayVoice() {
       if (file) uploadRecording(file);
     };
   }
-  $('#findTone').oninput = e => {
+  const find = $('#findTone'), picker = $('.tone-picker');
+  const hint = $('.online-suggestion button span');
+  function updateHint() {
+    if (!hint) return;
+    const term = find.value.trim();
+    hint.textContent = term ? '在线搜「' + term + '」' : '浏览在线音色';
+  }
+  updateHint();
+  if (hint) {
+    find.onfocus = () => picker.classList.add('searching');
+    picker.onfocusout = event => {
+      if (!picker.contains(event.relatedTarget)) picker.classList.remove('searching');
+    };
+  }
+  find.oninput = e => {
     v.query = e.target.value;
     v.scroll = 0;
+    updateHint();
     renderList();
   };
   studio.onclick = e => {
     const btn = e.target.closest('[data-op]');
-    if (!btn) return;
+    if (!btn || btn.closest('#toneAction')) return;
     const idx = btn.closest('[data-index]')?.dataset.index;
     if (idx !== undefined) selectRow(matches[idx]);
     switch (btn.dataset.op) {
@@ -580,16 +637,21 @@ export function displayVoice() {
       case 'clone': return recordingAction(selected, true);
       case 'transcript': return recordingAction(selected, false);
       case 'upload': return uploadRecording();
-      case 'online': return browseOnline();
+      case 'online': return browseOnline(online);
       case 'manual': return manualTone();
       case 'services': return showServices();
-      case 'filter': return openFilters(tab, v, services, btn, changed => changed ? renderList() : matches.length, catalog[tab]);
+      case 'filter': return openFilters(tab, v, services, btn, changed => {
+        if (!changed) return matches.length;
+        if (online.some(s => s.key === v.filters.source)) $('#onlineSource').value = v.filters.source;
+        return renderList();
+      }, catalog[tab]);
       case 'allServices':
         resetFilters(tab, v, 'source');
         return renderList();
       case 'reset':
         resetFilters(tab, v);
-        $('#findTone').value = v.query = '';
+        find.value = v.query = '';
+        updateHint();
         return renderList();
     }
   };
@@ -600,14 +662,7 @@ export function displayVoice() {
     if (target.details && compact.matches) showDetail(reveal);
   }
   viewState.refreshServices = displayVoice;
-  viewState.refreshTones = source => {
-    if (tab !== 'tones' || dialog.open || $('#toneAction')) return;
-    catalog = buildCatalog(services, directories);
-    // Rebuilding the list must not stop an audition on another service.
-    if (selected && selected.service?.key !== source)
-      selected = catalog.byKey.get(selected.key);
-    renderList();
-  };
+  bindLibraryRefresh({ refresh: refreshLibrary });
 }
 
 compact.addEventListener('change', () => {
@@ -617,13 +672,13 @@ compact.addEventListener('change', () => {
 });
 
 document.addEventListener('pointerdown', e => {
-  if (compact.matches && viewState.dockExpanded && !document.querySelector('dialog[open]') &&
+  if (compact.matches && viewState.dockExpanded && !document.querySelector('dialog:modal') &&
       !e.target.closest('#auditionStage, .tone-row')) $('#dockToggle')?.click();
 });
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && compact.matches && viewState.dockExpanded &&
-    !document.querySelector('dialog[open]') && !e.isComposing) $('#dockToggle')?.click();
+    !document.querySelector('dialog:modal') && !e.isComposing) $('#dockToggle')?.click();
 });
 
 export function guardVoice(next) {

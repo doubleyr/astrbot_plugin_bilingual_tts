@@ -191,10 +191,10 @@ dialog:has(.rule-editor) { width: min(740px, 100% - 24px); }
 
 /* Keep the document stationary through stacked dialogs and native select popups. */
 @media (pointer: fine) { html { scrollbar-gutter: stable; } }
-html:has(dialog[open]) { overflow: hidden; overscroll-behavior: none; }
+html:has(dialog:modal) { overflow: hidden; overscroll-behavior: none; }
 /* A picker may itself sit over a voice editor dialog. */
 dialog[open]:has(~ dialog[open]) .dialog-body { overflow-y: hidden; }
 html:has(select:open), dialog:has(select:open) :is(.dialog-body, .library-detail, #toneList) {
   overflow-y: hidden;
 }
-body:has(dialog[open]) .back-top { visibility: hidden; }
+body:has(dialog:modal) .back-top { visibility: hidden; }

@@ -19,7 +19,7 @@ async function showPage() {
   if (viewState.page === nextPage) return;
   $('#toneFilters[open]')?.close();
   const overlay = $('#toneAction');
-  if (overlay) {
+  if (overlay && (!overlay.classList.contains('online-search') || overlay.dataset.busy === 'true')) {
     location.replace('#/' + viewState.page);
     // Browser Back must offer the same unsaved-transcript choice as the close button.
     if (overlay.dataset.busy !== 'true') overlay.querySelector('#closeToneAction')?.click();

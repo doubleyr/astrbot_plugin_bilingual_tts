@@ -3,6 +3,7 @@ export let state;
 export function loadState(data) {
   state = data;
   syncState.confirmedEnable = data.enabled;
+  viewState.libraryCheckedAt = Date.now();
 }
 // A persona and a session may share a name. Keep their IDs in separate maps.
 export const targetIndex = {
@@ -26,7 +27,7 @@ export const viewState = {
   dialogBack: undefined,
   dockExpanded: false,
   refreshServices: null,
-  refreshTones: null,
+  libraryCheckedAt: 0,
   checkLibraryConnection: null,
   transcriptDirty: false,
   audition: null,

@@ -87,7 +87,50 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
 }
 .tone-query svg { width: 16px; height: 16px; }
 .tone-query:focus-within { border-color: var(--brand); background: var(--paper); }
-.tone-query .link { height: 100%; margin-right: -6px; font-size: 12.5px; }
+.online-suggestion {
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px 2px 12px;
+  margin: -3px 0 10px;
+  display: flex;
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.tone-picker:not(.searching):has(#findTone:placeholder-shown) .online-suggestion { display: none; }
+.online-suggestion button {
+  flex: 1;
+  min-width: 0;
+  height: 37px;
+  gap: 8px;
+  color: var(--strong);
+  font-size: 13px;
+  font-weight: 500;
+}
+.online-suggestion button:hover span { text-decoration: underline; text-underline-offset: 3px; }
+.online-suggestion button span { flex: 1; text-align: left; }
+.online-suggestion button svg { width: 16px; height: 16px; }
+.online-suggestion .select-wrap { min-width: 0; max-width: 40%; }
+.online-suggestion .select-wrap svg { right: 5px; }
+#onlineSource {
+  height: 34px;
+  width: 100%;
+  text-overflow: ellipsis;
+  color: var(--secondary);
+  background: transparent;
+  padding: 0 24px 0 6px;
+  border-color: transparent;
+  font-size: 12.5px;
+}
+#onlineSource:is(:hover, :focus-visible) { background: var(--paper); border-color: var(--edge); }
+#libraryUpdate {
+  min-height: 34px;
+  flex: none;
+  margin: 0 0 8px;
+  background: var(--surface);
+  border-radius: var(--r-sm);
+  font-size: 13px;
+}
 .tone-search #findTone {
   min-width: 0;
   flex: 1;
@@ -471,7 +514,7 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
     grid-template-columns: minmax(0, 1.14fr) minmax(382px, 1fr);
     gap: 13px;
   }
-  .tone-query:has(.link) #toneStats { display: none; }
+  #toneStats { display: none; }
   .tone-search #findTone { font-size: 12.5px; }
   .tone-tabs { gap: 14px; }
   .tone-row { padding-left: 10px; gap: 6px; }
@@ -627,8 +670,9 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   .tone-row { height: 58px; }
 }
 @media (max-width: 389px) {
-  .tone-query:has(.link) svg, .studio-tabs svg, .recording-upload > span:last-child { display: none; }
-  .tone-query .link { font-size: 12px; padding-inline: 4px; }
+  .tone-query svg, .studio-tabs svg, .recording-upload > span:last-child { display: none; }
+  .online-suggestion { padding-inline: 8px 4px; gap: 3px; }
+  .online-suggestion button { gap: 5px; font-size: 12.5px; }
   .tone-row { gap: 6px; padding-inline: 8px 5px; }
   .tone-row .row-action span { height: 36px; padding-inline: 7px; min-width: 57px; }
   .tone-row:has(.assignment) .row-action:not(.tone-more) span { min-width: 62px; }

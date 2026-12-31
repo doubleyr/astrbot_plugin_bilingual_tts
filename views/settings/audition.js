@@ -147,6 +147,7 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
     restore.hidden = !line.text;
     playBtn.dataset.replay = String(action.replay);
     playBtn.disabled = pending || (!previous && action.disabled);
+    playBtn.setAttribute('aria-busy', String(pending));
     const actionLabel = audio.playing ? '暂停' : audio.paused ? '继续' : action.label;
     const synth = !gallery && !previous && !action.replay;
     playBtn.classList.toggle('synthesize', synth);

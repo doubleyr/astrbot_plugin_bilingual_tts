@@ -12,7 +12,7 @@ globalThis.document = {
     { dataset: {}, addEventListener() {}, scrollIntoView() {} },
 };
 const { dirty, flushChanges, retryChanges, setBaseline } = await import('../views/settings/sync.js');
-const { directories, resetDirectory, updateProviders } = await import('../views/settings/voice-directory.js');
+const { directories, discover, updateProviders } = await import('../views/settings/voice-directory.js');
 
 function setup() {
   loadState({ enabled: false, cfg: { tts_concurrency: 4 }, rules: [], plans: [], models: [], voices: [], test: {}, hostModels: new Map() });
@@ -261,9 +261,8 @@ test('a hosted format receipt does not overwrite a more recent edit', async () =
   assert.equal(dirty(), false);
 });
 
-test('failed or superseded key saves never refresh a directory with the wrong credentials', async t => {
+test('key saves, retries and acknowledgements never query a directory', async () => {
   const { server } = setup();
-  t.after(() => directories.clear());
   const model = { id: 'm', protocol: 'minimax', api_key: '', has_api_key: true };
   state.models = [model];
   setBaseline();
@@ -277,57 +276,56 @@ test('failed or superseded key saves never refresh a directory with the wrong cr
     }
     calls.push(body.custom_tts_models[0].api_key);
     if (++attempt === 1) throw Error('save failed');
-    if (attempt === 2) {
-      model.api_key = 'latest';
-      resetDirectory('m:m', model.protocol, true);
-    }
+    if (attempt === 2) model.api_key = 'latest';
     return { saved: true, revision: server.revision, access: server.config };
   };
-  directories.set('m:m', { query: { scope: 'cloning', query: 'private' }, items: [{ voice: 'old' }] });
   model.api_key = 'first';
-  resetDirectory('m:m', model.protocol, true);
   await flushChanges();
   assert.ok(syncState.failed);
   assert.deepEqual(calls, ['first']);
-  assert.deepEqual(directories.get('m:m').items, []);
+  assert.equal(model.api_key, 'first');
   await retryChanges();
-  assert.deepEqual(calls, ['first', 'first', 'latest',
-    { action: 'discover', source: 'm:m', scope: 'system', config_revision: server.revision.body }]);
-  // The background lookup must never hold up configuration saves.
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(directories.get('m:m').items, [{ voice: 'new' }]);
+  assert.deepEqual(calls, ['first', 'first', 'latest']);
+  assert.equal(model.api_key, '');
+  assert.equal(model.has_api_key, true);
   assert.equal(dirty(), false);
 });
 
-test('a public Fish search by exact ID is not repeated after changing the key', t => {
-  t.after(() => directories.clear());
-  directories.set('m:fish', { query: { scope: 'public', query: 'a'.repeat(32) } });
-  resetDirectory('m:fish', 'fish_audio', true);
-  assert.deepEqual(directories.get('m:fish'), { query: { action: 'discover', source: 'm:fish' }, items: [] });
+test('manual searches use the latest configuration revision only for direct connections', async () => {
+  setup();
+  const calls = [];
+  bridge.apiPost = async (path, body) => { calls.push([path, structuredClone(body)]); };
+  const query = { action: 'discover', source: 'm:fish', scope: 'public', query: 'a'.repeat(32) };
+  await discover(query);
+  syncState.revision = { ...syncState.revision, body: 'new' };
+  await discover(query);
+  const hosted = { ...query, source: 'p:fish', host_revision: 'host' };
+  await discover(hosted);
+  assert.deepEqual(calls, [
+    ['library', { ...query, config_revision: 'plans' }],
+    ['library', { ...query, config_revision: 'new' }],
+    ['library', hosted],
+  ]);
 });
 
-test('a changed hosted connection cannot inherit search text or overwrite a newer search', async t => {
+test('provider sync drops only stale hosted choices and sample links without a lookup', t => {
   setup();
   t.after(() => directories.clear());
   const host = { id: 'shared', protocol: 'elevenlabs', revision: 'old' };
-  state.providers = [host];
-  const original = { query: { scope: 'shared', query: 'private words' }, items: [{ voice: 'old' }] };
-  directories.set('p:shared', original);
+  state.providers = [host, { ...host, id: 'unchanged' }, { ...host, id: 'missing' },
+    { ...host, id: 'protocol' }, { ...host, id: 'unversioned' }];
+  const original = { items: [{ voice: 'old' }], current: { voice: 'selected' },
+    samples: new Map([['sample', 'https://sample.invalid/audio']]) };
+  for (const provider of state.providers) directories.set('p:' + provider.id, original);
   directories.set('m:shared', original);
   const calls = [];
-  let complete;
-  bridge.apiPost = (path, body) => {
-    calls.push([path, body]);
-    return new Promise(resolve => { complete = resolve; });
-  };
-  updateProviders([{ ...host, revision: 'new' }]);
-  assert.deepEqual(calls, [['library', { action: 'discover', source: 'p:shared', host_revision: 'new' }]]);
-  assert.deepEqual(directories.get('p:shared').items, []);
+  bridge.apiPost = (path, body) => { calls.push([path, body]); };
+  updateProviders([{ ...host, revision: 'new' }, { ...host, id: 'unchanged' },
+    { ...host, id: 'protocol', protocol: 'fish_audio' }, { ...host, id: 'unversioned', revision: '' }]);
+  assert.deepEqual([...directories.keys()], ['p:unchanged', 'm:shared']);
+  assert.equal(directories.get('p:unchanged'), original);
   assert.equal(directories.get('m:shared'), original);
-  directories.set('p:shared', { items: [{ voice: 'manual' }] });
-  complete({ items: [{ voice: 'late' }] });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(directories.get('p:shared').items, [{ voice: 'manual' }]);
   updateProviders([]);
-  assert.equal(directories.has('p:shared'), false);
+  assert.deepEqual([...directories.keys()], ['m:shared']);
+  assert.deepEqual(calls, []);
 });

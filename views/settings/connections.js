@@ -19,8 +19,7 @@ import { bounded, bridge } from './bridge.js';
 import { refresh } from './plans.js';
 import { displayVoice } from './studio.js';
 import { endSample } from './player.js';
-import { supportsDiscovery } from './online-tones.js';
-import { directories, resetDirectory } from './voice-directory.js';
+import { directories } from './voice-directory.js';
 import { invalidateServicePreviews } from './preview-audio.js';
 // Both entry points group exactly the same services. IDs from the two
 // registries can coincide, so keep their namespaces separate.
@@ -344,6 +343,7 @@ function editHost(host, v, back) {
     // the formats supported by the selected model without erasing them.
     if (follow.checked) state.hostModels.delete(host.id);
     else state.hostModels.set(host.id, value);
+    if (value !== current) directories.delete('p:' + host.id);
     impactedPlans(used).forEach(refresh);
     flushChanges();
     back();
@@ -550,16 +550,14 @@ function editModel(existing, done, back, draft) {
         for (const k of ['format', 'sample_rate', 'volume', 'speed', 'pitch', 'extra']) delete v[k];
       }
     }
-    if (existing && (!sameKeyTarget(existing, o) ||
-        (existing.api_key || '') !== o.api_key || !!existing.has_api_key !== o.has_api_key)) {
-      invalidateServicePreviews(existing.id);
-      const source = 'm:' + existing.id;
-      if (o.api_key && supportsDiscovery(o.protocol))
-        resetDirectory(source, o.protocol, sameKeyTarget(existing, o));
-      else directories.delete(source);
-    }
-    if (existing) Object.assign(existing, o);
-    else state.models.push(o);
+    if (existing) {
+      const credentialsChanged = !sameKeyTarget(existing, o) ||
+        (existing.api_key || '') !== o.api_key || !!existing.has_api_key !== o.has_api_key;
+      if (credentialsChanged) invalidateServicePreviews(existing.id);
+      if (credentialsChanged || existing.model !== o.model || (existing.proxy || '') !== o.proxy)
+        directories.delete('m:' + existing.id);
+      Object.assign(existing, o);
+    } else state.models.push(o);
     endSample();
     displayVoice();
     state.plans.forEach(refresh);

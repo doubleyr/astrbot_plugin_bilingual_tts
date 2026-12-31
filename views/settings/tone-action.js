@@ -1,4 +1,5 @@
 import { $, esc, field, icon } from './components.js';
+import { libraryWritten } from './library-refresh.js';
 import { bounded, bridge } from './bridge.js';
 import { state, syncState, viewState } from './store.js';
 import { flushChanges, showConflict, snapshot } from './sync.js';
@@ -6,7 +7,7 @@ import { impactedPlans } from './models.js';
 import { refresh } from './plans.js';
 
 // One operation at a time. Keep navigation and repeat submissions locked only during a write.
-export function toneAction({ title, content, confirm, className = '', cancel = '取消', conflict, onDismiss }) {
+export function toneAction({ title, content, confirm, className = '', cancel = '取消', conflict, onDismiss, inline = false }) {
   const box = document.createElement('dialog');
   box.id = 'toneAction';
   box.className = className;
@@ -36,13 +37,26 @@ export function toneAction({ title, content, confirm, className = '', cancel = '
     if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dismiss();
   };
   box.onclose = () => {
+    if (!box.isConnected) return;
     viewState.checkLibraryConnection = null;
     box.querySelectorAll('audio').forEach(a => a.pause());
     box.remove();
-    viewState.refreshServices?.();
+    if (!inline) viewState.refreshServices?.();
   };
-  document.body.append(box);
-  box.showModal();
+  if (inline) {
+    // Keep the inspector and the current audition usable during discovery.
+    $('.tone-picker').append(box);
+    box.onkeydown = event => {
+      if (event.key === 'Escape' && !event.isComposing) {
+        event.preventDefault();
+        dismiss();
+      }
+    };
+    box.show();
+  } else {
+    document.body.append(box);
+    box.showModal();
+  }
 
   async function request(body, done, prepare) {
     if (busy() || !box.open) return;
@@ -57,7 +71,9 @@ export function toneAction({ title, content, confirm, className = '', cancel = '
     }
     if (remove) syncState.deleting = true;
     box.dataset.busy = 'true';
-    for (const node of box.querySelectorAll('.dialog-title, .dialog-body, .action')) node.inert = true;
+    const locked = [...box.querySelectorAll('.dialog-title, .dialog-body, .action')];
+    if (inline) locked.push($('#studioHead'), $('#toneDetail'));
+    for (const node of locked) node.inert = true;
     msg.textContent = ({
       upload: '正在上传…', clone: '正在检查录音并创建音色，请勿重复提交…',
       add_shared: '正在加入 ElevenLabs 账号…', delete: '正在删除…',
@@ -75,10 +91,7 @@ export function toneAction({ title, content, confirm, className = '', cancel = '
       }
       if (!result || result.error) throw Error(result?.error || '未收到操作结果');
       if (result.revision) syncState.revision = result.revision;
-      if (result.items) {
-        state.library = result.items;
-        $('#libraryWarning').hidden = true;
-      }
+      if (result.items) libraryWritten(result.items);
       msg.textContent = '';
       if (!result.delete_failed || result.detached) await done?.(result);
       if (result.delete_failed) {
@@ -95,7 +108,7 @@ export function toneAction({ title, content, confirm, className = '', cancel = '
         flushChanges();
       }
       box.dataset.busy = 'false';
-      for (const node of box.querySelectorAll('.dialog-title, .dialog-body, .action')) node.inert = false;
+      for (const node of locked) node.inert = false;
     }
   }
   return { box, q, msg, submit, request };

@@ -2,7 +2,7 @@ import { sameKeyTarget, serializePlan, uid } from './models.js';
 import { state, syncState, viewState } from './store.js';
 import { $, dialog, message } from './components.js';
 import { bounded, bridge } from './bridge.js';
-import { refreshDirectory, updateProviders } from './voice-directory.js';
+import { updateProviders } from './voice-directory.js';
 function payload() {
   return {
     config_version: 4,
@@ -217,8 +217,6 @@ async function flushChanges() {
       ) {
         current.api_key = '';
         current.has_api_key = true;
-        // Only the acknowledged key may trigger a lookup, never a queued or rejected edit.
-        refreshDirectory('m:' + m.id);
       }
       m.api_key = '';
       m.has_api_key = true;
