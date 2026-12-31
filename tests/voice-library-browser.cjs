@@ -1128,7 +1128,8 @@ test('a shared config conflict on another direct service revokes a private tone 
   await page.click('#play');
   await page.waitForSelector('#recentTakes:visible');
   await page.click('#dialog .action [data-a=cancel]');
-  await page.waitForSelector('#dialog', { state: 'hidden' });
+  // The dialog hides before its close handler remounts the gallery and search input.
+  await page.waitForSelector('#takes .take-card:has-text("草稿试听")');
   await searchDirectory(page, 'm:minimax');
   await page.waitForSelector('#toneAction .tone-error:has-text("刷新页面")');
   assert.equal(await page.locator('#toneDetail #scriptPlay').count(), 0);
