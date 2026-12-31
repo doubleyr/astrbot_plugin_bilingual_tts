@@ -71,6 +71,8 @@ class VoiceManager:
                         "model_id": self._clone_model(host, self.catalog.provider_model_name(provider), target),
                         "host_revision": target.get("host_revision"),
                     })
+                if target and target.get("host_revision"):
+                    raise HostedRevisionChanged("托管服务已停用或变更，请刷新页面后重新选择")
         raise ValueError("请先保存并启用语音服务")
 
     async def _voice_api(self, cfg, operation, *, before_send, fields=None, body=None):
@@ -228,6 +230,41 @@ class VoiceManager:
             return {"voice": voice, "target_changed": True}
         return await self._save_cloud_voice(source, name, voice)
 
+    def _search_connection(self, req):
+        source = req.get("source")
+        # Direct services share a configuration revision. Hosts have individual revisions.
+        if isinstance(source, str) and source.startswith("m:"):
+            if req.get("config_revision") != self.settings.revision()["body"]:
+                return None
+        try:
+            return self._library_connection(source, target=req)
+        except HostedRevisionChanged:
+            return None
+
+    async def _discover(self, req):
+        cfg = self._search_connection(req)
+        if cfg is None:
+            return {"conflict": True}
+        destination = connection_identity(cfg)
+
+        # Results and errors both belong to the original connection. Let task
+        # cancellation propagate without turning it into a directory conflict.
+        failure = None
+        try:
+            result = await asyncio.wait_for(self.discovery.discover(cfg, req), 25)
+        except Exception as exc:
+            failure = exc
+
+        try:
+            current = self._search_connection(req)
+        except ValueError:
+            current = None
+        if connection_identity(current) != destination:
+            return {"conflict": True}
+        if failure is not None:
+            raise failure
+        return result
+
     async def api_library(self):
         req = await web_request.json(default=None)
         if not isinstance(req, dict):
@@ -249,16 +286,7 @@ class VoiceManager:
                 if "config_revision" in req and req["config_revision"] != self.settings.revision()["body"]:
                     return json_response({"conflict": True})
             if action == "discover":
-                source = req.get("source")
-                # A different tab can replace a direct endpoint while keeping its ID.
-                if isinstance(source, str) and source.startswith("m:"):
-                    if req.get("config_revision") != self.settings.revision()["body"]:
-                        return json_response({"conflict": True})
-                try:
-                    cfg = self._library_connection(source, target=req)
-                except HostedRevisionChanged:
-                    return json_response({"conflict": True})
-                return json_response(await asyncio.wait_for(self.discovery.discover(cfg, req), 25))
+                return json_response(await self._discover(req))
             if action == "add_shared":
                 return json_response(await self._add_shared_voice(req))
             if action == "preview_sample":

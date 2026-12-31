@@ -100,6 +100,12 @@ test('search stays local until explicitly requested, and returning keeps the fil
   assert.equal(await page.isVisible('#toneRows'), false);
   assert.equal(await page.isVisible('#toneDetail'), true);
   assert.equal(await page.inputValue('#toneSearch'), '第二');
+  // An unrelated save can return a fresh copy of the same hosted services.
+  await page.evaluate(async () => {
+    const { updateProviders } = await import('./voice-directory.js');
+    const { tts_providers } = await window.AstrBotPluginView.apiGet('config');
+    updateProviders(tts_providers);
+  });
   await page.fill('#toneSearch', '临时修改');
   await page.keyboard.press('Escape');
   await page.waitForSelector('#toneAction', { state: 'detached' });
@@ -110,6 +116,80 @@ test('search stays local until explicitly requested, and returning keeps the fil
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.tones')).source), 'm:fish_audio');
   assert.deepEqual(await page.evaluate(() => calls.slice(1).map(c => [c.body.action, c.body.source, c.body.query])),
     [['discover', 'm:fish_audio', '第二']]);
+});
+
+for (const pending of [false, true]) {
+  test(`searching the same Fish ID keeps a ${pending ? 'pending' : 'playing'} audition when sample links change`, async t => {
+    const page = await library(t);
+    await page.evaluate(hold => {
+      window.hold = hold;
+      window.longPreview = true;
+      const api = window.AstrBotPluginView, post = api.apiPost;
+      api.apiPost = async (endpoint, body) => {
+        const result = await post(endpoint, body);
+        if (body.action !== 'discover') return result;
+        return { items: [{ voice: 'same', name: '第二项', preview_url: window.sampleUrl }] };
+      };
+    }, pending);
+    await page.click('.tone-pick:has-text("第二项")');
+    await page.click('#scriptPlay');
+    const progress = page.locator('#auditionStage .preview-wave input');
+    if (pending) await page.waitForFunction(() => !!window.finishRequest);
+    else await page.waitForFunction(() => document.querySelector('#auditionStage .preview-wave input').valueAsNumber > 0);
+    const latest = 'https://sample.invalid/new';
+    for (const url of pending ? [latest] : ['', 'https://sample.invalid/old', latest]) {
+      const before = Number(await progress.inputValue());
+      await page.evaluate(url => { window.sampleUrl = url; }, url);
+      await searchDirectory(page, 'm:fish_audio', '第二');
+      await page.waitForSelector('.online-row');
+      await page.click('#doneToneAction');
+      await page.waitForSelector('#toneAction', { state: 'detached' });
+      assert.equal(await page.isVisible('#toneDetail [data-op=sample]'), !!url);
+      if (pending) await page.evaluate(() => finishRequest());
+      await page.waitForSelector('#scriptPlay:has-text("暂停")');
+      assert.ok(Number(await progress.inputValue()) >= before);
+    }
+    assert.equal(await page.locator('.take-card').count(), 1);
+    await page.click('#toneDetail [data-op=sample]');
+    await page.waitForSelector('#toneDetail .sample-player input:enabled');
+    assert.deepEqual(await page.evaluate(() => calls.filter(c => c.body.action !== 'discover')
+      .map(c => c.body.url || c.endpoint)), ['tts/preview', latest]);
+  });
+}
+
+test('a refreshed sample link waits for the current sample and leaves the next audition intact', async t => {
+  const page = await library(t);
+  await page.evaluate(() => {
+    window.longPreview = true;
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    api.apiPost = async (endpoint, body) => {
+      const data = await post(endpoint, body);
+      if (body.action === 'discover') {
+        data.items[0].name = body.query;
+        data.items[0].preview_url += '/' + body.query;
+      }
+      return data;
+    };
+  });
+  await searchDirectory(page, 'm:fish_audio', 'first');
+  await page.click('.online-row .option-main');
+  await page.click('#toneApply');
+  const play = page.locator('#toneDetail [data-op=sample]');
+  await play.click();
+  await page.waitForFunction(() => document.querySelector('#toneDetail .sample-player input').valueAsNumber > 0);
+  await searchDirectory(page, 'm:fish_audio', 'second');
+  await page.waitForSelector('.online-row');
+  await page.click('#doneToneAction');
+  await page.waitForSelector('#toneAction', { state: 'detached' });
+  assert.equal(await play.innerText(), '暂停');
+  await page.click('#scriptPlay');
+  await page.waitForSelector('#scriptPlay:has-text("暂停")');
+  assert.equal(await page.innerText('#toneDetail h3'), 'second');
+  assert.equal(await page.innerText('.take-card strong'), 'second');
+  await play.click();
+  await page.waitForSelector('#toneDetail [data-op=sample]:has-text("暂停")');
+  assert.deepEqual(await page.evaluate(() => calls.filter(c => c.body.action !== 'discover')
+    .map(c => c.body.url || c.endpoint)), ['https://sample.invalid/audio/first', 'tts/preview', 'https://sample.invalid/audio/second']);
 });
 
 test('desktop selection never synthesizes, and history plays older takes without billing or changing the script', async t => {
@@ -1026,6 +1106,7 @@ async function openCommunity(t, addResult = { target_changed: true, voice: 'orig
       if (body.action === 'add_shared') return addResult;
       const result = await post(endpoint, body);
       if (body.action !== 'discover') return result;
+      if (body.page === 1 && window.pageError) throw Error(window.pageError);
       if (body.page === 1) return { conflict: true };
       return { items: [{ voice: 'public', name: '社区音色', can_add: true, public_owner_id: 'owner' }],
         has_more: true, next_page: 1 };
@@ -1053,6 +1134,22 @@ test('changing online filters during a query cannot restore results from the pre
   await page.evaluate(() => finishQuery());
   await page.waitForSelector('#onlineSearchBtn:enabled');
   assert.equal(await page.innerText('.online-row strong'), 'ja-female');
+});
+
+test('pagination errors keep the first page and its selection on the same connection', async t => {
+  const page = await openCommunity(t);
+  await page.click('.online-row .option-main');
+  for (const error of ['鉴权失败（HTTP 401）', '在线查询超时']) {
+    await page.evaluate(message => { window.pageError = message; }, error);
+    await page.click('.online-more');
+    await page.waitForSelector('.online-more:enabled');
+    assert.equal(await page.innerText('.tone-error'), error);
+    assert.equal(await page.inputValue('#toneSearch'), '示例词');
+    assert.equal(await page.innerText('.online-row [aria-pressed=true] strong'), '社区音色');
+    assert.equal(await page.innerText('#toneSelected small'), 'public');
+  }
+  await page.click('#toneApply');
+  await page.waitForSelector('#toneDetail h3:has-text("社区音色")');
 });
 
 test('a stale page drops the previous search and directory on a pagination conflict', async t => {

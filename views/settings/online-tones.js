@@ -132,7 +132,7 @@ export function searchOnline({ services, source, keyword = '', results, choose, 
   });
   const search = q('#toneSearch'), load = q('#onlineSearchBtn'), controls = q('.online-controls');
   const selector = q('#librarySource'), list = q('#toneList'), detail = q('#toneSelected');
-  let service, config, hostRevision, firstPage, next, selected, disposeSample, presets;
+  let service, config, hostRevision, firstPage, next, selected, sample, presets;
   let sequence = 0, items = [], shown = [], buffered = false, loading = false, error = '';
   const published = new Set();
   // Saving an ID locally says nothing about ElevenLabs membership. Remember successful
@@ -147,7 +147,7 @@ export function searchOnline({ services, source, keyword = '', results, choose, 
     choose(service.key, selected.voice, selected);
     box.close();
   };
-  box.addEventListener('close', () => disposeSample?.());
+  box.addEventListener('close', () => sample?.dispose());
   const changed = () => hostRevision !== providerFor(service.ref)?.revision;
   viewState.checkLibraryConnection = (removed, expiredSource) => {
     if (changed() || expiredSource === service.key ||
@@ -156,7 +156,7 @@ export function searchOnline({ services, source, keyword = '', results, choose, 
   };
 
   function select(item) {
-    disposeSample?.();
+    sample?.dispose();
     const voice = item && joinedVoice(item);
     if (voice && voice !== item.voice) item = { ...item, voice };
     selected = item;
@@ -168,7 +168,7 @@ export function searchOnline({ services, source, keyword = '', results, choose, 
       <small class="cut" title="${esc(item.voice)}">${esc(item.voice)}</small>${join}</div>
       ${item.preview_url ? samplePlayer(false) : ''}` : '';
     if (join) q('.online-add-account').onclick = () => save(item);
-    disposeSample = item?.preview_url ? mountSample(detail, { name: item.name, preview: item.preview_url, service }) : null;
+    sample = item?.preview_url ? mountSample(detail, { name: item.name, preview: item.preview_url, service }) : null;
   }
 
   function resetPages() {

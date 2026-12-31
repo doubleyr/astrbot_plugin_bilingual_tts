@@ -190,7 +190,8 @@ export function mountSample(root, row) {
   const btn = box.querySelector('button');
   const note = box.querySelector('[role=status]');
   const label = btn.innerHTML;
-  let take, disposed = false;
+  let take, onIdle, disposed = false;
+  const busy = () => btn.disabled || audio.playing || audio.paused;
   function fail() {
     // Only discard invalid media. A blocked autoplay can reuse the downloaded audio.
     if (take && audio.failed) {
@@ -202,6 +203,7 @@ export function mountSample(root, row) {
   }
   function update() {
     btn.innerHTML = audio.playing ? icon('pause') + '暂停' : label;
+    if (!disposed && onIdle && !busy()) onIdle();
   }
   const audio = transport(box, update, fail);
   box.querySelector('input').setAttribute('aria-label', row.clip ? '原声进度' : '样音进度');
@@ -228,9 +230,16 @@ export function mountSample(root, row) {
       update();
     }
   };
-  return () => {
-    disposed = true;
-    audio.dispose();
-    if (take) URL.revokeObjectURL(take.url);
+  return {
+    node: box, id: row.clip?.id,
+    whenIdle(refresh) {
+      if (busy()) onIdle = refresh;
+      else refresh();
+    },
+    dispose() {
+      disposed = true;
+      audio.dispose();
+      if (take) URL.revokeObjectURL(take.url);
+    },
   };
 }
