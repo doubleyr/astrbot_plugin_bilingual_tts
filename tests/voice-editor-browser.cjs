@@ -71,11 +71,73 @@ test('editor suggestions are scoped to the service and require an explicit selec
   await page.selectOption('#sampleRate', '48000');
   await page.click('#resetTuning');
   assert.equal(await page.inputValue('#speed'), '');
-  assert.equal(await page.inputValue('#audioFormat'), 'wav');
-  assert.equal(await page.inputValue('#extra-bit_rate'), '');
-  assert.equal(await page.inputValue('#sampleRate'), '24000');
+  assert.equal(await page.inputValue('#audioFormat'), 'mp3');
+  assert.equal(await page.inputValue('#extra-bit_rate'), '64');
+  assert.equal(await page.inputValue('#sampleRate'), '48000');
   assert.equal(await page.inputValue('#voiceId'), 'ID-A');
   assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
+test('tuning defaults sit at the midpoint while pointer and keyboard keep the real units', async t => {
+  const page = await editor(t, data => {
+    Object.assign(data.audio_profiles.fish_audio, { speed_min: 0.7, speed_max: 1.2, volume_max: 6 });
+  });
+  const range = id => page.locator('[data-range=' + id + ']');
+  async function check(id, value, fraction) {
+    assert.equal(await range(id).inputValue(), String(value));
+    const pos = await range(id).evaluate(el => {
+      const wrap = el.parentElement;
+      const thumb = getComputedStyle(wrap, '::after');
+      return (parseFloat(thumb.left) - 9) / (wrap.clientWidth - 18);
+    });
+    assert.ok(Math.abs(pos - fraction) < 0.005, id + ': ' + pos);
+  }
+  for (const [id, value] of [['speed', 1], ['volume', 0], ['pitch', 0]]) {
+    await check(id, value, 0.5);
+  }
+  await page.fill('#speed', '0.85');
+  await check('speed', 0.85, 0.25);
+  await page.fill('#speed', '1.10');
+  await check('speed', 1.1, 0.75);
+  await range('speed').press('ArrowRight');
+  assert.equal(await page.inputValue('#speed'), '1.11');
+  await page.click('[data-reset=speed]');
+  await check('speed', 1, 0.5);
+  await range('volume').press('ArrowLeft');
+  assert.equal(await page.inputValue('#volume'), '-0.1');
+  await range('volume').press('ArrowRight');
+  await check('volume', 0, 0.5);
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  await range('volume').scrollIntoViewIfNeeded();
+  const { x, y, width, height } = await range('volume').boundingBox();
+  const move = position => page.mouse.move(x + 9 + position * (width - 18), y + height / 2);
+  await move(0.5);
+  await page.mouse.down();
+  await move(0.25);
+  await check('volume', -10, 0.25);
+  await move(0.51);
+  await check('volume', 0, 0.5);
+  await move(0.75);
+  await page.mouse.up();
+  await check('volume', 3, 0.75);
+  await range('pitch').press('Home');
+  await check('pitch', -12, 0);
+  await range('speed').press('End');
+  await check('speed', 1.2, 1);
+
+  await page.click('.voice-advanced summary');
+  await page.fill('#extra-bit_rate', '96');
+  await page.selectOption('#sampleRate', '48000');
+  await page.click('#resetTuning');
+  await check('speed', 1, 0.5);
+  await check('volume', 0, 0.5);
+  await check('pitch', 0, 0.5);
+  await page.click('#dialog [data-a=ok]');
+  await page.waitForFunction(() => calls.length === 1);
+  const [voice] = await page.evaluate(() => calls[0].body.voice_presets);
+  assert.deepEqual([voice.speed, voice.volume, voice.pitch ?? 0], [1, 0, 0]);
+  assert.deepEqual([voice.format, voice.sample_rate, voice.extra], ['wav', 48000, { bit_rate: 96 }]);
 });
 
 test('switching source preserves each draft and only the active recording is saved', async t => {

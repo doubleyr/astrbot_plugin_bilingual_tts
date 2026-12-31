@@ -21,7 +21,8 @@ async function showPage() {
   const overlay = $('#toneAction');
   if (overlay) {
     location.replace('#/' + viewState.page);
-    if (overlay.dataset.busy !== 'true') overlay.close();
+    // Browser Back must offer the same unsaved-transcript choice as the close button.
+    if (overlay.dataset.busy !== 'true') overlay.querySelector('#closeToneAction')?.click();
     return;
   }
   if (viewState.page === 'studio' && dialog.open) {

@@ -6,7 +6,7 @@ import { impactedPlans } from './models.js';
 import { refresh } from './plans.js';
 
 // One operation at a time. Keep navigation and repeat submissions locked only during a write.
-export function toneAction({ title, content, confirm, className = '', cancel = '取消', conflict }) {
+export function toneAction({ title, content, confirm, className = '', cancel = '取消', conflict, onDismiss }) {
   const box = document.createElement('dialog');
   box.id = 'toneAction';
   box.className = className;
@@ -20,12 +20,20 @@ export function toneAction({ title, content, confirm, className = '', cancel = '
   const q = selector => box.querySelector(selector);
   const submit = q('#confirmToneAction'), msg = q('.tone-msg');
   const busy = () => box.dataset.busy === 'true';
-  q('#closeToneAction').onclick = q('#doneToneAction').onclick = () => box.close();
-  box.oncancel = e => { if (busy()) e.preventDefault(); };
+  function dismiss() {
+    if (busy()) return;
+    if (onDismiss) onDismiss(box);
+    else box.close();
+  }
+  q('#closeToneAction').onclick = q('#doneToneAction').onclick = dismiss;
+  box.oncancel = e => {
+    e.preventDefault();
+    dismiss();
+  };
   box.onclick = e => {
     if (e.target !== box || busy()) return;
     const r = box.getBoundingClientRect();
-    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) box.close();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dismiss();
   };
   box.onclose = () => {
     viewState.checkLibraryConnection = null;

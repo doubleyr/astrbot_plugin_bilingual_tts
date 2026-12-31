@@ -279,6 +279,14 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
 .tone-heading-row > div { min-width: 0; overflow-wrap: anywhere; }
 .tone-info h3 { font-size: 20px; line-height: 1.4; }
 .tone-heading-row .fill > small { display: block; margin-top: 4px; font-size: 12.5px; }
+.tone-note {
+  grid-column: 1 / -1;
+  margin-top: 5px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
 .tone-info .icon { color: var(--dim); width: 34px; height: 34px; }
 .tone-info .icon:hover { color: var(--strong); background: var(--tint); }
 .tone-info :is([data-op=delete]:hover, [data-op=remove]) { color: var(--danger); }

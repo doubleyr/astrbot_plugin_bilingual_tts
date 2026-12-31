@@ -104,13 +104,17 @@ export function buildCatalog(services, remote) {
       const hit = onlineById.get(id);
       const name = item.builtin ? item.name.split(' · ')[0] : item.name || hit?.name || id;
       const { languages, gender } = toneMetadata(protocol, preset, hit);
+      // Keep model/region restrictions visible even when the user has renamed a preset.
+      // Descriptive text is searchable but never used to infer filter labels.
+      const note = (preset?.note || preset?.name.split(' · ').slice(1).join(' · ') || '')
+        .replace(/\*\*|`/g, '');
       const tone = {
         key, name, id, service,
         kind: item.source === source ? '已保存' : preset ? '预设音色' : hit ? '在线音色' : '音色 ID',
         preset: item.source === source ? item : null, family: [],
         preview: hit ? hit.preview_url : samples?.get(id),
-        info: [preset?.name, preset?.tag, preset?.meta, hit?.desc, ...languages, gender].filter(Boolean).join(' '),
-        languages, gender,
+        info: [preset?.name, preset?.tag, preset?.meta, note, hit?.desc, ...languages, gender].filter(Boolean).join(' '),
+        languages, gender, note,
       };
       byKey.set(key, tone);
       if (item !== retained) items.push(tone);

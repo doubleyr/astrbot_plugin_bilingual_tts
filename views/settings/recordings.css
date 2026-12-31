@@ -29,6 +29,19 @@
 .recording-heading > strong { min-width: 0; overflow-wrap: anywhere; }
 #inspectClip { flex: none; min-height: 32px; }
 #inspectClip svg { width: 16px; height: 16px; }
+#discardTranscript { width: min(380px, calc(100vw - 28px)); }
+#discardTranscript .action .btn { min-width: 0; }
+#toneAction.recording-action > .sample-player {
+  flex: none;
+  margin: 16px clamp(12px, 5vw, 24px) 0;
+  gap: 6px;
+}
+.recording-action .sample-player button { min-height: 36px; }
+.recording-action .sample-player .preview-wave { min-width: 124px; }
+.recording-action .sample-player small { font-size: 11px; }
+@media (max-height: 440px) {
+  #toneAction.recording-action > .sample-player { margin-top: 6px; padding-block: 0; }
+}
 #consentFile { width: 100%; padding: 9px; border-radius: 10px; border: 1px solid var(--border); }
 .recording-warning {
   display: grid;

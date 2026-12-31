@@ -29,13 +29,14 @@ let services, catalog, matches, selected, audition;
 const view = () => tabs[tab];
 const mine = () => tab === 'voices';
 const clones = () => tab === 'recordings';
-let disposeSample;
+let sample;
 
-function releasePlayer() {
-  disposeSample?.();
-  disposeSample = null;
+function releasePlayer(keepRecordingId) {
   audition?.dispose();
   audition = null;
+  if (keepRecordingId && keepRecordingId === sample?.id) return;
+  sample?.dispose();
+  sample = null;
   endSample();
 }
 
@@ -164,7 +165,7 @@ function renderList() {
 }
 
 function renderDetail() {
-  releasePlayer();
+  releasePlayer(selected?.clip?.id);
   const root = $('#toneDetail');
   root.scrollTop = 0;
   if (!selected) {
@@ -202,16 +203,28 @@ function selectRow(row) {
   renderDetail();
 }
 
-function showDetail(row) {
+function showDetail(row, options) {
   if (viewState.dockExpanded) $('#dockToggle')?.click();
   popup(row.voice ? '声音详情' : '音色详情',
-    `<div class="tone-sheet">${detailHeader(row, row.clip && binding(row))}${related(row)}</div>`);
+    `<div class="tone-sheet">${detailHeader(row, row.clip && binding(row))}${related(row)}</div>`, '', null, options);
   bindDetail($('.tone-sheet'), row);
+}
+
+function returnToPanel(sheet) {
+  if (clones() && sample?.id) sheet.dataset.keepRecording = '';
+  dialog.close();
+}
+
+function updateRecordingSheet(sheet, row, focus) {
+  // Reopening the dialog would stop the recording even if only its service changed.
+  sheet.innerHTML = detailHeader(row, binding(row)) + related(row);
+  bindDetail(sheet, row);
+  sheet.querySelector(focus)?.focus({ preventScroll: true });
 }
 
 function changeCloneService(row, key) {
   view().cloneService = key;
-  if (dialog.open) return showDetail(row);
+  if (dialog.open) return updateRecordingSheet(dialog.querySelector('.tone-sheet'), row, '[data-service]');
   renderList();
   renderDetail();
   if (compact.matches && $('#auditionStage').hidden && viewState.dockExpanded) showDetail(row);
@@ -249,8 +262,13 @@ function viewPlan(id) {
 }
 
 function bindDetail(root, row) {
-  disposeSample?.();
-  disposeSample = mountSample(root, row);
+  const node = root.querySelector('.sample-player');
+  if (row.clip && row.clip.id === sample?.id) {
+    node.replaceWith(sample.node);
+  } else {
+    sample?.dispose();
+    sample = node && { node, id: row.clip?.id, dispose: mountSample(root, row) };
+  }
   const menu = root.querySelector('.tone-menu');
   if (menu) {
     menu.onfocusout = e => {
@@ -422,9 +440,28 @@ function uploadRecording(file) {
 function recordingAction(row, cloud) {
   const service = binding(row)?.service;
   const source = service?.key;
-  startAction();
-  if (cloud) createClone({ row, source, service, choose: chooseTone });
-  else editTranscript({ row, source });
+  // Mobile list actions also need a visible player to return to.
+  if (compact.matches && !dialog.open) showDetail(row);
+  const box = cloud ? createClone({ row, source, service, choose: chooseTone }) : editTranscript({ row, source });
+  if (!box) return;
+  // Move the existing controls, keeping the original audio, seek position and
+  // pending read. Dispose only the separate synthesized audition.
+  releasePlayer(row.clip.id);
+  box.querySelector('.dialog-title').after(sample.node);
+  const sheet = dialog.querySelector('.tone-sheet');
+  box.addEventListener('close', () => {
+    // The viewport may have crossed the dock breakpoint while editing.
+    if (!sheet) {
+      if (compact.matches && clones() && selected?.key === row.key) showDetail(selected, { keepRecording: true });
+      return;
+    }
+    if (!compact.matches) return returnToPanel(sheet);
+    // The mobile detail sheet stays under the editor. Rebind it to the saved
+    // transcript, or leave the sheet when a new cloud tone is selected.
+    const updated = clones() && buildCatalog(services, directories).byKey.get(row.key);
+    if (!updated) return dialog.close();
+    updateRecordingSheet(sheet, updated, cloud ? '[data-op=clone]' : '[data-op=transcript]');
+  }, { once: true });
 }
 
 function browseOnline() {
@@ -446,7 +483,7 @@ function browseOnline() {
 
 export function displayVoice() {
   if (viewState.page !== 'studio' || $('#serviceDesk') || dialog.open || $('#toneAction')) return;
-  releasePlayer();
+  releasePlayer(clones() && selected?.clip?.id);
   services = toneServices(serviceEntries());
   catalog = buildCatalog(services, directories);
   const v = view();
@@ -574,7 +611,8 @@ export function displayVoice() {
 }
 
 compact.addEventListener('change', () => {
-  if (!compact.matches && dialog.open && dialog.querySelector('.tone-sheet')) dialog.close();
+  const sheet = dialog.querySelector('.tone-sheet');
+  if (!compact.matches && dialog.open && sheet && !$('#toneAction')) returnToPanel(sheet);
   if (viewState.dockExpanded) $('#dockToggle')?.click();
 });
 

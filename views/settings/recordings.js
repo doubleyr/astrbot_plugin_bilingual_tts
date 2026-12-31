@@ -8,6 +8,39 @@ import { toneAction } from './tone-action.js';
 const accept = '.mp3,.wav,audio/mpeg,audio/wav';
 const validFile = file => file && /\.(mp3|wav)$/i.test(file.name) && file.size > 0 && file.size <= 4194304;
 const fileName = file => Array.from(file.name.replace(/\.(mp3|wav)$/i, '').trim()).slice(0, 80).join('');
+
+// A plugin frame may block window.confirm. Preserve the editor, its file and
+// the active recording until the user explicitly discards the transcript.
+function dismissRecording(box) {
+  if (!viewState.transcriptDirty) return box.close();
+  if (document.getElementById('discardTranscript')) return;
+  const prompt = document.createElement('dialog');
+  prompt.id = 'discardTranscript';
+  prompt.setAttribute('aria-labelledby', 'discardTranscriptTitle');
+  prompt.innerHTML = `<div class="dialog-title"><h3 id="discardTranscriptTitle">录音原文尚未保存</h3></div>
+    <div class="dialog-body"><p>放弃修改后，刚才编辑的原文会丢失。</p></div>
+    <div class="action"><button type="button" class="btn destructive" value="discard">放弃修改</button>
+      <button type="button" class="btn primary" value="continue">继续编辑</button></div>`;
+  prompt.onclick = e => {
+    const button = e.target.closest('button');
+    if (button) prompt.close(button.value);
+  };
+  prompt.onclose = () => {
+    prompt.remove();
+    if (prompt.returnValue === 'discard') box.close();
+    else box.querySelector('textarea')?.focus();
+  };
+  document.body.append(prompt);
+  prompt.showModal();
+  prompt.querySelector('[value=continue]').focus({ preventScroll: true });
+}
+
+function watchTranscript(box, input) {
+  const original = input.value;
+  input.oninput = () => { viewState.transcriptDirty = input.value !== original; };
+  box.addEventListener('close', () => { viewState.transcriptDirty = false; }, { once: true });
+}
+
 function encode(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -19,7 +52,7 @@ function encode(file) {
 
 export function importRecording({ services, source, file, uploaded }) {
   const { box, q, submit, request, msg } = toneAction({
-    title: '导入克隆音色', className: 'recording-action', confirm: '确认上传',
+    title: '导入克隆音色', className: 'recording-action', confirm: '确认上传', onDismiss: dismissRecording,
     content: `<input type="file" id="clipInput" accept="${accept}" hidden>
       <button type="button" id="uploadClip">${icon('upload')}<strong class="cut">选择录音或拖放到这里</strong>
         <small>MP3 / WAV · 最大 4 MiB · 建议使用单人干声</small></button>
@@ -36,7 +69,7 @@ export function importRecording({ services, source, file, uploaded }) {
   const name = q('#clipName'), preview = q('#clipPreview'), pick = q('#uploadClip'), input = q('#clipInput');
   const hint = q('#uploadClip small'), transcript = q('#referenceText');
   let selected, savedId;
-  transcript.oninput = () => { viewState.transcriptDirty = !!transcript.value.trim(); };
+  watchTranscript(box, transcript);
   submit.id = 'confirmUpload';
   submit.disabled = true;
   function release() {
@@ -63,10 +96,7 @@ export function importRecording({ services, source, file, uploaded }) {
     preview.src = URL.createObjectURL(next);
     preview.hidden = false;
   }
-  box.addEventListener('close', () => {
-    release();
-    viewState.transcriptDirty = false;
-  }, { once: true });
+  box.addEventListener('close', release, { once: true });
   pick.onclick = () => input.click();
   input.onchange = () => {
     stage(input.files[0]);
@@ -149,7 +179,7 @@ export function editTranscript({ row, source }) {
   const service = row.bindings.find(b => b.service.key === source)?.service;
   const protocol = service && cloneProtocol(service.ref);
   const action = toneAction({
-    title: '录音原文', className: 'recording-action', confirm: '保存原文',
+    title: '录音原文', className: 'recording-action', confirm: '保存原文', onDismiss: dismissRecording,
     content: `${recordingInfo(clip, protocol)}
       <label class="field">参考录音原文<textarea rows="5" maxlength="2000" id="referenceText"
         placeholder="逐字填写录音中说的话"></textarea></label>
@@ -160,14 +190,14 @@ export function editTranscript({ row, source }) {
   const input = q('#referenceText');
   const original = clip.transcript || '';
   input.value = original;
-  input.oninput = () => { viewState.transcriptDirty = input.value !== original; };
-  box.addEventListener('close', () => { viewState.transcriptDirty = false; }, { once: true });
+  watchTranscript(box, input);
   submit.id = 'saveText';
   submit.onclick = () => {
     const text = input.value.trim();
     if (text === original) return box.close();
     request({ action: 'transcript', id: clip.id, text }, () => box.close());
   };
+  return box;
 }
 
 async function readRecording(target) {
@@ -238,7 +268,7 @@ export function createClone({ row, source, service, choose }) {
     catch { destination = '请核对连接地址'; }
   }
   const action = toneAction({
-    title: '创建云端音色', className: 'recording-action', confirm: '创建云端音色',
+    title: '创建云端音色', className: 'recording-action', confirm: '创建云端音色', onDismiss: dismissRecording,
     content: `${recordingInfo(clip, protocol)}
       <div class="recording-warning"><strong>${esc(service.name)} · ${esc(model || '默认模型')}</strong>
         <small>${esc(destination)}</small>确认后会把录音上传给该服务，每次创建都可能单独计费。</div>
@@ -247,6 +277,7 @@ export function createClone({ row, source, service, choose }) {
   });
   const { box, q, msg, submit, request } = action;
   inspectRecording(action, clip, protocol);
+  if (protocol === 'stepfun') watchTranscript(box, q('#stepfunText'));
   if (protocol === 'openai')
     q('#consentId').oninput = e => { q('#consentPanel').hidden = !!e.target.value.trim(); };
   submit.id = 'cloudCreate';
@@ -272,6 +303,7 @@ export function createClone({ row, source, service, choose }) {
     if (q('#dsPreprocess')?.checked) body.enable_preprocess = true;
     request(body, result => {
       if (!result.voice) throw Error('未返回云端音色 ID，请先核对语音服务后台');
+      viewState.transcriptDirty = false;
       const stale = result.target_changed || changed();
       const saved = result.items?.some(t => t.source === source && t.voice === result.voice);
       if (!stale && !result.pending && !result.unsaved && saved) {
@@ -302,4 +334,5 @@ export function createClone({ row, source, service, choose }) {
       if (changed()) throw Error(changedMessage);
     });
   };
+  return box;
 }

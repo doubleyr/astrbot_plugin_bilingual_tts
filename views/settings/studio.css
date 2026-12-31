@@ -213,11 +213,14 @@
 .numeric #volume + small { margin-left: 3px; }
 
 .slider-wrap {
+  /* Match the 9px end insets used by the drag handler. */
+  --val: calc(9px + (100% - 18px) * var(--position, .5));
   position: relative;
   grid-area: 1 / 2;
   display: flex;
   align-items: center;
   height: 32px;
+  background: linear-gradient(var(--dim), var(--dim)) center / 2px 13px no-repeat;
 }
 .slider-wrap::before {
   content: "";
@@ -225,23 +228,26 @@
   inset-inline: 0;
   height: 5px;
   border-radius: 5px;
-  background: linear-gradient(90deg, var(--brand) var(--val), var(--field-hover) var(--val));
+  background: linear-gradient(90deg,
+    var(--field-hover) min(50%, var(--val)),
+    var(--brand) min(50%, var(--val)) max(50%, var(--val)),
+    var(--field-hover) max(50%, var(--val)));
 }
-.voice-tuning .parameter input.slider::-webkit-slider-thumb {
-  background: #fff;
+.slider-wrap::after {
+  content: "";
+  position: absolute;
+  left: var(--val);
+  transform: translateX(-50%);
   width: 15px;
   height: 15px;
-  margin-top: -4.5px;
-  border-color: var(--brand);
-  box-shadow: 0 1px 4px #2e296b33;
-}
-.voice-tuning .parameter input.slider::-moz-range-thumb {
+  border-radius: 50%;
   background: #fff;
-  width: 15px;
-  height: 15px;
-  border-color: var(--brand);
+  border: 2px solid var(--brand);
   box-shadow: 0 1px 4px #2e296b33;
 }
+.slider-wrap[data-held]::after { transform: translateX(-50%) scale(1.1); }
+.voice-tuning .parameter input.slider::-webkit-slider-thumb { opacity: 0; }
+.voice-tuning .parameter input.slider::-moz-range-thumb { opacity: 0; }
 @media (max-width: 855px) {
   #dialog:has(.studio-page) .dialog-title .icon { width: 36px; height: 36px; }
   #dialog:has(.studio-page) .dialog-body { padding: 18px; }

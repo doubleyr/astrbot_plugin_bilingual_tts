@@ -153,6 +153,7 @@ export function detailHeader(row, choice, selectorInPlayer = false) {
         <small class="cut">${caption}</small></div>
       ${manage}${action(row, choice)}
     </div>
+    ${row.note ? `<small class="tone-note">${esc(row.note)}</small>` : ''}
     ${row.id ? `<button type="button" class="tone-code" data-op="copyId" aria-label="复制音色 ID" title="${esc(row.id)}">
       <span>${esc(row.id)}</span>${icon('copy')}</button>` : ''}
     ${media}${options}${row.clip ? recordingLinks(row, choice) : ''}

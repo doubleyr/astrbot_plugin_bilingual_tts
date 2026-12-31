@@ -350,6 +350,7 @@ test('recording actions open directly and only the confirmed changes are sent', 
   assert.equal(await page.locator('#toneList, #libraryValue, #cloneManager').count(), 0);
   await page.fill('#referenceText', '放弃修改');
   await page.click('#doneToneAction');
+  await page.click('#discardTranscript [value=discard]');
   await page.waitForSelector('#toneAction', { state: 'detached' });
   await page.click('#toneDetail [data-op=transcript]');
   assert.equal(await page.inputValue('#referenceText'), '原文');
@@ -380,6 +381,136 @@ test('recording actions open directly and only the confirmed changes are sent', 
   assert.equal(await page.locator('.tone-row').count(), 0);
   assert.deepEqual(await page.evaluate(() => calls.map(c => [c.body.action, c.body.id])),
     [['transcript', 'clip'], ['rename', 'clip'], ['delete', 'clip']]);
+});
+
+for (const mobile of [false, true]) {
+  test((mobile ? 'mobile' : 'desktop') + ' transcript editing keeps the original recording and seek position', async t => {
+    const page = await library(t, mobile);
+    await page.click('[data-op=recordings]');
+    if (mobile) await page.click('.tone-more');
+    const detail = mobile ? '#dialog .tone-sheet' : '#toneDetail';
+    await page.click(detail + ' [data-op=sample]');
+    const seek = page.locator(detail + ' .sample-player input');
+    await page.waitForSelector(detail + ' .sample-player input:enabled');
+    await seek.evaluate(input => {
+      input.value = '200';
+      input.dispatchEvent(new Event('input'));
+    });
+    await page.click(detail + ' [data-op=transcript]');
+    const play = page.locator('#toneAction [data-op=sample]');
+    const position = page.locator('#toneAction .sample-player input');
+    assert.equal(await play.innerText(), '暂停');
+    assert.ok(Number(await position.inputValue()) >= 195);
+    await play.click();
+    await page.waitForSelector('#toneAction [data-op=sample]:has-text("播放原声")');
+    await page.fill('#referenceText', '一边听一边改');
+    await page.keyboard.press('Escape');
+    await page.click('#discardTranscript [value=continue]');
+    assert.equal(await page.inputValue('#referenceText'), '一边听一边改');
+    assert.ok(Number(await position.inputValue()) >= 195);
+    assert.ok(await page.locator('#toneAction').evaluate(el => el.scrollWidth <= el.clientWidth));
+    await play.click();
+    await page.waitForSelector('#toneAction [data-op=sample]:has-text("暂停")');
+    await page.click('#saveText');
+    await page.waitForSelector('#toneAction', { state: 'detached' });
+    assert.equal(await page.innerText(detail + ' [data-op=sample]'), '暂停');
+    assert.ok(Number(await seek.inputValue()) >= 195);
+    await page.click(detail + ' [data-op=transcript]');
+    assert.equal(await page.inputValue('#referenceText'), '一边听一边改');
+    await page.click('#closeToneAction');
+    await page.waitForSelector('#toneAction', { state: 'detached' });
+    assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action)), ['read', 'transcript']);
+  });
+}
+
+test('the original player stays accessible when the transcript editor crosses the mobile breakpoint', async t => {
+  const page = await library(t);
+  await page.click('[data-op=recordings]');
+  await page.click('#toneDetail [data-op=sample]');
+  await page.waitForSelector('#toneDetail .sample-player input:enabled');
+  for (const [from, width, to] of [['#toneDetail', 390, '#dialog'], ['#dialog', 960, '#toneDetail']]) {
+    await page.click(from + ' [data-op=transcript]');
+    await page.setViewportSize({ width, height: 844 });
+    await page.click('#closeToneAction');
+    await page.waitForSelector('#toneAction', { state: 'detached' });
+    await page.waitForSelector(to + ' [data-op=sample]:has-text("暂停")');
+  }
+  assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action)), ['read']);
+});
+
+test('transcript close, cancel, backdrop and Back all keep the draft until discarded', async t => {
+  const page = await library(t);
+  await page.click('[data-op=recordings]');
+  await page.click('#toneDetail [data-op=transcript]');
+  await page.fill('#referenceText', '暂不保存');
+  for (const close of [
+    () => page.click('#closeToneAction'), () => page.click('#doneToneAction'),
+    () => page.mouse.click(4, 4), () => page.evaluate(() => { location.hash = '/plans'; }),
+  ]) {
+    await close();
+    await page.waitForSelector('#discardTranscript');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#discardTranscript', { state: 'detached' });
+    assert.equal(await page.inputValue('#referenceText'), '暂不保存');
+  }
+  await page.click('#closeToneAction');
+  await page.click('#discardTranscript [value=discard]');
+  await page.waitForSelector('#toneAction', { state: 'detached' });
+  await page.click('[data-op=upload]');
+  await page.fill('#referenceText', '准备导入');
+  await page.click('#doneToneAction');
+  await page.click('#discardTranscript [value=continue]');
+  assert.equal(await page.inputValue('#referenceText'), '准备导入');
+  await page.fill('#referenceText', '');
+  await page.click('#doneToneAction');
+  await page.waitForSelector('#toneAction', { state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
+test('the cloud dialog lets users replay the original without creating a voice', async t => {
+  const page = await library(t, true);
+  await page.click('[data-op=recordings]');
+  await page.click('.tone-more');
+  await page.click('#dialog [data-op=sample]');
+  await page.waitForSelector('#dialog .sample-player input:enabled');
+  await page.selectOption('#dialog [data-service]', 'm:minimax');
+  assert.equal(await page.innerText('#dialog [data-op=sample]'), '暂停');
+  await page.click('#dialog [data-op=clone]');
+  await page.click('#toneAction [data-op=sample]:has-text("暂停")');
+  await page.waitForSelector('#toneAction [data-op=sample]:has-text("播放原声")');
+  await page.click('#doneToneAction');
+  await page.waitForSelector('#toneAction', { state: 'detached' });
+  assert.ok(await page.isEnabled('#dialog .sample-player input'));
+  assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action)), ['read']);
+});
+
+test('a mobile recording opened from the list keeps a visible player after editing', async t => {
+  const page = await openSettings(t, fixture, false, config => {
+    Object.assign(config.config.custom_tts_models[0], { protocol: 'stepfun', model: 'step-tts-2.5' });
+    config.audio_profiles.stepfun = { formats: ['mp3'], rates: [0], cloning: 'cloud' };
+    config.library = [{ id: 'clip', mime: 'audio/wav', name: '录音', size: 876 }];
+  });
+  await page.setViewportSize({ width: 320, height: 560 });
+  await page.click('[data-page=studio]');
+  await page.click('[data-op=recordings]');
+  await page.click('.tone-row [data-op=clone]');
+  await page.click('#toneAction [data-op=sample]');
+  await page.waitForSelector('#toneAction .sample-player input:enabled');
+  assert.ok(await page.locator('#toneAction').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.fill('#stepfunText', '尚未提交');
+  await page.click('#doneToneAction');
+  await page.click('#discardTranscript [value=discard]');
+  await page.waitForSelector('#toneAction', { state: 'detached' });
+  await page.click('#dialog [data-op=sample]:has-text("暂停")');
+  await page.click('#dialog [data-op=clone]');
+  await page.evaluate(() => { window.pending = true; });
+  await page.fill('#stepfunText', '确认提交');
+  await page.click('#cloudCreate');
+  await page.waitForSelector('[aria-label="待确认的音色 ID"]');
+  await page.click('#doneToneAction');
+  await page.waitForSelector('#toneAction', { state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action)), ['read', 'read', 'clone']);
+  assert.equal(await page.evaluate(() => calls.at(-1).body.sample_text), '确认提交');
 });
 
 test('mobile selection, dock and detail sample are separate actions; stale replies cannot play', async t => {
@@ -1342,4 +1473,45 @@ test('recording service links switch the preview target without uploading or syn
   await page.waitForSelector('.take-card');
   assert.deepEqual(await page.evaluate(() => calls.map(c =>
     [c.endpoint, c.body.custom_tts_model?.id, c.body.voice_options?.sample_id])), [['tts/preview', 'mimo', 'clip']]);
+});
+
+test('renamed presets keep regional restrictions in details without adding style filters', async t => {
+  const page = await openSettings(t, fixture, false, config => {
+    config.config.custom_tts_models.push({ id: 'cn', name: '百炼', protocol: 'dashscope', model: 'cosyvoice-v2' });
+    config.audio_profiles.dashscope = { formats: ['mp3'], rates: [0] };
+    config.library = [{ id: 'saved', source: 'm:cn', name: '我的主播', voice: 'loongstella_v2' }];
+  });
+  await page.click('[data-page=studio]');
+  await page.fill('#findTone', 'loongstella_v2');
+  await page.click('.tone-pick:has-text("我的主播")');
+  assert.match(await page.innerText('#toneDetail .tone-note'), /仅北京地域，不支持 Instruct/);
+  await page.click('#filterTones');
+  assert.equal(await page.locator('[data-filter][value="新闻播报"]').count(), 0);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click('.tone-more');
+  assert.match(await page.innerText('.tone-sheet .tone-note'), /仅北京地域，不支持 Instruct/);
+  assert.equal(await page.innerText('.tone-sheet .tone-code'), 'loongstella_v2');
+  assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
+test('MiniMax directory matches missing gender and language by built-in ID without a second request', async t => {
+  const page = await library(t);
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    api.apiPost = async (endpoint, body) => {
+      const result = await post(endpoint, body);
+      if (body.action !== 'discover') return result;
+      return { items: [{ voice: 'male-qn-qingse', name: '青年' }] };
+    };
+  });
+  await page.click('[data-op=online]');
+  await page.selectOption('#librarySource', 'm:minimax');
+  await page.click('#onlineSearchBtn');
+  await page.waitForSelector('.online-row');
+  for (const query of ['中文', '男声', '女声']) {
+    await page.fill('#toneSearch', query);
+    assert.deepEqual(await page.locator('.online-row strong').allTextContents(), query === '女声' ? [] : ['青年']);
+  }
+  assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action)), ['discover']);
 });

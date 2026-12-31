@@ -3,6 +3,7 @@ import { modelFor, providerFor, sameKeyTarget } from './models.js';
 import { state, syncState, viewState } from './store.js';
 import { directories, directoryConflict, discover } from './voice-directory.js';
 import { toneMetadata } from './tone-metadata.js';
+import { builtinVoicesFor } from './presets.js';
 import { mountSample, samplePlayer } from './tone-details.js';
 import { toneAction } from './tone-action.js';
 
@@ -127,7 +128,7 @@ export function searchOnline({ services, source, results, choose }) {
   });
   const search = q('#toneSearch'), load = q('#onlineSearchBtn'), controls = q('.online-controls');
   const selector = q('#librarySource'), list = q('#toneList'), detail = q('#toneSelected');
-  let service, config, hostRevision, firstPage, next, selected, disposeSample;
+  let service, config, hostRevision, firstPage, next, selected, disposeSample, presets;
   let sequence = 0, items = [], shown = [], loading = false, error = '';
   submit.id = 'toneApply';
   submit.onclick = () => {
@@ -171,6 +172,9 @@ export function searchOnline({ services, source, results, choose }) {
     service = services.find(s => s.key === selector.value);
     hostRevision = providerFor(service.ref)?.revision;
     config = DISCOVERY_CFG[service.protocol];
+    // Client-filtered directories can omit language and gender, especially MiniMax.
+    presets = new Map(config.clientFilter
+      ? builtinVoicesFor(service.protocol, service.model, service.base).map(t => [t.voice, t]) : []);
     search.placeholder = config.placeholder;
     controls.innerHTML = filter('onlineScope', '检索范围', config.scopes) +
       filter('onlineLang', '语种筛选', config.langs) + filter('onlineLocalLang', '语种筛选', config.localLangFilter) +
@@ -234,7 +238,7 @@ export function searchOnline({ services, source, results, choose }) {
       item.language?.toLowerCase().startsWith(language))) return false;
     const term = search.value.trim().toLowerCase();
     if (!term) return true;
-    const meta = toneMetadata(service.protocol, null, item);
+    const meta = toneMetadata(service.protocol, presets.get(item.voice), item);
     return [item.name, item.voice, item.tag, item.desc, item.language, ...meta.languages, meta.gender]
       .join(' ').toLowerCase().includes(term);
   }

@@ -58,7 +58,7 @@ function localPayload(draft, row) {
 }
 
 // A changed input or selection invalidates both the hosted lookup and its result.
-export async function requestPreview(draft, line, { valid, force, replayOnly }) {
+export async function requestPreview(draft, line, { valid, force, replayOnly, makeTake }) {
   if (!valid()) return;
   let body = localPayload(draft, line);
   let localKey;
@@ -68,7 +68,7 @@ export async function requestPreview(draft, line, { valid, force, replayOnly }) 
     if (!valid()) return;
     body = previewPayload(voice, body.text);
   }
-  const audio = await previewAudio(line, body, { force, replayOnly, localKey });
+  const audio = await previewAudio(line, body, { valid, force, replayOnly, localKey, makeTake });
   if (valid()) return audio;
 }
 
@@ -84,16 +84,39 @@ export function previewError(err) {
   return reason.replace(/^试听(合成)?失败[：:]?\s*/, '').slice(0, 220) || '请检查模型和音色。';
 }
 
-// Both editors use the same in-memory draft and at most two readings of its text.
-const previews = new WeakMap();
-export function invalidateServicePreviews(id) {
-  const sounds = previews.get(state?.test)?.sounds;
-  if (!sounds) return;
-  for (const [key, entry] of sounds) {
-    if (entry.service !== id) continue;
+// History and replay share the same decoded clips. Keep request identities
+// separate from the voices users can copy out of history.
+const identities = new WeakMap();
+const pending = new WeakMap();
+export const maxPreviewTakes = 10;
+const maxBytes = 24 * 1024 * 1024;
+
+function cancelRequests(row, service) {
+  const requests = pending.get(row);
+  if (!requests) return;
+  for (const [key, entry] of requests) {
+    if (service !== undefined && entry.service !== service) continue;
     entry.invalidated = true;
-    sounds.delete(key);
+    requests.delete(key);
   }
+}
+
+function release(take) {
+  identities.delete(take);
+  if (take.url) URL.revokeObjectURL(take.url);
+}
+
+export function clearPreviewHistory(row) {
+  cancelRequests(row);
+  row.takes?.splice(0).forEach(release);
+}
+
+export function invalidateServicePreviews(id) {
+  const row = state?.test;
+  cancelRequests(row, id);
+  // Old recordings are still playable by hand, never a match for new credentials.
+  for (const take of row?.takes || [])
+    if (identities.get(take)?.service === id) identities.delete(take);
 }
 
 function requestKey(body) {
@@ -102,8 +125,10 @@ function requestKey(body) {
   // Replacing credentials explicitly invalidates this service. Never keep a
   // plaintext key here or miss the cache when the server acknowledges it.
   return JSON.stringify(body, (field, value) => {
-    if (field === 'custom_tts_model' && value)
-      return { ...value, name: undefined, api_key: undefined, has_api_key: undefined, proxy: value.proxy || undefined };
+    if (field === 'custom_tts_model' && value) {
+      const { id, protocol, model, base_url, proxy } = value;
+      return { id, protocol, model, base_url, proxy: proxy || undefined };
+    }
     if (field === 'extra' && value) return Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]]));
     // Keep dB in the request. Only the cache compares the service's discrete gain levels.
     if (field === 'voice_options' && profile?.volume && profile.volume_scale) {
@@ -114,69 +139,83 @@ function requestKey(body) {
   });
 }
 
-// The two retained results are ordered by recency. A confirmed retake can
-// resolve a newer host revision for the very same on-screen settings.
-function localRecording(row, key, touch = false) {
-  const sounds = previews.get(row)?.sounds;
-  if (!sounds) return;
-  let latest;
-  for (const [wireKey, entry] of sounds) {
-    if (entry.audio && (entry.localKey === key || wireKey === key)) latest = wireKey;
+// A retake can resolve a different host revision for the same on-screen
+// settings. Prefer the latest synthesis, regardless of the order of playback.
+function localRecording(row, key) {
+  return row.takes?.find(take => {
+    const identity = identities.get(take);
+    return identity && (identity.key === key || identity.localKey === key);
+  });
+}
+
+function audioBytes(take) {
+  if (take.clip) return take.clip.blob.size;
+  const data = take.audio_base64;
+  return Math.floor(data.length * 3 / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
+}
+
+function retain(takes, take, identity) {
+  if (audioBytes(take) > maxBytes) {
+    release(take);
+    throw Error('音频过大，请缩短试听台词。');
   }
-  const recording = sounds.get(latest);
-  if (touch && recording) {
-    sounds.delete(latest);
-    sounds.set(latest, recording);
-  }
-  return recording?.audio;
+  const previous = takes.findIndex(item => identities.get(item)?.key === identity.key);
+  if (previous >= 0) release(takes.splice(previous, 1)[0]);
+  identities.set(take, identity);
+  takes.unshift(take);
+  let bytes = 0;
+  const overflow = takes.findIndex((item, i) => {
+    bytes += audioBytes(item);
+    return i >= maxPreviewTakes || bytes > maxBytes;
+  });
+  if (overflow >= 0) takes.splice(overflow).forEach(release);
 }
 
 export function canReplay(voice, row) {
   if (!modelFor(voice) && !providerFor(voice)) return false;
   return !!localRecording(row, requestKey(localPayload(voice, row)));
 }
-export async function previewAudio(row, body, { force = false, replayOnly = false, localKey } = {}) {
+export async function previewAudio(row, body, { force, replayOnly, localKey, valid, makeTake } = {}) {
   const key = requestKey(body);
   // A stale replay click must never turn into a billable synthesis.
   if (replayOnly) {
-    const audio = localRecording(row, key, true);
+    const audio = localRecording(row, key);
     if (!audio) throw Error('回放已失效，请确认后再合成。');
     return audio;
   }
-  // The example language selects placeholder text. It does not change how a
-  // custom line is spoken and must not incur another charge for that line.
-  const line = body.text;
-  let cache = previews.get(row);
-  if (cache?.line !== line) {
-    cache = { line, sounds: new Map() };
-    previews.set(row, cache);
-  }
-  const { sounds } = cache;
+  const takes = row.takes ??= [];
   // Only explicit playback can reuse unversioned hosted audio.
   const cacheable = !body.tts_provider_id || !!body.voice_options?.host_revision;
-  const cached = sounds.get(key);
-  // Keep the prior take if a retake under a different host revision fails.
-  if (force && localKey && !cached) localRecording(row, localKey, true);
-  const entry = cacheable && cached && !(force && cached.audio) ? cached : {
-    service: body.custom_tts_model?.id,
-    request: bounded(bridge.apiPost('tts/preview', body), 69000),
-  };
-  sounds.delete(key);
-  sounds.set(key, entry);
-  if (sounds.size > 2) sounds.delete(sounds.keys().next().value);
+  if (!force && cacheable) {
+    const cached = takes.find(take => identities.get(take)?.key === key);
+    if (cached) return cached;
+  }
+  let requests = pending.get(row);
+  if (!requests) {
+    requests = new Map();
+    pending.set(row, requests);
+  }
+  let entry = requests.get(key);
+  if (!entry) {
+    entry = {
+      service: body.custom_tts_model?.id,
+      request: bounded(bridge.apiPost('tts/preview', body), 69000),
+    };
+    requests.set(key, entry);
+  }
   try {
     const result = await entry.request;
     if (entry.invalidated) throw Error('语音服务已更改，请重新试听。');
+    if (valid && !valid()) return;
+    if (entry.take) return entry.take;
     if (!result?.audio_base64)
       throw Error(result?.error?.message || result?.message || result?.error || '未收到音频，请检查服务响应。');
-    entry.audio = result;
-    entry.localKey = localKey;
-    return result;
-  } catch (err) {
-    if (sounds.get(key) === entry) {
-      if (force && cached?.audio && !entry.invalidated) sounds.set(key, cached);
-      else sounds.delete(key);
-    }
-    throw err;
+    // Only replace a playable take after the new request and conversion succeed.
+    const take = makeTake ? makeTake(result) : result;
+    retain(takes, take, { key, localKey, service: entry.service });
+    entry.take = take;
+    return take;
+  } finally {
+    if (requests.get(key) === entry) requests.delete(key);
   }
 }

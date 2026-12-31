@@ -1,4 +1,6 @@
-import { canReplay, example, previewError, requestPreview, spoken } from './preview-audio.js';
+import {
+  canReplay, clearPreviewHistory, example, maxPreviewTakes, previewError, requestPreview, spoken,
+} from './preview-audio.js';
 import { makeClip, endSample, transport, waveform } from './player.js';
 import { esc, icon, message } from './components.js';
 import { state, viewState } from './store.js';
@@ -41,30 +43,15 @@ export function bindRegenerate(container, start) {
   };
 }
 
-// Keep local takes independent of the synthesis cache. Never persist scripts,
-// audio or signed links, and don't retain the service's request or credentials.
-const takeUrls = new WeakMap();
-function remember(takes, audio, line, draft) {
-  const url = takeUrls.get(audio);
-  const existing = takes.find(item => item.url === url);
-  if (existing) return existing;
+function makeTake(audio, line, draft) {
   const { language } = line;
   const clip = makeClip(audio, draft, language);
-  const take = {
+  return {
     clip, url: URL.createObjectURL(clip.blob), voice: draft, service: serviceLabel(draft), language,
     summary: [language, draft.speed && draft.speed + '×', draft.volume && draft.volume + ' dB',
       draft.pitch && '音调 ' + draft.pitch].filter(Boolean).join(' · '),
     text: spoken(line),
   };
-  takeUrls.set(audio, take.url);
-  takes.unshift(take);
-  let bytes = 0;
-  const overflow = takes.findIndex(({ clip }, i) => {
-    bytes += clip.blob.size;
-    return i >= 20 || (i && bytes > 24 * 1024 * 1024);
-  });
-  if (overflow > 0) for (const old of takes.splice(overflow)) URL.revokeObjectURL(old.url);
-  return take;
 }
 
 function historyRows(takes, allowReuse) {
@@ -146,7 +133,7 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
       return;
     }
     get('#clearHistory').hidden = !takes.length;
-    get('.take-heading small').textContent = takes.length || '';
+    get('.take-heading small').textContent = takes.length ? takes.length + ' / ' + maxPreviewTakes : '';
   }
   function render() {
     if (!active()) return;
@@ -194,7 +181,7 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
     get('.listen-snippet span').textContent = previous?.text || spoken(line);
   }
   function refreshDraft() {
-    endSample();
+    if (audio.take || pending) endSample();
     download.hidden = true;
     download.removeAttribute('href');
     statusEl.textContent = '';
@@ -203,9 +190,9 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
   }
   if (gallery) {
     get('#clearHistory').onclick = () => {
-      refreshDraft();
-      for (const take of takes.splice(0)) URL.revokeObjectURL(take.url);
+      clearPreviewHistory(line);
       renderHistory();
+      refreshDraft();
     };
     const toggle = get('#dockToggle');
     function expand(open) {
@@ -235,14 +222,7 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
   tray.onclick = e => {
     const button = e.target.closest('button');
     if (!button || pending) return;
-    if (button.hasAttribute('data-reuse')) {
-      const take = takes[button.dataset.reuse];
-      line.language = take.language;
-      line.languageChosen = true;
-      textArea.value = line.text = take.text === example(line) ? '' : take.text;
-      refreshDraft();
-      return createFrom(take.voice);
-    }
+    if (button.hasAttribute('data-reuse')) return createFrom(takes[button.dataset.reuse].voice);
     play(takes[button.dataset.replay]);
   };
   get('.sample-languages').onclick = e => {
@@ -281,9 +261,10 @@ export function mountAudition(root, { draft, buildVoice, createFrom, title, subt
     pending = true;
     render();
     try {
-      const result = await requestPreview(voice, line, { valid, force, replayOnly });
-      if (!result || !valid()) return;
-      const next = remember(takes, result, line, voice);
+      const next = await requestPreview(voice, line, {
+        valid, force, replayOnly, makeTake: result => makeTake(result, line, voice),
+      });
+      if (!next || !valid()) return;
       renderHistory();
       play(next);
     } catch (err) {

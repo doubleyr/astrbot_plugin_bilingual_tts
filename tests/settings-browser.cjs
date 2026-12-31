@@ -372,7 +372,7 @@ test('recent takes replay inside the editor without replacing the script or subm
   assert.deepEqual(await page.evaluate(() => previews.map(p => p.text)), ['第一句']);
 });
 
-test('paid regeneration requires an explicit action and preserves earlier takes', async t => {
+test('paid regeneration requires confirmation and replaces the equivalent take in both editors', async t => {
   const page = await openSettings(t, previewFixture);
   await page.click('[data-page=studio]');
   await page.click('#myVoices');
@@ -384,7 +384,8 @@ test('paid regeneration requires an explicit action and preserves earlier takes'
   assert.equal(await page.evaluate(() => previews.length), 1);
   await page.click('.preview-regenerate button');
   await page.waitForFunction(url => document.querySelector('#resultDownload').href !== url, original);
-  assert.equal(await page.getAttribute('.take-card:nth-child(2) .take-download', 'href'), original);
+  assert.equal(await page.locator('.take-card').count(), 1);
+  assert.equal(await page.getAttribute('.take-download', 'href'), await page.getAttribute('#resultDownload', 'href'));
   assert.equal(await page.evaluate(() => previews.length), 2);
   await page.click('[data-page=plans]');
   await page.click('[data-a=audition]');
@@ -392,6 +393,45 @@ test('paid regeneration requires an explicit action and preserves earlier takes'
   await page.click('.preview-regenerate button');
   await page.waitForSelector('#download[href]');
   assert.equal(await page.evaluate(() => previews.length), 3);
+  await page.click('#recentTakes');
+  assert.equal(await page.locator('#editorTakes .take-card').count(), 1);
+  assert.equal(await page.getAttribute('#editorTakes .take-download', 'href'), await page.getAttribute('#download', 'href'));
+});
+
+test('the last ten recordings replay locally, and using their settings preserves the current line', async t => {
+  const page = await openSettings(t, previewFixture);
+  await page.click('[data-page=studio]');
+  await page.click('#myVoices');
+  for (let i = 0; i < 11; i++) {
+    await page.fill('#scriptText', '台词' + i);
+    await page.click('#scriptPlay');
+    await page.waitForSelector('#resultDownload[href]');
+  }
+  assert.equal(await page.locator('#takes .take-card').count(), 10);
+  const oldest = await page.getAttribute('#takes .take-card:last-child .take-download', 'href');
+  await page.fill('#scriptText', '台词0');
+  assert.equal(await page.innerText('#scriptPlay'), '合成试听');
+  await page.fill('#scriptText', '台词1');
+  assert.equal(await page.innerText('#scriptPlay'), '回放');
+  await page.click('#scriptPlay');
+  await page.waitForSelector('#resultDownload[href]');
+  assert.equal(await page.getAttribute('#resultDownload', 'href'), oldest);
+  await page.click('[data-language=日语]');
+  await page.fill('#scriptText', '临时草稿');
+  await page.click('#takes [data-replay="9"]');
+  assert.equal(await page.getAttribute('#resultDownload', 'href'), oldest);
+  await page.click('#takes [data-reuse="9"]');
+  assert.equal(await page.inputValue('#words'), '临时草稿');
+  assert.equal(await page.innerText('#dialog [data-language][aria-pressed=true]'), '日语');
+  await page.click('#dialog .action [data-a=cancel]');
+  await page.waitForSelector('#dialog', { state: 'hidden' });
+  assert.equal(await page.inputValue('#scriptText'), '临时草稿');
+  await page.fill('#scriptText', '台词1');
+  assert.equal(await page.innerText('#scriptPlay'), '回放');
+  await page.click('#clearHistory');
+  assert.equal(await page.locator('.take-card').count(), 0);
+  assert.equal(await page.innerText('#scriptPlay'), '合成试听');
+  assert.equal(await page.evaluate(() => previews.length), 11);
 });
 
 test('hosted previews replay locally across editors and recheck only for a new synthesis', async t => {

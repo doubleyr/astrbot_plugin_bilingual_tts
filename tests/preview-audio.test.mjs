@@ -17,7 +17,7 @@ function mockPreview() {
   return calls;
 }
 
-test('concurrent requests and replays reuse audio until the text changes', async () => {
+test('concurrent requests and returning to older lines reuse the same recording', async () => {
   const calls = mockPreview();
   const draft = {};
   const play = text => previewAudio(draft, { text });
@@ -25,8 +25,9 @@ test('concurrent requests and replays reuse audio until the text changes', async
   assert.equal(a, b);
   assert.equal(await play('一'), a);
   await play('二');
-  await play('一');
-  assert.deepEqual(calls, ['一', '二', '一']);
+  assert.equal(await play('一'), a);
+  assert.deepEqual(calls, ['一', '二']);
+  assert.equal(draft.takes.length, 2);
 });
 
 test('sound changes take effect, renaming and switching back to A do not resynthesize', async () => {
@@ -67,9 +68,26 @@ test('changing credentials invalidates only the matching service in the shared d
   assert.equal(await play('a', '', { name: '改名', proxy: '' }), await first);
   const other = await play('b');
   invalidateServicePreviews('a');
+  assert.ok(draft.takes.includes(await first));
+  assert.doesNotMatch(JSON.stringify(draft.takes), /temporary|api_key/);
   assert.equal(await play('b'), other);
   assert.notEqual(await play('a', 'replacement'), await first);
   assert.equal(calls.length, 3);
+});
+
+test('direct takes separate endpoints and models but ignore display names and option order', async () => {
+  const calls = mockPreview();
+  const row = {};
+  loadState({ test: row, audioProfiles: { openai: {} } });
+  const model = { id: 'one', model: 'tts-1', protocol: 'openai', base_url: 'https://one.invalid' };
+  const play = (custom_tts_model, extra = { a: 1, b: 2 }) =>
+    previewAudio(row, { text: '同一句', custom_tts_model, voice_options: { voice_id: 'alloy', extra } });
+  const first = await play(model);
+  assert.equal(await play({ name: '改名', ...model }, { b: 2, a: 1 }), first);
+  for (const edit of [{ id: 'two' }, { model: 'tts-1-hd' }, { base_url: 'https://two.invalid' }])
+    assert.notEqual(await play({ ...model, ...edit }), first);
+  assert.equal(calls.length, 4);
+  assert.equal(row.takes.length, 4);
 });
 
 test('the cache uses actual voice options and clone data, independent of the voice name and id', async () => {
@@ -173,10 +191,11 @@ test('a failed retake after host rotation preserves the earlier recording in a f
   };
   const play = (draft, options) => requestPreview(draft, line, { valid: () => true, ...options });
   const first = await play(voice);
-  await play({ ...voice, voice_id: 'nova' });
+  for (let i = 0; i < 9; i++) await play({ ...voice, voice_id: 'voice-' + i });
   revision = 'new';
   await assert.rejects(play(voice, { force: true }), /offline/);
   assert.equal(await play(voice, { replayOnly: true }), first);
+  assert.equal(line.takes.length, 10);
 });
 
 test('an unversioned hosted take permits explicit playback but rechecks for a new synthesis', async () => {
@@ -216,6 +235,7 @@ test('cloud IDs survive hosted key rotation while cached takes still use the liv
     await requestPreview({ tts_provider_id: 'host', voice_id: 'cloud' }, row, { valid: () => true });
   }
   assert.deepEqual(calls, [['cloud', 'first'], ['cloud', 'rotated']]);
+  assert.equal(row.takes.length, 2);
 });
 
 test('live hosted playback restores preferred tuning and respects explicit model choices', async () => {
@@ -301,4 +321,5 @@ test('cancellation blocks synthesis after host lookup and ignores a late audio r
   assert.equal(await play(), undefined);
   assert.equal(checks, 1);
   assert.deepEqual(calls, ['试听']);
+  assert.deepEqual(line.takes, []);
 });

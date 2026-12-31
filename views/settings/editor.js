@@ -45,6 +45,7 @@ import { bindToneInput, toneInput } from './tone-input.js';
 import { endSample } from './player.js';
 import { detachConnection } from './voices.js';
 import { audioFields, bindAudio } from './audio.js';
+import { tuningPosition } from './tuning-scale.js';
 import { editHost, editModel, openConnectionPicker, serviceEntries } from './connections.js';
 
 function editVoice(p, i, draft, back, { copy = false, sources = new Map() } = {}) {
@@ -92,14 +93,9 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map() } = {}
   }
  </div>`;
 
-  // Use each provider's actual interval for the slider and the editable readout.
-  const snapMap = {
-    speed: { def: 1, tol: 0.04 },
-    volume: { def: 0, tol: 1 },
-    pitch: { def: 0, tol: 0 },
-  };
+  const tunable = profile?.speed || profile?.volume || profile?.pitch;
   const numeric = (label, id, lo, hi, step, unit) => {
-    const { def } = snapMap[id];
+    const def = id === 'speed' ? 1 : 0;
     if (!profile[id]) return '';
     const raw = id === 'volume' ? playbackVolume(profile, v.volume) : v[id];
     const cur = raw === '' || raw == null || !Number.isFinite(Number(raw)) ? def : Number(raw);
@@ -112,7 +108,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map() } = {}
     <label class="numeric" for="${id}"><input id="${id}" type="number" inputmode="decimal" step="${step}" min="${lo}" max="${hi}" placeholder="${def}" value="${esc(display)}"><small>${unit}</small></label>
    </div>
    <div class="slider-wrap">
-    <input class="slider" type="range" aria-label="调节${label}" data-range="${id}" min="${lo}" max="${hi}" step="${step}" value="${esc(cur)}">
+    <input class="slider" type="range" aria-label="调节${label}" data-range="${id}" data-center="${def}" min="${lo}" max="${hi}" step="${step}" value="${esc(cur)}">
    </div>
   </div>`;
   };
@@ -148,7 +144,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map() } = {}
     : '';
   const params = controls
     ? `<div id="direct">
-  ${profile.speed || profile.volume || profile.pitch ? `<div class="voice-params">
+  ${tunable ? `<div class="voice-params">
    ${numeric('语速', 'speed', min, max, '.01', '×')}
    ${numeric('音量', 'volume', volumeMin, volumeMax, '.1', 'dB')}
    ${numeric('音调', 'pitch', -12, 12, 1, '')}
@@ -196,7 +192,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map() } = {}
   </section>
   <section class="voice-tuning">
     <div class="source-label"><strong>个性化调音</strong>
-      ${controls ? '<button type="button" class="link" id="resetTuning">' + icon('reset') + '恢复默认</button>' : ''}
+      ${tunable ? '<button type="button" class="link" id="resetTuning" title="仅恢复语速、音量和音调">' + icon('reset') + '恢复默认</button>' : ''}
     </div>
     ${params || '<small>选择服务后可设置音频参数。</small>'}
     <div class="listen-editor"></div></section>`;
@@ -241,20 +237,18 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map() } = {}
     const input = $('#' + id);
     const wrap = slider.parentElement;
     const reset = root.querySelector(`[data-reset="${id}"]`);
-    const { def, tol } = snapMap[id];
-    const min = Number(slider.min), max = Number(slider.max);
+    const def = Number(slider.dataset.center);
     function syncRange() {
       const value = Number(input.value || def);
       slider.value = String(value);
-      const pct = (slider.valueAsNumber - min) * 100 / (max - min);
-      wrap.style.setProperty('--val', pct + '%');
+      wrap.style.setProperty('--position', tuningPosition(slider));
       slider.setAttribute('aria-valuetext', slider.value + input.nextElementSibling.textContent);
       input.parentElement.classList.toggle('positive', id !== 'speed' && value > 0);
       reset.hidden = value === def;
     }
     slider.oninput = () => {
       let value = slider.valueAsNumber;
-      if (wrap.hasAttribute('data-held') && Math.abs(value - def) <= tol) value = def;
+      if (wrap.hasAttribute('data-held') && Math.abs(tuningPosition(slider) - 0.5) <= 0.02) value = def;
       input.value = value === def ? '' : String(value);
       syncRange();
     };
@@ -268,6 +262,12 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map() } = {}
     };
     syncRange();
   });
+  if (tunable) $('#resetTuning').onclick = () => {
+    for (const input of root.querySelectorAll('.voice-params input[type=number]')) {
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  };
   $('#voice-name').placeholder = '留空使用' + numbered('声音', state.voices, state.voices[i]);
   let useDefault = !!v.use_default_tone,
     missingTone = !!v.tone_missing,
@@ -416,19 +416,6 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map() } = {}
         (advanced.querySelector('#audioFormat')?.value || activeFmt).toUpperCase(),
         rate === '自动' ? '默认采样率' : rate, count && '自定义参数',
       ].filter(Boolean).join(' · ');
-    };
-    $('#resetTuning').onclick = () => {
-      for (const input of root.querySelectorAll('.numeric input')) {
-        input.value = '';
-        input.oninput();
-      }
-      const format = $('#audioFormat'), rate = $('#sampleRate');
-      format.selectedIndex = 0;
-      format.oninput();
-      rate.selectedIndex = 0;
-      rate.oninput();
-      for (const el of advanced.querySelectorAll('[data-extra]')) el.value = '';
-      format.dispatchEvent(new Event('input', { bubbles: true }));
     };
     advanced.addEventListener('input', describe);
     describe();
