@@ -110,7 +110,9 @@ cd ../tts-build
 sha256sum -c SHA256SUMS
 ```
 
-脚本从 HEAD 打包，排除 `.github/` 和 `tests/`，用 AstrBot 安装器解压并逐个核对文件。核对通过后，工作流将同一提交的 `tests/` 复制到安装目录，在该目录运行上述测试。全部通过后上传原始 ZIP。
+安装包和 GitHub 源码 ZIP 共用仓库根目录的 `.gitattributes` 规则，自动排除 `tests/`、`.github/` 和 `.gitattributes`。用 Git 克隆仓库仍会保留这些文件。
+
+脚本用 AstrBot 安装器解压 HEAD 的归档，逐个核对文件。核对通过后，CI 将同一提交的 `tests/` 复制到临时安装目录运行测试。全部通过后上传原始 ZIP。
 
 ## 在测试机器人上复核
 
