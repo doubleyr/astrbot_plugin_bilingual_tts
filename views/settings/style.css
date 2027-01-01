@@ -11,7 +11,6 @@
   --faint: #848da6;
   --base-border: #e2e5f0;
   --brand: #6352e8;
-  --brand-hover: #5342d6;
   --brand-solid: #6352e8;
   --brand-solid-hover: #5342d6;
   --strong: #5342d6;
@@ -49,7 +48,6 @@
     --faint: #7f87a3;
     --base-border: #2e3247;
     --brand: #8e85ff;
-    --brand-hover: #7c72f5;
     --brand-solid: #6b5be8;
     --brand-solid-hover: #5c4cdb;
     --strong: #bdb7ff;
@@ -76,7 +74,6 @@ body[data-theme="dark"] {
   --faint: #7f87a3;
   --base-border: #2e3247;
   --brand: #8e85ff;
-  --brand-hover: #7c72f5;
   --brand-solid: #6b5be8;
   --brand-solid-hover: #5c4cdb;
   --strong: #bdb7ff;
