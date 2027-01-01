@@ -405,8 +405,9 @@ for (const [protocol, model, min, scale, stored, shown] of [
     await noChange(page);
     await page.click('[data-page=studio]');
     await page.click('#toneDetail [data-op=edit]');
+    const editor = page.locator('#dialog');
     for (const selector of ['#volume', '[data-range=volume]']) {
-      assert.deepEqual(await page.locator(selector).evaluate(el =>
+      assert.deepEqual(await editor.locator(selector).evaluate(el =>
         [Number(el.min), Number(el.max), el.valueAsNumber]), [min, 6, shown]);
     }
     assert.ok(await page.isDisabled('#saveVoice'));

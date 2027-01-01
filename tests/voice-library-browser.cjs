@@ -1255,7 +1255,8 @@ test('rotating a key in either editor drops stale samples and waits for a manual
   await page.click('#dialog .action [data-a=ok]');
   await page.waitForSelector('#sync[data-state=saved]', { state: 'attached' });
   await page.click('#dialog .action [data-a=cancel]');
-  await page.waitForSelector('#dialog', { state: 'hidden' });
+  // The old and rebuilt details share a title. Wait for the close handler to replace the old view.
+  await page.waitForSelector('#dialog .studio-page', { state: 'detached' });
   await page.waitForSelector('#toneDetail h3:has-text("手动预设")');
   assert.equal(await page.locator('#toneDetail [data-op=sample]').count(), 0);
   await page.click('.tone-tabs [data-op=online]');

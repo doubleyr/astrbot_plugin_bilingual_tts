@@ -86,6 +86,12 @@ test('shared services can be tested, edited and removed without touching the tun
 
 test('hosted model overrides are explicit, reversible, and restricted to model fields', async t => {
   const page = await openManager(t, true, 320);
+  async function editVoiceOnPhone() {
+    await page.click('#returnStudio');
+    await page.click('#toneRows .tone-row[aria-current=true] .tone-more');
+    await page.click('#dialog .tone-sheet [data-op=edit]');
+    await page.waitForSelector('#dialog .studio-page');
+  }
   assert.equal(await page.locator(host + ' [data-remove]').count(), 0);
   await page.click(host + ' [data-probe]');
   assert.match(await page.innerText(host), /连接成功，未获取目录。当前服务不支持查询目录。/);
@@ -105,8 +111,7 @@ test('hosted model overrides are explicit, reversible, and restricted to model f
   assert.equal(saved.voice_presets[0].format, 'opus');
   assert.ok(!('model_id' in saved.voice_presets[0]));
   assert.ok(!('model' in saved.voice_presets[0]));
-  await page.click('#returnStudio');
-  await page.click('#toneDetail [data-op=edit]');
+  await editVoiceOnPhone();
   assert.equal(await page.isVisible('#speed'), false);
   assert.equal(await page.isVisible('#audioFormat'), false);
   await page.click('#dialog .action [data-a=cancel]');
@@ -115,8 +120,7 @@ test('hosted model overrides are explicit, reversible, and restricted to model f
   await page.check('#followHost');
   await page.click(ok);
   assert.deepEqual((await lastSave(page)).provider_models, []);
-  await page.click('#returnStudio');
-  await page.click('#toneDetail [data-op=edit]');
+  await editVoiceOnPhone();
   assert.equal(await page.inputValue('#speed'), '1.6');
   await page.click('.voice-advanced summary');
   assert.equal(await page.inputValue('#audioFormat'), 'opus');
