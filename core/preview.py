@@ -229,7 +229,7 @@ class Preview:
             provider = self.catalog.connected_provider(hosted)
             if not provider:
                 raise ValueError("请先选择可用的语音服务")
-            return self.synthesis.provider_model(provider, options=options), ("host", hosted)
+            return self.catalog.connection_request(provider, options), ("host", hosted)
 
         # A temporary online ID was selected under the page's saved configuration.
         # Check before resolving a masked key, even if the endpoint is unchanged.

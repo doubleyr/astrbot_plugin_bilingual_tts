@@ -17,9 +17,7 @@ from ..defaults import AUDIO_MIME_MAP, PLUGIN_VERSION
 from ..providers import minimax
 from ..providers.common import compressed_audio_format, wav_has_frames
 from .http import SendCheck, Transport
-from .validation import normalize_proxy_url
-
-SUPPORTED_DISCOVERY_PROTOCOLS = frozenset({"fish_audio", "elevenlabs", "gemini", "minimax", "edge_tts"})
+from .validation import clamp_int, normalize_proxy_url
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,120}$")
 _FISH_HEX_ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
@@ -205,17 +203,6 @@ def _parse_fish_item(item: dict[str, Any], base_url: str) -> dict[str, Any] | No
             preview = _safe_preview_href(smp.get("audio"), "fish_audio", base_url)
             if preview:
                 break
-    author_obj = item.get("author") if isinstance(item.get("author"), dict) else {}
-    author = str(author_obj.get("nickname") or "").strip()
-    stats = []
-    if author:
-        stats.append(f"@{author}")
-    tasks = item.get("task_count")
-    if isinstance(tasks, int) and tasks > 0:
-        stats.append(f"{tasks:,} 次调用")
-    likes = item.get("like_count")
-    if isinstance(likes, int) and likes > 0:
-        stats.append(f"{likes:,} 赞")
     tag = langs[0].upper() if langs else (tags[0] if tags else "社区")
     meta_parts = []
     if langs:
@@ -231,81 +218,52 @@ def _parse_fish_item(item: dict[str, Any], base_url: str) -> dict[str, Any] | No
         "language": ", ".join(langs[:4]),
         "gender": "",
         "desc": " · ".join(meta_parts)[:220],
-        "author": " · ".join(stats),
         "preview_url": preview,
     }
 
 
-def _parse_elevenlabs_shared(item: dict[str, Any], base_url: str) -> dict[str, Any] | None:
+def _parse_elevenlabs_voice(item: dict[str, Any], base_url: str, *, account: bool) -> dict[str, Any] | None:
     vid = str(item.get("voice_id") or "").strip()
     if not vid:
         return None
-    name = str(item.get("name") or vid).strip()
-    owner_id = str(item.get("public_owner_id") or "").strip()
-    lang = str(item.get("language") or item.get("locale") or "").strip()
-    gender = _gender_label(item.get("gender"))
-    age = str(item.get("age") or "").strip()
-    accent = str(item.get("accent") or "").strip()
-    use_case = str(item.get("use_case") or "").strip()
-    descriptive = str(item.get("descriptive") or "").strip()
-    desc = str(item.get("description") or "").strip()
-    free_ok = item.get("free_users_allowed")
-    preview = _safe_preview_href(item.get("preview_url"), "elevenlabs", base_url)
-    info = [p for p in (gender, age, accent, use_case, descriptive) if p]
-    if desc:
-        info.append(desc[:140])
-    tag = lang.upper() if lang else (use_case or "社区")
-    author = "免费可用" if free_ok is True else ("需付费计划" if free_ok is False else "")
-    return {
-        "voice": vid,
-        "name": name[:80],
-        "tag": tag[:16],
-        "language": lang,
-        "gender": gender,
-        "desc": " · ".join(info)[:220],
-        "author": author,
-        "preview_url": preview,
-        "public_owner_id": owner_id,
-        "can_add": bool(owner_id and _ID_RE.fullmatch(owner_id) and _ID_RE.fullmatch(vid)),
-    }
+    if account:
+        labels = item.get("labels") if isinstance(item.get("labels"), dict) else {}
+        lang = str(labels.get("language") or "").strip()
+        if not lang and isinstance(item.get("verified_languages"), list):
+            langs = (str(x.get("language") or x.get("locale") or "").strip()
+                     for x in item["verified_languages"] if isinstance(x, dict))
+            lang = ", ".join(dict.fromkeys(x for x in langs if x))[:32]
+        category = str(item.get("category") or "").strip()
+        tags = {"premade": "官方", "cloned": "克隆", "generated": "设计", "professional": "专业"}
+        tag = tags.get(category.lower(), category or "账号")
+        use_case = str(labels.get("use_case") or labels.get("use case") or "").strip()
+        detail = lang
+    else:
+        labels = item
+        lang = str(item.get("language") or item.get("locale") or "").strip()
+        use_case = str(item.get("use_case") or "").strip()
+        tag = lang.upper() if lang else (use_case or "社区")
+        detail = str(item.get("descriptive") or "").strip()
 
-
-def _parse_elevenlabs_account(item: dict[str, Any], base_url: str) -> dict[str, Any] | None:
-    vid = str(item.get("voice_id") or "").strip()
-    if not vid:
-        return None
-    name = str(item.get("name") or vid).strip()
-    category = str(item.get("category") or "").strip()
-    labels = item.get("labels") if isinstance(item.get("labels"), dict) else {}
     gender = _gender_label(labels.get("gender"))
-    accent = str(labels.get("accent") or "").strip()
     age = str(labels.get("age") or "").strip()
-    use_case = str(labels.get("use_case") or labels.get("use case") or "").strip()
-    lang = str(labels.get("language") or "").strip()
-    if not lang and isinstance(item.get("verified_languages"), list):
-        langs = [
-            str(x.get("language") or x.get("locale") or "").strip()
-            for x in item["verified_languages"]
-            if isinstance(x, dict)
-        ]
-        lang = ", ".join(dict.fromkeys(x for x in langs if x))[:32]
-    desc = str(item.get("description") or "").strip()
-    preview = _safe_preview_href(item.get("preview_url"), "elevenlabs", base_url)
-    cat_map = {"premade": "官方", "cloned": "克隆", "generated": "设计", "professional": "专业"}
-    tag = cat_map.get(category.lower(), category or "账号")
-    info = [p for p in (gender, age, accent, use_case, lang) if p]
-    if desc:
-        info.append(desc[:140])
-    return {
+    accent = str(labels.get("accent") or "").strip()
+    desc = str(item.get("description") or "").strip()[:140]
+    info = (gender, age, accent, use_case, detail, desc)
+    voice = {
         "voice": vid,
-        "name": name[:80],
+        "name": str(item.get("name") or vid).strip()[:80],
         "tag": tag[:16],
         "language": lang,
         "gender": gender,
-        "desc": " · ".join(info)[:220],
-        "author": category,
-        "preview_url": preview,
+        "desc": " · ".join(p for p in info if p)[:220],
+        "preview_url": _safe_preview_href(item.get("preview_url"), "elevenlabs", base_url),
     }
+    if not account:
+        owner = str(item.get("public_owner_id") or "").strip()
+        voice["public_owner_id"] = owner
+        voice["can_add"] = bool(_ID_RE.fullmatch(owner) and _ID_RE.fullmatch(vid))
+    return voice
 
 
 def _parse_gemini_voice(item: dict[str, Any]) -> dict[str, Any] | None:
@@ -334,7 +292,6 @@ def _parse_gemini_voice(item: dict[str, Any]) -> dict[str, Any] | None:
         persona = str(persona).strip()
     pitch = str(item.get("pitch") or "").strip()
     desc = str(item.get("description") or "").strip()
-    vtype = str(item.get("type") or "").strip()
     tag = lang.split(",")[0].strip() if lang else (persona or ("自定义" if vid.startswith("voice_") else "扩展"))
     info = [p for p in (gender, lang, persona, pitch) if p]
     if desc:
@@ -346,7 +303,6 @@ def _parse_gemini_voice(item: dict[str, Any]) -> dict[str, Any] | None:
         "language": lang,
         "gender": gender,
         "desc": " · ".join(info)[:220],
-        "author": vtype,
         "preview_url": "",
     }
 
@@ -388,7 +344,6 @@ def _parse_minimax_items(data: dict[str, Any], scope: str) -> list[dict[str, Any
                     "language": "",
                     "gender": "",
                     "desc": desc[:220],
-                    "author": "",
                     "preview_url": "",
                 }
             )
@@ -430,7 +385,6 @@ def _parse_edge_items(raw_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "language": locale,
                 "gender": gender,
                 "desc": " · ".join(info)[:220],
-                "author": "多语种" if "Multilingual" in vid else "",
                 "preview_url": "",
             }
         )
@@ -502,8 +456,6 @@ class VoiceDiscovery:
 
     async def discover(self, cfg: dict[str, Any], req: dict[str, Any]) -> dict[str, Any]:
         proto = str(cfg.get("protocol") or "")
-        if proto not in SUPPORTED_DISCOVERY_PROTOCOLS:
-            raise ValueError("当前语音服务暂不支持在线音色搜索")
         if proto == "fish_audio":
             return await self._discover_fish(cfg, req)
         if proto == "elevenlabs":
@@ -512,7 +464,9 @@ class VoiceDiscovery:
             return await self._discover_gemini(cfg, req)
         if proto == "minimax":
             return await self._discover_minimax(cfg, req)
-        return await self._discover_edge(cfg, req)
+        if proto == "edge_tts":
+            return await self._discover_edge(cfg)
+        raise ValueError("当前语音服务暂不支持在线音色搜索")
 
     async def _discover_fish(self, cfg: dict[str, Any], req: dict[str, Any]) -> dict[str, Any]:
         api_key = str(cfg.get("api_key") or "").strip()
@@ -528,14 +482,8 @@ class VoiceDiscovery:
         sort_by = str(req.get("sort") or "score").strip().lower()
         if sort_by not in ("score", "task_count", "created_at"):
             sort_by = "score"
-        try:
-            page = max(1, min(200, int(req.get("page") or 1)))
-        except (TypeError, ValueError):
-            page = 1
-        try:
-            page_size = max(1, min(50, int(req.get("page_size") or 20)))
-        except (TypeError, ValueError):
-            page_size = 20
+        page = clamp_int(req.get("page"), 1, 1, 200)
+        page_size = clamp_int(req.get("page_size") or 20, 20, 1, 50)
 
         # Direct ID lookup if requested or query is a 32-char Fish reference_id hex.
         if scope == "lookup" or (query and _FISH_HEX_ID_RE.fullmatch(query)):
@@ -548,15 +496,7 @@ class VoiceDiscovery:
                 proxy=proxy,
             )
             parsed = _parse_fish_item(data, cfg.get("base_url") or "") if isinstance(data, dict) else None
-            return {
-                "protocol": "fish_audio",
-                "scope": scope,
-                "items": [parsed] if parsed else [],
-                "has_more": False,
-                "next_page": None,
-                "total": 1 if parsed else 0,
-                "total_is_exact": True,
-            }
+            return {"items": [parsed] if parsed else [], "has_more": False}
 
         params: list[tuple[str, str]] = [
             ("sort_by", sort_by),
@@ -578,26 +518,12 @@ class VoiceDiscovery:
         if not isinstance(data, dict):
             raise ValueError("Fish Audio 响应格式异常")
         raw_items = data.get("items") if isinstance(data.get("items"), list) else []
-        items = []
-        for row in raw_items:
-            if isinstance(row, dict):
-                parsed = _parse_fish_item(row, cfg.get("base_url") or "")
-                if parsed:
-                    items.append(parsed)
-        has_more = bool(data.get("has_more"))
-        if "has_more" not in data and len(raw_items) >= page_size:
-            has_more = True
-        total_is_exact = bool(data.get("total_is_exact"))
-        total = data.get("total") if isinstance(data.get("total"), int) else None
-        return {
-            "protocol": "fish_audio",
-            "scope": scope,
-            "items": items,
-            "has_more": has_more,
-            "next_page": page + 1 if has_more else None,
-            "total": total if total_is_exact else None,
-            "total_is_exact": total_is_exact,
-        }
+        items = [
+            voice for row in raw_items
+            if isinstance(row, dict) and (voice := _parse_fish_item(row, cfg.get("base_url") or ""))
+        ]
+        has_more = bool(data.get("has_more", len(raw_items) >= page_size))
+        return {"items": items, "has_more": has_more, "next_page": page + 1 if has_more else None}
 
     async def _discover_elevenlabs(self, cfg: dict[str, Any], req: dict[str, Any]) -> dict[str, Any]:
         api_key = str(cfg.get("api_key") or "").strip()
@@ -613,88 +539,44 @@ class VoiceDiscovery:
         gender = str(req.get("gender") or "").strip().lower()
         if gender not in ("female", "male", "neutral"):
             gender = ""
-        try:
-            page_size = max(1, min(50, int(req.get("page_size") or 20)))
-        except (TypeError, ValueError):
-            page_size = 20
-
-        if scope == "account":
-            page_token = str(req.get("page_token") or "").strip()[:512]
-            params: list[tuple[str, str]] = [
-                ("page_size", str(page_size)),
-                ("include_total_count", "false"),
-            ]
-            if query:
-                params.append(("search", query))
-            if language:
-                params.append(("language", language))
-            if gender:
-                params.append(("gender", gender))
-            if page_token:
-                params.append(("next_page_token", page_token))
-            data = await self._request_json(
-                "GET", f"{root}/v2/voices", headers=headers, params=params, proxy=proxy
-            )
-            if not isinstance(data, dict):
-                raise ValueError("ElevenLabs 响应格式异常")
-            raw_voices = data.get("voices") if isinstance(data.get("voices"), list) else []
-            items = [
-                p for row in raw_voices if isinstance(row, dict)
-                for p in (_parse_elevenlabs_account(row, cfg.get("base_url") or ""),) if p
-            ]
-            next_token = str(data.get("next_page_token") or "").strip()
-            has_more = bool(data.get("has_more")) and bool(next_token)
-            return {
-                "protocol": "elevenlabs",
-                "scope": "account",
-                "items": items,
-                "has_more": has_more,
-                "next_page_token": next_token if has_more else "",
-            }
-
-        # Shared community voice library (page is 0-indexed per official docs).
-        try:
-            page = max(0, min(200, int(req.get("page") or 0)))
-        except (TypeError, ValueError):
-            page = 0
-        sort = str(req.get("sort") or "trending").strip()
-        if sort not in ("trending", "usage_character_count_1y", "created_date", "cloned_by_count"):
-            sort = "trending"
-        params = [
-            ("page_size", str(page_size)),
-            ("page", str(page)),
-            ("sort", sort),
-        ]
+        page_size = clamp_int(req.get("page_size") or 20, 20, 1, 50)
+        params = [("page_size", str(page_size))]
+        account = scope == "account"
+        if account:
+            path = "/v2/voices"
+            params.append(("include_total_count", "false"))
+            token = str(req.get("page_token") or "").strip()[:512]
+            if token:
+                params.append(("next_page_token", token))
+        else:
+            path = "/v1/shared-voices"
+            page = clamp_int(req.get("page"), 0, 0, 200)
+            sort = str(req.get("sort") or "trending").strip()
+            if sort not in ("trending", "usage_character_count_1y", "created_date", "cloned_by_count"):
+                sort = "trending"
+            params.extend([("page", str(page)), ("sort", sort)])
+            if scope == "featured":
+                params.append(("featured", "true"))
         if query:
             params.append(("search", query))
         if language:
             params.append(("language", language))
         if gender:
             params.append(("gender", gender))
-        if scope == "featured":
-            params.append(("featured", "true"))
 
-        data = await self._request_json(
-            "GET", f"{root}/v1/shared-voices", headers=headers, params=params, proxy=proxy
-        )
+        data = await self._request_json("GET", root + path, headers=headers, params=params, proxy=proxy)
         if not isinstance(data, dict):
             raise ValueError("ElevenLabs 响应格式异常")
         raw_voices = data.get("voices") if isinstance(data.get("voices"), list) else []
         items = [
-            p for row in raw_voices if isinstance(row, dict)
-            for p in (_parse_elevenlabs_shared(row, cfg.get("base_url") or ""),) if p
+            voice for row in raw_voices
+            if isinstance(row, dict) and (voice := _parse_elevenlabs_voice(row, cfg.get("base_url") or "", account=account))
         ]
         has_more = bool(data.get("has_more"))
-        total = data.get("total_count") if isinstance(data.get("total_count"), int) else None
-        return {
-            "protocol": "elevenlabs",
-            "scope": scope,
-            "items": items,
-            "has_more": has_more,
-            "next_page": page + 1 if has_more else None,
-            "total": total,
-            "total_is_exact": total is not None,
-        }
+        if account:
+            token = str(data.get("next_page_token") or "").strip() if has_more else ""
+            return {"items": items, "has_more": bool(token), "next_page_token": token}
+        return {"items": items, "has_more": has_more, "next_page": page + 1 if has_more else None}
 
     async def add_elevenlabs_shared(
         self, cfg: dict[str, Any], *, public_owner_id: str, voice_id: str, new_name: str, before_send: SendCheck
@@ -743,11 +625,7 @@ class VoiceDiscovery:
         if gender not in ("female", "male", "neutral"):
             gender = ""
         page_token = str(req.get("page_token") or "").strip()[:512]
-        try:
-            page_size = max(1, min(100, int(req.get("page_size") or 30)))
-        except (TypeError, ValueError):
-            page_size = 30
-
+        page_size = clamp_int(req.get("page_size") or 30, 30, 1, 100)
         params: list[tuple[str, str]] = [("page_size", str(page_size))]
         if scope == "prebuilt":
             params.append(("type", "prebuilt"))
@@ -768,18 +646,9 @@ class VoiceDiscovery:
         if not isinstance(data, dict):
             raise ValueError("Gemini 音色接口响应格式异常")
         raw_voices = data.get("voices") if isinstance(data.get("voices"), list) else []
-        items = [
-            p for row in raw_voices if isinstance(row, dict)
-            for p in (_parse_gemini_voice(row),) if p
-        ]
+        items = [voice for row in raw_voices if isinstance(row, dict) and (voice := _parse_gemini_voice(row))]
         next_token = str(data.get("next_page_token") or data.get("nextPageToken") or "").strip()
-        return {
-            "protocol": "gemini",
-            "scope": scope,
-            "items": items,
-            "has_more": bool(next_token),
-            "next_page_token": next_token,
-        }
+        return {"items": items, "has_more": bool(next_token), "next_page_token": next_token}
 
     async def _discover_minimax(self, cfg: dict[str, Any], req: dict[str, Any]) -> dict[str, Any]:
         probe_url, headers, _ = minimax.ping_params(cfg)
@@ -796,33 +665,16 @@ class VoiceDiscovery:
         if not isinstance(data, dict):
             raise ValueError("MiniMax 响应格式异常")
         minimax.check_status(data)
-        items = _parse_minimax_items(data, scope)
-        return {
-            "protocol": "minimax",
-            "scope": scope,
-            "items": items,
-            "has_more": False,
-            "client_filter": True,
-            "total": len(items),
-            "total_is_exact": True,
-        }
+        return {"items": _parse_minimax_items(data, scope), "has_more": False}
 
-    async def _discover_edge(self, cfg: dict[str, Any], req: dict[str, Any]) -> dict[str, Any]:
+    async def _discover_edge(self, cfg: dict[str, Any]) -> dict[str, Any]:
         proxy = normalize_proxy_url(cfg.get("proxy")) or None
-        raw_list: Any = None
         try:
             import edge_tts
 
-            if hasattr(edge_tts, "list_voices"):
-                try:
-                    raw_list = await asyncio.wait_for(edge_tts.list_voices(proxy=proxy), timeout=15.0)
-                except TypeError:
-                    raw_list = await asyncio.wait_for(edge_tts.list_voices(), timeout=15.0)
-        except ImportError:
-            raw_list = None
+            raw_list = await asyncio.wait_for(edge_tts.list_voices(proxy=proxy), timeout=15.0)
         except Exception:
             raw_list = None
-
         if not isinstance(raw_list, list) or not raw_list:
             raw_list = await self._request_json(
                 "GET",
@@ -833,16 +685,7 @@ class VoiceDiscovery:
             )
         if not isinstance(raw_list, list):
             raise ValueError("Edge TTS 音色列表响应格式异常")
-        items = _parse_edge_items(raw_list)
-        return {
-            "protocol": "edge_tts",
-            "scope": "all",
-            "items": items,
-            "has_more": False,
-            "client_filter": True,
-            "total": len(items),
-            "total_is_exact": True,
-        }
+        return {"items": _parse_edge_items(raw_list), "has_more": False}
 
     async def fetch_preview_audio(self, cfg: dict[str, Any], raw_url: str) -> dict[str, Any]:
         proto = str(cfg.get("protocol") or "")

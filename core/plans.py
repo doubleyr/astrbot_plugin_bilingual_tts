@@ -10,7 +10,6 @@ from typing import Any
 from weakref import WeakSet
 
 from astrbot.api import AstrBotConfig, logger
-from astrbot.api.event import AstrMessageEvent
 from astrbot.api.star import Context
 
 from ..defaults import (
@@ -154,11 +153,8 @@ class VoicePlans:
             self._routes = _Routes(self.config)
         return self._routes
 
-    def match_plan(self, pid, event: AstrMessageEvent):
-        """Each selected category must match. Stop at the first hit, even if incomplete."""
-        return self._match(pid, self._recipient(event))
-
     def _match(self, pid, recipient):
+        """Each selected category must match. Stop at the first hit, even if incomplete."""
         _, (umo, _, sender, group), platform = recipient
         target = None
         for row, personas, sessions, users in self.routes.targets:

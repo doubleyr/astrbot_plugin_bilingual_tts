@@ -3,10 +3,8 @@
 import asyncio
 import importlib
 import json
-import sqlite3
 import sys
 import unittest
-from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -515,15 +513,18 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
     def test_first_hit_intersection_and_group_scope(self):
         scoped = dict(
             self.row,
+            name="指定群",
+            plan_id="scoped",
             personas=["p"],
             sessions=["main:GroupMessage:55"],
             users=["@main/17"],
             preset_id="",
             all_sessions=False,
         )
-        self.config["voice_plans"] = [dict(self.row, all_sessions=False), scoped, self.row]
-        self.assertIs(self.plans.match_plan("p", event()), scoped)
-        self.assertFalse(self.plans._plan_voice("p", event())["_enabled"])
+        self.config["voice_plans"] = [dict(self.row, plan_id="empty", all_sessions=False), scoped, self.row]
+        selected = self.plans._plan_voice("p", event())
+        self.assertIn("指定群", selected["_source"])
+        self.assertFalse(selected["_enabled"])
         for pid, e in (
             ("q", event()),
             ("p", event(group="56")),
@@ -531,7 +532,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             ("p", event(instance="other")),
             ("p", event(sender="")),
         ):
-            self.assertIs(self.plans.match_plan(pid, e), self.row)
+            self.assertEqual(self.plans._plan_voice(pid, e)["_plan_id"], "main")
 
     async def test_manual_qq_and_scoped_ids(self):
         self.row.update(users=["17", "@a%2Fb/18"], all_sessions=False)
@@ -542,9 +543,9 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             (event(instance="a/b", sender="19"), False),
             (event(sender="@a%2Fb/18"), False),
         ):
-            self.assertEqual(self.plans.match_plan("p", e) is self.row, expected)
+            self.assertEqual(self.plans._plan_voice("p", e)["_enabled"], expected)
         await self.edit_plan(sessions=["main:GroupMessage:55"])
-        self.assertIs(self.plans.match_plan("p", event(platform="discord")), self.config["voice_plans"][0])
+        self.assertTrue(self.plans._plan_voice("p", event(platform="discord"))["_enabled"])
 
     async def test_panel_changes_accept_new_turn_only(self):
         e = event()
@@ -672,6 +673,12 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reloaded._plan_voice(persona, event())["custom_clean_rules"], "TTS => 语音")
         self.assertEqual(reloaded._plan_voice("丙", event())["custom_clean_rules"], "")
 
+    def test_regex_risk_blocks_nested_repetition_but_allows_warnings(self):
+        validate = self.settings.cleaning.validate_custom_clean_rules
+        for pattern in ("(a+)+", "((a+)+)", "(a|b+)+", "( )*"):
+            self.assertIn("回溯风险", validate(f"/{pattern}/"))
+        self.assertIsNone(validate(r"/.*foo.*/"))
+
     async def test_unreferenced_rule_still_requires_validation(self):
         payload = self.payload()
         payload["voice_rules"].append(
@@ -767,11 +774,9 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         voice = dict(untrusted, voice_id="a", speed=1.3, pitch=99, format="opus", sample_rate=24000)
         before = deepcopy(service)
         self.assertEqual(validation.apply_voice(service, voice), dict(
-            before, voice_id="a", speed=1.3, preview_pitch=12, format="opus", sample_rate=24000,
+            before, voice_id="a", speed=1.3, pitch=99, format="opus", sample_rate=24000,
         ))
         self.assertEqual(service, before)
-        service["model"] = "qwen3-tts-flash"
-        self.assertNotIn("preview_pitch", validation.apply_voice(service, voice))
 
     async def test_voice_and_service_own_distinct_parameters(self):
         payload = self.payload()
@@ -874,11 +879,6 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
     async def test_reopened_online_favorites_require_the_original_connection(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         files = NS(get_plugin_data_dir=lambda: folder)
-        # A pre-upgrade star has no record of the connection it came from.
-        with closing(sqlite3.connect(folder / "voice_library.sqlite3")) as db, db:
-            db.execute("CREATE TABLE favorites (source TEXT, voice TEXT, name TEXT, PRIMARY KEY (source,voice))")
-            db.execute("INSERT INTO favorites VALUES ('m:direct','legacy','旧收藏')")
-
         direct = self.config["custom_tts_models"][0]
         direct.update(protocol="fish_audio", model="s1", api_key="direct-key-A")
         host = NS(provider_config=dict(
@@ -894,7 +894,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         request = NS(json=AsyncMock())
         self.enterContext(patch.object(cloning, "web_request", request))
         hidden = {"direct-key-", "host-key-"}
-        expected = [dict(source="m:direct", voice="legacy", name="旧收藏", favorite=True, favorite_stale=True)]
+        expected = []
 
         def check_index(response, field):
             hidden.update((self.plans.routes.identities["direct"], catalog.provider_identity(host)))
@@ -1081,7 +1081,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         draft = dict(payload["voice_plans"][0], plan_id="new", name="新方案", status="draft")
         payload["voice_plans"].insert(0, draft)
         self.assertTrue((await self.save(payload))["saved"])
-        self.assertEqual(self.plans.match_plan("p", event())["name"], "通用")
+        self.assertEqual(self.plans._plan_voice("p", event())["_plan_id"], "main")
         for change in (dict(status="bad"), dict(status=None), dict(preset_id=""), dict(rule_id=""),
                        dict(all_sessions=False), dict(plan_id="main")):
             attempt = self.payload()
@@ -1098,7 +1098,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("刷新", (await self.save(stale))["error"])
         self.assertEqual(self.config.writes, 1)
         await self.edit_plan(status="enabled")
-        self.assertEqual(self.plans.match_plan("p", event())["name"], "新方案")
+        self.assertEqual(self.plans._plan_voice("p", event())["_plan_id"], "new")
         await self.edit_plan(preset_id="")
         self.assertFalse(self.plans._plan_voice("p", event())["_enabled"])
 

@@ -320,6 +320,7 @@ class ProviderCatalog:
             **audio_options(service["protocol"], opts, service["model"]),
             sample_id=opts.get("sample_id"),
             sample_text=opts.get("sample_text"),
+            pitch=opts.get("pitch"),
             speed=opts["speed"] if profile.get("speed") and opts.get("speed") is not None else 1.0,
             volume=opts["volume"] if profile.get("volume") and opts.get("volume") is not None else 0.0,
             extra=opts.get("extra") if isinstance(opts.get("extra"), dict) else {},

@@ -15,14 +15,14 @@ from ..defaults import (
     TUNING_FIELDS,
     VALID_OUTPUT_MODES,
 )
-from ..providers import AUDIO_PROFILES, codec, effective_profile
+from ..providers import AUDIO_PROFILES, codec
 
 
 PLAN_KEYS = {
     "plan_id", "name", "status", "personas", "sessions", "users", "all_sessions",
     "preset_id", "rule_id", "settings",
 }
-# Early format-4 rules stored switches alongside the text.
+# Released v2.0.0 rules include these switches alongside the text.
 _OLD_RULE_SWITCHES = {"enable_custom_judge", "enable_text_clean", "skip_code_and_url"}
 # Required and optional fields in each persisted row.
 _CONFIG_TABLES = {
@@ -197,13 +197,7 @@ def normalize_custom_tts_models(raw: Any, *, preserve_unknown=False) -> list[dic
 
 def apply_voice(service, voice):
     """Apply the same voice controls to a direct connection for both chat and preview."""
-    result = dict(service)
-    for key in ("voice_id", *TUNING_FIELDS):
-        if key != "pitch" and key in voice:
-            result[key] = voice[key]
-    if effective_profile(service["protocol"], service.get("model", "")).get("pitch"):
-        result["preview_pitch"] = clamp_int(voice.get("pitch"), 0, -12, 12)
-    return result
+    return service | {key: voice[key] for key in ("voice_id", *TUNING_FIELDS) if key in voice}
 
 
 _USER_ID_RE = re.compile(r"^[^\s\x00-\x1f\x7f]{1,128}$")

@@ -177,7 +177,7 @@ class Synthesizer:
         volume = playback_volume(profile, model_cfg.get("volume"))
 
         provider = codec(protocol)
-        pitch = clamp_int(model_cfg.get("preview_pitch"), 0, -12, 12) if profile.get("pitch") else 0
+        pitch = clamp_int(model_cfg.get("pitch"), 0, -12, 12) if profile.get("pitch") else 0
         sample_id = model_cfg.get("sample_id")
         if sample_id:
             if (
@@ -353,19 +353,10 @@ class Synthesizer:
         )
         return self._wrap_pcm_if_needed(raw, wire)
 
-    def provider_model(self, provider, *, options=None, pitch=None):
-        """Apply identical voice parameters to chat and studio requests."""
-        opts = self.plans.voice if options is None else options
-        model = self.catalog.connection_request(provider, opts)
-        pitch = opts.get("pitch") if pitch is None else pitch
-        if pitch is not None and effective_profile(model["protocol"], model.get("model", "")).get("pitch"):
-            model["preview_pitch"] = clamp_int(pitch, 0, -12, 12)
-        return model
-
     async def provider_audio(
         self, provider, text, *, total_timeout=TTS_TIMEOUT_SEC,
     ):
         return await self.synthesize_with_custom_tts(
-            self.provider_model(provider), text,
+            self.catalog.connection_request(provider, self.plans.voice), text,
             total_timeout=total_timeout,
         )
