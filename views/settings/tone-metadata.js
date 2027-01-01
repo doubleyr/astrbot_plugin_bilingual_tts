@@ -3,7 +3,21 @@ const languagesByCode = new Map([
   ['fr', '法语'], ['es', '西班牙语'], ['de', '德语'], ['id', '印尼语'],
   ['ru', '俄语'], ['it', '意大利语'], ['pt', '葡萄牙语'],
 ]);
-const genderLabels = new Map([['男', '男声'], ['女', '女声'], ['male', '男声'], ['female', '女声']]);
+const genderLabels = new Map([
+  ['男', '男声'], ['女', '女声'], ['男声', '男声'], ['女声', '女声'], ['male', '男声'], ['female', '女声'],
+]);
+export const commonLanguages = ['中文', '日语', '英语', '韩语', '粤语'];
+
+// A bilingual entry gets the synthetic label 多语种. It only belongs to
+// 其他 when an actual language is outside the list or no language is known.
+export function matchesMetadata({ languages = [], gender }, filters) {
+  const group = gender === '男声' || gender === '女声' ? gender : '其他';
+  if (filters.gender && filters.gender !== group) return false;
+  if (!filters.language) return true;
+  if (filters.language !== '其他') return languages.includes(filters.language);
+  return !languages.some(name => commonLanguages.includes(name)) ||
+    languages.some(name => name !== '多语种' && !commonLanguages.includes(name));
+}
 
 // Only the bundled catalog has trusted names and provider-specific ID formats.
 // A saved alias, a manual ID or a community description never supplies filter labels.
@@ -15,6 +29,8 @@ export function toneMetadata(protocol, preset, online) {
     const code = locale.toLowerCase().split(/[-_]/)[0];
     const language = languagesByCode.get(code);
     if (language) languages.add(language);
+    else if (commonLanguages.includes(code)) languages.add(code);
+    else if (/^[a-z]{2,3}$/.test(code)) languages.add('其他');
     if (/^zh[-_]hk(?:[-_]|$)/i.test(locale)) languages.add('粤语');
   }
 
@@ -40,9 +56,9 @@ export function toneMetadata(protocol, preset, online) {
 
   // Discovery returns language codes separately from the free-form tags and description.
   if (online) {
-    for (const locale of (online.language || '').split(/[,\s]+/)) addLocale(locale);
+    for (const locale of (online.language || '').split(/[,，\s]+/)) addLocale(locale);
     if (protocol === 'edge_tts' && online.voice.includes('Multilingual')) languages.add('多语种');
-    const gender = genderLabels.get(online.gender);
+    const gender = genderLabels.get(online.gender?.trim().toLowerCase());
     if (gender && !genders.size) genders.add(gender);
   }
   // A single Hong Kong locale can carry both 中文 and 粤语.

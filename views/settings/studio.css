@@ -15,18 +15,12 @@
   font-weight: 550;
   gap: 10px;
 }
-.quick-api { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
-.quick-api button {
-  display: block;
-  max-width: 100%;
-  padding: 6px 11px;
-  border-radius: 9px;
-  background: var(--paper);
-  color: var(--strong);
-  border: 1px solid var(--edge);
-  font-size: 12.5px;
-}
-.quick-api button:hover { background: var(--tint); }
+.voice-services { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.voice-services > strong { font-weight: 550; }
+.voice-services .option-main { border: 1px solid var(--border); min-height: 62px; padding-inline: 12px; }
+.voice-services .option-main > svg { width: 16px; color: var(--dim); }
+.voice-services .option-main:hover:not(:disabled) { background: var(--tint); border-color: var(--edge); }
+#dialog:has(.voice-services) #model { width: 100%; }
 
 /* The plan and library entry points share the same voice editor. */
 #dialog:has(.studio-page) {
@@ -373,3 +367,56 @@
 }
 
 .voice-search { font-size:16px; }
+
+#clipActions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; grid-column: 1 / -1; }
+#clipActions button { min-height: 34px; padding-inline: 7px; gap: 5px; font-size: 13px; }
+#clipActions svg { width: 16px; height: 16px; }
+#recordingField[hidden] + #clipActions #importClip {
+  width: 100%;
+  min-height: 55px;
+  border: 1px dashed var(--edge);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+#editorDock { display: none; }
+
+/* The editor keeps the save bar and a collapsible tuning tray above the keyboard. */
+@media (max-width: 725px) {
+  #dialog:has(.editor-dock) .dialog-body { display: flex; flex-direction: column; padding: 0 13px 10px; }
+  .studio-page:has(.editor-dock) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .studio-page:has(.editor-dock) .voice-fields {
+    flex: 1;
+    overflow: auto;
+    padding: 16px 5px;
+    scrollbar-width: thin;
+  }
+  .voice-tuning.editor-dock {
+    flex: none;
+    margin: 0;
+    padding: 0 15px;
+    overflow: auto;
+    scrollbar-width: thin;
+    max-height: min(64dvh, 100% - 44px);
+    border-radius: 16px;
+    background: var(--paper);
+    border: 1px solid var(--border);
+    box-shadow: 0 -3px 22px rgb(27 27 78 / 8%);
+  }
+  .editor-dock .source-label {
+    position: sticky;
+    inset: 0 0 auto;
+    z-index: 2;
+    min-height: 48px;
+    background: var(--paper);
+  }
+  .editor-dock > .source-label > strong,
+  #dialog .editor-dock:not(.expanded) > :not(.source-label),
+  .editor-dock:not(.expanded) #resetTuning { display: none; }
+  .editor-dock.expanded { padding-bottom: 12px; }
+  .editor-dock .source-label #editorDock { display: flex; flex: 1; min-height: 46px; justify-content: start; padding: 0; gap: 7px; }
+  #editorDock svg { width: 16px; height: 16px; }
+  #editorDock[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+  .editor-dock:not(.expanded) #editorDock svg:last-child { margin-left: auto; }
+  .editor-dock #direct { margin-top: 0; }
+  #dialog:has(.editor-dock) #error { flex: none; max-height: 20dvh; overflow: auto; }
+}

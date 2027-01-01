@@ -3,8 +3,10 @@
 import asyncio
 import importlib
 import json
+import sqlite3
 import sys
 import unittest
+from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,15 +31,17 @@ def load_modules():
         modules[name] = MagicMock()
     with patch.dict(sys.modules, modules):
         settings = importlib.import_module("tts_cfg.core.settings")
+        cloning = importlib.import_module("tts_cfg.core.cloning")
         validation = importlib.import_module("tts_cfg.core.validation")
         defaults = importlib.import_module("tts_cfg.defaults")
         commands = importlib.import_module("tts_cfg.core.commands")
     settings.json_response = lambda value: value
     settings.error_response = lambda message, status_code: {"error": message, "code": status_code}
-    return settings, validation, defaults, commands.Commands, commands.ConversationRhythm
+    cloning.json_response, cloning.error_response = settings.json_response, settings.error_response
+    return settings, cloning, validation, defaults, commands.Commands, commands.ConversationRhythm
 
 
-module, validation, defaults, Commands, ConversationRhythm = load_modules()
+module, cloning, validation, defaults, Commands, ConversationRhythm = load_modules()
 validate_config = validation.validate_config
 
 
@@ -867,6 +871,77 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "已变更"):
             self.settings.catalog.connection_request(host, opts)
 
+    async def test_reopened_online_favorites_require_the_original_connection(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        files = NS(get_plugin_data_dir=lambda: folder)
+        # A pre-upgrade star has no record of the connection it came from.
+        with closing(sqlite3.connect(folder / "voice_library.sqlite3")) as db, db:
+            db.execute("CREATE TABLE favorites (source TEXT, voice TEXT, name TEXT, PRIMARY KEY (source,voice))")
+            db.execute("INSERT INTO favorites VALUES ('m:direct','legacy','旧收藏')")
+
+        direct = self.config["custom_tts_models"][0]
+        direct.update(protocol="fish_audio", model="s1", api_key="direct-key-A")
+        host = NS(provider_config=dict(
+            type="fishaudio_tts_api", id="host", model="s1", api_base="https://fish.invalid", api_key="host-key-A",
+        ))
+        self.context.get_all_tts_providers = lambda: [host]
+        catalog = self.settings.catalog
+        self.settings.library = module.VoiceLibrary(files=files)
+        manager = cloning.VoiceManager(
+            config=self.config, catalog=catalog, plans=self.plans, settings=self.settings,
+            library=self.settings.library, http=None,
+        )
+        request = NS(json=AsyncMock())
+        self.enterContext(patch.object(cloning, "web_request", request))
+        hidden = {"direct-key-", "host-key-"}
+        expected = [dict(source="m:direct", voice="legacy", name="旧收藏", favorite=True, favorite_stale=True)]
+
+        def check_index(response, field):
+            hidden.update((self.plans.routes.identities["direct"], catalog.provider_identity(host)))
+            exported = json.dumps(response)
+            for value in hidden:
+                self.assertNotIn(value, exported)
+            self.assertCountEqual([row for row in response[field] if row.get("favorite")], expected)
+
+        async def library(**body):
+            request.json.return_value = body
+            check_index(await manager.api_library(), "items")
+
+        async def mark(source, guard, revision):
+            star = dict(source=source, voice="private", name="私有", favorite=True)
+            expected.append(dict(star, favorite_revision=revision))
+            await library(action="favorite", **star, **{guard: revision})
+            return expected[-1]
+
+        async def check_reads():
+            check_index(await self.settings.api_get_config(), "library")
+            await library(action="list")
+
+        direct_star = await mark("m:direct", "config_revision", self.settings.revision()["body"])
+        hosted_star = await mark("p:host", "host_revision", catalog.list_tts_providers()[0]["revision"])
+        self.settings.library = manager.library = module.VoiceLibrary(files=files)
+        await check_reads()
+
+        # An unrelated setting changes the direct preview guard, not the saved connection.
+        self.config["tts_concurrency"] += 1
+        direct_star["favorite_revision"] = self.settings.revision()["body"]
+        await library(action="preset", source="m:direct", voice="manual", name="本地预设")
+        await check_reads()
+        for star, config, key in (
+            (direct_star, direct, "direct-key-B"), (hosted_star, host.provider_config, "host-key-B"),
+        ):
+            config["api_key"] = key
+            self.plans.settings_changed()
+            del star["favorite_revision"]
+            star["favorite_stale"] = True
+            await check_reads()
+
+        # Replacing the direct star must not revalidate the same ID on the host.
+        expected.remove(direct_star)
+        await library(action="favorite", source="m:direct", voice="private", favorite=False)
+        await mark("m:direct", "config_revision", self.settings.revision()["body"])
+        await check_reads()
+
     async def test_temporary_hosted_tone_is_checked_at_write_but_the_guard_is_not_persisted(self):
         cfg = dict(type="fishaudio_tts_api", id="host", model="s1", api_key="first")
         self.context.get_all_tts_providers = lambda: [NS(provider_config=cfg)]
@@ -1263,7 +1338,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
     async def test_lost_save_is_identified_until_another_write(self):
         payload = dict(self.payload(), enable=False, save_id="tab1-A")
         self.assertTrue((await self.save(payload))["saved"])
-        self.settings.library.execute = lambda _: {"items": []}
+        self.settings.library.execute = lambda _, **kwargs: {"items": []}
         self.context.get_all_tts_providers = list
         live = await self.settings.api_get_config()
         self.assertEqual(live["last_save_id"], "tab1-A")

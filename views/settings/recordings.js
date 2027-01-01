@@ -136,6 +136,7 @@ export function importRecording({ services, source, file, uploaded }) {
     await request({ action: 'transcript', id: savedId, text }, () => box.close());
     if (box.open) msg.textContent = '录音已上传，原文未保存。' + msg.textContent;
   };
+  return box;
 }
 
 const requirements = {

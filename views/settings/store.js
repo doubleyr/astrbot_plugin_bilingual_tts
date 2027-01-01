@@ -1,4 +1,4 @@
-const pages = { plans: '语音方案', studio: '声音库', general: '运行诊断', about: '关于' };
+const pages = { plans: '语音方案', studio: '我的声音', library: '音色库', general: '运行诊断', about: '关于' };
 export let state;
 export function loadState(data) {
   state = data;
@@ -35,4 +35,6 @@ export const viewState = {
   generation: 0,
 };
 
+// Both routes share the same player, editor and service manager.
+export const isStudio = page => page === 'studio' || page === 'library';
 export { pages };

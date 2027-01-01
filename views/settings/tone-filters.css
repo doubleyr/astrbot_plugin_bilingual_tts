@@ -20,8 +20,7 @@
 #toneFilters legend { padding: 0; font-size: 13px; font-weight: 550; margin-bottom: 9px; }
 #toneFilters fieldset div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; min-width: 0; }
 #toneFilters [data-group=language] > div { grid-template-columns: repeat(7, minmax(0, 1fr)); }
-#toneFilters [data-group=status] > div { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-#toneFilters #extraLanguages { display: flex; flex-wrap: wrap; grid-column: 1 / -1; }
+#toneFilters :is([data-group=status], [data-group=gender]) > div { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 #toneFilters [data-group=source] button { padding-inline: 6px; }
 #toneFilters [data-group=status] button { padding-inline: 3px; }
 #toneFilters [data-group=language] > div > button { padding-inline: 2px; }
@@ -45,42 +44,7 @@
   background: var(--tint);
   font-weight: 600;
 }
-#toneFilters #moreLanguages { background: none; gap: 3px; }
 #toneFilters fieldset button:hover { border-color: var(--edge); color: var(--strong); }
-#moreLanguages svg { width: 13px; height: 13px; }
-#moreLanguages[aria-expanded=true] svg { transform: rotate(180deg); }
-.filter-checks { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 25px; margin-top: 18px; }
-.filter-checks label {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  cursor: pointer;
-  font-size: 13px;
-  color: var(--filter-text);
-  min-height: 25px;
-}
-.filter-checks input {
-  appearance: none;
-  border: 1px solid color-mix(in srgb, var(--dim) 72%, var(--paper));
-  border-radius: 5px;
-  display: grid;
-  place-items: center;
-  background: var(--paper);
-  margin: 0;
-  width: 15px;
-  height: 15px;
-  cursor: pointer;
-}
-.filter-checks input:checked { background: var(--brand-solid); border-color: var(--brand-solid); }
-.filter-checks input:checked::before {
-  content: '';
-  width: 7px;
-  height: 4px;
-  border-bottom: 2px solid white;
-  border-left: 2px solid white;
-  transform: translateY(-1px) rotate(-45deg);
-}
-.filter-checks label:has(:checked) { color: var(--strong); }
 #filterHint:not(:empty) { display: block; margin-top: 9px; }
 #toneFilters .action { justify-content: space-between; padding: 13px 21px 15px; box-shadow: none; }
 #toneFilters .primary { font-size: 13px; min-width: 136px; height: 38px; }
@@ -105,9 +69,6 @@
   #toneFilters fieldset button { min-height: 36px; font-size: 13px; }
   #toneFilters [data-group=language] > div { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   #toneFilters [data-group=status] > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  #toneFilters #extraLanguages { display: grid; }
-  #toneFilters #extraLanguages button { padding-inline: 3px; }
-  #moreLanguages { grid-column: span 2; }
 }
 @media (max-width: 365px) {
   #toneFilters [data-group=source] button { font-size: 12.5px; }
@@ -115,7 +76,7 @@
 @media (min-width: 621px) and (max-height: 779px), (max-width: 620px) and (max-height: 640px) {
   #toneFilters .dialog-title { padding-block: 8px 3px; }
   #toneFilters .dialog-body { padding-block: 4px 13px; }
-  #toneFilters fieldset + fieldset, .filter-checks { margin-top: 12px; }
+  #toneFilters fieldset + fieldset { margin-top: 12px; }
   #toneFilters legend { margin-bottom: 6px; }
   #toneFilters .action { padding-block: 9px max(9px, env(safe-area-inset-bottom)); }
 }

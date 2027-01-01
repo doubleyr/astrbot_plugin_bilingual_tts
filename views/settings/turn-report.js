@@ -175,7 +175,7 @@ export function turnReport(row) {
       const detail = row.steps.find(s => s.stage === 'delivery' && s.status === row.status)?.detail;
       const synthesis = row.status === 'synthesis';
       result = ['error', synthesis ? '合成失败' : '语音发送异常',
-        detail || (synthesis ? '在声音库试听同一声音，检查语音服务。' : '检查平台权限和发送记录。')];
+        detail || (synthesis ? '在「我的声音」试听同一声音，检查语音服务。' : '检查平台权限和发送记录。')];
       break;
     }
     case 'sent': {

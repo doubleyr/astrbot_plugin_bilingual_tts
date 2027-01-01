@@ -427,6 +427,44 @@ class Settings:
         self.config["voice_presets"] = presets
         return self._persist(previous)
 
+    def favorite_origin(self, source):
+        if source.startswith("m:"):
+            return self.plans.routes.identities.get(source[2:], "")
+        if source.startswith("p:"):
+            provider = self.catalog.connected_provider(source[2:])
+            if provider is not None:
+                return self.catalog.provider_identity(provider)
+        return ""
+
+    async def library_index(self, req, *, favorite_origin=""):
+        """Project every local library snapshot onto the current connections."""
+        origins = {}
+        result = await asyncio.to_thread(
+            self.library.execute, req, favorite_origin=favorite_origin, favorite_origins=origins
+        )
+        # Resolve only after disk I/O. Compare each saved origin on the server
+        # and send the same revision that already guards discovery and preview.
+        current = {}
+        direct_revision = None
+        for item in result.get("items", ()):
+            if item.get("id") or not item.get("favorite"):
+                continue
+            source = item["source"]
+            if source not in current:
+                identity = self.favorite_origin(source)
+                if source.startswith("m:"):
+                    direct_revision = direct_revision or self.revision()["body"]
+                    revision = direct_revision
+                else:
+                    revision = self.catalog.host_revision(identity) if identity else None
+                current[source] = identity, revision
+            identity, revision = current[source]
+            if identity and identity == origins.get((source, item["voice"])):
+                item["favorite_revision"] = revision
+            else:
+                item["favorite_stale"] = True
+        return result
+
     async def api_get_config(self):
         # Check the live host locally before synthesis or saving a temporary tone.
         # Direct calls during host startup have no web request context.
@@ -439,7 +477,7 @@ class Settings:
         personas = await self.plans.persona_ids()
         unavailable = False
         try:
-            library = (await asyncio.to_thread(self.library.execute, {}))["items"]
+            library = (await self.library_index({}))["items"]
         except (OSError, sqlite3.Error):
             library = []
             unavailable = True

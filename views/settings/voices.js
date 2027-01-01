@@ -82,7 +82,7 @@ function chooseSound(p) {
   popup(
     '选择声音',
     rows.length ? voiceSearch + rows.join('') + '<small class="empty-library" hidden>没有匹配的声音</small>' : '<small class="empty-library">还没有声音，添加后即可选用。</small>',
-    `<button class="btn primary" id="create">${icon('plus')}创建声音</button>`
+    `<button class="btn primary" id="create">${icon('plus')}添加声音</button>`
   );
   const search = dialog.querySelector('.voice-search');
   if (search) search.oninput = () => {

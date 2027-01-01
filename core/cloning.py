@@ -167,7 +167,7 @@ class VoiceManager:
         # A successful cloud operation must not be repeated after a local save failure.
         preset = {"action": "preset", "source": source, "name": name or voice, "voice": voice}
         try:
-            saved = await asyncio.to_thread(self.library.execute, preset)
+            saved = await self.settings.library_index(preset)
         except (OSError, sqlite3.Error, ValueError):
             return {"voice": voice, "unsaved": True}
         return {**saved, "voice": voice}
@@ -194,7 +194,7 @@ class VoiceManager:
         self.library.deleting_samples.add(key)
         try:
             try:
-                result = await asyncio.to_thread(self.library.execute, req)
+                result = await self.settings.library_index(req)
             except (OSError, sqlite3.Error):
                 return json_response(
                     {"revision": revision, "detached": bool(affected), "delete_failed": True}
@@ -276,7 +276,8 @@ class VoiceManager:
             if action == "read" and req.get("source"):
                 # A cloud creation dialog reads the clip locally to check its duration.
                 self._library_connection(req["source"], target=req)
-            if action == "preset":
+            favorite_origin = ""
+            if action in ("preset", "favorite"):
                 # Only online results carry a revision. Manually entered IDs
                 # are local presets and don't require a connected service.
                 source = req.get("source")
@@ -285,6 +286,10 @@ class VoiceManager:
                         return json_response({"target_changed": True})
                 if "config_revision" in req and req["config_revision"] != self.settings.revision()["body"]:
                     return json_response({"conflict": True})
+                if action == "favorite" and req.get("favorite") and isinstance(source, str):
+                    revision = "host_revision" if source.startswith("p:") else "config_revision"
+                    if revision in req:
+                        favorite_origin = self.settings.favorite_origin(source)
             if action == "discover":
                 return json_response(await self._discover(req))
             if action == "add_shared":
@@ -311,7 +316,7 @@ class VoiceManager:
                     return error_response("创建结果未知，请先检查语音服务后台，避免重复创建", status_code=502)
                 finally:
                     self._clone_busy = False
-            return json_response(await asyncio.to_thread(self.library.execute, req))
+            return json_response(await self.settings.library_index(req, favorite_origin=favorite_origin))
         except asyncio.TimeoutError:
             return error_response("在线请求超时，请检查网络连接或代理设置", status_code=504)
         except aiohttp.InvalidURL:

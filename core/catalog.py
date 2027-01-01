@@ -126,10 +126,12 @@ class ProviderCatalog:
             for pid, protocol, provider in self._tts_providers()
         ]
 
+    def host_revision(self, identity):
+        # Neither provider metadata nor library responses expose a reusable digest.
+        return hmac.digest(self._preview_secret, identity.encode(), "sha256").hex()
+
     def _preview_revision(self, service):
-        # Let the page distinguish cached takes after a host credential or
-        # endpoint change without disclosing either value or a reusable digest.
-        return hmac.digest(self._preview_secret, connection_identity(service).encode(), "sha256").hex()
+        return self.host_revision(connection_identity(service))
 
     def matches_host_revision(self, provider_id, revision):
         provider = self.connected_provider(provider_id)

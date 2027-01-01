@@ -307,7 +307,7 @@ function render() {
   $('nav').innerHTML = Object.entries(pages)
     .map(
       ([id, title], i) =>
-        `<a href="#/${id}" data-page="${id}">${icon(['layers', 'wave', 'sliders', 'book'][i])}${title}</a>`
+        `<a href="#/${id}" data-page="${id}">${icon(['layers', 'wave', 'compass', 'sliders', 'book'][i])}${title}</a>`
     )
     .join('');
   $('#count').textContent = state.plans.length;
@@ -315,7 +315,7 @@ function render() {
   $('#empty').innerHTML =
     `<div class="steps">${icon('chat')}${icon('right')}${icon('wave')}${icon('right')}${icon('check')}</div>
  <h3>创建第一个语音方案</h3><p></p>
- <div class="start-actions"><button class="btn soft" data-a="startVoice">${icon('wave')}打开声音库</button>
+ <div class="start-actions"><button class="btn soft" data-a="startVoice">${icon('wave')}打开我的声音</button>
  <button class="btn primary" data-a="new">${icon('plus')}新建方案</button></div>`;
   list.innerHTML = state.plans.map(card).join('');
   mountDiagnostics($('#general'));

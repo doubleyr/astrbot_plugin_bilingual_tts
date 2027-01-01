@@ -89,8 +89,7 @@ for (const [protocol, model] of [['fish_audio', 's1'], ['openai', 'FunAudioLLM/C
       config.routing.voice_presets = [{ ...voice, voice_id: 'ordinary', sample_id: '', sample_text: '' }];
     } });
     await page.click('[data-page=studio]');
-    await page.click('#myVoices');
-    await page.click('.tone-row[aria-current=true] [data-op=edit]');
+    await page.click('#toneDetail [data-op=edit]');
     await page.click('#toneMode [data-kind=clip]');
     await page.selectOption('#voiceRecording', sample);
     assert.equal(await page.inputValue('#voiceTranscript'), voice.sample_text);
@@ -353,8 +352,7 @@ test('shared rule and studio editors list affected plans and update one shared o
   assert.deepEqual(first.voice_rules, [{ ...rule, custom_judge_rules: '问候给 4 分' }]);
   assert.ok(first.voice_plans.every(p => p.rule_id === rule.id));
   await page.click('[data-page=studio]');
-  await page.click('#myVoices');
-  await page.click('.tone-row[aria-current=true] [data-op=edit]');
+  await page.click('#toneDetail [data-op=edit]');
   await page.fill('#speed', '1.5');
   await checkImpact(page, '#dialog');
   await page.click('#saveVoice');
@@ -406,17 +404,17 @@ for (const [protocol, model, min, scale, stored, shown] of [
     assert.equal(await page.evaluate(() => previews[0].voice_options.volume), shown);
     await noChange(page);
     await page.click('[data-page=studio]');
-    await page.click('#myVoices');
-    await page.click('.tone-row[aria-current=true] [data-op=edit]');
+    await page.click('#toneDetail [data-op=edit]');
+    const editor = page.locator('#dialog');
     for (const selector of ['#volume', '[data-range=volume]']) {
-      assert.deepEqual(await page.locator(selector).evaluate(el =>
+      assert.deepEqual(await editor.locator(selector).evaluate(el =>
         [Number(el.min), Number(el.max), el.valueAsNumber]), [min, 6, shown]);
     }
     assert.ok(await page.isDisabled('#saveVoice'));
     await page.fill('#speed', '1.2');
     await page.click('#saveVoice');
     assert.deepEqual((await saved(page)).voice_presets.map(v => v.volume), [stored]);
-    await page.click('.tone-row[aria-current=true] [data-op=edit]');
+    await page.click('#toneDetail [data-op=edit]');
     await page.fill('#volume', '3');
     await page.click('#saveVoice');
     assert.deepEqual((await saved(page)).voice_presets.map(v => v.volume), [3]);
@@ -432,8 +430,7 @@ test('a disabled option on a direct model is not an edit in the plan or studio',
   await page.click('[data-a=audition]');
   await noChange(page);
   await page.click('[data-page=studio]');
-  await page.click('#myVoices');
-  await page.click('.tone-row[aria-current=true] [data-op=edit]');
+  await page.click('#toneDetail [data-op=edit]');
   assert.equal(await page.isDisabled('#saveVoice'), true);
 });
 

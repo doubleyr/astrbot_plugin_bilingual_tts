@@ -73,9 +73,8 @@ test('shared services can be tested, edited and removed without touching the tun
   assert.equal(after.voice_presets[0].active_custom_tts_id, '');
   assert.equal(after.voice_presets[0].voice_id, '');
   assert.equal(after.voice_plans[0].preset_id, 'one');
-  await page.click('#toneLibrary');
-  await page.click('#myVoices');
-  await page.click('.tone-row[aria-current=true] [data-op=edit]');
+  await page.click('#returnStudio');
+  await page.click('#toneDetail [data-op=edit]');
   assert.equal(await page.isDisabled('#voiceId'), true);
   assert.equal(await page.isDisabled('#toneMode [data-kind=clip]'), true);
   await page.click('#dialog .action [data-a=cancel]');
@@ -87,6 +86,12 @@ test('shared services can be tested, edited and removed without touching the tun
 
 test('hosted model overrides are explicit, reversible, and restricted to model fields', async t => {
   const page = await openManager(t, true, 320);
+  async function editVoiceOnPhone() {
+    await page.click('#returnStudio');
+    await page.click('#toneRows .tone-row[aria-current=true] .tone-more');
+    await page.click('#dialog .tone-sheet [data-op=edit]');
+    await page.waitForSelector('#dialog .studio-page');
+  }
   assert.equal(await page.locator(host + ' [data-remove]').count(), 0);
   await page.click(host + ' [data-probe]');
   assert.match(await page.innerText(host), /连接成功，未获取目录。当前服务不支持查询目录。/);
@@ -106,9 +111,7 @@ test('hosted model overrides are explicit, reversible, and restricted to model f
   assert.equal(saved.voice_presets[0].format, 'opus');
   assert.ok(!('model_id' in saved.voice_presets[0]));
   assert.ok(!('model' in saved.voice_presets[0]));
-  await page.click('#toneLibrary');
-  await page.click('#myVoices');
-  await page.click('.tone-row[aria-current=true] [data-op=edit]');
+  await editVoiceOnPhone();
   assert.equal(await page.isVisible('#speed'), false);
   assert.equal(await page.isVisible('#audioFormat'), false);
   await page.click('#dialog .action [data-a=cancel]');
@@ -117,9 +120,7 @@ test('hosted model overrides are explicit, reversible, and restricted to model f
   await page.check('#followHost');
   await page.click(ok);
   assert.deepEqual((await lastSave(page)).provider_models, []);
-  await page.click('#toneLibrary');
-  await page.click('#myVoices');
-  await page.click('.tone-row[aria-current=true] [data-op=edit]');
+  await editVoiceOnPhone();
   assert.equal(await page.inputValue('#speed'), '1.6');
   await page.click('.voice-advanced summary');
   assert.equal(await page.inputValue('#audioFormat'), 'opus');
@@ -141,9 +142,8 @@ test('a direct model change keeps tuning through an unrelated voice edit and res
     const save = await lastSave(page);
     assert.equal(save.custom_tts_models[0].model, model);
     assert.equal(save.voice_presets[0].format, 'opus');
-    await page.click('#toneLibrary');
-    await page.click('#myVoices');
-    await page.click('.tone-row[aria-current=true] [data-op=edit]');
+    await page.click('#returnStudio');
+    await page.click('#toneDetail [data-op=edit]');
   };
   await changeModel('qwen3-tts-flash');
   assert.equal(await page.locator('#speed, #volume, #pitch').count(), 0);
@@ -209,9 +209,8 @@ test('service list and voice editor distinguish directory, reachable and failed 
   for (const [button, status] of [[direct + ' [data-probe]', direct + ' [role=status]'], ['#ping', '#probeStatus']]) {
     const editor = button === '#ping';
     if (editor) {
-      await page.click('#toneLibrary');
-      await page.click('#myVoices');
-      await page.click('.tone-row[aria-current=true] [data-op=edit]');
+      await page.click('#returnStudio');
+      await page.click('#toneDetail [data-op=edit]');
       await page.click('#dialog .connection [data-a=modify]');
     }
     const colors = new Set();
@@ -248,8 +247,7 @@ test('closing a dirty form guards the draft and picking a tone does not save it'
     config.library = [{ id: 'manual', name: '旁白', source: 'm:direct', voice: 'manual-voice' }];
   });
   await page.click('[data-page=studio]');
-  await page.click('#myVoices');
-  await page.click('.tone-row[aria-current=true] [data-op=edit]');
+  await page.click('#toneDetail [data-op=edit]');
   await page.fill('#voiceId', '旁白');
   await page.click('#knownTones [role=option]:has-text("manual-voice")');
   assert.equal(await page.evaluate(() => calls.length), 0);
@@ -260,13 +258,11 @@ test('closing a dirty form guards the draft and picking a tone does not save it'
   await page.click('#dialog .dialog-title [data-a=cancel]');
   await page.click('#leaveVoice [value=save]');
   assert.equal((await lastSave(page)).voice_presets[0].voice_id, 'manual-voice');
-  await page.click('#myVoices');
-  await page.click('.tone-row[aria-current=true] [data-op=edit]');
+  await page.click('#toneDetail [data-op=edit]');
   await page.fill('#speed', '1.5');
   await page.keyboard.press('Escape');
   await page.click('#leaveVoice [value=discard]');
-  await page.click('#myVoices');
-  await page.click('.tone-row[aria-current=true] [data-op=edit]');
+  await page.click('#toneDetail [data-op=edit]');
   assert.notEqual(await page.inputValue('#speed'), '1.5');
   assert.equal(await page.evaluate(() => calls.length), 1);
 });

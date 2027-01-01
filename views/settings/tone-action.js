@@ -1,4 +1,4 @@
-import { $, esc, field, icon } from './components.js';
+import { esc, field, icon } from './components.js';
 import { libraryWritten } from './library-refresh.js';
 import { bounded, bridge } from './bridge.js';
 import { state, syncState, viewState } from './store.js';
@@ -7,7 +7,7 @@ import { impactedPlans } from './models.js';
 import { refresh } from './plans.js';
 
 // One operation at a time. Keep navigation and repeat submissions locked only during a write.
-export function toneAction({ title, content, confirm, className = '', cancel = '取消', conflict, onDismiss, inline = false }) {
+export function toneAction({ title, content, confirm, className = '', cancel = '取消', conflict, onDismiss }) {
   const box = document.createElement('dialog');
   box.id = 'toneAction';
   box.className = className;
@@ -26,7 +26,8 @@ export function toneAction({ title, content, confirm, className = '', cancel = '
     if (onDismiss) onDismiss(box);
     else box.close();
   }
-  q('#closeToneAction').onclick = q('#doneToneAction').onclick = dismiss;
+  q('#doneToneAction').onclick = dismiss;
+  q('#closeToneAction').onclick = dismiss;
   box.oncancel = e => {
     e.preventDefault();
     dismiss();
@@ -38,25 +39,12 @@ export function toneAction({ title, content, confirm, className = '', cancel = '
   };
   box.onclose = () => {
     if (!box.isConnected) return;
-    viewState.checkLibraryConnection = null;
     box.querySelectorAll('audio').forEach(a => a.pause());
     box.remove();
-    if (!inline) viewState.refreshServices?.();
+    viewState.refreshServices?.();
   };
-  if (inline) {
-    // Keep the inspector and the current audition usable during discovery.
-    $('.tone-picker').append(box);
-    box.onkeydown = event => {
-      if (event.key === 'Escape' && !event.isComposing) {
-        event.preventDefault();
-        dismiss();
-      }
-    };
-    box.show();
-  } else {
-    document.body.append(box);
-    box.showModal();
-  }
+  document.body.append(box);
+  box.showModal();
 
   async function request(body, done, prepare) {
     if (busy() || !box.open) return;
@@ -72,7 +60,6 @@ export function toneAction({ title, content, confirm, className = '', cancel = '
     if (remove) syncState.deleting = true;
     box.dataset.busy = 'true';
     const locked = [...box.querySelectorAll('.dialog-title, .dialog-body, .action')];
-    if (inline) locked.push($('#studioHead'), $('#toneDetail'));
     for (const node of locked) node.inert = true;
     msg.textContent = ({
       upload: '正在上传…', clone: '正在检查录音并创建音色，请勿重复提交…',
