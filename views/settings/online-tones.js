@@ -163,11 +163,3 @@ export function openDirectory(services, view, onChange) {
     stop: () => pages.stop(),
   };
 }
-
-// The account operation stays separate from a plugin-only star.
-export function sharedVoice(row) {
-  if (row.service?.protocol !== 'elevenlabs') return;
-  const directory = directories.get(row.service.key);
-  return directory?.items.find(item => item.voice === row.id && item.can_add &&
-    !directory.origin.joined?.has(JSON.stringify([item.public_owner_id, item.voice])));
-}

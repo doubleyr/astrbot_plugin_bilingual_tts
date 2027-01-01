@@ -1,6 +1,7 @@
 import { bounded, bridge } from './bridge.js';
 import { $, message } from './components.js';
-import { setLibrary } from './voice-directory.js';
+import { showConflict } from './sync.js';
+import { directories, discardOnlineDirectory, setLibrary } from './voice-directory.js';
 import { playbackActive } from './player.js';
 import { state, syncState, viewState } from './store.js';
 
@@ -23,14 +24,47 @@ function showUpdate() {
 
 // A star is local. Only adding an online ID needs a connection check.
 // Removing the marker stays possible even if the service is gone.
-export function favoriteRequest({ source, voice, name, id }, favorite, origin) {
-  if (id) return { action: 'favorite', favorite, id };
-  const body = { action: 'favorite', favorite, source, voice, name: name || voice };
+export async function toggleFavorite(row, button) {
+  const { clip, id: voice, name, onlineOrigin: origin } = row;
+  const favorite = !row.favorite;
+  const source = row.service?.key || row.source;
+  const target = clip ? { id: clip.id } : { source, voice, name: name || voice };
+  const body = { action: 'favorite', favorite, ...target };
   if (favorite && origin) {
+    if (directories.get(source)?.origin !== origin) return message('在线音色已失效，请重新搜索。');
     if (source.startsWith('p:')) body.host_revision = origin.hostRevision || '';
     else body.config_revision = syncState.revision.body;
   }
-  return body;
+  button.disabled = true;
+  const before = state.library;
+  try {
+    const result = await bounded(bridge.apiPost('library', body));
+    if (result?.conflict || result?.target_changed) {
+      if (origin) discardOnlineDirectory(row.service.ref, origin);
+      if (result.conflict) showConflict();
+      return message('语音服务已变更，请重新搜索音色。');
+    }
+    if (!result?.items || result.error) throw Error(result?.error || '未收到收藏结果');
+    // A second star or a recording write may already have updated the index.
+    // In that case, merge only this marker, never restore older entries.
+    if (state.library === before) libraryWritten(result.items);
+    else {
+      const match = item => clip ? item.id === clip.id : item.source === source && item.voice === voice;
+      const items = state.library.filter(item => item.id || !match(item));
+      const local = items.find(match);
+      if (local) local.favorite = favorite;
+      else if (favorite && !clip) {
+        const star = result.items.find(match);
+        if (star && !star.id) items.push(star);
+      }
+      libraryWritten(items);
+    }
+    panel?.refresh();
+  } catch (err) {
+    message(err.message || '收藏更新失败，请重试。');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 export function libraryWritten(items) {
@@ -90,7 +124,7 @@ export function unbindLibraryRefresh() {
   panel = null;
 }
 
-export function bindLibraryRefresh({ refresh }) {
+export function bindLibraryRefresh(refresh) {
   const button = $('#libraryUpdate');
   if (!button || viewState.page !== 'library') return unbindLibraryRefresh();
   const entering = !panel;

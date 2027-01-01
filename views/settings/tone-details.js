@@ -1,6 +1,6 @@
 import { esc, icon, message, opt } from './components.js';
 import { toneName } from './voice-search.js';
-import { sharedVoice } from './online-tones.js';
+import { sharedVoice } from './tone-action.js';
 import { previewVoice } from './tones.js';
 import { bounded, bridge } from './bridge.js';
 import { viewState } from './store.js';
@@ -98,6 +98,20 @@ function params(row) {
 export function tuning(row) {
   return join(params(row).filter(([name]) => name !== '格式')
     .map(([name, value]) => name === '音调' ? '音调 ' + value : value));
+}
+
+export async function copyId(btn) {
+  const span = btn.querySelector('span');
+  try {
+    await navigator.clipboard.writeText(span.textContent);
+    btn.querySelector('svg').outerHTML = icon('check');
+    btn.title = '已复制';
+  } catch {
+    if (!btn.isConnected) return;
+    window.getSelection().selectAllChildren(span);
+    btn.title = '请手动复制';
+    message('已选中音色 ID，请手动复制。');
+  }
 }
 
 function voiceInfo(row) {

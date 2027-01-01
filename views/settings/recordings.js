@@ -3,7 +3,7 @@ import { bounded, bridge } from './bridge.js';
 import { esc, icon, message, opt } from './components.js';
 import { cloneProtocol, effectiveProfile, modelFor, providerFor, sharedModel, sourceKey } from './models.js';
 import { state, viewState } from './store.js';
-import { toneAction } from './tone-action.js';
+import { returnedVoiceId, toneAction } from './tone-action.js';
 
 const accept = '.mp3,.wav,audio/mpeg,audio/wav';
 const validFile = file => file && /\.(mp3|wav)$/i.test(file.name) && file.size > 0 && file.size <= 4194304;
@@ -325,12 +325,7 @@ export function createClone({ row, source, service, choose }) {
       note.textContent = stale ? '服务已变更，未选用返回的音色。请先复制原服务返回的 ID。'
         : result.pending ? '已提交创建，请复制 ID，稍后到服务后台确认就绪。请勿重复创建。'
         : '云端创建成功，但本地未保存。请复制 ID，稍后手动添加。';
-      const id = document.createElement('input');
-      id.readOnly = true;
-      id.setAttribute('aria-label', result.pending ? '待确认的音色 ID' : '云端返回的音色 ID');
-      id.value = result.voice;
-      id.onclick = () => id.select();
-      q('.dialog-body').replaceChildren(note, id);
+      q('.dialog-body').replaceChildren(note, returnedVoiceId(result));
     }, async () => {
       await checkLength(await readRecording(target), protocol);
       if (protocol === 'openai' && !body.consent) {

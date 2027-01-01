@@ -1,18 +1,17 @@
 import { mountServices } from './services.js';
-import { flushChanges, showConflict } from './sync.js';
+import { flushChanges } from './sync.js';
 import { editVoice } from './editor.js';
 import { choosePlan, deleteVoice, openPlan } from './voices.js';
-import { button, cloneSelector, detailHeader, mountSample, related, renderRow } from './tone-details.js';
-import { $, dialog, errorBox, esc, field, icon, message, ok, opt, popup, studio } from './components.js';
+import { button, cloneSelector, copyId, detailHeader, mountSample, related, renderRow } from './tone-details.js';
+import { $, dialog, esc, icon, message, popup, studio } from './components.js';
 import { isStudio, pages, state, syncState, viewState } from './store.js';
 import { endSample, playbackActive } from './player.js';
 import { needsTone, sourceKey, uid } from './models.js';
-import { bounded, bridge } from './bridge.js';
 import { mountAudition } from './audition.js';
 import { auditionTuning, mountTuning, setLibraryTuning } from './tuning.js';
 import { serviceEntries } from './connections.js';
-import { onlineControls, openDirectory, pageLength, sharedVoice, supportsDiscovery } from './online-tones.js';
-import { editTone, toneAction } from './tone-action.js';
+import { onlineControls, openDirectory, pageLength, supportsDiscovery } from './online-tones.js';
+import { editTone, joinAccount, manualTone } from './tone-action.js';
 import { bindRecordingDrop, importRecording, editTranscript, createClone } from './recordings.js';
 import {
   buildCatalog, expiredOnlineTone, localSource, onlineOriginFor, previewVoice, recordingKey, rememberOnlineOrigin, restoredOptions,
@@ -20,8 +19,8 @@ import {
 } from './tones.js';
 import { categories, cloneOptions, filterLabel, filterRows, openFilters, resetFilters, revealRow, tabs } from './tone-filters.js';
 import { refresh } from './plans.js';
-import { directories, discardOnlineDirectory } from './voice-directory.js';
-import { bindLibraryRefresh, favoriteRequest, libraryWritten, unbindLibraryRefresh } from './library-refresh.js';
+import { directories } from './voice-directory.js';
+import { bindLibraryRefresh, toggleFavorite, unbindLibraryRefresh } from './library-refresh.js';
 
 export { chooseSound } from './voices.js';
 export { editVoice, endSample };
@@ -460,24 +459,10 @@ function bindDetail(root, row) {
         const next = target.favorite ? 'favorites' : catalog.featured.includes(target) ? 'featured' : 'custom';
         return followTone(next, target, row.service?.key);
       }
-      case 'join': return joinAccount(row);
+      case 'join': return joinAccount(row, chooseTone);
       case 'copyId': return copyId(btn);
     }
   };
-}
-
-async function copyId(btn) {
-  const span = btn.querySelector('span');
-  try {
-    await navigator.clipboard.writeText(span.textContent);
-    btn.querySelector('svg').outerHTML = icon('check');
-    btn.title = '已复制';
-  } catch {
-    if (!btn.isConnected) return;
-    window.getSelection().selectAllChildren(span);
-    btn.title = '请手动复制';
-    message('已选中音色 ID，请手动复制。');
-  }
 }
 
 function openServices() {
@@ -485,99 +470,14 @@ function openServices() {
   showServices();
 }
 
-async function toggleFavorite(row, button) {
-  const favorite = !row.favorite;
-  const source = row.service?.key || row.source;
-  if (favorite && row.onlineOrigin && directories.get(source)?.origin !== row.onlineOrigin)
-    return message('在线音色已失效，请重新搜索。');
-  const item = row.clip || { source, voice: row.id, name: row.name };
-  const body = favoriteRequest(item, favorite, row.onlineOrigin);
-  button.disabled = true;
-  const before = state.library;
-  try {
-    const result = await bounded(bridge.apiPost('library', body));
-    if (result?.conflict || result?.target_changed) {
-      if (row.onlineOrigin) discardOnlineDirectory(row.service.ref, row.onlineOrigin);
-      if (result.conflict) showConflict();
-      return message('语音服务已变更，请重新搜索音色。');
-    }
-    if (!result?.items || result.error) throw Error(result?.error || '未收到收藏结果');
-    // A second star or a recording write may already have updated the index.
-    // In that case, merge only this marker, never restore older entries.
-    if (state.library === before) libraryWritten(result.items);
-    else {
-      const match = item => row.clip ? item.id === row.clip.id : item.source === source && item.voice === row.id;
-      const items = state.library.filter(item => item.id || !match(item));
-      const local = items.find(match);
-      if (local) local.favorite = favorite;
-      else if (favorite && !row.clip) {
-        const star = result.items.find(match);
-        if (star && !star.id) items.push(star);
-      }
-      libraryWritten(items);
-    }
-    if (viewState.page === 'library' && $('#toneRows')) refreshLibrary();
-  } catch (err) {
-    message(err.message || '收藏更新失败，请重试。');
-  } finally {
-    button.disabled = false;
-  }
-}
-
-function manualTone() {
-  if (!services.length) return showServices();
-  popup('手动添加音色', `<label class="field">语音服务<span class="select-wrap"><select id="manualSource">
-      ${services.map(s => opt(s.key, s.name, (view().filters.source || selected?.service?.key) === s.key)).join('')}
-    </select>${icon('down')}</span></label>
-    ${field('音色 ID', 'manualId')}${field('<span>音色名称 <small>选填</small></span>', 'manualName', '', 80)}
-    <small id="manualHint" role="status"></small>${errorBox}`, ok('添加音色'));
-  const save = dialog.querySelector('[data-a=ok]');
-  const service = $('#manualSource'), id = $('#manualId'), label = $('#manualName');
-  id.placeholder = '粘贴服务商提供的音色 ID';
-  label.placeholder = '默认使用音色 ID';
-  const existing = () => catalog.byKey.get(toneKey(service.value, id.value.trim()))?.preset;
-  function update() {
-    const match = existing();
-    $('#error').textContent = '';
-    $('#manualHint').textContent = match ? '该 ID 已属于「' + match.name + '」，可直接基于它创建声音。' :
-      '添加后可基于同一音色创建多个声音。';
-    save.textContent = match ? '查看已有音色' : '添加音色';
-    label.disabled = !!match;
-    save.disabled = !id.value.trim();
-  }
-  id.oninput = service.onchange = update;
-  update();
-  id.focus();
-  save.onclick = async () => {
-    const source = service.value;
-    const voice = id.value.trim();
-    if (existing()) return followTone('custom', catalog.byKey.get(toneKey(source, voice)));
-    const name = label.value.trim() || Array.from(voice).slice(0, 80).join('');
-    save.disabled = service.disabled = id.disabled = label.disabled = true;
-    try {
-      const data = await bounded(bridge.apiPost('library', { action: 'preset', source, voice, name }));
-      if (!data?.items) throw Error();
-      libraryWritten(data.items);
-      if (!save.isConnected || !dialog.open) return displayVoice();
-      tabs.custom.reveal = { key: toneKey(source, voice) };
-      dialog.close();
-    } catch {
-      if (save.isConnected) {
-        $('#error').textContent = '保存失败，请核对音色库后重试。';
-        save.disabled = service.disabled = id.disabled = label.disabled = false;
-      }
-    }
-  };
-}
-
 function startAction() {
   releasePlayer();
   if (dialog.open) dialog.close();
 }
 
-function chooseTone(key, id) {
+function chooseTone(key, id, existing = false) {
   setCategory('custom');
-  tabs.custom.reveal = { key: toneKey(key, id) };
+  tabs.custom.reveal = { key: toneKey(key, id), details: existing && compact.matches };
 }
 
 function uploadRecording(file) {
@@ -617,45 +517,6 @@ function recordingAction(row, cloud) {
     if (!updated) return dialog.close();
     updateRecordingSheet(sheet, updated, cloud ? '[data-op=clone]' : '[data-op=transcript]');
   }, { once: true });
-}
-
-// Joining a provider account is always explicit and independent of stars.
-function joinAccount(row) {
-  const item = sharedVoice(row);
-  const { key, ref } = row.service;
-  const origin = directories.get(key)?.origin;
-  if (!item || !origin) return message('该在线音色已失效，请重新搜索。');
-  const invalidate = () => discardOnlineDirectory(ref, origin);
-  const { box, submit, request, msg } = toneAction({
-    title: '加入 ElevenLabs 账号', confirm: '加入账号', conflict: invalidate,
-    content: `<p>将「${esc(row.name)}」加入当前服务的账号，并在插件内保存返回的音色 ID。</p>`,
-  });
-  submit.onclick = () => {
-    if (directories.get(key)?.origin !== origin) return box.close();
-    const body = { action: 'add_shared', source: key, voice: item.voice, name: item.name, public_owner_id: item.public_owner_id };
-    if (key.startsWith('p:')) body.host_revision = origin.hostRevision;
-    request(body, result => {
-      if (!result.voice) throw Error('未返回音色 ID');
-      submit.disabled = true;
-      if (result.target_changed || directories.get(key)?.origin !== origin) {
-        invalidate();
-        msg.textContent = '连接已变更，请核对原服务返回的音色 ID。';
-      } else {
-        (origin.joined ??= new Set()).add(JSON.stringify([item.public_owner_id, item.voice]));
-        if (!result.unsaved) {
-          chooseTone(key, result.voice);
-          if (dialog.open) dialog.close();
-          return box.close();
-        }
-        msg.textContent = '已加入 ElevenLabs 账号，本地保存失败。';
-      }
-      const copy = document.createElement('input');
-      copy.readOnly = true;
-      copy.value = result.voice;
-      copy.onclick = () => copy.select();
-      msg.append(copy);
-    });
-  };
 }
 
 // The header owns the supplier sample. The synthesized audition beside it
@@ -912,7 +773,9 @@ function displayPicker(restore) {
         clearTimeout(searchTimer);
         find.value = v.query;
         return changePage(btn.dataset.op === 'next' ? 1 : -1);
-      case 'manual': return manualTone();
+      case 'manual':
+        if (!services.length) return showServices();
+        return manualTone({ services, preferred: v.filters.source || selected?.service?.key, choose: chooseTone });
       case 'services': return showServices();
       case 'filter':
         clearTimeout(searchTimer);
@@ -939,7 +802,7 @@ function displayPicker(restore) {
   if (remote && (!online || added)) startSearch();
   else if (remote) refreshLibrary({ connectionChanged: online.stale });
   else renderList(restore);
-  bindLibraryRefresh({ refresh: refreshLibrary });
+  bindLibraryRefresh(refreshLibrary);
 }
 
 compact.addEventListener('change', () => {

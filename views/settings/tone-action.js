@@ -1,10 +1,12 @@
-import { backdropClick, esc, field, icon } from './components.js';
+import { $, backdropClick, dialog, errorBox, esc, field, icon, message, ok, opt, popup } from './components.js';
 import { libraryWritten } from './library-refresh.js';
 import { bounded, bridge } from './bridge.js';
 import { state, syncState, viewState } from './store.js';
 import { flushChanges, showConflict, snapshot } from './sync.js';
 import { impactedPlans } from './models.js';
 import { refresh } from './plans.js';
+import { directories, discardOnlineDirectory } from './voice-directory.js';
+import { savedPreset } from './voice-search.js';
 
 // One operation at a time. Keep navigation and repeat submissions locked only during a write.
 export function toneAction({ title, content, confirm, className = '', cancel = '取消', conflict, onDismiss }) {
@@ -130,4 +132,103 @@ export function editTone(item, remove) {
     }
     if (!result.delete_failed) box.close();
   });
+}
+
+export function manualTone({ services, preferred, choose }) {
+  popup('手动添加音色', `<label class="field">语音服务<span class="select-wrap"><select id="manualSource">
+      ${services.map(s => opt(s.key, s.name, preferred === s.key)).join('')}
+    </select>${icon('down')}</span></label>
+    ${field('音色 ID', 'manualId')}${field('<span>音色名称 <small>选填</small></span>', 'manualName', '', 80)}
+    <small id="manualHint" role="status"></small>${errorBox}`, ok('添加音色'));
+  const save = dialog.querySelector('[data-a=ok]');
+  const service = $('#manualSource'), id = $('#manualId'), label = $('#manualName');
+  id.placeholder = '粘贴服务商提供的音色 ID';
+  label.placeholder = '默认使用音色 ID';
+  const existing = () => savedPreset(service.value, id.value.trim());
+  function update() {
+    const match = existing();
+    $('#error').textContent = '';
+    $('#manualHint').textContent = match ? '该 ID 已属于「' + match.name + '」，可直接基于它创建声音。' :
+      '添加后可基于同一音色创建多个声音。';
+    save.textContent = match ? '查看已有音色' : '添加音色';
+    label.disabled = !!match;
+    save.disabled = !id.value.trim();
+  }
+  id.oninput = service.onchange = update;
+  update();
+  id.focus();
+  save.onclick = async () => {
+    const source = service.value;
+    const voice = id.value.trim();
+    if (existing()) {
+      choose(source, voice, true);
+      return dialog.close();
+    }
+    const name = label.value.trim() || Array.from(voice).slice(0, 80).join('');
+    save.disabled = service.disabled = id.disabled = label.disabled = true;
+    try {
+      const data = await bounded(bridge.apiPost('library', { action: 'preset', source, voice, name }));
+      libraryWritten(data?.items);
+      if (!save.isConnected || !dialog.open) return $('#toneRows') && viewState.refreshServices?.();
+      choose(source, voice);
+      dialog.close();
+    } catch {
+      if (save.isConnected) {
+        $('#error').textContent = '保存失败，请核对音色库后重试。';
+        save.disabled = service.disabled = id.disabled = label.disabled = false;
+      }
+    }
+  };
+}
+
+export function returnedVoiceId(result) {
+  const id = document.createElement('input');
+  id.readOnly = true;
+  id.setAttribute('aria-label', result.pending ? '待确认的音色 ID' : '云端返回的音色 ID');
+  id.value = result.voice;
+  id.onclick = () => id.select();
+  return id;
+}
+
+const sharedKey = item => JSON.stringify([item.public_owner_id, item.voice]);
+export function sharedVoice(row) {
+  if (row.service?.protocol !== 'elevenlabs') return;
+  const directory = directories.get(row.service.key);
+  return directory?.items.find(item => item.voice === row.id && item.can_add &&
+    !directory.origin.joined?.has(sharedKey(item)));
+}
+
+// Joining a provider account is always explicit and independent of stars.
+export function joinAccount(row, choose) {
+  const item = sharedVoice(row);
+  const { key, ref } = row.service;
+  const origin = directories.get(key)?.origin;
+  if (!item || !origin) return message('该在线音色已失效，请重新搜索。');
+  const invalidate = () => discardOnlineDirectory(ref, origin);
+  const { box, submit, request, msg } = toneAction({
+    title: '加入 ElevenLabs 账号', confirm: '加入账号', conflict: invalidate,
+    content: `<p>将「${esc(row.name)}」加入当前服务的账号，并在插件内保存返回的音色 ID。</p>`,
+  });
+  submit.onclick = () => {
+    if (directories.get(key)?.origin !== origin) return box.close();
+    const body = { action: 'add_shared', source: key, voice: item.voice, name: item.name, public_owner_id: item.public_owner_id };
+    if (key.startsWith('p:')) body.host_revision = origin.hostRevision;
+    request(body, result => {
+      if (!result.voice) throw Error('未返回音色 ID');
+      submit.disabled = true;
+      if (result.target_changed || directories.get(key)?.origin !== origin) {
+        invalidate();
+        msg.textContent = '连接已变更，请核对原服务返回的音色 ID。';
+      } else {
+        (origin.joined ??= new Set()).add(sharedKey(item));
+        if (!result.unsaved) {
+          choose(key, result.voice);
+          dialog.close();
+          return box.close();
+        }
+        msg.textContent = '已加入 ElevenLabs 账号，本地保存失败。';
+      }
+      msg.append(returnedVoiceId(result));
+    });
+  };
 }
