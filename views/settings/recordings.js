@@ -1,7 +1,7 @@
 import { describeClip } from './analysis.js';
 import { bounded, bridge } from './bridge.js';
 import { esc, icon, message, opt } from './components.js';
-import { cloneProtocol, effectiveProfile, modelFor, providerFor, sharedModel, sourceKey } from './models.js';
+import { controlsFor, effectiveProfile, modelFor, providerFor, sharedModel, sourceKey } from './models.js';
 import { state, viewState } from './store.js';
 import { returnedVoiceId, toneAction } from './tone-action.js';
 
@@ -180,10 +180,8 @@ function inspectRecording({ box, q }, clip, protocol) {
   };
 }
 
-export function editTranscript({ row, source }) {
-  const { clip } = row;
-  const service = row.bindings.find(b => b.service.key === source)?.service;
-  const protocol = service && cloneProtocol(service.ref);
+export function editTranscript({ clip, service }) {
+  const protocol = service?.protocol === 'openai' && service.profile.cloning === 'instant' ? 'cosy' : service?.protocol;
   const action = toneAction({
     title: '录音原文', className: 'recording-action', confirm: '保存原文', onDismiss: dismissRecording,
     content: `${recordingInfo(clip, protocol)}
@@ -266,7 +264,7 @@ export function createClone({ row, source, service, choose }) {
   const target = { source, id: clip.id, target_model: model };
   if (hosted) target.host_revision = providerFor(ref)?.revision;
   const changed = () => sourceKey(ref) !== source || sharedModel(ref) !== model ||
-    cloneProtocol(ref) !== protocol || effectiveProfile(ref)?.cloning !== 'cloud' ||
+    controlsFor(ref)?.protocol !== protocol || effectiveProfile(ref)?.cloning !== 'cloud' ||
     (hosted ? providerFor(ref)?.revision !== target.host_revision : (modelFor(ref)?.base_url || '') !== base);
   let destination = 'AstrBot 托管';
   if (!hosted) {

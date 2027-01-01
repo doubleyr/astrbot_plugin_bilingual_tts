@@ -6,7 +6,7 @@ import { esc, icon, message } from './components.js';
 import { state, viewState } from './store.js';
 import { onlineOriginFor } from './tones.js';
 import { discardOnlineDirectory, OnlineToneExpired } from './voice-directory.js';
-import { languages, cloneProtocol, controlsFor, needsTone, serviceLabel, usesText } from './models.js';
+import { languages, controlsFor, effectiveProfile, needsTone, serviceLabel } from './models.js';
 
 function previewAction(voice, line, gallery) {
   const service = controlsFor(voice);
@@ -19,7 +19,7 @@ function previewAction(voice, line, gallery) {
   };
   const hints = gallery && voice.sample_id ? [] : ['按原文朗读，不翻译。'];
   if (voice.sample_id)
-    hints.push('合成会上传参考音频' + (usesText(cloneProtocol(voice)) ? '和原文' : '') + '。');
+    hints.push('合成会上传参考音频' + (effectiveProfile(voice).transcript === 'required' ? '和原文' : '') + '。');
   if (service.protocol === 'minimax') hints.push('首次克隆可能另收费。');
   if (service.protocol !== 'edge_tts') hints.push('可能计费。');
   return { replay: false, label: '合成试听', hint: hints.join(''), disabled: false };

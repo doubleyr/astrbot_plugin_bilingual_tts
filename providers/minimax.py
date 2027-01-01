@@ -12,13 +12,6 @@ from .common import Encoded, SpeechInput, encode_json, response_object
 BASE_URL = "https://api.minimaxi.com/v1"
 PATH = "/t2a_v2"
 DISPLAY_NAME = "MiniMax T2A v2"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = False
-SUPPORTS_PITCH = True
-
-
-def supports_sample(model: str) -> bool:
-    return False
 
 
 def ping_params(model_cfg: dict[str, Any]) -> tuple[str, dict[str, str], bytes]:

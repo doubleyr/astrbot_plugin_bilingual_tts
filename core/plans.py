@@ -52,16 +52,15 @@ def has_selected_tone(preset):
     )) == 1
 
 
-def sample_error(protocol, model, transcript, base_url=""):
+def sample_error(protocol, profile, transcript, base_url=""):
     """Check a recording against the host's current model, which can change between saves."""
-    adapter = codec(protocol)
-    if protocol == "gpt_sovits" and not adapter.is_local_url(base_url):
+    if protocol == "gpt_sovits" and not codec(protocol).is_local_url(base_url):
         return "远程 GPT-SoVITS 不能选用本机录音，请填写服务端参考音频路径"
-    if not adapter.supports_sample(model):
-        if effective_profile(protocol, model).get("cloning") == "cloud":
-            return "该语音服务需要先创建云端音色"
+    if profile.get("cloning") == "cloud":
+        return "该语音服务需要先创建云端音色"
+    if profile.get("cloning") != "instant":
         return "该语音服务或模型不支持克隆参考音频"
-    if adapter.NEEDS_TRANSCRIPT and not transcript:
+    if profile.get("transcript") == "required" and not transcript:
         return "需要参考音频原文"
     return ""
 
@@ -210,8 +209,9 @@ class VoicePlans:
                 result["_connection"] = self.catalog.provider_identity(provider)
                 model = hosted_model(self.config, host, self.catalog.provider_model_name(provider))
                 result["model_id"] = model
+            profile = effective_profile(protocol, model)
             if preset.get("sample_id") and sample_error(
-                protocol, model, preset.get("sample_text"), (service or {}).get("base_url")
+                protocol, profile, preset.get("sample_text"), (service or {}).get("base_url")
             ):
                 return {**off, "_source": name + " · 参考音频不可用"}
             if protocol == "gpt_sovits" and preset.get("use_default_tone"):
@@ -219,7 +219,6 @@ class VoicePlans:
             # Canonicalize omitted defaults when choosing the voice, before
             # freezing it. Materializing them on first save is not a change.
             result.update(saved_audio_options(protocol, result, model))
-            profile = effective_profile(protocol, model)
             if profile.get("speed"):
                 result.setdefault("speed", 1)
             result["volume"] = playback_volume(profile, result.get("volume"))

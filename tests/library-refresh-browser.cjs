@@ -43,7 +43,7 @@ async function library(t, withHost = false) {
     if (withHost) config.tts_providers = [
       { id: 'host', label: '托管', protocol: 'fish_audio', model: 's1', revision: 'A' },
     ];
-    config.audio_profiles.fish_audio = { formats: ['mp3'], rates: [0], cloning: 'instant' };
+    config.audio_profiles.fish_audio = { formats: ['mp3'], rates: [0], cloning: 'instant', transcript: 'required' };
     config.library = [
       { id: 'one', source: 'm:direct', voice: 'a', name: '原音色' },
       { id: 'clip', mime: 'audio/wav', name: '原录音', transcript: '原文' },

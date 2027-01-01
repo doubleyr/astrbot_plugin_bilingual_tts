@@ -181,14 +181,14 @@ class Synthesizer:
         sample_id = model_cfg.get("sample_id")
         if sample_id:
             if (
-                not provider.supports_sample(model_name)
+                profile["cloning"] != "instant"
                 or not isinstance(sample_id, str)
                 or not re.fullmatch("[0-9a-f]{32}", sample_id)
             ):
                 raise ValueError("请重新选择参考音频或使用已创建的音色")
             transcript = str(model_cfg.get("sample_text") or "").strip()
-            model_name = provider.SAMPLE_MODEL or model_name
-            if provider.NEEDS_TRANSCRIPT and not 1 <= len(transcript) <= 2000:
+            model_name = profile.get("sample_model", model_name)
+            if profile.get("transcript") == "required" and not 1 <= len(transcript) <= 2000:
                 raise ValueError("需要填写参考音频原文")
             voice_id = ""
         extra = sanitize_extra(protocol, model_cfg.get("extra"))

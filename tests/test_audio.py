@@ -109,17 +109,23 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
     def test_cosyvoice_profile_and_encoder_agree_without_rewriting_ids(self):
         canonical = "FunAudioLLM/CosyVoice2-0.5B"
         voice = canonical + ":alex"
+        audio = base64.b64encode(WAV).decode()
+        clip = self.library.execute({"action": "upload", "audio": audio})["id"]
         for model in (canonical, canonical.lower(), " " + canonical.upper() + " "):
             with self.subTest(model=model):
                 self.assertEqual(providers.effective_profile("openai", model)["cloning"], "instant")
-                self.assertTrue(providers.codec("openai").supports_sample(model))
                 req = self.syn._prepare_custom_tts_request(dict(MODEL, model=model, voice_id=voice), "你好")
                 payload = json.loads(req.encoded.payload)
                 self.assertEqual((payload["model"], payload["voice"]), (model.strip(), voice))
+                sample = dict(MODEL, model=model, sample_id=clip, sample_text="原文")
+                payload = json.loads(self.syn._prepare_custom_tts_request(sample, "你好").encoded.payload)
+                self.assertEqual(payload["references"], [{"audio": "data:audio/wav;base64," + audio, "text": "原文"}])
+                self.assertNotIn("voice", payload)
         for model in (canonical + "-other", "my/" + canonical, canonical.replace(".", "x"), "tts-1"):
             with self.subTest(model=model):
                 self.assertEqual(providers.effective_profile("openai", model)["cloning"], "cloud")
-                self.assertFalse(providers.codec("openai").supports_sample(model))
+                with self.assertRaisesRegex(ValueError, "参考音频"):
+                    self.syn._prepare_custom_tts_request(dict(MODEL, model=model, sample_id=clip, sample_text="原文"), "好")
 
     def test_preview_volume_scale_matches_every_slider_step_on_the_wire(self):
         # Convert each protocol's encoded gain to its smallest integer unit.

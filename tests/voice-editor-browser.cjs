@@ -17,7 +17,7 @@ async function editor(t, prepare, adding = false) {
     Object.assign(model, { protocol: 'fish_audio', model: 's1' });
     data.config.custom_tts_models.push({ ...model, id: 'other', name: '服务乙' });
     data.audio_profiles.fish_audio = {
-      formats: ['wav', 'mp3'], rates: [24000, 48000], speed: true, pitch: true, volume: true, cloning: 'instant',
+      formats: ['wav', 'mp3'], rates: [24000, 48000], speed: true, pitch: true, volume: true, cloning: 'instant', transcript: 'required',
     };
     data.extra_schemas = { fish_audio: [{ key: 'bit_rate', label: '码率', type: 'int', only_format: 'wav' }] };
     data.library = [

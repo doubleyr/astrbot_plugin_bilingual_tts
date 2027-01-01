@@ -481,7 +481,7 @@ function recordingAction(row, cloud) {
   const source = service?.key;
   // Mobile list actions also need a visible player to return to.
   if (compact.matches && !dialog.open) showDetail(row);
-  const box = cloud ? createClone({ row, source, service, choose: chooseTone }) : editTranscript({ row, source });
+  const box = cloud ? createClone({ row, source, service, choose: chooseTone }) : editTranscript({ clip: row.clip, service });
   if (!box) return;
   // Move the existing controls, keeping the original audio, seek position and
   // pending read. Dispose only the separate synthesized audition.

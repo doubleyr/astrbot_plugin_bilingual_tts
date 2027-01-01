@@ -2,8 +2,8 @@ import { state } from './store.js';
 import { builtinIndex } from './presets.js';
 import { toneMetadata } from './tone-metadata.js';
 import {
-  audioValues, cloneProtocol, controlsFor, effectiveProfile, extraDisabled, needsTone, playbackVolume,
-  remoteSovits, sharedModel, sourceKey, usesText, voiceUsers,
+  audioValues, controlsFor, effectiveProfile, extraDisabled, needsTone, playbackVolume,
+  remoteSovits, sharedModel, sourceKey, voiceUsers,
 } from './models.js';
 
 // A tone belongs to one service. A recording is a separate library item.
@@ -60,9 +60,9 @@ export function cloneChoice(clip, service) {
   if (remoteSovits(controlsFor(service?.ref))) return { kind: 'path', label: '需服务端路径' };
   const type = service?.profile.cloning;
   if (type === 'instant') {
-    const protocol = cloneProtocol(service.ref);
-    const required = usesText(protocol);
-    const text = required || protocol === 'gpt_sovits' ? clip.transcript?.trim() || '' : '';
+    const { transcript } = service.profile;
+    const required = transcript === 'required';
+    const text = transcript ? clip.transcript?.trim() || '' : '';
     return {
       kind: required && !text ? 'transcript' : 'instant',
       label: required && !text ? '待填原文' : '即时克隆',

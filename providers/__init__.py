@@ -64,6 +64,7 @@ AUDIO_PROFILES = {
         volume=True,
         pitch=False,
         cloning="instant",
+        transcript="required",
     ),
     "openai": dict(
         formats=["mp3", "wav", "opus", "flac"],
@@ -82,6 +83,7 @@ AUDIO_PROFILES = {
         volume=False,
         pitch=False,
         cloning="instant",
+        sample_model="mimo-v2.5-tts-voiceclone",
     ),
     "elevenlabs": dict(
         formats=["mp3", "wav", "opus", "pcm16"],
@@ -136,6 +138,7 @@ AUDIO_PROFILES = {
         pitch=False,
         no_api_key=True,
         cloning="instant",
+        transcript="optional",
     ),
     "edge_tts": dict(
         formats=["mp3"],
@@ -200,7 +203,8 @@ AUDIO_PROFILES = {
 # Sent to the panel together with AUDIO_PROFILES. Patterns use syntax
 # common to Python and JavaScript, in first-match order.
 AUDIO_OVERRIDES = [
-    dict(protocol="openai", pattern=openai.COSYVOICE_PATTERN.pattern, values={"cloning": "instant"}),
+    dict(protocol="openai", pattern=openai.COSYVOICE_PATTERN.pattern,
+         values=dict(cloning="instant", transcript="required")),
     dict(protocol="elevenlabs", pattern="^eleven_v4", values={"speed": False}),
     dict(protocol="dashscope", pattern="^qwen(?!-audio)", values=dict(
         formats=["wav"], rates=[0], format_rates={}, fixed=[], speed=False,

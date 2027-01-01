@@ -7,17 +7,10 @@ from .common import Encoded, SpeechInput, encode_json, pcm16_to_wav_bytes
 BASE_URL = "https://api.deepseek.com/v1"
 PATH = "/tools/tts"
 DISPLAY_NAME = "DeepSeek TTS"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = False
-SUPPORTS_PITCH = False
 USES_V1_PREFIX = True
 
 _MAX_BILLABLE_CHARS = 10_000
 _MAX_BODY_BYTES = 65_536
-
-
-def supports_sample(model: str) -> bool:
-    return False
 
 
 def _billable_length(text: str) -> int:

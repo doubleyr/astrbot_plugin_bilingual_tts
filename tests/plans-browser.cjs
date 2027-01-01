@@ -50,7 +50,7 @@ test('an unrelated plan save preserves legacy GPT-SoVITS voices and the picker a
   const page = await openPlans(t, false, data => {
     data.config.custom_tts_models.push({ id: 'gpt', name: '远程服务', protocol: 'gpt_sovits',
       model: 'api_v2', base_url: 'http://tts.internal:9880' });
-    data.audio_profiles.gpt_sovits = { formats: ['wav'], rates: [0], speed: true, cloning: 'instant' };
+    data.audio_profiles.gpt_sovits = { formats: ['wav'], rates: [0], speed: true, cloning: 'instant', transcript: 'optional' };
     data.library = [{ id: legacy[0].sample_id, name: '保留录音', mime: 'audio/wav' }];
     data.routing.voice_presets.push(...legacy);
   });

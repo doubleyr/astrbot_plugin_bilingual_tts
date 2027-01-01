@@ -15,14 +15,7 @@ from .common import (
 BASE_URL = "https://api.stepfun.com/v1"
 PATH = "/audio/speech"
 DISPLAY_NAME = "阶跃星辰 StepFun TTS"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = False
-SUPPORTS_PITCH = False
 USES_V1_PREFIX = True
-
-
-def supports_sample(model: str) -> bool:
-    return False
 
 
 def uses_instruction(model: str) -> bool:

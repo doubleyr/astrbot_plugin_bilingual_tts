@@ -272,7 +272,7 @@ class Settings:
                 if v.get("sample_text"):
                     preset["sample_text"] = check_text(v["sample_text"], 2000, True).strip()
                 if protocol:
-                    tone_error = sample_error(protocol, model_name, preset.get("sample_text"), service.get("base_url"))
+                    tone_error = sample_error(protocol, profile, preset.get("sample_text"), service.get("base_url"))
                 preset["sample_id"] = sample
 
             if tone_error:

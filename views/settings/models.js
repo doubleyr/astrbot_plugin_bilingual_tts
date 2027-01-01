@@ -360,18 +360,16 @@ function connectionName(m) {
     : m.name;
 }
 function needsTone(v) {
-  if (!v || !controlsFor(v)) return false;
-  if (controlsFor(v).protocol === 'gpt_sovits' && v.use_default_tone) return true;
+  const service = controlsFor(v);
+  if (!service) return false;
+  if (service.protocol === 'gpt_sovits' && v.use_default_tone) return true;
   const tones = [v.voice_id?.trim(), v.sample_id, v.use_default_tone === true].filter(Boolean);
   if (v.tone_missing || tones.length !== 1) return true;
-  return !!v.sample_id && (effectiveProfile(v).cloning !== 'instant' ||
-    (usesText(cloneProtocol(v)) && !v.sample_text) ||
-    !state.library.some((t) => t.mime && t.id === v.sample_id));
+  if (!v.sample_id) return false;
+  const profile = effectiveProfile(v);
+  return profile.cloning !== 'instant' || (profile.transcript === 'required' && !v.sample_text) ||
+    !state.library.some(t => t.mime && t.id === v.sample_id);
 }
-const isCosy = (v) =>
-  controlsFor(v)?.protocol === 'openai' && effectiveProfile(v).cloning === 'instant';
-const cloneProtocol = (d) => (isCosy(d) ? 'cosy' : controlsFor(d)?.protocol);
-const usesText = (p) => ['fish_audio', 'cosy'].includes(p);
 const ruleFor = (p) => state.rules.find((r) => r.id === p.ruleId);
 const ruleUsers = (r) => state.plans.filter((p) => p.ruleId === r.id);
 
@@ -390,8 +388,6 @@ export {
   sourceKey,
   languages,
   hasTargets,
-  cloneProtocol,
-  usesText,
   modelUsers,
   impactedPlans,
   voiceUsers,

@@ -35,7 +35,7 @@ test('readiness checks service, exactly one usable tone, a target and a rule', (
   const v = { id: row.preset_id, active_custom_tts_id: 'fish', voice_id: '   ' };
   loadState({
     voices: [v], rules: [{ id: row.rule_id }], models: [{ id: 'fish', protocol: 'fish_audio', model: 's1' }],
-    library: [{ id: 'live', mime: 'audio/wav' }, { id: 'lost' }], audioProfiles: { fish_audio: { cloning: 'instant' } },
+    library: [{ id: 'live', mime: 'audio/wav' }, { id: 'lost' }], audioProfiles: { fish_audio: { cloning: 'instant', transcript: 'required' } },
   });
   const plan = makePlan(row, 0);
   assert.deepEqual(missingFields(plan), ['音色']);
@@ -66,7 +66,7 @@ test('an inherited model change marks the saved recording unavailable without re
   loadState({
     voices: [v], rules: [{ id: row.rule_id }], models: [], providers: [host], hostModels: new Map(),
     library: [{ id: 'live', mime: 'audio/wav' }], audioProfiles: { openai: { cloning: 'cloud' } },
-    audioOverrides: [{ protocol: 'openai', pattern: /^cosy$/, values: { cloning: 'instant' } }],
+    audioOverrides: [{ protocol: 'openai', pattern: /^cosy$/, values: { cloning: 'instant', transcript: 'required' } }],
   });
   const plan = makePlan(row, 0);
   assert.deepEqual(missingFields(plan), []);
@@ -166,7 +166,7 @@ test('plans contain only local choices, with independent score threshold and pro
 
 test('creating from a recording only uses the library transcript and leaves existing voices alone', () => {
   const voice = { sample_id: 'clip', sample_text: '已保存的声音' };
-  const service = { ref: { active_custom_tts_id: 'fish' }, profile: { cloning: 'instant' } };
+  const service = { ref: { active_custom_tts_id: 'fish' }, profile: { cloning: 'instant', transcript: 'required' } };
   loadState({ voices: [voice], models: [{ id: 'fish', protocol: 'fish_audio' }], audioProfiles: { fish_audio: service.profile } });
   const choice = transcript => cloneChoice({ id: 'clip', transcript }, service);
   assert.equal(choice().kind, 'transcript');

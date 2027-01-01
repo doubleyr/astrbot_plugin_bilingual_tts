@@ -17,13 +17,6 @@ from .common import (
 BASE_URL = "https://api.xiaomimimo.com/v1"
 PATH = "/chat/completions"
 DISPLAY_NAME = "小米 MiMo TTS"
-SAMPLE_MODEL = "mimo-v2.5-tts-voiceclone"
-NEEDS_TRANSCRIPT = False
-SUPPORTS_PITCH = False
-
-
-def supports_sample(model: str) -> bool:
-    return True
 
 
 MIMO_CONTENT_FILTER_PATTERN = re.compile(

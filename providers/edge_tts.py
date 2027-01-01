@@ -8,15 +8,8 @@ from .common import Encoded, SpeechInput, raw_audio
 BASE_URL = "https://speech.platform.bing.com"
 PATH = ""
 DISPLAY_NAME = "Edge TTS (免费)"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = False
-SUPPORTS_PITCH = True
 USES_V1_PREFIX = False
 LOCAL_ASYNC = True
-
-
-def supports_sample(model: str) -> bool:
-    return False
 
 
 def format_prosody(speed: float, volume: float, pitch: int) -> tuple[str, str, str]:

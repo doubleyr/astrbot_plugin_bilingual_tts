@@ -9,13 +9,6 @@ from .common import Encoded, SpeechInput, encode_json, raw_audio
 BASE_URL = "https://api.fish.audio"
 PATH = "/v1/tts"
 DISPLAY_NAME = "Fish Audio 直连"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = True
-SUPPORTS_PITCH = False
-
-
-def supports_sample(model: str) -> bool:
-    return True
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:

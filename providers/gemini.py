@@ -19,16 +19,9 @@ from .common import (
 BASE_URL = "https://generativelanguage.googleapis.com"
 PATH = "/v1beta/models"
 DISPLAY_NAME = "Google Gemini TTS"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = False
-SUPPORTS_PITCH = False
 USES_V1_PREFIX = False
 
 _RATE_RE = re.compile(r"rate=(\d+)", re.IGNORECASE)
-
-
-def supports_sample(model: str) -> bool:
-    return False
 
 
 def _parse_multi_speakers(raw: str) -> list[dict[str, Any]]:

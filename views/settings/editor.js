@@ -20,8 +20,6 @@ import {
   audioValues,
   controlsFor,
   effectiveProfile,
-  cloneProtocol,
-  usesText,
   modelFor,
   modelUsers,
   needsTone,
@@ -127,7 +125,6 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
   const users = original ? voiceUsers(i) : [];
 
   const current = sourceKey(v);
-  const needsText = usesText(cloneProtocol(v));
   const missing = current && !controls;
   const connections = serviceEntries();
   const resume = (d) => editVoice(p, i, d, back, { copy, sources, origins });
@@ -137,6 +134,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
   const currentObj = connections.find((o) => o.key === current);
   const service = controls && toneService(currentObj);
   const profile = service?.profile;
+  const needsText = profile?.transcript === 'required';
   const currentLabel = missing
     ? m ? m.name + '（需重选协议）' : (v.tts_provider_id || '原服务') + '（未找到）'
     : currentObj?.name || (connections.length ? '请选择语音服务' : '添加语音服务');
@@ -293,7 +291,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
     $('#cloneClip').hidden = !clip || profile?.cloning !== 'cloud';
     sourceLabel.textContent = serverPath ? '服务端参考音频路径'
       : !origin && supportsClips ? '源音色' : clips ? '参考录音' : '音色 ID';
-    $('#transcriptField').hidden = !instant || !(needsText || controls.protocol === 'gpt_sovits');
+    $('#transcriptField').hidden = !instant || !profile.transcript;
     transcript.value = instant ? sampleText : '';
     const id = toneId.trim();
     const match = lookupTone(id);
@@ -333,7 +331,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
     const clip = assets.find(t => t.id === id);
     const tone = clip && cloneChoice(clip, service).tone;
     selectedClip = clip?.id || '';
-    const text = tone && (needsText || controls.protocol === 'gpt_sovits')
+    const text = tone && profile.transcript
       ? remembered.texts.get(id) ?? tone.sample_text : '';
     applyTone('', tone?.sample_id || '', text);
   }

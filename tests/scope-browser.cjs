@@ -26,7 +26,7 @@ async function openSettings(t, { mobile = false, voices = [voice], ruleId = 'def
     },
     audio_overrides: audioOverrides,
     audio_profiles: { fish_audio: {
-      formats: ['mp3', 'wav'], rates: [0, 24000], speed: true, volume: true, cloning: 'instant',
+      formats: ['mp3', 'wav'], rates: [0, 24000], speed: true, volume: true, cloning: 'instant', transcript: 'required',
     } },
     library: [{ id: sample, mime: 'audio/wav', name: '原录音' }],
     preview_samples: { 中文: '你好', 日语: 'テスト' }, tts_providers: [], personas: ['甲', '乙'], sessions: [],

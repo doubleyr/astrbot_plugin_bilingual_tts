@@ -19,9 +19,6 @@ from .common import (
 BASE_URL = "https://openspeech.bytedance.com"
 PATH = "/api/v3/tts/unidirectional"
 DISPLAY_NAME = "火山引擎豆包 TTS"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = False
-SUPPORTS_PITCH = False
 USES_V1_PREFIX = False
 
 _V1_RESOURCES = frozenset({"seed-tts-1.0", "seed-tts-1.0-concurr", "volc.seedicl.default"})
@@ -32,10 +29,6 @@ def resource_for(model: str, speaker: str) -> str:
     if speaker.startswith("S_") and resource in ("seed-tts-2.0", "seed-tts-1.0", "seed-tts-1.0-concurr"):
         return "seed-icl-2.0"
     return resource
-
-
-def supports_sample(model: str) -> bool:
-    return False
 
 
 def _split_key(raw_key: str) -> list[str]:

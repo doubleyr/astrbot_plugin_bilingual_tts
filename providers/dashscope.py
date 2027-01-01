@@ -21,14 +21,7 @@ BASE_URL = "https://dashscope.aliyuncs.com"
 PATH = "/api/v1/services/audio/tts/SpeechSynthesizer"
 QWEN_PATH = "/api/v1/services/aigc/multimodal-generation/generation"
 DISPLAY_NAME = "阿里云百炼 DashScope"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = False
-SUPPORTS_PITCH = True
 USES_V1_PREFIX = False
-
-
-def supports_sample(model: str) -> bool:
-    return False
 
 
 def is_qwen_multimodal(model: str) -> bool:

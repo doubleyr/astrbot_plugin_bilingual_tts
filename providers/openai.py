@@ -10,18 +10,10 @@ from .common import Encoded, SpeechInput, encode_json, raw_audio
 BASE_URL = "https://api.openai.com/v1"
 PATH = "/audio/speech"
 DISPLAY_NAME = "OpenAI 兼容直连"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = True
-SUPPORTS_PITCH = False
 COSYVOICE_PATTERN = re.compile("^" + re.escape(COSYVOICE_MODEL) + "$", re.I)
 
 
-def supports_sample(model: str) -> bool:
-    return COSYVOICE_PATTERN.fullmatch(model.strip()) is not None
-
-
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
-    cosy = supports_sample(req.model)
     text = req.text
     transcript = req.transcript
     speed = req.speed
@@ -39,7 +31,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         "response_format": fmt,
         "speed": speed,
     }
-    if cosy:
+    if COSYVOICE_PATTERN.fullmatch(req.model.strip()):
         if req.sample:
             sample = req.sample()
             body.pop("voice")

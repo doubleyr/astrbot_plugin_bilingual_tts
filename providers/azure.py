@@ -10,9 +10,6 @@ from .common import Encoded, SpeechInput, pcm16_to_wav_bytes, pop_bearer_key
 BASE_URL = "https://eastus.tts.speech.microsoft.com"
 PATH = "/cognitiveservices/v1"
 DISPLAY_NAME = "微软 Azure AI Speech"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = False
-SUPPORTS_PITCH = True
 USES_V1_PREFIX = False
 
 _LOCALE_RE = re.compile(r"^([a-z]{2,3}-[A-Za-z0-9]{2,4})-")
@@ -41,10 +38,6 @@ _PCM_FORMATS = {
     44100: "raw-44100hz-16bit-mono-pcm",
     48000: "raw-48khz-16bit-mono-pcm",
 }
-
-
-def supports_sample(model: str) -> bool:
-    return False
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:

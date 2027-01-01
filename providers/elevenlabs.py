@@ -11,18 +11,11 @@ from .common import Encoded, SpeechInput, encode_json, pcm16_to_wav_bytes, pop_b
 BASE_URL = "https://api.elevenlabs.io/v1"
 PATH = "/text-to-speech"
 DISPLAY_NAME = "ElevenLabs"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = False
-SUPPORTS_PITCH = False
 USES_V1_PREFIX = True
 
 _MP3_FORMATS = {44100: "mp3_44100_128", 24000: "mp3_24000_48", 22050: "mp3_22050_32"}
 _WAV_FORMATS = {24000: "wav_24000", 16000: "wav_16000", 22050: "wav_22050", 44100: "wav_44100"}
 _PCM_FORMATS = {24000: "pcm_24000", 16000: "pcm_16000", 22050: "pcm_22050", 44100: "pcm_44100"}
-
-
-def supports_sample(model: str) -> bool:
-    return False
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
