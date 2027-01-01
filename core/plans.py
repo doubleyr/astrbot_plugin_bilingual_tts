@@ -239,6 +239,9 @@ class VoicePlans:
 
     def close(self):
         self.closing = True
+        self._revoke_all()
+
+    def _revoke_all(self):
         for snapshot in self._live:
             snapshot.revoke()
         self._live.clear()
@@ -295,13 +298,16 @@ class VoicePlans:
     def settings_changed(self):
         """Recheck only live turns, once per successful write. A revoked turn stays revoked."""
         self._routes = None
+        if not self.config["enable"]:
+            self._revoke_all()
+            return
         for snapshot in self._live:
             if snapshot.revoked:
                 continue
             before = snapshot.settings
             current = self._select(before["_persona_id"], snapshot.recipient)
             current["_source"] = before["_source"]  # A label is never an access decision.
-            if not self.config["enable"] or current != before:
+            if current != before:
                 snapshot.revoke()
 
     def get_target_language(self) -> str:
@@ -329,10 +335,6 @@ class VoicePlans:
 
     def get_enable_advanced_tts(self) -> bool:
         return self.voice.get("enable_advanced_tts", True)
-
-    def get_custom_tts_models(self) -> list[dict[str, Any]]:
-        # Callers strip secrets or apply preview controls. Never expose the stored row.
-        return [dict(m) for m in self.routes.models.values()]
 
     def get_active_custom_tts_id(self) -> str:
         return str(self.voice.get("active_custom_tts_id", "") or "").strip()

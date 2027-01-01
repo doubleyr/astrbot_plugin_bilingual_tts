@@ -74,7 +74,6 @@ class BetterTTSPlugin(Star):
             config=self.config,
             catalog=self.catalog,
             cleaning=self.cleaning,
-            files=self.files,
             library=self.library,
             plans=self.plans,
             sessions=self.sessions,

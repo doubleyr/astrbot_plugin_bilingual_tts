@@ -124,7 +124,6 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             config=config,
             catalog=catalog,
             sessions=self.sessions,
-            files=None,
             plans=self.plans,
             cleaning=module.SpeechCleaner(plans=self.plans),
             library=NS(deletion_revision=0, deleting_samples=set()),
@@ -627,6 +626,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         self.config.writable = False
         self.assertEqual((await self.save(payload))["code"], 500)
         self.assertFalse(self.settings.set_enabled(False))
+        self.assertFalse(self.settings.save_detached_presets([]))
         self.assertEqual(self.config, before)
         self.assertEqual(self.row["settings"]["voice_language"], "中文")
         self.config.writable = True
@@ -983,8 +983,13 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         e = event()
         async with self.plans.voice_scope(e):
             self.assertTrue(self.plans.still_allowed(e))
-        self.assertTrue(self.settings.set_enabled(False))
-        self.assertTrue(self.settings.set_enabled(True))
+            cancel = MagicMock()
+            e._btts_reply.voice.on_revoke = cancel
+        with patch.object(self.plans, "_select", wraps=self.plans._select) as select:
+            self.assertTrue(self.settings.set_enabled(False))
+            self.assertTrue(self.settings.set_enabled(True))
+            select.assert_not_called()
+        cancel.assert_called_once_with()
         async with self.plans.voice_scope(e):
             self.assertFalse(self.plans.voice_enabled())
             self.assertFalse(self.plans.still_allowed(e))
