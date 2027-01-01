@@ -4,10 +4,7 @@ const { openSettings } = require('./settings-fixture.cjs');
 
 async function search(t, protocol, pages, secondPages) {
   const page = await openSettings(t, config => {
-    window.calls = [];
-    window.AstrBotPluginView = {
-      ready: async () => {},
-      apiGet: async () => structuredClone(config),
+    return {
       apiPost: async (endpoint, body) => {
         if (endpoint !== 'library') throw Error(endpoint);
         if (body.action === 'list') return { items: config.library };

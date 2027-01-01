@@ -1,7 +1,7 @@
 // Offline with Playwright: CHROMIUM_PATH=/usr/bin/chromium node --test tests/plans-browser.cjs
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { openPanel, defaultRule, ruleTemplate, audioOverrides } = require('./settings-fixture.cjs');
+const { openPanel, defaultRule, ruleTemplate, audioOverrides, accept, cancel } = require('./settings-fixture.cjs');
 
 async function openPlans(t, empty = false, customize = () => {}) {
   const { fresh } = await import('../views/settings/models.js');
@@ -25,25 +25,20 @@ async function openPlans(t, empty = false, customize = () => {}) {
     users: [{ target: '@qq/42', user_id: '42', name: '同事', instance: 'qq' }],
   };
   customize(fixture);
-  return openPanel(t, fixture, config => {
-    window.calls = [];
-    window.AstrBotPluginView = {
-      ready: async () => {},
-      apiGet: async () => structuredClone(config),
+  return openPanel(t, fixture, (config, { saveResult }) => {
+    return {
       apiPost: async (path, body) => {
         if (path !== 'config/save') throw Error(path);
         calls.push(structuredClone(body));
         if (window.delay) await new Promise(resolve => { window.resume = resolve; });
         config.routing.voice_plans = body.voice_plans;
-        return { saved: true, revision: config.revision, access: { enable: true } };
+        return saveResult();
       },
     };
   });
 }
 
 const lastPlans = page => page.evaluate(() => calls.at(-1).voice_plans);
-const accept = '#dialog .action [data-a=ok]';
-const cancel = '#dialog .action [data-a=cancel]';
 const advanced = 'article.open details.plan-advanced > summary';
 
 test('an unrelated plan save preserves legacy GPT-SoVITS voices and the picker allows repair before use', async t => {

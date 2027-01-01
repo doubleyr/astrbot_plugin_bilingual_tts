@@ -1,33 +1,25 @@
 // Use the shipped modules and an in-memory bridge. No real provider or bot.
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { openSettings } = require('./settings-fixture.cjs');
-const currentTakeDownload = '#takes .take-card:has([data-replay][aria-current=true]) .take-download';
+const { openSettings, currentTakeDownload } = require('./settings-fixture.cjs');
 
-function fixture(config) {
+function fixture(config, { saveResult, wav }) {
   if (config.initialSource) localStorage.setItem('btts.filters.online', JSON.stringify({ source: config.initialSource }));
-  const header = atob('UklGRmQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUADAAA=');
-  const audio = btoa(header + '\0'.repeat(832));
-  // Twelve seconds of silent mono WAV for duration checks and ongoing playback.
-  const recording = () => btoa(atob('UklGRiTuAgBXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQDuAgA=') + '\0'.repeat(192000));
-  window.calls = [];
-  window.AstrBotPluginView = {
-    ready: async () => {},
-    apiGet: async () => structuredClone(config),
+  const audio = wav();
+  return {
     apiPost: async (endpoint, body) => {
       calls.push({ endpoint, body: structuredClone(body) });
-      if (endpoint === 'config/save')
-        return { saved: true, revision: config.revision, access: { enable: true } };
+      if (endpoint === 'config/save') return saveResult();
       if (endpoint === 'tts/preview') {
         if (window.hold) await new Promise(resolve => { window.finishRequest = resolve; });
-        return { audio_base64: window.longPreview ? recording() : audio, mime: 'audio/wav' };
+        return { audio_base64: window.longPreview ? wav(true) : audio, mime: 'audio/wav' };
       }
       if (endpoint !== 'library') throw Error(endpoint);
       if (body.action === 'discover') return { items: [{
         voice: 'remote', name: '在线样本', preview_url: 'https://sample.invalid/audio',
       }] };
-      if (body.action === 'preview_sample') return { audio: window.longPreview ? recording() : audio, mime: 'audio/wav' };
-      if (body.action === 'read') return { audio: window.badMedia ? btoa('invalid') : recording(), mime: 'audio/wav' };
+      if (body.action === 'preview_sample') return { audio: window.longPreview ? wav(true) : audio, mime: 'audio/wav' };
+      if (body.action === 'read') return { audio: window.badMedia ? btoa('invalid') : wav(true), mime: 'audio/wav' };
       if (body.action === 'upload') {
         if (window.failUpload) return { error: '上传失败' };
         const id = 'new-clip';

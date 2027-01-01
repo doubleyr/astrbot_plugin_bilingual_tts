@@ -4,15 +4,12 @@ const test = require('node:test');
 const { openSettings } = require('./settings-fixture.cjs');
 
 async function editor(t, prepare, adding = false) {
-  const page = await openSettings(t, config => {
-    window.calls = [];
-    window.AstrBotPluginView = {
-      ready: async () => {},
-      apiGet: async () => structuredClone(config),
+  const page = await openSettings(t, (config, { saveResult }) => {
+    return {
       apiPost: async (path, body) => {
         calls.push({ path, body: structuredClone(body) });
         if (path !== 'config/save') throw Error(path);
-        return { saved: true, revision: config.revision, access: { enable: true } };
+        return saveResult();
       },
     };
   }, false, data => {

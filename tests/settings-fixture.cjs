@@ -4,6 +4,9 @@ const { basename, join } = require('node:path');
 const { chromium } = require('playwright');
 
 const root = join(__dirname, '../views/settings');
+const accept = '#dialog .action [data-a=ok]';
+const cancel = '#dialog .action [data-a=cancel]';
+const currentTakeDownload = '#takes .take-card:has([data-replay][aria-current=true]) .take-download';
 const [defaultRule] = require('../_conf_schema.json').voice_rules.default;
 const { id, name, ...ruleTemplate } = defaultRule;
 const audioOverrides = [{
@@ -49,28 +52,47 @@ async function openSettings(t, init, hosted = false, prepare) {
   return openPanel(t, fixture, init);
 }
 
-async function openPanel(t, fixture, init, mobile = false) {
+// This runs entirely inside each new document, including after a reload.
+// Each scenario owns its request handling, delays and simulated failures.
+function installBridge(config, init) {
+  window.calls = [];
+  const saveResult = () => ({ saved: true, revision: config.revision, access: { enable: true } });
+  // Silent mono WAV, 52 ms for a short preview or 12 seconds for playback checks.
+  const wav = (long = false) => long
+    ? btoa(atob('UklGRiTuAgBXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQDuAgA=') + '\0'.repeat(192000))
+    : btoa(atob('UklGRmQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUADAAA=') + '\0'.repeat(832));
+  window.AstrBotPluginView = {
+    ready: async () => {},
+    apiGet: async () => structuredClone(config),
+    ...init(config, { saveResult, wav }),
+  };
+}
+
+async function openPanel(t, fixture, init, { hash = '', ...pageOptions } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   t.after(() => browser.close());
-  const page = await browser.newPage({
-    reducedMotion: 'reduce', ...(mobile ? { viewport: { width: 390, height: 844 }, hasTouch: true } : {}),
-  });
+  const page = await browser.newPage({ reducedMotion: 'reduce', ...pageOptions });
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', err => {
     errors.push(err.message);
     t.diagnostic(err.stack);
   });
+  t.after(() => assert.deepEqual(errors, []));
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     const path = join(root, basename(url.pathname));
     return url.origin === 'https://ui.invalid' && existsSync(path) ? route.fulfill({ path }) : route.abort();
   });
-  await page.addInitScript(init, fixture);
-  await page.goto('https://ui.invalid/index.html');
+  // Install the test callback and its helpers together. Playwright does not
+  // guarantee the order of separate init scripts.
+  await page.addInitScript(`(${installBridge})(${JSON.stringify(fixture)}, ${init})`);
+  await page.goto('https://ui.invalid/index.html' + hash);
   await page.waitForSelector(fixture.config.config_version === 4 ? 'main' : '#loading button');
-  t.after(() => assert.deepEqual(errors, []));
   return page;
 }
 
-module.exports = { openPanel, openSettings, defaultRule, ruleTemplate, audioOverrides };
+module.exports = {
+  openPanel, openSettings, defaultRule, ruleTemplate, audioOverrides,
+  accept, cancel, currentTakeDownload,
+};

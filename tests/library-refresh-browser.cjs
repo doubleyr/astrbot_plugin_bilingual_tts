@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { openSettings } = require('./settings-fixture.cjs');
 
-function fixture(config) {
+function fixture(config, { wav }) {
   let now = Date.now();
   Date.now = () => now;
   window.advance = ms => { now += ms; };
@@ -12,20 +12,15 @@ function fixture(config) {
     document.dispatchEvent(new Event('visibilitychange'));
   };
   window.items = config.library;
-  window.calls = [];
-  // Only explicit play actions get twelve seconds of silent WAV.
-  const audio = () => btoa(atob('UklGRiTuAgBXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQDuAgA=') + '\0'.repeat(192000));
-  window.AstrBotPluginView = {
-    ready: async () => {},
-    apiGet: async () => structuredClone(config),
+  return {
     apiPost: async (endpoint, body) => {
       calls.push({ endpoint, body: structuredClone(body) });
       if (endpoint === 'tts/preview') {
         await new Promise(resolve => { window.finishPreview = resolve; });
-        return { audio_base64: audio(), mime: 'audio/wav' };
+        return { audio_base64: wav(true), mime: 'audio/wav' };
       }
       if (endpoint !== 'library') throw Error(endpoint);
-      if (body.action === 'read') return { audio: audio(), mime: 'audio/wav' };
+      if (body.action === 'read') return { audio: wav(true), mime: 'audio/wav' };
       if (body.action === 'list') {
         const snapshot = structuredClone(items);
         if (window.holdList) await new Promise(resolve => { window.finishList = resolve; });

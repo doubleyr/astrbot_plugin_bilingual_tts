@@ -1,9 +1,7 @@
 // Offline regression for editing shared items and explicitly creating new ones.
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { openPanel, defaultRule, ruleTemplate, audioOverrides } = require('./settings-fixture.cjs');
-const accept = '#dialog .action [data-a=ok]';
-const cancel = '#dialog .action [data-a=cancel]';
+const { openPanel, defaultRule, ruleTemplate, audioOverrides, accept, cancel } = require('./settings-fixture.cjs');
 const sample = 'a'.repeat(32);
 const voice = {
   id: 'original', name: '原声', active_custom_tts_id: 'service', tts_provider_id: '', voice_id: '',
@@ -45,17 +43,14 @@ async function openSettings(t, { mobile = false, voices = [voice], ruleId = 'def
     ] };
   }
   prepare?.(fixture);
-  return openPanel(t, fixture, config => {
+  return openPanel(t, fixture, (config, { saveResult, wav }) => {
     window.saves = [];
     window.previews = [];
-    window.AstrBotPluginView = {
-      ready: async () => {},
-      apiGet: async () => structuredClone(config),
+    return {
       apiPost: async (path, body) => {
         if (path === 'tts/preview') {
           previews.push(structuredClone(body));
-          const header = atob('UklGRmQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUADAAA=');
-          return { mime: 'audio/wav', audio_base64: btoa(header + '\0'.repeat(832)) };
+          return { mime: 'audio/wav', audio_base64: wav() };
         }
         if (path !== 'config/save') throw Error(path);
         if (body.cancel_save_id) return { cancelled: body.cancel_save_id };
@@ -69,10 +64,10 @@ async function openSettings(t, { mobile = false, voices = [voice], ruleId = 'def
           throw Error('模拟保存失败');
         }
         Object.assign(config.routing, structuredClone(body));
-        return { saved: true, revision: config.revision, access: { enable: true } };
+        return saveResult();
       },
     };
-  }, mobile);
+  }, mobile ? { viewport: { width: 390, height: 844 }, hasTouch: true } : {});
 }
 
 async function saved(page) {
