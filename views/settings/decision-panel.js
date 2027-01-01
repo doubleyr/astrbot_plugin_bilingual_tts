@@ -1,5 +1,4 @@
 import { icon } from './components.js';
-import { submission } from './turn-report.js';
 import { probabilityStats, scoreStats } from './turn-visuals.js';
 
 const titles = { smart: '智能评分', probability: '概率发声' };
@@ -17,8 +16,8 @@ function outcome(attribute, value, name, count) {
     <i></i>${name}<strong>${count}</strong>轮 ${icon('right')}</button>`;
 }
 
-function scorePanel(rows, mixed) {
-  const { counts, passed, failed, missing, invalid } = scoreStats(rows);
+function scorePanel(reports, mixed) {
+  const { counts, passed, failed, missing, invalid } = scoreStats(reports);
   const total = passed + failed;
   const peak = Math.max(...counts);
   const average = counts.reduce((n, count, i) => n + count * (i + 1), 0) / (total || 1);
@@ -87,9 +86,9 @@ function probabilityPanel(stats, mixed) {
 }
 
 // An automatic single-mode view must not overwrite the user's mixed-mode preference.
-export function renderDecision(card, rows, preference) {
-  const smart = rows.some(row => submission(row).smart);
-  const stats = probabilityStats(rows);
+export function renderDecision(card, reports, preference) {
+  const smart = reports.some(report => report.smart);
+  const stats = probabilityStats(reports);
   const mixed = smart && stats.total > 0;
   const probability = mixed ? preference === 'probability' : !smart;
   card.hidden = !smart && !stats.total;
@@ -100,5 +99,5 @@ export function renderDecision(card, rows, preference) {
     return;
   }
   card.dataset.panel = probability ? 'probability' : 'scores';
-  card.innerHTML = probability ? probabilityPanel(stats, mixed) : scorePanel(rows, mixed);
+  card.innerHTML = probability ? probabilityPanel(stats, mixed) : scorePanel(reports, mixed);
 }

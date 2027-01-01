@@ -8,7 +8,7 @@ import {
 } from '../views/settings/models.js';
 import { loadState, targetIndex } from '../views/settings/store.js';
 import { builtinVoiceName, builtinVoicesFor } from '../views/settings/presets.js';
-import { buildCatalog, cloneChoice } from '../views/settings/tones.js';
+import { buildCatalog, cloneChoice, serviceTones, toneKey } from '../views/settings/tones.js';
 
 function savedPlan() {
   loadState({ voices: [{ id: 'voice' }], rules: [{ id: 'rule' }] });
@@ -35,7 +35,7 @@ test('readiness checks service, exactly one usable tone, a target and a rule', (
   const v = { id: row.preset_id, active_custom_tts_id: 'fish', voice_id: '   ' };
   loadState({
     voices: [v], rules: [{ id: row.rule_id }], models: [{ id: 'fish', protocol: 'fish_audio', model: 's1' }],
-    library: [{ id: 'live', mime: 'audio/wav' }, { id: 'lost' }], audioProfiles: { fish_audio: { cloning: 'instant' } },
+    library: [{ id: 'live', mime: 'audio/wav' }, { id: 'lost' }], audioProfiles: { fish_audio: { cloning: 'instant', transcript: 'required' } },
   });
   const plan = makePlan(row, 0);
   assert.deepEqual(missingFields(plan), ['音色']);
@@ -66,7 +66,7 @@ test('an inherited model change marks the saved recording unavailable without re
   loadState({
     voices: [v], rules: [{ id: row.rule_id }], models: [], providers: [host], hostModels: new Map(),
     library: [{ id: 'live', mime: 'audio/wav' }], audioProfiles: { openai: { cloning: 'cloud' } },
-    audioOverrides: [{ protocol: 'openai', pattern: /^cosy$/, values: { cloning: 'instant' } }],
+    audioOverrides: [{ protocol: 'openai', pattern: /^cosy$/, values: { cloning: 'instant', transcript: 'required' } }],
   });
   const plan = makePlan(row, 0);
   assert.deepEqual(missingFields(plan), []);
@@ -166,7 +166,7 @@ test('plans contain only local choices, with independent score threshold and pro
 
 test('creating from a recording only uses the library transcript and leaves existing voices alone', () => {
   const voice = { sample_id: 'clip', sample_text: '已保存的声音' };
-  const service = { ref: { active_custom_tts_id: 'fish' }, profile: { cloning: 'instant' } };
+  const service = { ref: { active_custom_tts_id: 'fish' }, profile: { cloning: 'instant', transcript: 'required' } };
   loadState({ voices: [voice], models: [{ id: 'fish', protocol: 'fish_audio' }], audioProfiles: { fish_audio: service.profile } });
   const choice = transcript => cloneChoice({ id: 'clip', transcript }, service);
   assert.equal(choice().kind, 'transcript');
@@ -220,8 +220,7 @@ test('tone filters recognize provider IDs, localized labels and abbreviated lang
     [CTTS_PRESETS.stepfun, 'kailangqingnian', '男声', ['中文', '英语']],
     [CTTS_PRESETS.dashscope, 'longjiqi_v3', '', ['中文', '英语']],
   ]) {
-    const { tones } = buildCatalog([{ ...service, key: 'm:test' }], new Map());
-    const tone = tones.find(t => t.id === id);
+    const tone = serviceTones({ ...service, key: 'm:test' }).get(id);
     assert.equal(tone.gender, gender, id);
     for (const language of languages) assert.ok(tone.languages.includes(language), id + ' ' + language);
   }
@@ -231,8 +230,8 @@ test('online tone filters use structured fields only within the same service and
   const services = ['edge_tts', 'gemini', 'elevenlabs', 'fish_audio'].map(protocol => ({ key: 'm:' + protocol, protocol }));
   const id = 'zh_female_example';
   loadState({ voices: [], library: [
-    { source: 'm:gemini', name: '别名', voice: id },
-    { source: 'm:edge_tts', name: '自填男声', voice: id },
+    { id: 'one', source: 'm:gemini', name: '别名', voice: id },
+    { id: 'two', source: 'm:edge_tts', name: '自填男声', voice: id },
   ] });
   const online = new Map([
     ['m:edge_tts', { items: [{ voice: 'en-US-TestMultilingualNeural', language: 'en-US', gender: '男' }] }],
@@ -240,8 +239,8 @@ test('online tone filters use structured fields only within the same service and
     ['m:elevenlabs', { items: [{ voice: id, language: 'ko', gender: '男', desc: '中文女声' }] }],
     ['m:fish_audio', { items: [{ voice: id, name: '中文女声', tag: '男声', desc: '粤语' }] }],
   ]);
-  const { tones } = buildCatalog(services, online);
-  const find = (protocol, voice = id) => tones.find(t => t.service.protocol === protocol && t.id === voice);
+  const { byKey } = buildCatalog(services, online);
+  const find = (protocol, voice = id) => byKey.get(toneKey('m:' + protocol, voice));
   const edge = find('edge_tts', 'en-US-TestMultilingualNeural');
   assert.equal(edge.gender, '男声');
   assert.deepEqual(edge.languages, ['英语', '多语种']);

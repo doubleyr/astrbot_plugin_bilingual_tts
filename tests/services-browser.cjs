@@ -1,23 +1,18 @@
 // Real settings modules served in memory. No provider or message platform is contacted.
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { openSettings } = require('./settings-fixture.cjs');
+const { openSettings, accept: ok, cancel } = require('./settings-fixture.cjs');
 
-const ok = '#dialog .action [data-a=ok]';
-const cancel = '#dialog .action [data-a=cancel]';
 const direct = '[data-service="m:direct"]';
 const host = '[data-service="p:host"]';
 
-function serviceFixture(config) {
+function serviceFixture(config, { saveResult }) {
   config.audio_profiles.edge_tts = { formats: ['mp3'], rates: [0], speed: true };
   config.audio_profiles.gpt_sovits = { formats: ['wav'], rates: [0] };
   config.audio_profiles.fish_audio = { formats: ['wav'], rates: [0] };
   config.audio_profiles.dashscope = { formats: ['mp3', 'wav', 'opus'], rates: [22050, 24000],
     speed: true, volume: true, pitch: true };
-  window.calls = [];
-  window.AstrBotPluginView = {
-    ready: async () => {},
-    apiGet: async () => structuredClone(config),
+  return {
     apiPost: async (path, payload) => {
       calls.push({ path, payload: structuredClone(payload) });
       if (path === 'tts/catalog') {
@@ -29,7 +24,7 @@ function serviceFixture(config) {
         return { ok: true, scope: 'models', models: ['new-tts'], detail: '连接成功，已获取目录。' };
       }
       if (path !== 'config/save') throw Error('unexpected request ' + path);
-      return { saved: true, revision: config.revision, access: { enable: true } };
+      return saveResult();
     },
   };
 }

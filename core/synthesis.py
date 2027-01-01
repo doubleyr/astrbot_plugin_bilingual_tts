@@ -28,8 +28,8 @@ from ..providers import (
 from ..providers.common import (
     Encoded,
     compressed_audio_format,
-    pcm16_to_wav_bytes,
     wav_has_frames,
+    wrap_pcm,
 )
 from .catalog import ProviderCatalog
 from .diagnostics import current_speech, step
@@ -167,7 +167,7 @@ class Synthesizer:
         model_name = str(model_cfg.get("model") or "").strip()
         voice_id = str(model_cfg.get("voice_id") or "").strip()
         profile = effective_profile(protocol, model_name)
-        audio = audio_options(protocol, model_cfg, model_name)
+        audio = audio_options(profile, model_cfg)
         fmt, sample_rate = audio["format"], audio["sample_rate"]
         raw_speed = model_cfg.get("speed")
         speed = float(raw_speed) if raw_speed is not None else 1.0
@@ -177,18 +177,18 @@ class Synthesizer:
         volume = playback_volume(profile, model_cfg.get("volume"))
 
         provider = codec(protocol)
-        pitch = clamp_int(model_cfg.get("preview_pitch"), 0, -12, 12) if profile.get("pitch") else 0
+        pitch = clamp_int(model_cfg.get("pitch"), 0, -12, 12) if profile.get("pitch") else 0
         sample_id = model_cfg.get("sample_id")
         if sample_id:
             if (
-                not provider.supports_sample(model_name)
+                profile["cloning"] != "instant"
                 or not isinstance(sample_id, str)
                 or not re.fullmatch("[0-9a-f]{32}", sample_id)
             ):
                 raise ValueError("请重新选择参考音频或使用已创建的音色")
             transcript = str(model_cfg.get("sample_text") or "").strip()
-            model_name = provider.SAMPLE_MODEL or model_name
-            if provider.NEEDS_TRANSCRIPT and not 1 <= len(transcript) <= 2000:
+            model_name = profile.get("sample_model", model_name)
+            if profile.get("transcript") == "required" and not 1 <= len(transcript) <= 2000:
                 raise ValueError("需要填写参考音频原文")
             voice_id = ""
         extra = sanitize_extra(protocol, model_cfg.get("extra"))
@@ -227,14 +227,6 @@ class Synthesizer:
     def _cleanup_paths(self, paths: tuple[str, ...]):
         for p in paths:
             self.files.safe_remove_file_sync(p)
-
-    @staticmethod
-    def _wrap_pcm_if_needed(audio_bytes: bytes, wire_format: str) -> bytes:
-        inner = wire_format.split("|")[-1]
-        if inner.startswith("pcm:"):
-            sr = int(inner.split(":", 1)[1])
-            return pcm16_to_wav_bytes(audio_bytes, sr)
-        return audio_bytes
 
     async def _file_job(self, work, *args, paths):
         """A worker may finish after the host's deadline. Dispose of unclaimed files."""
@@ -334,7 +326,7 @@ class Synthesizer:
         wire = encoded.wire_format
         # DashScope wraps PCM in JSON. For URL mode only the GET carries audio.
         raw = await request(
-            "synthesize", encoded.url or prepared.request.base_url, prepared.headers, encoded.payload,
+            "synthesize", encoded.url or prepared.request.endpoint, prepared.headers, encoded.payload,
             pcm=wire.startswith("pcm:") and prepared.protocol != "dashscope",
         )
         if not raw:
@@ -347,25 +339,17 @@ class Synthesizer:
             raise RuntimeError("语音服务请求被内容过滤拦截")
         if not download_url:
             return audio
+        download_format = wire.split("|")[-1]
         raw = await request(
             "download", download_url, {"User-Agent": f"AstrBot-BetterTTS/{PLUGIN_VERSION}"}, None,
-            pcm=wire.split("|")[-1].startswith("pcm:"),
+            pcm=download_format.startswith("pcm:"),
         )
-        return self._wrap_pcm_if_needed(raw, wire)
-
-    def provider_model(self, provider, *, options=None, pitch=None):
-        """Apply identical voice parameters to chat and studio requests."""
-        opts = self.plans.voice if options is None else options
-        model = self.catalog.connection_request(provider, opts)
-        pitch = opts.get("pitch") if pitch is None else pitch
-        if pitch is not None and effective_profile(model["protocol"], model.get("model", "")).get("pitch"):
-            model["preview_pitch"] = clamp_int(pitch, 0, -12, 12)
-        return model
+        return wrap_pcm(raw, download_format)
 
     async def provider_audio(
         self, provider, text, *, total_timeout=TTS_TIMEOUT_SEC,
     ):
         return await self.synthesize_with_custom_tts(
-            self.provider_model(provider), text,
+            self.catalog.connection_request(provider, self.plans.voice), text,
             total_timeout=total_timeout,
         )

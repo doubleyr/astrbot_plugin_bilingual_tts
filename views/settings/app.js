@@ -2,6 +2,7 @@ import {
   $,
   action,
   backTopBtn,
+  backdropClick,
   configureDialogs,
   copyFieldSelection,
   dialog,
@@ -9,12 +10,12 @@ import {
   esc,
   finish,
   getPlan,
+  icon,
   info,
   list,
   message,
   ok,
   openSet,
-  popup,
   reduce,
   updateBackTop,
 } from './components.js';
@@ -116,20 +117,20 @@ function loadData(data) {
     rules: r.voice_rules,
     template: r.rule_template,
     samples: data.preview_samples,
-    test: { voice: r.voice_presets.length ? 0 : -1, language: data.preview_samples.中文 ? '中文' : '日语', text: '' },
+    test: { language: data.preview_samples.中文 ? '中文' : '日语', text: '' },
   });
-  setLibrary(data.library || []);
   state.plans = r.voice_plans.map(makePlan);
+  setBaseline();
+  setLibrary(data.library || []);
   targetIndex.next = state.plans.length;
   openSet.clear();
   if (state.plans.length) openSet.add(state.plans[0].id);
-  if (state.plans[0]?.voice >= 0) state.test.voice = state.plans[0].voice;
+  viewState.initialVoiceId = (state.voices[state.plans[0]?.voice] || state.voices[0])?.id;
   suggestPreviewLanguage(state.plans[0]?.lang);
   render();
   $('#alert').hidden = !data.native_tts_enabled;
   if ($('#masterOff')) $('#masterOff').hidden = state.enabled;
   $('#version').textContent = 'v' + data.version;
-  setBaseline();
   showPage();
   updateNotices();
 }
@@ -241,12 +242,7 @@ function showExternalLink(url) {
   if (initial) copyBtn.textContent = '再次复制';
 }
 document.addEventListener('click', (e) => {
-  if (e.target === dialog) {
-    const box = dialog.getBoundingClientRect();
-    if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom)
-      dismiss();
-    return;
-  }
+  if (backdropClick(e, dialog)) return dismiss();
   const link = e.target.closest('a[href^="http://"], a[href^="https://"]');
   if (link) {
     if (window.origin === 'null') {
@@ -285,19 +281,6 @@ document.addEventListener('click', (e) => {
   if (a === 'retry') return retryChanges();
   if (a === 'startVoice') {
     location.hash = '/studio';
-    return;
-  }
-  if (a === 'useVoice') {
-    const index = state.test.voice;
-    if (dialog.open) dialog.close();
-    window.addEventListener(
-      'hashchange',
-      () => {
-        if (viewState.page === 'plans') addPlan(null, index);
-      },
-      { once: true }
-    );
-    location.hash = '/plans';
     return;
   }
   if (a === 'new') return addPlan();
@@ -460,6 +443,8 @@ document.addEventListener('keydown', (e) => {
   }
 });
 if (backTopBtn) {
+  backTopBtn.title = backTopBtn.getAttribute('aria-label');
+  backTopBtn.innerHTML = icon('up');
   backTopBtn.onclick = () => window.scrollTo({ top: 0, behavior: reduce.matches ? 'instant' : 'smooth' });
 }
 window.addEventListener('scroll', updateBackTop, { passive: true });

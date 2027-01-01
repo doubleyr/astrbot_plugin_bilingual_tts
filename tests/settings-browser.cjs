@@ -4,14 +4,12 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const test = require('node:test');
-const { openSettings } = require('./settings-fixture.cjs');
+const { openSettings, currentTakeDownload } = require('./settings-fixture.cjs');
 
 test('About keeps guides readable offline and links back to each settings page', async t => {
   const page = await openSettings(t, config => {
-    window.calls = [];
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text; } } });
-    window.AstrBotPluginView = {
-      ready: async () => {},
+    return {
       apiGet: async path => {
         calls.push(path);
         return path === 'diagnostics' ? { recent: [], counts: {}, environment: {} } : structuredClone(config);
@@ -55,15 +53,12 @@ test('About keeps guides readable offline and links back to each settings page',
 });
 
 test('service dialogs isolate pending credentials and external help keeps both drafts open', async t => {
-  const page = await openSettings(t, config => {
-    window.calls = [];
-    window.AstrBotPluginView = {
-      ready: async () => {},
-      apiGet: async () => structuredClone(config),
+  const page = await openSettings(t, (config, { saveResult }) => {
+    return {
       apiPost: async (endpoint, payload) => {
         calls.push({ endpoint, payload: structuredClone(payload) });
         if (calls.length === 1) await new Promise(resolve => { window.acknowledge = resolve; });
-        return { saved: true, revision: config.revision, access: { enable: true } };
+        return saveResult();
       },
     };
   });
@@ -122,9 +117,7 @@ test('service dialogs isolate pending credentials and external help keeps both d
 test('confirmed shutdown stays visible after an unrelated save fails', async t => {
   const page = await openSettings(t, config => {
     window.requests = [];
-    window.AstrBotPluginView = {
-      ready: async () => {},
-      apiGet: async () => structuredClone(config),
+    return {
       apiPost: async (_, body) => {
         if (body.cancel_save_id) return { cancelled: body.cancel_save_id };
         requests.push(body.disable_only ? 'off' : 'edit');
@@ -150,9 +143,7 @@ test('a hosted model change affects previews without overwriting the original se
   const page = await openSettings(t, config => {
     window.preview = [];
     window.host = config.tts_providers[0];
-    window.AstrBotPluginView = {
-      ready: async () => {},
-      apiGet: async () => structuredClone(config),
+    return {
       apiPost: async (path, body) => {
         if (path === 'config/save') {
           window.saved = body.voice_presets[0];
@@ -186,7 +177,7 @@ test('a hosted model change affects previews without overwriting the original se
 });
 
 test('direct preview uses only text, service and voice parameters', async t => {
-  const page = await openSettings(t, config => {
+  const page = await openSettings(t, (config, { saveResult }) => {
     config.config.custom_tts_models[0].protocol = 'azure';
     config.audio_profiles.azure = {
       formats: ['wav'], rates: [24000], speed: true, volume: true, pitch: true,
@@ -199,13 +190,11 @@ test('direct preview uses only text, service and voice parameters', async t => {
     config.routing.voice_presets[0].extra = { role: 'YoungAdultFemale' };
     window.previews = [];
     window.saved = [];
-    window.AstrBotPluginView = {
-      ready: async () => {},
-      apiGet: async () => structuredClone(config),
+    return {
       apiPost: async (path, body) => {
         if (path === 'config/save') {
           saved.push(body.voice_presets[0]);
-          return { saved: true, revision: config.revision, access: { enable: true } };
+          return saveResult();
         }
         if (path === 'tts/preview') previews.push(body);
         throw Error('仅检查试听请求');
@@ -243,15 +232,13 @@ test('direct preview uses only text, service and voice parameters', async t => {
   assert.equal(Object.hasOwn(voice, 'emotion'), false);
 });
 
-function previewFixture(config) {
-  const header = atob('UklGRmQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUADAAA=');
-  const audio_base64 = btoa(header + '\0'.repeat(832));
+function previewFixture(config, { saveResult, wav }) {
+  const audio_base64 = wav();
   window.previews = [];
   window.host = config.tts_providers[0];
   window.rechecks = [];
   if (host) host.revision = 'v1';
-  window.AstrBotPluginView = {
-    ready: async () => {},
+  return {
     apiGet: async (path, query) => {
       if (path === 'config' && query?.providers_only) rechecks.push(host.revision);
       return structuredClone(config);
@@ -259,7 +246,7 @@ function previewFixture(config) {
     apiPost: async (path, body) => {
       if (path === 'config/save' && window.saves) {
         saves.push(body);
-        return { saved: true, revision: config.revision, access: { enable: true } };
+        return saveResult();
       }
       if (path !== 'tts/preview') throw Error('仅允许试听');
       previews.push(body);
@@ -268,7 +255,7 @@ function previewFixture(config) {
   };
 }
 
-const loadedTake = '#takes .take-card:has([data-replay][aria-current=true]) .take-download[href]';
+const loadedTake = currentTakeDownload + '[href]';
 
 test('each preview sends the entire text once and history replays across layout changes', async t => {
   const page = await openSettings(t, previewFixture);
@@ -307,9 +294,7 @@ test('each preview sends the entire text once and history replays across layout 
 test('editing a pending script prevents stale playback and further billed requests', async t => {
   const page = await openSettings(t, config => {
     window.previews = [];
-    window.AstrBotPluginView = {
-      ready: async () => {},
-      apiGet: async () => structuredClone(config),
+    return {
       apiPost: async (_, body) => {
         previews.push(body.text);
         if (previews.length === 1) await new Promise(resolve => { window.finishFirst = resolve; });

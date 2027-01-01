@@ -36,7 +36,6 @@ from ..providers import (
 )
 from .catalog import ProviderCatalog, connection_identity, hosted_model, saved_audio_options
 from .cleaning import SpeechCleaner
-from .files import AudioFiles
 from .library import VoiceLibrary
 from .plans import VoicePlans, has_selected_tone, sample_error
 from .sessions import SessionDirectory
@@ -57,7 +56,6 @@ class Settings:
         config: AstrBotConfig,
         catalog: ProviderCatalog,
         cleaning: SpeechCleaner,
-        files: AudioFiles,
         library: VoiceLibrary,
         plans: VoicePlans,
         sessions: SessionDirectory,
@@ -65,13 +63,16 @@ class Settings:
         self.config = config
         self.catalog = catalog
         self.cleaning = cleaning
-        self.files = files
         self.library = library
         self.plans = plans
         self.sessions = sessions
         self._last_write = None
-        self._write_epoch = secrets.token_hex(16)
         self._access_version = 0
+        self._renew_write_epoch()
+
+    def _renew_write_epoch(self):
+        # Cancellations only expire when every request from that epoch is stale.
+        self._write_epoch = secrets.token_hex(16)
         self._cancelled_writes = set()
 
     def _export_routes(self):
@@ -271,7 +272,7 @@ class Settings:
                 if v.get("sample_text"):
                     preset["sample_text"] = check_text(v["sample_text"], 2000, True).strip()
                 if protocol:
-                    tone_error = sample_error(protocol, model_name, preset.get("sample_text"), service.get("base_url"))
+                    tone_error = sample_error(protocol, profile, preset.get("sample_text"), service.get("base_url"))
                 preset["sample_id"] = sample
 
             if tone_error:
@@ -287,12 +288,12 @@ class Settings:
                 presets[ref] = dict(previous)
                 continue
 
-            self._apply_tuning(preset, v, protocol, model_name, profile, previous if same_service else {})
+            self._apply_tuning(preset, v, protocol, profile, previous if same_service else {})
             presets[ref] = preset
         return presets
 
     @staticmethod
-    def _apply_tuning(preset, v, protocol, model_name, profile, old):
+    def _apply_tuning(preset, v, protocol, profile, old):
         mid, provider, name = preset["active_custom_tts_id"], preset["tts_provider_id"], preset["name"]
         if "pitch" in v:
             if type(v["pitch"]) is not int or not -12 <= v["pitch"] <= 12:
@@ -308,10 +309,10 @@ class Settings:
                 for k in ("format", "sample_rate")
             )
             if unchanged:
-                saved_audio_options(protocol, old, model_name)
+                saved_audio_options(protocol, profile, old)
                 preset.update({k: old[k] for k in ("format", "sample_rate") if k in old})
             else:
-                preset.update(audio_options(protocol, v, model_name))
+                preset.update(audio_options(profile, v))
         elif provider:
             # Preserve settings for a temporarily offline host without guessing its protocol.
             if "format" in v:
@@ -363,9 +364,11 @@ class Settings:
         return {**model, "api_key": saved["api_key"]}
 
     def _export_normalized_config(self) -> dict[str, Any]:
-        models = self.plans.get_custom_tts_models()
-        for model in models:
+        models = []
+        for stored in self.plans.routes.models.values():
+            model = stored.copy()
             model["has_api_key"] = bool(model.pop("api_key", ""))
+            models.append(model)
         return {
             "config_version": CONFIG_VERSION,
             "enable": self.config["enable"],
@@ -382,17 +385,22 @@ class Settings:
     def _access_values(self):
         return {"enable": bool(self.config.get("enable", True))}
 
+    @staticmethod
+    def _config_body(config):
+        return {k: v for k, v in config.items() if k not in ACCESS_KEYS}
+
     def revision(self):
         # A switch can change twice while a save is in flight. Keep a separate
         # generation so stale forms can still merge unrelated edits safely.
-        body = {k: v for k, v in self.config.items() if k not in ACCESS_KEYS}
         return {
-            "body": self._digest((self._write_epoch, body)),
+            "body": self._digest((self._write_epoch, self._config_body(self.config))),
             "access": self._digest(self._access_values()),
             "access_version": self._access_version,
         }
 
-    def _persist(self, previous):
+    def _persist(self, changes):
+        previous = dict(self.config)
+        self.config.update(changes)
         try:
             self.config.save_config()
         except Exception:
@@ -401,11 +409,8 @@ class Settings:
             return False
         if bool(previous.get("enable", True)) != self._access_values()["enable"]:
             self._access_version += 1
-        if {k: v for k, v in previous.items() if k not in ACCESS_KEYS} != {
-            k: v for k, v in self.config.items() if k not in ACCESS_KEYS
-        }:
-            self._write_epoch = secrets.token_hex(16)
-            self._cancelled_writes.clear()
+        if self._config_body(previous) != self._config_body(self.config):
+            self._renew_write_epoch()
         self.plans.settings_changed()
         self._last_write = None
         return True
@@ -416,16 +421,12 @@ class Settings:
             return False
         if self.config.get("enable", True) is enabled:
             return True
-        previous = dict(self.config)
-        self.config["enable"] = enabled
-        return self._persist(previous)
+        return self._persist({"enable": enabled})
 
     def save_detached_presets(self, presets):
         if self.plans.closing:
             return False
-        previous = dict(self.config)
-        self.config["voice_presets"] = presets
-        return self._persist(previous)
+        return self._persist({"voice_presets": presets})
 
     def favorite_origin(self, source):
         if source.startswith("m:"):
@@ -528,9 +529,7 @@ class Settings:
         if expected.get("body") == current["body"]:
             self._cancelled_writes.add(save_id)
             if len(self._cancelled_writes) > 1024:
-                # Invalidate old requests before dropping any cancellation.
-                self._write_epoch = secrets.token_hex(16)
-                self._cancelled_writes.clear()
+                self._renew_write_epoch()
                 current = self.revision()
         if current != expected:
             return json_response({"saved": False, "conflict": True})
@@ -594,9 +593,7 @@ class Settings:
         except (ValueError, TypeError, OverflowError) as exc:
             return error_response(str(exc), status_code=400)
 
-        previous = dict(self.config)
-        self.config.update(parsed)
-        if not self._persist(previous):
+        if not self._persist(parsed):
             return error_response(SAVE_FAILED, status_code=500)
         return self._record_write(token, save_id)
 

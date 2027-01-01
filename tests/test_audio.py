@@ -53,7 +53,7 @@ speech, network, preview, providers, runtime, cloning = load_audio()
 MODEL = {"id": "voice", "protocol": "openai", "base_url": "https://example.invalid", "api_key": "secret"}
 MP3 = b"\xff\xfb\x90\x64" + bytes(413)
 PCM = b"\x01\x00\x02\x00"
-WAV = speech.pcm16_to_wav_bytes(PCM)
+WAV = providers.common.pcm16_to_wav_bytes(PCM)
 # Short, decodable 24 kHz silent recordings from FFmpeg anullsrc. Keep
 # just one frame for AAC/FLAC and one complete audio page for Opus.
 AAC = bytes.fromhex("fff15840017ffc01182007")
@@ -109,22 +109,28 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
     def test_cosyvoice_profile_and_encoder_agree_without_rewriting_ids(self):
         canonical = "FunAudioLLM/CosyVoice2-0.5B"
         voice = canonical + ":alex"
+        audio = base64.b64encode(WAV).decode()
+        clip = self.library.execute({"action": "upload", "audio": audio})["id"]
         for model in (canonical, canonical.lower(), " " + canonical.upper() + " "):
             with self.subTest(model=model):
                 self.assertEqual(providers.effective_profile("openai", model)["cloning"], "instant")
-                self.assertTrue(providers.codec("openai").supports_sample(model))
                 req = self.syn._prepare_custom_tts_request(dict(MODEL, model=model, voice_id=voice), "你好")
                 payload = json.loads(req.encoded.payload)
                 self.assertEqual((payload["model"], payload["voice"]), (model.strip(), voice))
+                sample = dict(MODEL, model=model, sample_id=clip, sample_text="原文")
+                payload = json.loads(self.syn._prepare_custom_tts_request(sample, "你好").encoded.payload)
+                self.assertEqual(payload["references"], [{"audio": "data:audio/wav;base64," + audio, "text": "原文"}])
+                self.assertNotIn("voice", payload)
         for model in (canonical + "-other", "my/" + canonical, canonical.replace(".", "x"), "tts-1"):
             with self.subTest(model=model):
                 self.assertEqual(providers.effective_profile("openai", model)["cloning"], "cloud")
-                self.assertFalse(providers.codec("openai").supports_sample(model))
+                with self.assertRaisesRegex(ValueError, "参考音频"):
+                    self.syn._prepare_custom_tts_request(dict(MODEL, model=model, sample_id=clip, sample_text="原文"), "好")
 
     def test_preview_volume_scale_matches_every_slider_step_on_the_wire(self):
         # Convert each protocol's encoded gain to its smallest integer unit.
         def edge_gain(request):
-            percent = providers.edge_tts.format_prosody(1, request.request.volume, 0)[1]
+            percent = providers.edge_tts.format_prosody(request.request)[1]
             return 100 + int(percent.removesuffix("%"))
 
         def body(request):
@@ -211,6 +217,31 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(delivered.wait(), 1)
         await queue.close()
         self.assertFalse(queue.services)
+
+    def test_opus_rejects_custom_rates_when_the_service_selects_the_rate(self):
+        for protocol in ("fish_audio", "elevenlabs"):
+            with self.subTest(protocol=protocol):
+                model = dict(MODEL, protocol=protocol, format="opus")
+                prepared = self.syn._prepare_custom_tts_request(model, "好")
+                self.assertEqual(prepared.request.sample_rate, 0)
+                with self.assertRaisesRegex(ValueError, "采样率"):
+                    self.syn._prepare_custom_tts_request(dict(model, sample_rate=24000), "好")
+
+    async def test_inline_pcm_keeps_the_requested_sample_rate(self):
+        data = {"data": base64.b64encode(PCM).decode()}
+        expected = providers.common.pcm16_to_wav_bytes(PCM, 16000)
+        for protocol, path, response in (
+            ("elevenlabs", "", PCM),
+            ("dashscope", "", json.dumps({"output": {"audio": data}}).encode()),
+            ("volcengine", "/api/v1/tts", json.dumps(data).encode()),
+            ("volcengine", "", b"data: " + json.dumps(data).encode()),
+        ):
+            with self.subTest(protocol=protocol, path=path):
+                model = dict(
+                    MODEL, protocol=protocol, base_url=MODEL["base_url"] + path, format="pcm16", sample_rate=16000
+                )
+                self.http.request = AsyncMock(return_value=(200, response))
+                self.assertEqual(await self.syn.render_audio(model, "好"), (expected, "wav"))
 
     async def test_stepfun_download_wraps_pcm_once(self):
         model = dict(MODEL, protocol="stepfun", format="pcm16", sample_rate=24000, extra={"timestamp": True})
@@ -511,18 +542,18 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(listed["model"], "tts-1")
         self.assertNotIn("api_key", listed)
         self.assertNotIn("proxy", listed)
-        model = self.syn.provider_model(provider)
+        model = self.catalog.connection_request(provider, self.plans.voice)
         self.assertEqual((model["model"], model["proxy"]), ("tts-1", cfg["proxy"]))
-        self.assertEqual(self.syn.provider_model(provider, options={"model_id": "tts-1-hd"})["model"], "tts-1-hd")
+        self.assertEqual(self.catalog.connection_request(provider, {"model_id": "tts-1-hd"})["model"], "tts-1-hd")
         key = self.catalog.provider_identity(provider)
         cfg["name"] = "新名字"
         self.assertEqual(self.catalog.provider_identity(provider), key)
         cfg["api_key"] = "rotated"
         self.assertNotEqual(self.catalog.provider_identity(provider), key)
         cfg.update(type="gemini_tts", gemini_tts_model="gemini-2.5-pro-preview-tts")
-        self.assertEqual(self.syn.provider_model(provider)["model"], cfg["gemini_tts_model"])
+        self.assertEqual(self.catalog.connection_request(provider, {})["model"], cfg["gemini_tts_model"])
         edge = NS(provider_config={"id": "free", "type": "edge_tts"})
-        self.assertEqual(self.syn.provider_model(edge)["protocol"], "edge_tts")
+        self.assertEqual(self.catalog.connection_request(edge, {})["protocol"], "edge_tts")
 
     async def test_ambiguous_preview_cannot_trigger_a_paid_request(self):
         self.http.request = AsyncMock()
@@ -534,12 +565,22 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
     async def test_static_voice_settings_only_reach_the_speech_service(self):
         self._host()
         options = dict(speed=1.2, voice_id="Alice")
-        hosted = self.syn.provider_model(self.catalog.connected_provider("A"), options=options)
+        hosted = self.catalog.connection_request(self.catalog.connected_provider("A"), options)
         self.assertEqual(hosted["voice_id"], "Alice")
         for model in (dict(MODEL, **options), hosted):
             self.http.request = AsyncMock(return_value=(200, MP3))
             await self.syn.render_audio(model, "你好")
             self.assertEqual(json.loads(self.http.request.await_args.kwargs["data"])["speed"], 1.2)
+
+    def test_direct_and_hosted_pitch_follow_the_effective_model(self):
+        host = self._host()
+        for model, expected in (("cosyvoice-v3-flash", 12), ("qwen3-tts-flash", 0)):
+            host.update(type="dashscope_tts", model=model)
+            direct = dict(MODEL, protocol="dashscope", model=model)
+            for service in ({"custom_tts_model": direct}, {"tts_provider_id": "A"}):
+                cfg, _ = self.preview._preview_model(dict(service, voice_options={"pitch": 99}))
+                prepared = self.syn._prepare_custom_tts_request(cfg, "你好")
+                self.assertEqual(prepared.request.pitch, expected)
 
     async def test_hosted_preview_rechecks_service_after_reading_recording(self):
         self.http.request = AsyncMock(return_value=(200, MP3))
@@ -986,7 +1027,9 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
                     body = row if query["query"] == vid else {"items": [row]}
                 else:
                     auth, key = "xi-api-key", "secret"
-                    body = {"voices": [{"voice_id": vid, "preview_url": sample}]}
+                    row = dict(voice_id=vid, preview_url=sample, public_owner_id="owner", language="en",
+                               labels={"language": "ja", "gender": "female"})
+                    body = {"voices": [row], "has_more": True, "next_page_token": "next"}
                 self.http.read_aiohttp_bytes_limited = AsyncMock(side_effect=[json.dumps(body).encode(), MP3])
                 result = await manager.discovery.discover(cfg, query)
                 session.request.assert_called_once()
@@ -996,7 +1039,13 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(call.kwargs["proxy"], host["proxy"])
                 self.assertFalse(call.kwargs["allow_redirects"])
                 self.assertNotIn("secret", str(result))
-                audio = await manager.discovery.fetch_preview_audio(cfg, result["items"][0]["preview_url"])
+                voice, = result["items"]
+                if query.get("scope") == "account":
+                    self.assertEqual((voice["language"], voice["gender"], result["next_page_token"]), ("ja", "女", "next"))
+                    self.assertNotIn("can_add", voice)
+                elif query.get("scope") == "shared":
+                    self.assertEqual((voice["language"], voice["can_add"], result["next_page"]), ("en", True, 1))
+                audio = await manager.discovery.fetch_preview_audio(cfg, voice["preview_url"])
                 self.assertEqual(base64.b64decode(audio["audio"]), MP3)
                 session.get.assert_called_once()
                 call = session.get.call_args
@@ -1267,26 +1316,15 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             run(dict(online, favorite="false"))
         with sqlite3.connect(self.folder / "voice_library.sqlite3") as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM favorites").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM bookmarks").fetchone()[0], 0)
 
-    def test_recording_and_cloud_preset_remain_independent_with_a_legacy_link(self):
+    def test_recording_and_cloud_preset_remain_independent(self):
         run = self.library.execute
         key = run({"action": "upload", "audio": base64.b64encode(WAV).decode()})["id"]
-        preset = run({"action": "preset", "name": "同名", "source": "m:voice", "voice": "cloud"})["id"]
-        path = self.folder / "voice_library.sqlite3"
-        with sqlite3.connect(path) as db:
-            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='clone_origins'").fetchone())
-            db.execute("CREATE TABLE clone_origins (id TEXT PRIMARY KEY,recording_id,clone_protocol,clone_model,clone_target)")
-            db.execute("INSERT INTO clone_origins VALUES (?,?,'elevenlabs','model','old')", (preset, key))
-
-        library = speech.VoiceLibrary(files=self.files)
-        cloud, clip = library.execute({"action": "rename", "id": key, "name": "改名"})["items"]
+        run({"action": "preset", "name": "同名", "source": "m:voice", "voice": "cloud"})
+        cloud, clip = run({"action": "rename", "id": key, "name": "改名"})["items"]
         self.assertEqual((clip["name"], cloud["name"], cloud["voice"]), ("改名", "同名", "cloud"))
-        self.assertNotIn("recording_id", cloud)
-        self.assertNotIn("clone_target", cloud)
-        self.assertEqual(library.execute({"action": "delete", "id": key})["items"], [cloud])
-        with sqlite3.connect(path) as db:
-            self.assertEqual(db.execute("SELECT id,recording_id FROM clone_origins").fetchall(), [(preset, key)])
+        self.assertEqual(run({"action": "delete", "id": key})["items"], [cloud])
 
     async def _library_index(self, req, **kwargs):
         # Audio tests stub Settings but still exercise real SQLite reads and writes.
@@ -1608,35 +1646,25 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         manager = self._cloning("dashscope")
         host = NS(provider_config={"type": "dashscope_tts", "id": "A", "model": "cosyvoice-v3-flash"})
         manager.catalog = speech.ProviderCatalog(context=NS(get_all_tts_providers=lambda: [host]))
-        voices = [{"id": "first", "tts_provider_id": "A"}]
-        manager.config["voice_presets"] = voices
         payload = {"source": "p:A", "protocol": "dashscope",
                    "host_revision": manager.catalog.list_tts_providers()[0]["revision"]}
 
-        async def check_target(expected, **selection):
+        async def check_target(expected):
             manager._voice_api = AsyncMock(side_effect=[
                 {"output": {"voice_id": "ready"}}, {"output": {"status": "OK"}},
             ])
             with patch.object(providers.dashscope.asyncio, "sleep", AsyncMock()):
-                await manager._create_cloud_voice({**payload, **selection})
+                await manager._create_cloud_voice(dict(payload, target_model=expected))
             request = manager._voice_api.await_args_list[0].kwargs["body"]["input"]
             self.assertEqual(request["target_model"], expected)
 
         await check_target("cosyvoice-v3-flash")
-        voices.append({"id": "normal", "tts_provider_id": "A"})
-        await check_target("cosyvoice-v3-flash", preset_id="first", target_model="cosyvoice-v3-flash")
-        await check_target("cosyvoice-v3-flash", preset_id="normal")
-        await check_target("cosyvoice-v3-flash", target_model="cosyvoice-v3-flash")
-        manager._voice_api = AsyncMock()
-        for selection in (
-            {"preset_id": "missing"}, {"target_model": "unknown"},
-            {"preset_id": "first", "target_model": "cosyvoice-v2"},
-        ):
-            with self.assertRaises(ValueError):
-                await manager._create_cloud_voice({**payload, **selection})
-        manager._voice_api.assert_not_awaited()
         manager.config["provider_models"] = [{"id": "A", "model": "cosyvoice-v3-plus"}]
-        await check_target("cosyvoice-v3-plus", preset_id="first")
+        manager._voice_api = AsyncMock()
+        with self.assertRaisesRegex(ValueError, "模型已变更"):
+            await manager._create_cloud_voice(dict(payload, target_model="cosyvoice-v3-flash"))
+        manager._voice_api.assert_not_awaited()
+        await check_target("cosyvoice-v3-plus")
 
     def test_stale_cleanup_preserves_neighboring_files(self):
         expired = Path(self.files.write_temp_audio_sync(b"old", "opus"))

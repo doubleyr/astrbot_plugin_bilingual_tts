@@ -1,4 +1,4 @@
-import { esc, icon } from './components.js';
+import { backdropClick, esc, icon } from './components.js';
 import { groups } from './turn-report.js';
 
 const fields = {
@@ -36,9 +36,9 @@ function matchesJudgment({ rating: result, chance }, value) {
 }
 
 // The preview count, displayed rows and export all use the same predicate.
-export function filterTurns(rows, reports, { bot, chat, plan, status, rating, content }) {
-  return rows.filter(row => {
-    const report = reports.get(row);
+export function filterTurns(reports, { bot, chat, plan, status, rating, content }) {
+  return reports.filter(report => {
+    const { row } = report;
     return (!bot || row.bot === bot) && (!chat || row.chat === chat) && (!plan || row.plan === plan)
       && (!status || status === report.status || status === 'group-' + report.group)
       && (!rating || matchesJudgment(report, rating))
@@ -46,13 +46,15 @@ export function filterTurns(rows, reports, { bot, chat, plan, status, rating, co
   });
 }
 
-export function quickFilters(rows, reports, selection) {
-  const scope = filterTurns(rows, reports, { ...selection, status: '' });
+export function groupCounts(reports) {
   const counts = new Map();
-  for (const row of scope) {
-    const { group } = reports.get(row);
-    counts.set(group, (counts.get(group) || 0) + 1);
-  }
+  for (const { group } of reports) counts.set(group, (counts.get(group) || 0) + 1);
+  return counts;
+}
+
+export function quickFilters(reports, selection) {
+  const scope = filterTurns(reports, { ...selection, status: '' });
+  const counts = groupCounts(scope);
   const button = (value, name, count) =>
     `<button type="button" data-quick="${value}" aria-pressed="${(selection.status || '') === value}">${name}<b>${count}</b></button>`;
   let html = button('', '全部', scope.length);
@@ -63,7 +65,7 @@ export function quickFilters(rows, reports, selection) {
   return html;
 }
 
-export function filterControls(root, rows, reports, chatName, label, apply) {
+export function filterControls(root, reports, chatName, label, apply) {
   const dialog = root.querySelector('.logFilters');
   const toggle = root.querySelector('[data-filter-toggle]');
   const summary = root.querySelector('.filter-summary');
@@ -82,10 +84,10 @@ export function filterControls(root, rows, reports, chatName, label, apply) {
   // choices. A rolling-window refresh must never broaden an export.
   function options(key, draft) {
     if (key === 'rating') {
-      const scope = filterTurns(rows, reports, { bot: draft.bot, chat: draft.chat, plan: draft.plan });
-      const choices = scope.some(row => reports.get(row).rating)
+      const scope = filterTurns(reports, { bot: draft.bot, chat: draft.chat, plan: draft.plan });
+      const choices = scope.some(report => report.rating)
         ? ['passed', 'failed', '1', '2', '3', '4', '5', 'low', 'high'] : [];
-      const chances = scope.map(row => reports.get(row).chance).filter(Boolean);
+      const chances = scope.map(report => report.chance).filter(Boolean);
       if (chances.length) {
         const values = [...new Set(chances.filter(participated).map(c => c.value))].sort((a, b) => a - b);
         choices.push(...Object.keys(chanceLabels), ...values.map(v => 'chance-' + v));
@@ -95,11 +97,11 @@ export function filterControls(root, rows, reports, chatName, label, apply) {
     if (key === 'content') return Object.keys(contents);
     const candidates = [];
     if (key === 'status' && draft.status?.startsWith('group-')) candidates.push(draft.status);
-    for (const row of rows) {
+    for (const { row, status } of reports) {
       if (key !== 'bot' && draft.bot && draft.bot !== row.bot) continue;
       if (['plan', 'status'].includes(key) && draft.chat && draft.chat !== row.chat) continue;
       if (key === 'status' && draft.plan && draft.plan !== row.plan) continue;
-      const value = key === 'status' ? reports.get(row).status : row[key];
+      const value = key === 'status' ? status : row[key];
       if (value) candidates.push(value);
     }
     return [...new Set(candidates)];
@@ -132,7 +134,7 @@ export function filterControls(root, rows, reports, chatName, label, apply) {
           + items;
         select.value = value || '';
       }
-      const count = filterTurns(rows, reports, draft).length;
+      const count = filterTurns(reports, draft).length;
       done.textContent = dashboard ? `统计 ${count} 轮` : `查看 ${count} 条记录`;
     }
     body.onchange = e => {
@@ -151,11 +153,7 @@ export function filterControls(root, rows, reports, chatName, label, apply) {
   }
   dialog.onclose = () => toggle.setAttribute('aria-expanded', 'false');
   dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
-  dialog.onclick = e => {
-    if (e.target !== dialog) return;
-    const { left, top, right, bottom } = dialog.getBoundingClientRect();
-    if (e.clientX < left || e.clientX > right || e.clientY < top || e.clientY > bottom) dialog.close();
-  };
+  dialog.onclick = e => { if (backdropClick(e, dialog)) dialog.close(); };
   return (selected, dashboard) => {
     const title = dashboard ? '统计范围' : '筛选回复';
     toggle.title = title;

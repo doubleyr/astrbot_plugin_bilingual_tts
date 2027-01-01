@@ -18,7 +18,7 @@ from ..defaults import (
     TTS_QUEUE_SEC,
     TTS_TIMEOUT_SEC,
 )
-from ..providers import audio_options
+from ..providers import audio_options, effective_profile
 from .catalog import ProviderCatalog, connection_identity
 from .errors import SpeechQueueError, preview_error
 from .http import PROXY_AUTH_FAILED, HTTPStatusError, ServiceConnectionError, Transport
@@ -229,13 +229,13 @@ class Preview:
             provider = self.catalog.connected_provider(hosted)
             if not provider:
                 raise ValueError("请先选择可用的语音服务")
-            return self.synthesis.provider_model(provider, options=options), ("host", hosted)
+            return self.catalog.connection_request(provider, options), ("host", hosted)
 
         # A temporary online ID was selected under the page's saved configuration.
         # Check before resolving a masked key, even if the endpoint is unchanged.
         if "config_revision" in payload and payload["config_revision"] != self.settings.revision()["body"]:
             raise _ServiceChanged("语音服务已变更，请重新选择音色")
         model = self._direct_service(direct)
-        audio = audio_options(model["protocol"], options, model["model"])
+        audio = audio_options(effective_profile(model["protocol"], model["model"]), options)
         model = apply_voice(model, {**options, **audio})
         return model, ("direct", model["id"])

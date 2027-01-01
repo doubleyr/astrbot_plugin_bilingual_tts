@@ -9,7 +9,7 @@ export const groups = {
   progress: '处理中',
 };
 
-export const validRating = n => Number.isInteger(n) && n >= 1 && n <= 5;
+const validRating = n => Number.isInteger(n) && n >= 1 && n <= 5;
 
 // These are host-side observations. Providers can still omit tools later.
 const toolStates = { listed: '在列', missing: '未在列', disabled: '已停用' };
@@ -35,10 +35,11 @@ function missingToolHint(row) {
 
 // Read the final submission even when a snapshot still carries the outcome of
 // an earlier tool call. An explicit skip or delivery result takes precedence.
-export function submission({ steps, status }) {
+function submission({ steps, status }) {
   const decision = steps.find(s => s.stage === 'decision');
   const mode = steps.findLast(s => s.stage === 'mode');
   const skipped = steps.find(s => s.stage === 'skip');
+  const clean = steps.find(s => s.stage === 'clean');
   const eligible = decision?.status === 'eligible';
   const smart = eligible && validRating(decision.threshold) && decision.probability == null;
   const attempted = mode?.status === 'tool' || mode?.status === 'simple';
@@ -47,9 +48,18 @@ export function submission({ steps, status }) {
   const skip = skipped?.status ?? (status === 'blocked' ? null : status);
   // prepare_line rejects an empty script before scoring. clean_line can also
   // produce 'short', but only after the model submitted a nonempty script.
-  const empty = attempted && skip === 'short' && !steps.some(s => s.stage === 'clean');
+  const empty = attempted && skip === 'short' && !clean;
   const missing = empty || skip === 'no_tool' || skip === 'no_tag';
-  return { status, decision, mode, skip, eligible, smart, missing, empty, submitted: attempted && !missing };
+  const submitted = attempted && !missing;
+  // A rejection before scoring differs from a later synthesis or delivery failure.
+  const blocked = skip === 'blocked' || skip === 'unsupported_platform';
+  const rating = smart && submitted && !blocked && validRating(mode.score)
+    ? { score: mode.score, met: mode.score >= decision.threshold } : null;
+  const draw = steps.find(s => s.stage === 'probability' && (s.status === 'selected' || s.status === 'missed'))?.status;
+  const value = decision?.probability;
+  const chance = eligible && Number.isInteger(value) && value >= 0 && value <= 100
+    ? { value, outcome: missing ? 'missing' : blocked ? 'other' : draw ?? 'other' } : null;
+  return { status, decision, mode, skip, clean, eligible, smart, missing, empty, submitted, blocked, rating, draw, chance };
 }
 
 const progress = {
@@ -114,8 +124,8 @@ export function responseStats(reports, channel) {
 }
 
 export function turnReport(row) {
-  const step = stage => row.steps.find(s => s.stage === stage);
-  const { status, mode, empty } = submission(row);
+  const info = submission(row);
+  const { status, decision, mode, clean, empty } = info;
   let result = Object.hasOwn(outcomes, status)
     ? outcomes[status] : ['attention', '暂无明确结果', '展开查看本轮记录。'];
   switch (status) {
@@ -129,13 +139,12 @@ export function turnReport(row) {
     }
     case 'short':
       if (empty) result = ['text', '模型提交的台词为空'];
-      else if (step('clean')?.status === 'changed')
+      else if (clean?.status === 'changed')
         result = ['attention', '处理后没有可朗读内容', '检查语音规则中的「文本处理」。'];
       break;
     case 'no_tool':
     case 'no_tag': {
       // A missing submission has no score. Only an eligible turn requested a script.
-      const decision = step('decision');
       const smart = Number.isFinite(decision?.threshold) || row.tier;
       const reason = row.status === 'no_tool' ? '未调用语音工具' : '未提供有效语音标签';
       const hint = decision?.status !== 'eligible' ? '' : status === 'no_tool'
@@ -144,15 +153,15 @@ export function turnReport(row) {
       break;
     }
     case 'probability': {
-      const chance = step('decision')?.probability;
+      const chance = decision?.probability;
       const reason = chance === 0 ? '发声概率为 0%，只发文字'
         : Number.isFinite(chance) ? `发声概率为 ${chance}%，本轮未抽中` : '本轮未抽中';
-      result = ['skipped', step('probability')?.status === 'missed' ? '已收到台词，' + reason : reason];
+      result = ['skipped', info.draw === 'missed' ? '已收到台词，' + reason : reason];
       break;
     }
     case 'score': {
       const score = mode?.score;
-      const threshold = step('decision')?.threshold;
+      const threshold = decision?.threshold;
       if (!validRating(score)) {
         result = ['attention', '模型没有提供有效评分', '检查聊天模型是否按语音规则提交评分。'];
       } else if (validRating(threshold) && score < threshold) {
@@ -164,7 +173,6 @@ export function turnReport(row) {
       break;
     }
     case 'long': {
-      const clean = step('clean');
       const reason = Number.isFinite(clean?.after) && Number.isFinite(clean.max_length)
         ? `台词 ${clean.after} 字，超过本轮 ${clean.max_length} 字的上限` : '台词超过本轮字数上限';
       result = ['attention', reason, '请缩短台词或调整方案高级设置中的字数上限。'];
@@ -195,5 +203,5 @@ export function turnReport(row) {
   const quote = row.steps.find(s => s.stage === 'quote' && s.status === 'matched');
   const reference = !quote ? '' : Number.isSafeInteger(quote.source_turn) && quote.source_turn > 0
     ? '引用了第 ' + quote.source_turn + ' 轮语音' : '已匹配引用语音';
-  return { status, group, reason, hint, reference, times: responseTimes(row.steps) };
+  return { row, ...info, group, reason, hint, reference, times: responseTimes(row.steps) };
 }

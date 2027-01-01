@@ -1,7 +1,7 @@
 import { groups, responseStats, toolEvidence, turnReport } from './turn-report.js';
-import { filterControls, filterTurns, quickFilters } from './turn-filters.js';
+import { filterControls, filterTurns, groupCounts, quickFilters } from './turn-filters.js';
 import { renderDecision } from './decision-panel.js';
-import { phaseSpans, probabilityFor, ratingFor, turnFlow } from './turn-visuals.js';
+import { phaseSpans, turnFlow } from './turn-visuals.js';
 import { outputs } from './models.js';
 import { copyFieldSelection, esc, icon, mobile } from './components.js';
 import { state, targetIndex } from './store.js';
@@ -72,7 +72,8 @@ function milestones({ text, voice }) {
   return [['文字', text], ['语音', voice]].filter(([, at]) => at != null)
     .sort((a, b) => a[1] - b[1]).map(([name, at]) => name + ' ' + duration(at));
 }
-function describe(row, report) {
+function describe(report) {
+  const { row } = report;
   const times = milestones(report.times);
   const evidence = toolEvidence(row);
   const lines = [
@@ -140,12 +141,8 @@ const outcomeColors = {
   attention: 'var(--warn)', error: 'var(--danger)', progress: 'var(--sky)',
 };
 
-function overview(rows, reports) {
-  const counts = new Map();
-  for (const row of rows) {
-    const { group } = reports.get(row);
-    counts.set(group, (counts.get(group) || 0) + 1);
-  }
+function overview(reports) {
+  const counts = groupCounts(reports);
   let end = 0;
   const stops = [], keys = [];
   for (const [group, color] of Object.entries(outcomeColors)) {
@@ -154,27 +151,26 @@ function overview(rows, reports) {
     const value = 'group-' + group;
     const start = end;
     end += count;
-    const from = 100 * start / rows.length, to = 100 * end / rows.length;
+    const from = 100 * start / reports.length, to = 100 * end / reports.length;
     const gap = counts.size > 1 ? Math.min(0.6, (to - from) / 4) : 0;
     stops.push(`${color} ${from}% ${to - gap}%`);
     if (gap) stops.push(`var(--paper) ${to - gap}% ${to}%`);
     keys.push(`<button type="button" data-outcome="${value}" style="--tone:${color}">
       <i></i><span>${groups[group]}</span><strong>${count}</strong>
-      <small>${Math.round(1000 * count / rows.length) / 10}%</small>${icon('right')}</button>`);
+      <small>${Math.round(1000 * count / reports.length) / 10}%</small>${icon('right')}</button>`);
   }
   return `<div class="outcome-ring" style="--slices:${stops.join(',') || 'var(--line) 0% 100%'}">
-    <div><strong>${rows.length}</strong><small>对话轮次</small></div></div>
+    <div><strong>${reports.length}</strong><small>对话轮次</small></div></div>
     <div class="outcome-keys">${keys.join('') || '<small>暂无对话记录</small>'}</div>`;
 }
 
-function recentStrip(rows, reports) {
-  const recent = rows.slice(0, pageSize);
+function recentStrip(reports) {
+  const recent = reports.slice(0, pageSize);
   if (!recent.length) return '';
   const counts = new Map();
-  const buttons = recent.map((row, index) => {
-    const report = reports.get(row);
-    const kind = row.status === 'unknown' ? 'unknown' : report.group;
-    const hint = '#' + row.id + ' · ' + clock.format(row.at) + ' · ' + report.reason;
+  const buttons = recent.map(({ row, group, reason }, index) => {
+    const kind = row.status === 'unknown' ? 'unknown' : group;
+    const hint = '#' + row.id + ' · ' + clock.format(row.at) + ' · ' + reason;
     counts.set(kind, (counts.get(kind) || 0) + 1);
     return `<button type="button" data-turn-id="${esc(row.id)}" data-index="${index}" data-group="${kind}"
       aria-expanded="false" aria-label="${esc(hint)}" title="${esc(hint)}">
@@ -187,14 +183,14 @@ function recentStrip(rows, reports) {
 }
 
 const symbols = { ok: '✓', warn: '?', error: '!', skip: '–', pending: '…', idle: '·' };
-function turnVisuals(row, report) {
+function turnVisuals(report) {
+  const { row, spans } = report;
   const evidence = toolEvidence(row);
-  const nodes = turnFlow(row).map(({ label, value, state }) =>
+  const nodes = turnFlow(report).map(({ label, value, state }) =>
     `<div data-state="${state}"><span aria-hidden="true">${symbols[state]}</span>
       <strong>${esc(label)}</strong><small>${esc(value)}</small></div>`);
   const flow = (evidence ? `<div class="tool-evidence"><strong>语音工具</strong> ${esc(evidence)}</div>` : '')
     + `<div class="turn-flow">${nodes.join('')}</div>`;
-  const { spans } = report;
   if (!spans.length) return flow;
   const end = row.steps.reduce((max, step) => Math.max(max, number(step.at)), number(row.ms));
   const percent = ms => 100 * ms / (end || 1) + '%';
@@ -219,8 +215,8 @@ function recordedText(row) {
 }
 
 const chatName = id => (id && targetIndex.sessions.get(id)?.label) || id;
-function turnHtml(row, index, report) {
-  const { group, reason, hint } = report;
+function turnHtml(report, index) {
+  const { row, group, reason, hint } = report;
   const time = clock.format(row.at);
   const persona = row.persona === 'default' ? '默认人格' : row.persona;
   const chat = [chatName(row.chat), persona].filter(Boolean).join(' · ') || '未记录会话';
@@ -357,18 +353,19 @@ export function mountDiagnostics(parent) {
   let mapOpen = false, drillMapOpen = false;
   let dashboardScroll = 0;
   let view = 'dashboard', decisionMode = 'smart';
-  function render(data) {
+  function render(data, download) {
     if (!root.firstElementChild) {
       view = 'dashboard';
       dashboardScroll = 0;
       drill = null;
     }
-    const rows = data.recent;
-    const reports = new Map(rows.map(row => {
+    // Analyze each turn once per snapshot. Export only the original rows.
+    const reports = data.recent.map(row => {
       const report = turnReport(row);
-      return [row, { ...report, spans: phaseSpans(row, report.times),
-        rating: ratingFor(row), chance: probabilityFor(row), hasContent: transcripts.some(([key]) => !!row.content?.[key]) }];
-    }));
+      report.spans = phaseSpans(report);
+      report.hasContent = transcripts.some(([key]) => !!row.content?.[key]);
+      return report;
+    });
     const open = [...root.querySelectorAll('details[data-panel][open]')].map(el => el.dataset.panel);
     const updated = clock.format(Date.now());
     root.innerHTML = `<div class="diag-bar">
@@ -433,20 +430,17 @@ export function mountDiagnostics(parent) {
     const missingButton = notices.querySelector('[data-no-tool]');
     const dashboardTab = root.querySelector('[data-view=dashboard]');
     const recordTab = root.querySelector('[data-view=records]');
-    const controls = filterControls(root, rows, reports, chatName, label, apply);
-    const latencyFor = turns => {
-      const visible = turns.map(row => reports.get(row));
-      return { text: responseStats(visible, 'text'), voice: responseStats(visible, 'voice') };
-    };
+    const controls = filterControls(root, reports, chatName, label, apply);
+    const latencyFor = turns => ({ text: responseStats(turns, 'text'), voice: responseStats(turns, 'voice') });
     let scope, shown, savedList, returnTo;
     let recordScroll = 0, listScroll = 0;
     const recordFilters = () => drill ?? records;
 
     function renderDashboard() {
-      scope = filterTurns(rows, reports, range);
-      const caption = scope.length === rows.length ? `最近 ${rows.length} 轮` : `已选 ${scope.length} / ${rows.length} 轮`;
+      scope = filterTurns(reports, range);
+      const caption = scope.length === reports.length ? `最近 ${reports.length} 轮` : `已选 ${scope.length} / ${reports.length} 轮`;
       root.querySelector('[data-scope]').textContent = `${caption} · ${updated} 更新`;
-      chart.innerHTML = overview(scope, reports);
+      chart.innerHTML = overview(scope);
       renderDecision(decision, scope, decisionMode);
       root.querySelector('.turn-latency').innerHTML = latencyTable(latencyFor(scope));
     }
@@ -468,11 +462,11 @@ export function mountDiagnostics(parent) {
       exportButton.setAttribute('aria-label', exportButton.title);
       exportButton.querySelector('span').textContent = exportButton.title;
 
-      const missing = visible.filter(row => reports.get(row).status === 'no_tool').length;
+      const missing = visible.filter(report => report.status === 'no_tool').length;
       missingButton.hidden = !missing || selected.status === 'no_tool';
       missingButton.innerHTML = `未调用语音工具 ${missing} 轮 ${icon('right')}`;
       const sensitive = notices.querySelector('[data-sensitive]');
-      sensitive.hidden = !data.debug && !visible.some(row => reports.get(row).hasContent);
+      sensitive.hidden = !data.debug && !visible.some(report => report.hasContent);
       sensitive.textContent = data.debug ? '正在记录正文和台词。' : '当前记录含正文或台词。';
       notices.hidden = sensitive.hidden && missingButton.hidden;
       root.querySelector(dashboard ? '.overview-foot' : '.record-notice').append(notices);
@@ -563,7 +557,7 @@ export function mountDiagnostics(parent) {
     function detailFor(item) {
       const existing = item.querySelector('pre');
       if (existing) return existing;
-      const row = shown[item.dataset.index];
+      const report = shown[item.dataset.index];
       const detail = document.createElement('div');
       detail.className = 'turn-detail';
       const index = Number(item.dataset.index);
@@ -571,10 +565,10 @@ export function mountDiagnostics(parent) {
         <button type="button" data-newer ${index === 0 ? 'disabled' : ''}>${icon('left')}上一条</button>
         <span>${index + 1} / ${shown.length}</span>
         <button type="button" data-older ${index + 1 === shown.length ? 'disabled' : ''}>下一条${icon('right')}</button>
-      </div>` + recordedText(row) + turnVisuals(row, reports.get(row))
+      </div>` + recordedText(report.row) + turnVisuals(report)
         + '<details class="turn-log"><summary>本轮日志</summary><pre></pre></details>';
       const pre = detail.querySelector('pre');
-      pre.textContent = describe(row, reports.get(row));
+      pre.textContent = describe(report);
       item.querySelector('[data-copy-turn]').before(detail);
       return pre;
     }
@@ -612,8 +606,8 @@ export function mountDiagnostics(parent) {
     function showMore() {
       const start = list.children.length;
       const batch = start || mobile.matches ? pageSize : shown.length;
-      list.insertAdjacentHTML('beforeend', shown.slice(start, start + batch).map((row, i) =>
-        turnHtml(row, start + i, reports.get(row))).join(''));
+      list.insertAdjacentHTML('beforeend', shown.slice(start, start + batch).map((report, i) =>
+        turnHtml(report, start + i)).join(''));
       updateMore();
     }
     function updateMore() {
@@ -628,14 +622,14 @@ export function mountDiagnostics(parent) {
     };
     function renderRecords(saved) {
       const selected = recordFilters();
-      shown = filterTurns(rows, reports, selected);
-      quick.innerHTML = quickFilters(rows, reports, selected);
+      shown = filterTurns(reports, selected);
+      quick.innerHTML = quickFilters(reports, selected);
       root.querySelector('[data-count]').textContent = shown.length + ' 轮';
-      recent.innerHTML = recentStrip(shown, reports);
+      recent.innerHTML = recentStrip(shown);
       updateMap();
       list.replaceChildren(...(saved || []));
       if (!shown.length) {
-        list.innerHTML = `<li>${rows.length ? '暂无匹配记录。' : '还没有对话记录。发送消息后，点刷新查看。'}</li>`;
+        list.innerHTML = `<li>${reports.length ? '暂无匹配记录。' : '还没有对话记录。发送消息后，点刷新查看。'}</li>`;
         more.hidden = true;
       } else if (saved) {
         updateMore();
@@ -668,7 +662,7 @@ export function mountDiagnostics(parent) {
       }
       const text = detailFor(item).textContent;
       if (button.hasAttribute('data-save-turn')) {
-        saveFile('tts-turn-' + shown[item.dataset.index].id + '.txt', text, 'text/plain;charset=utf-8');
+        saveFile('tts-turn-' + shown[item.dataset.index].row.id + '.txt', text, 'text/plain;charset=utf-8');
         return;
       }
       const id = ++copySequence;
@@ -688,9 +682,10 @@ export function mountDiagnostics(parent) {
     exportButton.onclick = () => update(null, exportButton);
     root.querySelector('[data-clear]').onclick = () => update({ clear: true });
     root.querySelector('[type=checkbox]').onchange = e => update({ debug: e.target.checked });
+    if (!download) return;
     const latency = latencyFor(shown);
     if (!Object.values(recordFilters()).some(Boolean)) return { ...data, latency };
-    return shown.length ? { recent: shown, latency } : null;
+    return shown.length ? { recent: shown.map(report => report.row), latency } : null;
   }
   async function update(payload, exportButton) {
     if (refresh.disabled) return;
@@ -710,7 +705,7 @@ export function mountDiagnostics(parent) {
       // Leaving this tab removes the original button. A later visit may
       // repaint the same section, but must not resume the old download.
       const download = exportButton?.isConnected;
-      const snapshot = render(data);
+      const snapshot = render(data, download);
       if (download) {
         if (!snapshot) {
           status.textContent = '没有匹配的最新记录，未导出。';

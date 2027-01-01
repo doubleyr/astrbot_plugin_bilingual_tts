@@ -22,6 +22,9 @@ function snapshot() {
 let confirmedPlans = new Set();
 export function setBaseline(saved = payload()) {
   syncState.baseline = JSON.stringify(saved);
+  // Compare discoveries and bookmarks with the same confirmed connection, never with a mutable draft.
+  syncState.savedModels = new Map(saved.custom_tts_models.map(({ id, protocol, base_url, proxy, model, has_api_key }) =>
+    [id, { protocol, base_url, proxy, model, has_api_key }]));
   confirmedPlans = new Set(saved.voice_plans.filter(p => p.status === 'enabled').map(p => p.plan_id));
 }
 function dirty() {

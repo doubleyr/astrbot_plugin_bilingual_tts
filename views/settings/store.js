@@ -13,6 +13,7 @@ export const targetIndex = {
 };
 export const syncState = {
   baseline: undefined,
+  savedModels: new Map(),
   saving: false,
   revision: undefined,
   conflict: false,
@@ -25,6 +26,7 @@ export const syncState = {
 export const viewState = {
   page: '',
   dialogBack: undefined,
+  initialVoiceId: undefined,
   dockExpanded: false,
   refreshServices: null,
   libraryCheckedAt: 0,

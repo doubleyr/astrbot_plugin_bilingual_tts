@@ -1,35 +1,17 @@
 // The panel runs against a local, simulated AstrBot API. No provider calls.
 const assert = require('node:assert/strict');
-const { existsSync } = require('node:fs');
-const { basename, join } = require('node:path');
 const test = require('node:test');
-const { chromium } = require('playwright');
-const root = join(__dirname, '../views/settings');
+const { openPanel } = require('./settings-fixture.cjs');
 
 async function openDiagnostics(t, mobile = false, view = 'records') {
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
-  t.after(() => browser.close());
-  const page = await browser.newPage({
-    reducedMotion: 'reduce',
-    ...(mobile ? { viewport: { width: 320, height: 700 }, colorScheme: 'dark' } : {}),
-  });
-  page.setDefaultTimeout(5000);
-  const errors = [];
-  page.on('pageerror', e => errors.push(e.stack));
-  t.after(() => assert.deepEqual(errors, []));
-  await page.route('**/*', route => {
-    const url = new URL(route.request().url());
-    const path = join(root, basename(url.pathname));
-    return url.origin === 'https://ui.invalid' && existsSync(path) ? route.fulfill({ path }) : route.abort();
-  });
-  await page.addInitScript(() => {
-    const config = {
-      version: 'test', revision: { body: 'same', access: 'on' },
-      config: { config_version: 4, enable: true, custom_tts_models: [], tts_concurrency: 3 },
-      routing: { voice_rules: [], rule_template: {}, voice_plans: [], voice_presets: [] },
-      audio_profiles: {}, audio_overrides: [], preview_samples: { 日语: 'テスト' }, tts_providers: [],
-      personas: [], sessions: [{ umo: 'native:GroupMessage:123', name: '工作群' }], users: [],
-    };
+  const config = {
+    version: 'test', revision: { body: 'same', access: 'on' },
+    config: { config_version: 4, enable: true, custom_tts_models: [], tts_concurrency: 3 },
+    routing: { voice_rules: [], rule_template: {}, voice_plans: [], voice_presets: [] },
+    audio_profiles: {}, audio_overrides: [], preview_samples: { 日语: 'テスト' }, tts_providers: [],
+    personas: [], sessions: [{ umo: 'native:GroupMessage:123', name: '工作群' }], users: [],
+  };
+  const page = await openPanel(t, config, (config, { saveResult }) => {
     const recent = ['sent', 'score', 'score', 'unknown', 'long', 'synthesis', 'pending'].map((status, i) => ({
       status, content_enabled: i === 3, id: 9 - i, at: Date.now() - i * 10000, ms: i ? 32 : 2205,
       chat: i ? '朋友群' : 'native:GroupMessage:123', bot: '机器人', persona: '助手', plan: '历史方案',
@@ -51,13 +33,21 @@ async function openDiagnostics(t, mobile = false, view = 'records') {
     };
     window.snapshot = data;
     window.saves = [];
-    window.AstrBotPluginView = {
-      ready: async () => {},
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async s => { window.copied = s; } } });
+    HTMLAnchorElement.prototype.click = async function () {
+      if (this.download.endsWith('.txt')) {
+        window.savedTurn = { name: this.download, text: await (await fetch(this.href)).text() };
+        return;
+      }
+      window.downloads = (window.downloads || 0) + 1;
+      window.downloaded = await (await fetch(this.href)).json();
+    };
+    return {
       apiGet: async path => structuredClone(path === 'diagnostics' ? data : config),
       apiPost: async (path, body) => {
         if (path === 'config/save') {
           saves.push(body);
-          return { saved: true, revision: config.revision, access: { enable: true } };
+          return saveResult();
         }
         if (path !== 'diagnostics') throw Error(path);
         if (body.clear) data.recent = [];
@@ -68,17 +58,10 @@ async function openDiagnostics(t, mobile = false, view = 'records') {
         return structuredClone(data);
       },
     };
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async s => { window.copied = s; } } });
-    HTMLAnchorElement.prototype.click = async function () {
-      if (this.download.endsWith('.txt')) {
-        window.savedTurn = { name: this.download, text: await (await fetch(this.href)).text() };
-        return;
-      }
-      window.downloads = (window.downloads || 0) + 1;
-      window.downloaded = await (await fetch(this.href)).json();
-    };
+  }, {
+    hash: '#/general',
+    ...(mobile ? { viewport: { width: 320, height: 700 }, colorScheme: 'dark' } : {}),
   });
-  await page.goto('https://ui.invalid/index.html#/general');
   await page.waitForSelector('.run-overview');
   if (view === 'records') await page.click('[data-view=records]');
   return page;

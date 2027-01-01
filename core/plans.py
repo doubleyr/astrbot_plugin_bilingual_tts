@@ -10,7 +10,6 @@ from typing import Any
 from weakref import WeakSet
 
 from astrbot.api import AstrBotConfig, logger
-from astrbot.api.event import AstrMessageEvent
 from astrbot.api.star import Context
 
 from ..defaults import (
@@ -53,16 +52,15 @@ def has_selected_tone(preset):
     )) == 1
 
 
-def sample_error(protocol, model, transcript, base_url=""):
+def sample_error(protocol, profile, transcript, base_url=""):
     """Check a recording against the host's current model, which can change between saves."""
-    adapter = codec(protocol)
-    if protocol == "gpt_sovits" and not adapter.is_local_url(base_url):
+    if protocol == "gpt_sovits" and not codec(protocol).is_local_url(base_url):
         return "远程 GPT-SoVITS 不能选用本机录音，请填写服务端参考音频路径"
-    if not adapter.supports_sample(model):
-        if effective_profile(protocol, model).get("cloning") == "cloud":
-            return "该语音服务需要先创建云端音色"
+    if profile.get("cloning") == "cloud":
+        return "该语音服务需要先创建云端音色"
+    if profile.get("cloning") != "instant":
         return "该语音服务或模型不支持克隆参考音频"
-    if adapter.NEEDS_TRANSCRIPT and not transcript:
+    if profile.get("transcript") == "required" and not transcript:
         return "需要参考音频原文"
     return ""
 
@@ -154,11 +152,8 @@ class VoicePlans:
             self._routes = _Routes(self.config)
         return self._routes
 
-    def match_plan(self, pid, event: AstrMessageEvent):
-        """Each selected category must match. Stop at the first hit, even if incomplete."""
-        return self._match(pid, self._recipient(event))
-
     def _match(self, pid, recipient):
+        """Each selected category must match. Stop at the first hit, even if incomplete."""
         _, (umo, _, sender, group), platform = recipient
         target = None
         for row, personas, sessions, users in self.routes.targets:
@@ -214,16 +209,16 @@ class VoicePlans:
                 result["_connection"] = self.catalog.provider_identity(provider)
                 model = hosted_model(self.config, host, self.catalog.provider_model_name(provider))
                 result["model_id"] = model
+            profile = effective_profile(protocol, model)
             if preset.get("sample_id") and sample_error(
-                protocol, model, preset.get("sample_text"), (service or {}).get("base_url")
+                protocol, profile, preset.get("sample_text"), (service or {}).get("base_url")
             ):
                 return {**off, "_source": name + " · 参考音频不可用"}
             if protocol == "gpt_sovits" and preset.get("use_default_tone"):
                 return {**off, "_source": name + " · 缺少参考音频"}
             # Canonicalize omitted defaults when choosing the voice, before
             # freezing it. Materializing them on first save is not a change.
-            result.update(saved_audio_options(protocol, result, model))
-            profile = effective_profile(protocol, model)
+            result.update(saved_audio_options(protocol, profile, result))
             if profile.get("speed"):
                 result.setdefault("speed", 1)
             result["volume"] = playback_volume(profile, result.get("volume"))
@@ -243,6 +238,9 @@ class VoicePlans:
 
     def close(self):
         self.closing = True
+        self._revoke_all()
+
+    def _revoke_all(self):
         for snapshot in self._live:
             snapshot.revoke()
         self._live.clear()
@@ -299,13 +297,16 @@ class VoicePlans:
     def settings_changed(self):
         """Recheck only live turns, once per successful write. A revoked turn stays revoked."""
         self._routes = None
+        if not self.config["enable"]:
+            self._revoke_all()
+            return
         for snapshot in self._live:
             if snapshot.revoked:
                 continue
             before = snapshot.settings
             current = self._select(before["_persona_id"], snapshot.recipient)
             current["_source"] = before["_source"]  # A label is never an access decision.
-            if not self.config["enable"] or current != before:
+            if current != before:
                 snapshot.revoke()
 
     def get_target_language(self) -> str:
@@ -333,10 +334,6 @@ class VoicePlans:
 
     def get_enable_advanced_tts(self) -> bool:
         return self.voice.get("enable_advanced_tts", True)
-
-    def get_custom_tts_models(self) -> list[dict[str, Any]]:
-        # Callers strip secrets or apply preview controls. Never expose the stored row.
-        return [dict(m) for m in self.routes.models.values()]
 
     def get_active_custom_tts_id(self) -> str:
         return str(self.voice.get("active_custom_tts_id", "") or "").strip()

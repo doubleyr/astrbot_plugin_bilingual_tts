@@ -17,14 +17,6 @@ from .common import (
 BASE_URL = "https://api.xiaomimimo.com/v1"
 PATH = "/chat/completions"
 DISPLAY_NAME = "小米 MiMo TTS"
-SAMPLE_MODEL = "mimo-v2.5-tts-voiceclone"
-NEEDS_TRANSCRIPT = False
-SUPPORTS_PITCH = False
-
-
-def supports_sample(model: str) -> bool:
-    return True
-
 
 MIMO_CONTENT_FILTER_PATTERN = re.compile(
     r"considered high risk|content[_\s-]?filter|内容安全|安全审核|敏感内容|违规内容",
@@ -35,30 +27,24 @@ MIMO_CONTENT_FILTER_PATTERN = re.compile(
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     if "Authorization" in headers:
         headers["api-key"] = headers["Authorization"].removeprefix("Bearer ")
-    text = req.text
-    voice_id = req.voice
-    model_name = req.model
-    fmt = req.format
-    out_ext = fmt
-    mimo_fmt = fmt if fmt in ("mp3", "wav", "pcm16") else "wav"
-    out_ext = "wav" if mimo_fmt == "pcm16" else mimo_fmt
-    mimo_model = model_name or "mimo-v2.5-tts"
+    model = req.model or "mimo-v2.5-tts"
+    design = model == "mimo-v2.5-tts-voicedesign"
     messages: list[dict[str, str]] = []
-    if mimo_model == "mimo-v2.5-tts-voicedesign":
-        messages.append({"role": "user", "content": voice_id or "自然、清晰的中文女声"})
-    messages.append({"role": "assistant", "content": text})
-    audio_cfg: dict[str, Any] = {"format": mimo_fmt}
+    if design:
+        messages.append({"role": "user", "content": req.voice or "自然、清晰的中文女声"})
+    messages.append({"role": "assistant", "content": req.text})
+    audio_cfg: dict[str, Any] = {"format": req.format}
     if req.sample:
         sample = req.sample()
         audio_cfg["voice"] = f"data:{sample['mime']};base64,{sample['audio']}"
-    elif mimo_model != "mimo-v2.5-tts-voicedesign":
-        audio_cfg["voice"] = voice_id or "mimo_default"
+    elif not design:
+        audio_cfg["voice"] = req.voice or "mimo_default"
     body = {
-        "model": mimo_model,
+        "model": model,
         "messages": messages,
         "audio": audio_cfg,
     }
-    return encode_json(body, out_ext, mimo_fmt)
+    return encode_json(body, req.container_extension, req.format)
 
 
 def decode(raw_resp: bytes, wire_format: str):

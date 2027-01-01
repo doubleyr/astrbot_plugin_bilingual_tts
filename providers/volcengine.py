@@ -11,18 +11,14 @@ from .common import (
     Encoded,
     SpeechInput,
     encode_json,
-    pcm16_to_wav_bytes,
     pop_bearer_key,
+    raw_audio,
     response_object,
 )
 
 BASE_URL = "https://openspeech.bytedance.com"
 PATH = "/api/v3/tts/unidirectional"
 DISPLAY_NAME = "火山引擎豆包 TTS"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = False
-SUPPORTS_PITCH = False
-USES_V1_PREFIX = False
 
 _V1_RESOURCES = frozenset({"seed-tts-1.0", "seed-tts-1.0-concurr", "volc.seedicl.default"})
 
@@ -32,10 +28,6 @@ def resource_for(model: str, speaker: str) -> str:
     if speaker.startswith("S_") and resource in ("seed-tts-2.0", "seed-tts-1.0", "seed-tts-1.0-concurr"):
         return "seed-icl-2.0"
     return resource
-
-
-def supports_sample(model: str) -> bool:
-    return False
 
 
 def _split_key(raw_key: str) -> list[str]:
@@ -48,15 +40,12 @@ def _split_key(raw_key: str) -> list[str]:
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     raw_key = pop_bearer_key(headers)
-    fmt = req.format if req.format in ("mp3", "wav", "opus", "pcm16") else "mp3"
-    wire_fmt = "pcm" if fmt == "pcm16" else ("ogg_opus" if fmt == "opus" else fmt)
-    out_ext = "wav" if wire_fmt == "pcm" else ("ogg" if wire_fmt == "ogg_opus" else wire_fmt)
-    sr = req.sample_rate or 24000
-    loudness = round(max(0.5, min(2.0, 10.0 ** (req.volume / 20.0))), 2)
+    wire_fmt = {"pcm16": "pcm", "opus": "ogg_opus"}.get(req.format, req.format)
+    sr = req.sample_rate
+    loudness = round(req.linear_gain, 2)
     extra = req.extra or {}
 
-    base = (req.base_url or "").rstrip("/")
-    if base.endswith("/api/v1/tts"):
+    if req.endpoint.endswith("/api/v1/tts"):
         parts = _split_key(raw_key)
         appid = parts[0] if len(parts) >= 2 else ""
         token = parts[1] if len(parts) >= 2 else raw_key
@@ -67,7 +56,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
             "voice_type": req.voice or "BV001_streaming",
             "encoding": wire_fmt,
             "rate": sr,
-            "speed_ratio": round(max(0.5, min(2.0, req.speed)), 2),
+            "speed_ratio": req.speed,
             "volume_ratio": loudness,
         }
         if "emotion_scale" in extra:
@@ -86,7 +75,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         if "silence_duration" in extra:
             body["request"]["silence_duration"] = max(0, min(30000, int(extra["silence_duration"])))
         wire = f"v1_pcm:{sr}" if wire_fmt == "pcm" else "v1"
-        return encode_json(body, out_ext, wire, url=base)
+        return encode_json(body, req.container_extension, wire, url=req.endpoint)
 
     # Volcengine v3 HTTP unidirectional.
     parts = _split_key(raw_key)
@@ -106,11 +95,10 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     headers["X-Api-Resource-Id"] = resource_id
     headers["X-Api-Request-Id"] = uuid.uuid4().hex
 
-    speech_rate = max(-50, min(100, int(round((req.speed - 1.0) * 100))))
     audio_params: dict[str, Any] = {
         "format": wire_fmt,
         "sample_rate": sr,
-        "speech_rate": speech_rate,
+        "speech_rate": req.speed_percent,
         "loudness_ratio": loudness,
     }
     if "enable_subtitle" in extra:
@@ -153,7 +141,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         "req_params": req_params,
     }
     wire = f"v3_pcm:{sr}" if wire_fmt == "pcm" else "v3"
-    return encode_json(body, out_ext, wire)
+    return encode_json(body, req.container_extension, wire)
 
 
 def decode(raw_resp: bytes, wire_format: str):
@@ -169,11 +157,7 @@ def decode(raw_resp: bytes, wire_format: str):
         b64 = data.get("data") or ""
         if not b64:
             raise RuntimeError("火山引擎未返回有效音频数据")
-        audio = base64.b64decode(b64)
-        if wire_format.startswith("v1_pcm:"):
-            sr = int(wire_format.split(":", 1)[1])
-            return pcm16_to_wav_bytes(audio, sr), "", False
-        return audio, "", False
+        return raw_audio(base64.b64decode(b64), wire_format.removeprefix("v1_"))
 
     chunks: list[bytes] = []
     for line in text.splitlines():
@@ -194,7 +178,4 @@ def decode(raw_resp: bytes, wire_format: str):
     audio = b"".join(chunks)
     if not audio:
         raise RuntimeError("火山引擎未返回有效音频数据")
-    if wire_format.startswith("v3_pcm:"):
-        sr = int(wire_format.split(":", 1)[1])
-        return pcm16_to_wav_bytes(audio, sr), "", False
-    return audio, "", False
+    return raw_audio(audio, wire_format.removeprefix("v3_"))

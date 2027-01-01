@@ -41,18 +41,6 @@ class VoiceManager:
         self.discovery = VoiceDiscovery(http=http)
         self._clone_busy = False
 
-    def _clone_model(self, host, default, req):
-        preset_id = req.get("preset_id")
-        if preset_id and not any(
-            v.get("id") == preset_id and v.get("tts_provider_id") == host
-            for v in self.config["voice_presets"]
-        ):
-            raise ValueError("声音或语音服务已变更，请重新选择声音")
-        model = hosted_model(self.config, host, default)
-        if req.get("target_model", model) != model:
-            raise ValueError("语音模型已变更，请重新选择声音")
-        return model
-
     def _library_connection(self, source, *, target=None):
         if isinstance(source, str) and len(source) > 2:
             if source.startswith("m:"):
@@ -60,17 +48,17 @@ class VoiceManager:
                 if model:
                     return model
             elif source.startswith("p:"):
-                provider = self.catalog.connected_provider(source[2:])
+                host = source[2:]
+                provider = self.catalog.connected_provider(host)
                 if provider is not None:
-                    host = source[2:]
-                    if target is None:
-                        return self.catalog.connection_request(provider, {"model_id": hosted_model(self.config, host, "")})
-                    # The host can change without changing the plugin's config revision.
-                    # Pass None on missing input so stale clients cannot skip the check.
-                    return self.catalog.connection_request(provider, {
-                        "model_id": self._clone_model(host, self.catalog.provider_model_name(provider), target),
-                        "host_revision": target.get("host_revision"),
-                    })
+                    options = {"model_id": hosted_model(self.config, host, "")}
+                    if target is not None:
+                        # Pass None for a missing revision so a stale client cannot skip the check.
+                        options["host_revision"] = target.get("host_revision")
+                    service = self.catalog.connection_request(provider, options)
+                    if target and target.get("target_model", service["model"]) != service["model"]:
+                        raise ValueError("语音模型已变更，请重新选择声音")
+                    return service
                 if target and target.get("host_revision"):
                     raise HostedRevisionChanged("托管服务已停用或变更，请刷新页面后重新选择")
         raise ValueError("请先保存并启用语音服务")

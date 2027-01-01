@@ -17,7 +17,6 @@ import {
 } from './models.js';
 import { bounded, bridge } from './bridge.js';
 import { refresh } from './plans.js';
-import { displayVoice } from './studio.js';
 import { endSample } from './player.js';
 import { directories } from './voice-directory.js';
 import { invalidateServicePreviews } from './preview-audio.js';
@@ -285,6 +284,23 @@ function bindCatalog(protocol, request) {
   }
   reset();
 }
+
+export function detachConnection(model, draft) {
+  const affected = modelUsers(model);
+  state.models = state.models.filter((m) => m.id !== model.id);
+  directories.delete('m:' + model.id);
+  draft?.drafts?.delete('m:' + model.id);
+  const targets = [...affected, ...(draft ? [draft] : [])];
+  for (const v of targets) {
+    if (v.active_custom_tts_id !== model.id) continue;
+    v.active_custom_tts_id = '';
+    v.voice_id = '';
+    for (const k of ['sample_id', 'sample_text', 'tone_missing', 'use_default_tone', 'format', 'sample_rate', 'speed', 'volume', 'pitch', 'extra']) delete v[k];
+  }
+  impactedPlans(affected).forEach(refresh);
+  flushChanges();
+}
+
 // Never transfer a recording or a service-specific voice to a different endpoint.
 function detachTones(key, voices, draft, samplesOnly = false) {
   const targets = [...voices, sourceKey(draft) === key && draft, draft?.drafts?.get(key)]
@@ -303,7 +319,6 @@ function detachTones(key, voices, draft, samplesOnly = false) {
     for (const k of ['use_default_tone', 'sample_id', 'sample_text']) delete v[k];
   }
   endSample();
-  state.plans.forEach(refresh);
   return true;
 }
 function editHost(host, v, back) {
@@ -559,7 +574,6 @@ function editModel(existing, done, back, draft) {
       Object.assign(existing, o);
     } else state.models.push(o);
     endSample();
-    displayVoice();
     state.plans.forEach(refresh);
     flushChanges();
     done(o);

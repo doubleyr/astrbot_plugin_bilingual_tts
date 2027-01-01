@@ -16,8 +16,8 @@ export function directoryOrigin(source, hostRevision) {
 }
 
 // Discovery and bookmarks must both ignore edits that are not saved yet.
-export function directConnectionReady(model, savedModels) {
-  const saved = savedModels.find(m => m.id === model.id);
+export function directConnectionReady(model) {
+  const saved = syncState.savedModels.get(model.id);
   return saved && !model.api_key && !!saved.has_api_key === !!model.has_api_key && sameKeyTarget(saved, model) &&
     saved.model === model.model && (saved.proxy || '') === (model.proxy || '');
 }
@@ -26,13 +26,11 @@ export function directConnectionReady(model, savedModels) {
 // A response from another connection must never replace this page's revision.
 export function setLibrary(items) {
   const connections = new Map();
-  let saved;
   function revision(source) {
     if (source.startsWith('p:')) return state.providers.find(p => p.id === source.slice(2))?.revision;
     if (!source.startsWith('m:') || syncState.conflict) return;
     const model = state.models.find(m => m.id === source.slice(2));
-    saved ??= syncState.baseline ? JSON.parse(syncState.baseline).custom_tts_models : state.models;
-    if (model && directConnectionReady(model, saved)) return syncState.revision.body;
+    if (model && directConnectionReady(model)) return syncState.revision.body;
   }
   for (const item of items) {
     const { source, favorite_revision } = item;
@@ -75,7 +73,7 @@ export function discardOnlineDirectory(voice, origin) {
   if (!origin || directories.get(key)?.origin !== origin) return;
   if (key.startsWith('m:')) clearDirectDirectories();
   else directories.delete(key);
-  if (viewState.checkLibraryConnection) viewState.checkLibraryConnection(true, key);
+  if (viewState.checkLibraryConnection) viewState.checkLibraryConnection(true);
   else viewState.refreshServices?.();
 }
 

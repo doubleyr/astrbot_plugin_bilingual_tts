@@ -1,6 +1,6 @@
 import { esc, icon } from './components.js';
 import { state } from './store.js';
-import { buildCatalog } from './tones.js';
+import { serviceTones } from './tones.js';
 import { directories } from './voice-directory.js';
 
 export function toneInput(path) {
@@ -16,22 +16,20 @@ export function toneInput(path) {
 // Only explicit selection replaces the typed ID. Names can be ambiguous or
 // happen to match a different service ID, and IDs are case-sensitive.
 export function bindToneInput(input, service) {
-  const known = new Map();
   if (!service || !input.hasAttribute('role')) return () => undefined;
   const box = input.parentElement;
   const browse = box.querySelector('button');
   const list = box.querySelector('[role=listbox]');
-  let options = [], index = -1, snapshot, library;
+  let known, options = [], index = -1, snapshot, library;
   // A connection update can replace the online directory while this form
   // stays open. Never apply a stale suggestion or replace a manually typed ID.
   function refresh() {
-    const items = directories.get(service.key)?.items || null;
-    if (snapshot === items && library === state.library) return;
+    const directory = directories.get(service.key);
+    if (snapshot === directory && library === state.library) return;
     library = state.library;
-    snapshot = items;
-    known.clear();
-    for (const row of buildCatalog([service], directories).byKey.values())
-      if (row.id && !row.missing) known.set(row.id, row);
+    snapshot = directory;
+    known = serviceTones(service, directory);
+    for (const [id, row] of known) if (row.missing) known.delete(id);
     browse.hidden = !known.size;
   }
   refresh();

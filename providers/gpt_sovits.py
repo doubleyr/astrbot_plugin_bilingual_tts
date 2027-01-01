@@ -12,16 +12,8 @@ from .common import Encoded, SpeechInput, encode_json, raw_audio
 BASE_URL = "http://127.0.0.1:9880"
 PATH = "/tts"
 DISPLAY_NAME = "GPT-SoVITS (api_v2)"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = False
-SUPPORTS_PITCH = False
-USES_V1_PREFIX = False
 
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-
-
-def supports_sample(model: str) -> bool:
-    return True
 
 
 def is_local_url(url: str) -> bool:
@@ -33,13 +25,12 @@ def is_local_url(url: str) -> bool:
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
-    media_type = req.format if req.format in ("wav", "ogg", "aac") else "wav"
     ref_path = req.voice
     cleanup: tuple[str, ...] = ()
     extra = req.extra or {}
 
     if req.sample:
-        if not is_local_url(req.base_url):
+        if not is_local_url(req.endpoint):
             raise ValueError(
                 "GPT-SoVITS api_v2 要求参考音频在服务端本地，远程地址无法直接上传样本，请在音色 ID 填写服务端文件路径"
             )
@@ -68,8 +59,8 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         "ref_audio_path": ref_path,
         "prompt_lang": str(extra.get("prompt_lang") or "auto"),
         "prompt_text": req.transcript or "",
-        "speed_factor": round(max(0.5, min(2.0, req.speed)), 2),
-        "media_type": media_type,
+        "speed_factor": req.speed,
+        "media_type": req.format,
         "streaming_mode": False,
     }
     if extra.get("aux_ref_audio_paths"):
@@ -98,7 +89,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         if key in extra:
             body[key] = bool(extra[key])
 
-    return encode_json(body, media_type, cleanup_paths=cleanup)
+    return encode_json(body, req.format, cleanup_paths=cleanup)
 
 
 decode = raw_audio

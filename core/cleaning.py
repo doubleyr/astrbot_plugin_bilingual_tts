@@ -8,15 +8,15 @@ from functools import lru_cache
 from astrbot.api import logger
 
 from ..defaults import (
+    BLOCKED_REGEX_PATTERN,
     CODE_PATTERN,
-    CRITICAL_DANGER_REGEX_NAMES,
-    DANGEROUS_REGEX_PATTERNS,
     MD_BOLD_PATTERN,
     MD_EMPHASIS_PATTERN,
     MD_HEADING_QUOTE_PATTERN,
     MD_LINK_PATTERN,
     PLUGIN_DISPLAY_NAME,
     REGEX_QUANTIFIER_PATTERN,
+    REGEX_WARNING_PATTERN,
     STAR_ACTION_PATTERN,
     URL_PATTERN,
     WHITESPACE_PATTERN,
@@ -45,23 +45,7 @@ class SpeechCleaner:
         self._rules = lru_cache(maxsize=64)(self._compile_rules)
 
     @staticmethod
-    def _detect_dangerous_regex(pat: str) -> tuple[bool, list[tuple[str, str]]]:
-        if not pat:
-            return False, []
-        warnings: list[tuple[str, str]] = []
-        for check_re, name, desc in DANGEROUS_REGEX_PATTERNS:
-            if check_re.search(pat):
-                warnings.append((name, desc))
-        if len(pat) > 500:
-            warnings.append(("过长正则", f"长度 {len(pat)} 字符，可能影响匹配性能"))
-        q_count = len(REGEX_QUANTIFIER_PATTERN.findall(pat))
-        if q_count > 10:
-            warnings.append(("过多量词", f"包含 {q_count} 个量词，可能引发回溯开销"))
-        has_critical = any(name in CRITICAL_DANGER_REGEX_NAMES for name, _ in warnings)
-        return has_critical, warnings
-
-    @classmethod
-    def _compile_rules(cls, raw):
+    def _compile_rules(raw):
         """One grammar for saving and using a rule. Regex must be explicit."""
         rules = []
         for number, line in enumerate(raw.splitlines(), 1):
@@ -80,10 +64,10 @@ class SpeechCleaner:
                 rules.append((source, replacement))
                 continue
             pattern = source[1:-1]
-            critical, warnings = cls._detect_dangerous_regex(pattern)
-            if critical:
+            if BLOCKED_REGEX_PATTERN.search(pattern):
                 raise ValueError(f"{prefix}存在回溯风险，已拦截")
-            if warnings:
+            if (len(pattern) > 500 or len(REGEX_QUANTIFIER_PATTERN.findall(pattern)) > 10
+                    or REGEX_WARNING_PATTERN.search(pattern)):
                 logger.warning(f"[{PLUGIN_DISPLAY_NAME}] {prefix}存在性能风险")
             try:
                 regex = re.compile(pattern)

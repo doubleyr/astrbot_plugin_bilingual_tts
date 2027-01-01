@@ -4,17 +4,25 @@ import { loadState } from '../views/settings/store.js';
 
 globalThis.window ??= {};
 const bridge = window.AstrBotPluginView ??= {};
-const { previewAudio, clearPreviewHistory, invalidateServicePreviews } = await import('../views/settings/preview-audio.js');
+const { requestPreview, clearPreviewHistory, invalidateServicePreviews } = await import('../views/settings/preview-audio.js');
+
+function directPreview(row) {
+  loadState({ test: row, models: [{ id: 'a' }] });
+  const voice = { active_custom_tts_id: 'a' };
+  return (text, options) => {
+    row.text = text;
+    return requestPreview(voice, row, { valid: () => true, ...options });
+  };
+}
 
 test('a replay cannot silently bill a service after key rotation, even for a delayed result', async () => {
-  const row = {};
-  loadState({ test: row });
+  const preview = directPreview({});
   let calls = 0, resolve;
   bridge.apiPost = () => {
     calls++;
     return new Promise(done => { resolve = done; });
   };
-  const play = options => previewAudio(row, { text: '原文', custom_tts_model: { id: 'a' } }, options);
+  const play = options => preview('原文', options);
   const pending = play();
   invalidateServicePreviews('a');
   resolve({ audio_base64: 'YQ==' });
@@ -25,8 +33,8 @@ test('a replay cannot silently bill a service after key rotation, even for a del
 
 test('a failed manual retake keeps the last playable line for both editors', async () => {
   const draft = {};
-  loadState({ test: draft });
-  const play = options => previewAudio(draft, { text: '原文', custom_tts_model: { id: 'a' } }, options);
+  const preview = directPreview(draft);
+  const play = options => preview('原文', options);
   bridge.apiPost = async () => ({ audio_base64: 'YQ==' });
   const first = await play();
   assert.equal(await play(), first);
@@ -43,16 +51,18 @@ test('a failed manual retake keeps the last playable line for both editors', asy
 test('the 10 most recent distinct syntheses are the entire playback cache', async () => {
   const row = {};
   let calls = 0;
-  bridge.apiPost = async () => ({ audio_base64: 'YQ==', seq: ++calls });
-  const play = (text, options) => previewAudio(row, { text }, options);
+  bridge.apiPost = async () => ({ audio_base64: btoa(String(++calls)) });
+  const play = directPreview(row);
   const replay = text => play(text, { replayOnly: true });
-  for (let i = 0; i < 10; i++) await play(String(i));
-  assert.equal((await replay('0')).seq, 1);
-  assert.equal((await play('1', { force: true })).seq, 11);
-  assert.equal((await replay('1')).seq, 11);
+  const first = await play('0');
+  for (let i = 1; i < 10; i++) await play(String(i));
+  assert.equal(await replay('0'), first);
+  const retake = await play('1', { force: true });
+  assert.equal(await retake.clip.blob.text(), '11');
+  assert.equal(await replay('1'), retake);
   assert.equal(row.takes.length, 10);
   await play('10');
-  assert.deepEqual(row.takes.map(take => take.seq), [12, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
+  assert.deepEqual(row.takes.map(take => +take.text), [10, 1, 9, 8, 7, 6, 5, 4, 3, 2]);
   await assert.rejects(replay('0'), /回放已失效/);
   clearPreviewHistory(row);
   assert.deepEqual(row.takes, []);
@@ -61,21 +71,32 @@ test('the 10 most recent distinct syntheses are the entire playback cache', asyn
 });
 
 test('history shares one decoded clip per request and releases it at the byte limit, on replacement and on clear', async t => {
-  const row = {};
-  const revoked = [];
+  const row = { language: '中文' };
+  const revoked = [], calls = [];
   t.mock.method(URL, 'revokeObjectURL', url => revoked.push(url));
   let seq = 0;
-  const makeTake = () => ({ clip: { blob: { size: 12 * 1024 * 1024 } }, url: 'blob:' + ++seq });
-  bridge.apiPost = async () => ({ audio_base64: 'YQ==' });
-  const play = (text, options) => previewAudio(row, { text }, { makeTake, ...options });
+  let size = 12 * 1024 * 1024;
+  t.mock.getter(Blob.prototype, 'size', () => size);
+  t.mock.method(URL, 'createObjectURL', () => 'blob:' + ++seq);
+  bridge.apiPost = async (_, { text }) => {
+    calls.push(text);
+    return { audio_base64: 'YQ==' };
+  };
+  const play = directPreview(row);
   const [first, same] = await Promise.all([play('一'), play('一')]);
   assert.equal(first, same);
+  assert.equal(first.clip.name, '试听-中文.wav');
+  assert.ok(!('audio_base64' in first));
   await play('二');
+  assert.equal(await play('一'), first);
+  assert.deepEqual(calls, ['一', '二']);
   assert.deepEqual(revoked, []);
   await play('三');
   assert.deepEqual(revoked, ['blob:1']);
   await play('二', { force: true });
   assert.deepEqual(revoked, ['blob:1', 'blob:2']);
+  size = 24 * 1024 * 1024 + 1;
+  await assert.rejects(play('二', { force: true }), /音频过大/);
   assert.deepEqual(row.takes.map(take => take.url), ['blob:4', 'blob:3']);
   clearPreviewHistory(row);
   assert.deepEqual(revoked, ['blob:1', 'blob:2', 'blob:4', 'blob:3']);
@@ -85,7 +106,8 @@ test('clearing a pending recording cannot repopulate history or remove a fresh r
   const row = {};
   const resolvers = [];
   bridge.apiPost = () => new Promise(resolve => resolvers.push(resolve));
-  const play = () => previewAudio(row, { text: '清空前' });
+  const preview = directPreview(row);
+  const play = () => preview('清空前');
   const pending = play();
   clearPreviewHistory(row);
   const fresh = play();

@@ -6,8 +6,9 @@ let current;
 const player = new Audio();
 player.preload = 'metadata';
 
-// Retain the seek position even when the user has paused the shared player.
-export const playbackActive = () => !!current && !player.ended && !player.error;
+// A list update must preserve paused playback and requests still loading.
+export const playbackActive = () => (!!current && !player.ended && !player.error) ||
+  !!document.querySelector('#scriptPlay[aria-busy=true], .sample-player [data-op=sample]:disabled');
 
 export function endSample() {
   viewState.generation++;
@@ -23,34 +24,9 @@ export function endSample() {
 
 window.addEventListener('pagehide', endSample);
 
-export function time(seconds) {
+function time(seconds) {
   const value = Number.isFinite(seconds) ? Math.floor(seconds) : 0;
   return Math.floor(value / 60) + ':' + String(value % 60).padStart(2, '0');
-}
-
-export function makeClip(res, voice, language) {
-  const mime = (res.mime || 'audio/wav').split(';')[0].toLowerCase();
-  const ext =
-    {
-      'audio/mpeg': 'mp3',
-      'audio/mp3': 'mp3',
-      'audio/aac': 'aac',
-      'audio/flac': 'flac',
-      'audio/mp4': 'm4a',
-      'audio/ogg': 'ogg',
-      'audio/opus': 'opus',
-      'audio/webm': 'webm',
-    }[mime] || 'wav';
-  const binary = atob(res.audio_base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  const name =
-      (voice.name || '试听').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) +
-      '-' +
-      language +
-      '.' +
-      ext;
-  return { blob: new Blob([bytes], { type: mime }), name };
 }
 
 async function peaksFor(clip) {

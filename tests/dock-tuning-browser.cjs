@@ -1,21 +1,17 @@
 // Exercise the shipped floating player with an in-memory bridge.
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { openSettings } = require('./settings-fixture.cjs');
+const { openSettings, currentTakeDownload } = require('./settings-fixture.cjs');
 
-const currentDownload = '#takes .take-card:has([data-replay][aria-current=true]) .take-download[href]';
+const currentDownload = currentTakeDownload + '[href]';
 
 function player(t, single = false) {
-  return openSettings(t, config => {
-    const wav = atob('UklGRmQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUADAAA=');
-    window.calls = [];
-    window.AstrBotPluginView = {
-      ready: async () => {},
-      apiGet: async () => structuredClone(config),
+  return openSettings(t, (config, { saveResult, wav }) => {
+    return {
       apiPost: async (path, body) => {
         calls.push({ path, body: structuredClone(body) });
-        if (path === 'tts/preview') return { mime: 'audio/wav', audio_base64: btoa(wav + '\0'.repeat(832)) };
-        if (path === 'config/save') return { saved: true, revision: config.revision, access: { enable: true } };
+        if (path === 'tts/preview') return { mime: 'audio/wav', audio_base64: wav() };
+        if (path === 'config/save') return saveResult();
         throw Error(path);
       },
     };

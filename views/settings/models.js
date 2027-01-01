@@ -19,8 +19,7 @@ function sharedModel(v) {
     ''
   );
 }
-export const ratesFor = (profile, format) =>
-  profile.format_rates?.[format] ?? (profile.fixed?.includes(format) ? [0] : profile.rates);
+export const ratesFor = (profile, format) => profile.format_rates?.[format] ?? profile.rates;
 export function volumeRange(profile) {
   return [profile?.volume_min ?? -20, profile?.volume_max ?? 20];
 }
@@ -40,6 +39,16 @@ export function audioValues(profile, v) {
   }
   return { format, sample_rate: rates.includes(v.sample_rate) ? v.sample_rate : rates[0] };
 }
+
+export function extraDisabled(spec, profile, model, format) {
+  const id = model.trim().toLowerCase();
+  return !!((spec.non_qwen3 && profile.qwen_multimodal) ||
+    (spec.only_models && !spec.only_models.includes(id)) ||
+    (spec.only_prefixes && !spec.only_prefixes.some(prefix => id.startsWith(prefix))) ||
+    spec.exclude_prefixes?.some(prefix => id.startsWith(prefix)) ||
+    (spec.only_format && format !== spec.only_format));
+}
+
 // Plan editor and diagnostic thresholds follow SPEAK_TENDENCY_TIERS (5 to 1).
 export const tendencies = [
   ['极少', '仅强烈情绪或撒娇。'],
@@ -57,7 +66,7 @@ const outputs = {
 const languages = ['跟随正文', '中文', '日语', '英语', '韩语', '粤语'];
 const fresh = () => ({
   voice_language: '中文',
-  // 爱钻牛角尖的ai总觉得文字等待语音合成影响了性能，然而在实际使用情景中，比起多等两秒，大多数人更希望语音和文字不要被其他人的发言截断。
+  // 默认等合成完成再连续发送，减少群聊中正文和语音被其他消息隔开的情况。
   output_mode: 'text_then_voice',
   threshold: 3,
   speak_probability: 50,
@@ -350,18 +359,16 @@ function connectionName(m) {
     : m.name;
 }
 function needsTone(v) {
-  if (!v || !controlsFor(v)) return false;
-  if (controlsFor(v).protocol === 'gpt_sovits' && v.use_default_tone) return true;
+  const service = controlsFor(v);
+  if (!service) return false;
+  if (service.protocol === 'gpt_sovits' && v.use_default_tone) return true;
   const tones = [v.voice_id?.trim(), v.sample_id, v.use_default_tone === true].filter(Boolean);
   if (v.tone_missing || tones.length !== 1) return true;
-  return !!v.sample_id && (effectiveProfile(v).cloning !== 'instant' ||
-    (usesText(cloneProtocol(v)) && !v.sample_text) ||
-    !state.library.some((t) => t.mime && t.id === v.sample_id));
+  if (!v.sample_id) return false;
+  const profile = effectiveProfile(v);
+  return profile.cloning !== 'instant' || (profile.transcript === 'required' && !v.sample_text) ||
+    !state.library.some(t => t.mime && t.id === v.sample_id);
 }
-const isCosy = (v) =>
-  controlsFor(v)?.protocol === 'openai' && effectiveProfile(v).cloning === 'instant';
-const cloneProtocol = (d) => (isCosy(d) ? 'cosy' : controlsFor(d)?.protocol);
-const usesText = (p) => ['fish_audio', 'cosy'].includes(p);
 const ruleFor = (p) => state.rules.find((r) => r.id === p.ruleId);
 const ruleUsers = (r) => state.plans.filter((p) => p.ruleId === r.id);
 
@@ -380,8 +387,6 @@ export {
   sourceKey,
   languages,
   hasTargets,
-  cloneProtocol,
-  usesText,
   modelUsers,
   impactedPlans,
   voiceUsers,
@@ -390,7 +395,6 @@ export {
   connectionName,
   protocols,
   CTTS_PRESETS,
-  isCosy,
   ruleUsers,
   fresh,
 };

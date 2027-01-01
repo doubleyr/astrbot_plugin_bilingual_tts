@@ -12,12 +12,16 @@ export function matchesVoice(v, term) {
     .some(value => String(value ?? '').toLowerCase().includes(term));
 }
 
+export function savedPreset(source, voice) {
+  return voice && state.library.find(t => t.id && t.source === source && t.voice === voice);
+}
+
 export function toneName(v) {
   if (needsTone(v)) return v.sample_id ? '参考音频不可用' : '待选音色';
   if (v.use_default_tone) return '服务默认音色';
   if (v.sample_id)
     return '克隆 · ' + (state.library.find((t) => t.id === v.sample_id)?.name || '参考音频不可用');
-  const preset = state.library.find((t) => t.id && t.source === sourceKey(v) && t.voice === v.voice_id && t.voice);
+  const preset = savedPreset(sourceKey(v), v.voice_id);
   if (preset) return preset.name + ' · ' + preset.voice;
   const ctrl = controlsFor(v);
   const official = ctrl ? builtinVoiceName(ctrl.protocol, sharedModel(v), v.voice_id, ctrl.base_url || '') : '';

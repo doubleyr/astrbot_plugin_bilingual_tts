@@ -1,7 +1,7 @@
 // Offline with Playwright: CHROMIUM_PATH=/usr/bin/chromium node --test tests/plans-browser.cjs
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { openPanel, defaultRule, ruleTemplate, audioOverrides } = require('./settings-fixture.cjs');
+const { openPanel, defaultRule, ruleTemplate, audioOverrides, accept, cancel } = require('./settings-fixture.cjs');
 
 async function openPlans(t, empty = false, customize = () => {}) {
   const { fresh } = await import('../views/settings/models.js');
@@ -25,25 +25,20 @@ async function openPlans(t, empty = false, customize = () => {}) {
     users: [{ target: '@qq/42', user_id: '42', name: '同事', instance: 'qq' }],
   };
   customize(fixture);
-  return openPanel(t, fixture, config => {
-    window.calls = [];
-    window.AstrBotPluginView = {
-      ready: async () => {},
-      apiGet: async () => structuredClone(config),
+  return openPanel(t, fixture, (config, { saveResult }) => {
+    return {
       apiPost: async (path, body) => {
         if (path !== 'config/save') throw Error(path);
         calls.push(structuredClone(body));
         if (window.delay) await new Promise(resolve => { window.resume = resolve; });
         config.routing.voice_plans = body.voice_plans;
-        return { saved: true, revision: config.revision, access: { enable: true } };
+        return saveResult();
       },
     };
   });
 }
 
 const lastPlans = page => page.evaluate(() => calls.at(-1).voice_plans);
-const accept = '#dialog .action [data-a=ok]';
-const cancel = '#dialog .action [data-a=cancel]';
 const advanced = 'article.open details.plan-advanced > summary';
 
 test('an unrelated plan save preserves legacy GPT-SoVITS voices and the picker allows repair before use', async t => {
@@ -55,7 +50,7 @@ test('an unrelated plan save preserves legacy GPT-SoVITS voices and the picker a
   const page = await openPlans(t, false, data => {
     data.config.custom_tts_models.push({ id: 'gpt', name: '远程服务', protocol: 'gpt_sovits',
       model: 'api_v2', base_url: 'http://tts.internal:9880' });
-    data.audio_profiles.gpt_sovits = { formats: ['wav'], rates: [0], speed: true, cloning: 'instant' };
+    data.audio_profiles.gpt_sovits = { formats: ['wav'], rates: [0], speed: true, cloning: 'instant', transcript: 'optional' };
     data.library = [{ id: legacy[0].sample_id, name: '保留录音', mime: 'audio/wav' }];
     data.routing.voice_presets.push(...legacy);
   });
@@ -322,7 +317,7 @@ test('creating from a voice and duplicating an active plan both require explicit
   const page = await openPlans(t, true);
   await page.click('[data-page=studio]');
   await page.click('[data-op=use]');
-  await page.click('#dialog [data-a=useVoice]');
+  await page.click(accept);
   await page.click('#tab1');
   await page.check('#choices [value=""]');
   await page.click(accept);
@@ -395,7 +390,7 @@ test('clearing the last active target warns about fallback, clearing a draft sta
   const page = await openPlans(t, true);
   await page.click('[data-page=studio]');
   await page.click('[data-op=use]');
-  await page.click('#dialog [data-a=useVoice]');
+  await page.click(accept);
   await page.check('#choices [value=A]');
   await page.click(accept);
   const remove = '[data-a=remove][data-group=personas]';

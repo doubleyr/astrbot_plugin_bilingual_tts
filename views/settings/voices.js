@@ -3,57 +3,80 @@ import { state, viewState } from './store.js';
 import {
   connectionName,
   controlsFor,
-  impactedPlans,
   modelFor,
-  modelUsers,
   needsTone,
   sourceKey,
   serviceLabel,
   voiceUsers,
 } from './models.js';
 import { flushChanges } from './sync.js';
-import { refresh } from './plans.js';
+import { addPlan, controlPlan, refresh } from './plans.js';
 import { editVoice } from './editor.js';
-import { displayVoice } from './studio.js';
-import { endSample } from './player.js';
-import { directories } from './voice-directory.js';
-import { $, confirmRemoval, dialog, esc, icon, optionRow, popup, wave } from './components.js';
-function detachConnection(model, draft) {
-  const affected = modelUsers(model);
-  state.models = state.models.filter((m) => m.id !== model.id);
-  directories.delete('m:' + model.id);
-  draft?.drafts?.delete('m:' + model.id);
-  const targets = [...affected, ...(draft ? [draft] : [])];
-  for (const v of targets) {
-    if (v.active_custom_tts_id !== model.id) continue;
-    v.active_custom_tts_id = '';
-    v.voice_id = '';
-    for (const k of ['sample_id', 'sample_text', 'tone_missing', 'use_default_tone', 'format', 'sample_rate', 'speed', 'volume', 'pitch', 'extra']) delete v[k];
-  }
-  impactedPlans(affected).forEach(refresh);
-  flushChanges();
-}
-function deleteVoice(i, back, after = back) {
+import { status, tuning } from './tone-details.js';
+import { $, action, confirmRemoval, dialog, esc, getPlan, icon, ok, openSet, popup, wave } from './components.js';
+
+function deleteVoice(i, back) {
   const users = voiceUsers(i);
   const remove = () => {
-    state.voices.splice(i, 1);
+    const [removed] = state.voices.splice(i, 1);
     for (const plan of state.plans) {
       if (plan.voice === i) plan.voice = -1;
       else if (plan.voice > i) plan.voice--;
     }
     users.forEach(refresh);
     viewState.desk = null;
-    if (state.test.voice === i) {
-      endSample();
-      state.test.voice = state.voices.length ? 0 : -1;
-    } else if (state.test.voice > i) {
-      state.test.voice--;
-    }
-    displayVoice();
+    if (viewState.initialVoiceId === removed.id) viewState.initialVoiceId = state.voices[0]?.id;
     flushChanges();
   };
-  confirmRemoval('声音', state.voices[i].name, users, remove, back, after);
+  confirmRemoval('声音', state.voices[i].name, users, remove, back);
 }
+
+function assignVoice(plan, index) {
+  if (plan.voice === index) return;
+  plan.voice = index;
+  refresh(plan);
+  flushChanges();
+}
+
+export function openPlan(id, voiceIndex) {
+  const plan = getPlan(id);
+  if (!plan && id !== 'new') return;
+  if (plan && voiceIndex !== undefined) assignVoice(plan, voiceIndex);
+  dialog.close();
+  window.addEventListener('hashchange', () => {
+    if (viewState.page !== 'plans') return;
+    if (!plan) return addPlan(null, voiceIndex);
+    if (!openSet.has(plan.id)) controlPlan(plan);
+    const node = $('#list [data-id="' + plan.id + '"]');
+    node?.querySelector('.fold')?.focus({ preventScroll: true });
+    node?.scrollIntoView({ block: 'start' });
+  }, { once: true });
+  location.hash = '/plans';
+}
+
+export function choosePlan(row) {
+  popup('用于方案', `<div class="plan-picker">
+    <div><strong>${esc(row.name)}</strong><small>${esc([row.service.name, tuning(row)].filter(Boolean).join(' · '))}</small></div>
+    ${state.plans.map(plan =>
+      `<label><input type="radio" name="targetPlan" data-bind="${plan.id}">
+        <span class="fill"><strong>${esc(plan.name)}</strong>
+          <small>当前声音 · ${esc(state.voices[plan.voice]?.name || '未选声音')}</small></span>
+        <small>${status(plan)}</small></label>`).join('')}
+    <label><input type="radio" name="targetPlan" data-bind="new">新建语音方案</label>
+  </div>`, ok('选择方案'));
+  const confirm = dialog.querySelector('[data-a=ok]');
+  confirm.disabled = true;
+  const picker = dialog.querySelector('.plan-picker');
+  picker.onchange = e => {
+    const id = e.target.dataset.bind;
+    const plan = getPlan(id);
+    confirm.disabled = false;
+    confirm.textContent = plan ? (plan.voice === row.index ? '查看方案' : '应用到方案') : '继续新建方案';
+    confirm.onclick = () => openPlan(id, row.index);
+  };
+  if (!state.plans.length) picker.querySelector('input').click();
+}
+
 function chooseSound(p) {
   const selected = p.voice;
   const back = () => chooseSound(p);
@@ -75,7 +98,13 @@ function chooseSound(p) {
      .map((i) => {
        const voice = state.voices[i];
        const sub = controlsFor(voice) ? toneName(voice) : '需选语音服务';
-       return optionRow('voice', i, selected === i, wave(i), voice.name, sub);
+       return `<div class="option-row ${selected === i ? 'selected' : ''}">
+         <button class="option-main" data-voice="${i}" aria-pressed="${selected === i}">
+           ${wave(i)}<span class="option-copy"><strong class="cut">${esc(voice.name)}</strong><small class="cut">${esc(sub)}</small></span>
+         </button>
+         <div class="option-tools">${action('modify', 'pen', '试听与调音 · ' + voice.name)}
+           ${action('removeItem', 'bin', '删除声音「' + voice.name + '」')}</div>
+       </div>`;
      })
      .join('')}</section>`;
   });
@@ -103,17 +132,12 @@ function chooseSound(p) {
     // Legacy GPT-SoVITS voices can still be repaired with the adjacent edit button.
     btn.disabled = controlsFor(voice)?.protocol === 'gpt_sovits' && needsTone(voice);
     btn.onclick = () => {
-      p.voice = n;
-      refresh(p);
-      flushChanges();
+      assignVoice(p, n);
       dialog.close();
     };
-    const edit = row.querySelector('[data-a=modify]');
-    edit.title = '试听与调音 · ' + state.voices[n].name;
-    edit.setAttribute('aria-label', edit.title);
-    edit.onclick = () => editVoice(p, n, null, back);
+    row.querySelector('[data-a=modify]').onclick = () => editVoice(p, n, null, back);
     row.querySelector('[data-a=removeItem]').onclick = () => deleteVoice(n, back);
   });
 }
 
-export { detachConnection, deleteVoice, chooseSound };
+export { deleteVoice, chooseSound };

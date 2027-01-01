@@ -131,14 +131,12 @@ class VoiceLibrary:
                 raise ValueError("音色名称无效")
             name = name.strip()[:80]
         if enabled:
-            db.execute("INSERT OR REPLACE INTO favorites VALUES (?,?,?)", (source, voice, name))
+            db.execute(
+                "INSERT OR REPLACE INTO bookmarks (source,voice,name,origin) VALUES (?,?,?,?)",
+                (source, voice, name, origin if source else ""),
+            )
         else:
-            db.execute("DELETE FROM favorites WHERE source=? AND voice=?", (source, voice))
-
-        if source:
-            db.execute("DELETE FROM favorite_origins WHERE source=? AND voice=?", (source, voice))
-            if enabled and origin:
-                db.execute("INSERT INTO favorite_origins VALUES (?,?,?)", (source, voice, origin))
+            db.execute("DELETE FROM bookmarks WHERE source=? AND voice=?", (source, voice))
 
     def execute(self, req, *, raw_audio=False, favorite_origin="", favorite_origins=None):
         """样本和预设独立于方案保存。索引查询不读取音频。"""
@@ -161,14 +159,9 @@ class VoiceLibrary:
             db.execute("""CREATE TABLE IF NOT EXISTS library (
                 id TEXT PRIMARY KEY, name TEXT, source TEXT, voice TEXT, mime TEXT, audio BLOB
             )""")
-            db.execute("CREATE TABLE IF NOT EXISTS clip_names (id TEXT PRIMARY KEY, stem TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS clip_texts (id TEXT PRIMARY KEY, transcript TEXT)")
-            db.execute("""CREATE TABLE IF NOT EXISTS favorites (
-                source TEXT, voice TEXT, name TEXT, PRIMARY KEY (source,voice)
-            )""")
-            # Keep legacy bookmarks intact. Their original connection is unknown.
-            db.execute("""CREATE TABLE IF NOT EXISTS favorite_origins (
-                source TEXT, voice TEXT, identity TEXT, PRIMARY KEY (source,voice)
+            db.execute("""CREATE TABLE IF NOT EXISTS bookmarks (
+                source TEXT, voice TEXT, name TEXT, origin TEXT, PRIMARY KEY (source,voice)
             )""")
             if action in ("upload", "preset", "rename"):
                 name = req.get("name", "")
@@ -218,33 +211,29 @@ class VoiceLibrary:
                 if not db.execute("UPDATE library SET name=? WHERE id=?", (name, key)).rowcount:
                     raise ValueError("条目不存在，请刷新")
             elif action == "delete":
-                db.execute("DELETE FROM favorites WHERE source='' AND voice=?", (key,))
+                db.execute("DELETE FROM bookmarks WHERE source='' AND voice=?", (key,))
                 db.execute("DELETE FROM library WHERE id=?", (key,))
-                db.execute("DELETE FROM clip_names WHERE id=?", (key,))
                 db.execute("DELETE FROM clip_texts WHERE id=?", (key,))
             elif action != "list":
                 raise ValueError("未知的管理操作")
             rows = db.execute("""SELECT id,name,source,voice,mime,length(audio) AS size,
                               transcript FROM library LEFT JOIN clip_texts USING(id) ORDER BY library.rowid DESC""")
             items = [dict(row) for row in rows]
-            favorites = {}
-            for source, voice, name, origin in db.execute(
-                "SELECT source,voice,name,identity FROM favorites "
-                "LEFT JOIN favorite_origins USING(source,voice) ORDER BY favorites.rowid DESC"
-            ):
-                favorites[source, voice] = name
-                # Connection identities stay server-side, outside the JSON result.
-                if favorite_origins is not None and origin:
-                    favorite_origins[source, voice] = origin
-            # No second preset or duplicate recording. Only a standalone star
-            # needs a label so that an online result survives a restart.
+            # Mark the newest matching preset or recording without duplicating it.
+            stars = {
+                (source, voice): (name, origin)
+                for source, voice, name, origin in db.execute(
+                    "SELECT source,voice,name,origin FROM bookmarks ORDER BY rowid DESC"
+                )
+            }
             for item in items:
                 identity = ("", item["id"]) if item["mime"] else (item["source"], item["voice"])
-                if identity in favorites:
+                if stars.pop(identity, None) is not None:
                     item["favorite"] = True
-                    del favorites[identity]
-            items.extend(
-                dict(source=source, voice=voice, name=name or voice, favorite=True)
-                for (source, voice), name in favorites.items() if source
-            )
+            for (source, voice), (name, origin) in stars.items():
+                if source:
+                    items.append(dict(source=source, voice=voice, name=name or voice, favorite=True))
+                    # Only standalone tones need verification. Never expose origins in JSON.
+                    if favorite_origins is not None and origin:
+                        favorite_origins[source, voice] = origin
             return {"items": items, "id": key}

@@ -1,9 +1,9 @@
 import { state } from './store.js';
-import { builtinVoicesFor } from './presets.js';
+import { builtinIndex } from './presets.js';
 import { toneMetadata } from './tone-metadata.js';
 import {
-  audioValues, cloneProtocol, controlsFor, effectiveProfile, needsTone, playbackVolume,
-  remoteSovits, sharedModel, sourceKey, usesText, voiceUsers,
+  audioValues, controlsFor, effectiveProfile, extraDisabled, needsTone, playbackVolume,
+  remoteSovits, sharedModel, sourceKey, voiceUsers,
 } from './models.js';
 
 // A tone belongs to one service. A recording is a separate library item.
@@ -44,25 +44,25 @@ export function expiredOnlineTone(voice, catalog, directories) {
     !localSource(catalog.byKey.get(toneKey(source, voice.voice_id)));
 }
 
-export function toneServices(entries) {
-  return entries.map(entry => {
-    const ref = serviceRef(entry);
-    const profile = effectiveProfile(ref);
-    return {
-      key: entry.key, name: entry.name, ref, profile,
-      protocol: controlsFor(ref)?.protocol, model: sharedModel(ref),
-      base: entry.model?.base_url || '',
-    };
-  }).filter(s => s.profile);
+export function toneService(entry) {
+  if (!entry) return;
+  const ref = serviceRef(entry);
+  const profile = effectiveProfile(ref);
+  if (!profile) return;
+  return {
+    key: entry.key, name: entry.name, ref, profile,
+    protocol: controlsFor(ref).protocol, model: sharedModel(ref),
+    base: entry.model?.base_url || '',
+  };
 }
 
 export function cloneChoice(clip, service) {
   if (remoteSovits(controlsFor(service?.ref))) return { kind: 'path', label: '需服务端路径' };
   const type = service?.profile.cloning;
   if (type === 'instant') {
-    const protocol = cloneProtocol(service.ref);
-    const required = usesText(protocol);
-    const text = required || protocol === 'gpt_sovits' ? clip.transcript?.trim() || '' : '';
+    const { transcript } = service.profile;
+    const required = transcript === 'required';
+    const text = transcript ? clip.transcript?.trim() || '' : '';
     return {
       kind: required && !text ? 'transcript' : 'instant',
       label: required && !text ? '待填原文' : '即时克隆',
@@ -79,14 +79,13 @@ export function recordingFor(v) {
 }
 
 const savedTones = source => state.library.filter(t => t.source === source && t.voice);
-const referencedTones = source => state.voices.filter(v => sourceKey(v) === source && v.voice_id)
-  .map(v => ({ voice: v.voice_id }));
+const referencedIds = source => state.voices.filter(v => sourceKey(v) === source && v.voice_id).map(v => v.voice_id);
 
 // Keep just the sample links for local tones displaced by a new search.
 // The service directory owns them, so a connection reset drops them too.
 export function retainSamples(source, previous, items) {
   if (!previous) return;
-  const local = new Set([...savedTones(source), ...referencedTones(source)].map(t => t.voice));
+  const local = new Set([...savedTones(source).map(t => t.voice), ...referencedIds(source)]);
   const samples = new Map(previous.samples);
   for (const id of samples.keys()) if (!local.has(id)) samples.delete(id);
   for (const item of [previous.current, ...previous.items]) {
@@ -98,6 +97,47 @@ export function retainSamples(source, previous, items) {
   for (const item of items) samples.delete(item.voice);
   while (samples.size > 128) samples.delete(samples.keys().next().value);
   return samples;
+}
+
+// The editor only needs this service's IDs, names and connection guards.
+// Newer manual presets win over older aliases, built-ins and online results.
+export function serviceTones(service, { items = [], current, origin, samples } = {}) {
+  const { key: source, protocol } = service;
+  const manual = new Map(), stars = new Map();
+  for (const item of savedTones(source)) {
+    if (item.id && !manual.has(item.voice)) manual.set(item.voice, item);
+    if (item.favorite) stars.set(item.voice, item);
+  }
+  const official = builtinIndex(service);
+  const online = new Map(items.map(item => [item.voice, item]));
+  const referenced = new Set(referencedIds(source));
+  const ids = new Set([...manual.keys(), ...official.keys(), ...online.keys(), ...stars.keys(), ...referenced]);
+  // A retained selection remains playable without entering the search results.
+  if (current) ids.add(current.voice);
+  const tones = new Map();
+  for (const id of ids) {
+    const local = manual.get(id), preset = official.get(id), star = stars.get(id);
+    const result = online.get(id);
+    const hit = result || (current?.voice === id ? current : null);
+    if (star && hit) origin?.favorites.add(star);
+    const onlineTone = hit || (star && origin?.favorites.has(star));
+    const independent = local || preset || referenced.has(id);
+    const onlineOrigin = onlineTone && !independent ? origin : undefined;
+    const stale = !!star && !independent && !onlineOrigin;
+    const name = local?.name || preset?.name.split(' · ')[0] || (result || star || hit)?.name || id;
+    const { languages, gender } = toneMetadata(protocol, preset, hit);
+    // Regional restrictions stay visible even on a renamed preset.
+    const note = (preset?.note || preset?.name.split(' · ').slice(1).join(' · ') || '').replace(/\*\*|`/g, '');
+    tones.set(id, {
+      key: toneKey(source, id), name, id, service, preset: local,
+      favorite: !!star, featured: !!preset?.featured, builtin: !!preset, tag: preset?.tag,
+      kind: local ? '自定义' : preset ? '预设音色' : onlineTone ? '在线音色' : '音色 ID',
+      onlineOrigin, staleFavorite: stale, missing: stale, preview: hit ? hit.preview_url : samples?.get(id),
+      info: [preset?.name, preset?.tag, preset?.meta, note, hit?.desc, ...languages, gender].filter(Boolean).join(' '),
+      languages, gender, note,
+    });
+  }
+  return tones;
 }
 
 // Do not retain connection objects with credentials in the searchable index.
@@ -112,54 +152,12 @@ export function buildCatalog(services, remote) {
     byKey.set(tone.key, tone);
   }
   const groups = services.map(service => {
-    const { key: source, protocol, model, base } = service;
-    const { items: online = [], current, samples, origin } = remote.get(source) || {};
-    const onlineById = new Map(online.map(item => [item.voice, item]));
-    const saved = savedTones(source);
-    const builtin = builtinVoicesFor(protocol, model, base);
-    const official = new Map(builtin.map(item => [item.voice, item]));
-    const referenced = referencedTones(source);
-    const stars = new Map(saved.filter(t => t.favorite).map(t => [t.voice, t]));
-    const rows = [...saved.filter(t => t.id || !t.favorite), ...builtin, ...online, ...saved.filter(t => !t.id && t.favorite), ...referenced];
-    // The active tone can still be auditioned without appearing in unrelated results.
-    const retained = current && !onlineById.has(current.voice) ? current : null;
-    if (retained) {
-      onlineById.set(retained.voice, retained);
-      rows.push(retained);
+    const group = Array.from(serviceTones(service, remote.get(service.key)).values());
+    for (const tone of group) {
+      tone.family = [];
+      byKey.set(tone.key, tone);
     }
-    const items = [];
-    for (const item of rows) {
-      const id = item.voice;
-      const key = toneKey(source, id);
-      if (!id || byKey.has(key)) continue;
-      const local = item.source === source && (item.id || !item.favorite);
-      const preset = official.get(id);
-      const hit = onlineById.get(id);
-      // A new search can confirm a star on this connection. Keep that
-      // check even if a later query no longer includes the same ID.
-      const star = stars.get(id);
-      if (star && hit) origin?.favorites?.add(star);
-      const onlineTone = hit || (star && origin?.favorites?.has(star));
-      const name = item.builtin ? item.name.split(' · ')[0] : item.name || hit?.name || id;
-      const { languages, gender } = toneMetadata(protocol, preset, hit);
-      // Keep model/region restrictions visible even when the user has renamed a preset.
-      // Descriptive text is searchable but never used to infer filter labels.
-      const note = (preset?.note || preset?.name.split(' · ').slice(1).join(' · ') || '')
-        .replace(/\*\*|`/g, '');
-      const tone = {
-        key, name, id, service,
-        favorite: !!star, featured: !!preset?.featured, builtin: !!preset, tag: preset?.tag,
-        kind: local ? '自定义' : preset ? '预设音色' : onlineTone ? '在线音色' : '音色 ID',
-        preset: local ? item : null, family: [],
-        onlineOrigin: onlineTone && !preset && !local ? origin : undefined,
-        preview: hit ? hit.preview_url : samples?.get(id),
-        info: [preset?.name, preset?.tag, preset?.meta, note, hit?.desc, ...languages, gender].filter(Boolean).join(' '),
-        languages, gender, note,
-      };
-      byKey.set(key, tone);
-      if (item !== retained) items.push(tone);
-    }
-    return items;
+    return group;
   });
 
   // Interleave providers so a large built-in catalog doesn't bury smaller ones.
@@ -188,27 +186,18 @@ export function buildCatalog(services, remote) {
       key: v.id, name: v.name, service, voice: v, index, users: voiceUsers(index),
       missing: !service || needsTone(v), tone: recording || preset,
     };
-    if (preset) {
-      preset.family.push(row);
-      // A saved voice is an independent local source for this ID.
-      preset.onlineOrigin = undefined;
-    }
+    preset?.family.push(row);
     recording?.family.push(row);
     return row;
   }).reverse();
   // Same-name items need a visible identifier even where the ID column is hidden.
   const names = new Map();
   for (const row of byKey.values()) {
-    if (row.favorite && row.service && !localSource(row) && !row.onlineOrigin) {
-      row.staleFavorite = true;
-      row.missing = true;
-    }
     const key = toneKey(row.service?.key || row.preset?.source || '', row.name);
     const previous = names.get(key);
     if (previous) previous.duplicate = row.duplicate = true;
     else names.set(key, row);
   }
-  const all = [...tones, ...recordings];
   const custom = [...recordings, ...tones.filter(t => t.preset || (t.family.length && !t.featured && (!t.builtin || t.service?.discoverable)))];
   // Providers without a directory need a place for their remaining built-ins.
   // Keep the curated choices first without promoting manual or remote IDs.
@@ -216,8 +205,8 @@ export function buildCatalog(services, remote) {
   for (const tone of tones)
     if (tone.builtin && !tone.featured && tone.service.discoverable === false) featured.push(tone);
   return {
-    tones: all, custom, featured, voices, byKey,
-    favorites: all.filter(t => t.favorite),
+    custom, featured, voices, byKey,
+    favorites: [...tones, ...recordings].filter(t => t.favorite),
   };
 }
 
@@ -258,13 +247,4 @@ export function restoredOptions(saved, take) {
     changes.extra = extra;
   }
   return changes;
-}
-
-export function extraDisabled(spec, profile, model, format) {
-  const id = model.trim().toLowerCase();
-  return !!((spec.non_qwen3 && profile.qwen_multimodal) ||
-    (spec.only_models && !spec.only_models.includes(id)) ||
-    (spec.only_prefixes && !spec.only_prefixes.some(prefix => id.startsWith(prefix))) ||
-    spec.exclude_prefixes?.some(prefix => id.startsWith(prefix)) ||
-    (spec.only_format && format !== spec.only_format));
 }

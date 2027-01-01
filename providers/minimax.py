@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import uuid
 from typing import Any
 
@@ -12,28 +11,10 @@ from .common import Encoded, SpeechInput, encode_json, response_object
 BASE_URL = "https://api.minimaxi.com/v1"
 PATH = "/t2a_v2"
 DISPLAY_NAME = "MiniMax T2A v2"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = False
-SUPPORTS_PITCH = True
 
 
-def supports_sample(model: str) -> bool:
-    return False
-
-
-def ping_params(model_cfg: dict[str, Any]) -> tuple[str, dict[str, str], bytes]:
-    base = str(model_cfg.get("base_url") or "https://api.minimaxi.com/v1").strip().rstrip("/")
-    if "://" not in base:
-        base = f"https://{base}"
-    if not base.lower().startswith(("http://", "https://")):
-        raise ValueError("MiniMax 接口地址仅支持 http:// 或 https://")
-    if base.endswith("/t2a_v2"):
-        probe_url = base[: -len("/t2a_v2")] + "/get_voice"
-    elif base.endswith("/v1"):
-        probe_url = f"{base}/get_voice"
-    else:
-        probe_url = f"{base}/v1/get_voice"
-    api_key = str(model_cfg.get("api_key") or "").strip()
+def voice_catalog(endpoint: str, api_key: str) -> tuple[str, dict[str, str]]:
+    api_key = str(api_key or "").strip()
     if not api_key:
         raise ValueError("MiniMax 需要填写 API Key")
     headers = {
@@ -41,8 +22,7 @@ def ping_params(model_cfg: dict[str, Any]) -> tuple[str, dict[str, str], bytes]:
         "Authorization": f"Bearer {api_key}",
         "User-Agent": f"AstrBot-BetterTTS/{PLUGIN_VERSION}",
     }
-    payload = json.dumps({"voice_type": "all"}).encode("utf-8")
-    return probe_url, headers, payload
+    return endpoint.removesuffix(PATH) + "/get_voice", headers
 
 
 def check_status(data: dict, *, required=False):
@@ -56,49 +36,30 @@ def check_status(data: dict, *, required=False):
         raise ValueError(f"MiniMax 请求失败（状态码 {status}），请检查服务权限和参数")
 
 
-def ping_result(data: dict[str, Any]) -> dict[str, Any]:
-    check_status(data, required=True)
-    sys_cnt = len(data.get("system_voice") or [])
-    clone_cnt = len(data.get("voice_cloning") or [])
-    return {"detail": f"可用音色：系统 {sys_cnt} 个 / 克隆 {clone_cnt} 个"}
-
-
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
-    text = req.text
-    volume = req.volume
-    speed = req.speed
-    voice_id = req.voice
-    model_name = req.model
-    fmt = req.format
-    out_ext = fmt
-    mm_fmt = fmt if fmt in ("mp3", "wav", "flac") else "mp3"
-    out_ext = mm_fmt
-    mm_speed = round(max(0.5, min(2.0, speed)), 2)
-    # 物理分贝换算：dB (-20..20) -> 线性倍率 (0.1..10.0)
-    mm_vol = round(max(0.1, min(10.0, 10.0 ** (volume / 20.0))), 2)
     voice_setting: dict[str, Any] = {
-        "voice_id": voice_id or "female-shaonv",
-        "speed": mm_speed,
-        "vol": mm_vol,
+        "voice_id": req.voice or "female-shaonv",
+        "speed": req.speed,
+        "vol": round(req.linear_gain, 2),
         "pitch": req.pitch,
     }
     audio_setting: dict[str, Any] = {
-        "format": mm_fmt,
-        "sample_rate": req.sample_rate or 32000,
+        "format": req.format,
+        "sample_rate": req.sample_rate,
         "channel": 1,
     }
-    if mm_fmt == "mp3":
+    if req.format == "mp3":
         audio_setting["bitrate"] = 128000
     body = {
-        "model": model_name or "speech-2.8-hd",
-        "text": text,
+        "model": req.model or "speech-2.8-hd",
+        "text": req.text,
         "stream": False,
         "voice_setting": voice_setting,
         "audio_setting": audio_setting,
         "language_boost": "auto",
         "output_format": "hex",
     }
-    return encode_json(body, out_ext)
+    return encode_json(body, req.format)
 
 
 def decode(raw_resp: bytes, wire_format: str):

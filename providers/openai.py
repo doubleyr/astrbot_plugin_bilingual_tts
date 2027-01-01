@@ -10,45 +10,27 @@ from .common import Encoded, SpeechInput, encode_json, raw_audio
 BASE_URL = "https://api.openai.com/v1"
 PATH = "/audio/speech"
 DISPLAY_NAME = "OpenAI 兼容直连"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = True
-SUPPORTS_PITCH = False
 COSYVOICE_PATTERN = re.compile("^" + re.escape(COSYVOICE_MODEL) + "$", re.I)
 
 
-def supports_sample(model: str) -> bool:
-    return COSYVOICE_PATTERN.fullmatch(model.strip()) is not None
-
-
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
-    cosy = supports_sample(req.model)
-    text = req.text
-    transcript = req.transcript
-    speed = req.speed
-    voice_id = req.voice
-    model_name = req.model
-    fmt = req.format
-    out_ext = fmt
-    if fmt not in ("mp3", "wav", "opus", "flac"):
-        fmt = "mp3"
-        out_ext = "mp3"
     body = {
-        "model": model_name or "tts-1",
-        "input": text,
-        "voice": {"id": voice_id} if voice_id.startswith("voice_") else voice_id or "alloy",
-        "response_format": fmt,
-        "speed": speed,
+        "model": req.model or "tts-1",
+        "input": req.text,
+        "voice": {"id": req.voice} if req.voice.startswith("voice_") else req.voice or "alloy",
+        "response_format": req.format,
+        "speed": req.speed,
     }
-    if cosy:
+    if COSYVOICE_PATTERN.fullmatch(req.model.strip()):
         if req.sample:
             sample = req.sample()
             body.pop("voice")
             body["references"] = [
-                {"audio": f"data:{sample['mime']};base64,{sample['audio']}", "text": transcript}
+                {"audio": f"data:{sample['mime']};base64,{sample['audio']}", "text": req.transcript}
             ]
-        elif not voice_id:
+        elif not req.voice:
             body.pop("voice")
-    return encode_json(body, out_ext)
+    return encode_json(body, req.format)
 
 
 decode = raw_audio

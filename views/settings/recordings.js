@@ -1,9 +1,9 @@
 import { describeClip } from './analysis.js';
 import { bounded, bridge } from './bridge.js';
 import { esc, icon, message, opt } from './components.js';
-import { cloneProtocol, effectiveProfile, modelFor, providerFor, sharedModel, sourceKey } from './models.js';
+import { controlsFor, effectiveProfile, modelFor, providerFor, sharedModel, sourceKey } from './models.js';
 import { state, viewState } from './store.js';
-import { toneAction } from './tone-action.js';
+import { returnedVoiceId, toneAction } from './tone-action.js';
 
 const accept = '.mp3,.wav,audio/mpeg,audio/wav';
 const validFile = file => file && /\.(mp3|wav)$/i.test(file.name) && file.size > 0 && file.size <= 4194304;
@@ -48,6 +48,20 @@ function encode(file) {
     reader.onerror = () => reject(Error('录音读取失败，请重新选择文件。'));
     reader.readAsDataURL(file);
   });
+}
+
+export function bindRecordingDrop(target, select) {
+  target.ondragover = e => {
+    e.preventDefault();
+    target.classList.add('over');
+  };
+  target.ondragleave = () => target.classList.remove('over');
+  target.ondrop = e => {
+    e.preventDefault();
+    target.classList.remove('over');
+    const file = e.dataTransfer.files[0];
+    if (file) select(file);
+  };
 }
 
 export function importRecording({ services, source, file, uploaded }) {
@@ -102,16 +116,7 @@ export function importRecording({ services, source, file, uploaded }) {
     stage(input.files[0]);
     input.value = '';
   };
-  pick.ondragover = e => {
-    e.preventDefault();
-    pick.classList.add('over');
-  };
-  pick.ondragleave = () => pick.classList.remove('over');
-  pick.ondrop = e => {
-    e.preventDefault();
-    pick.classList.remove('over');
-    stage(e.dataTransfer.files[0]);
-  };
+  bindRecordingDrop(pick, stage);
   stage(file);
   submit.onclick = async () => {
     if (!validFile(selected)) return;
@@ -175,10 +180,8 @@ function inspectRecording({ box, q }, clip, protocol) {
   };
 }
 
-export function editTranscript({ row, source }) {
-  const { clip } = row;
-  const service = row.bindings.find(b => b.service.key === source)?.service;
-  const protocol = service && cloneProtocol(service.ref);
+export function editTranscript({ clip, service }) {
+  const protocol = service?.protocol === 'openai' && service.profile.cloning === 'instant' ? 'cosy' : service?.protocol;
   const action = toneAction({
     title: '录音原文', className: 'recording-action', confirm: '保存原文', onDismiss: dismissRecording,
     content: `${recordingInfo(clip, protocol)}
@@ -261,7 +264,7 @@ export function createClone({ row, source, service, choose }) {
   const target = { source, id: clip.id, target_model: model };
   if (hosted) target.host_revision = providerFor(ref)?.revision;
   const changed = () => sourceKey(ref) !== source || sharedModel(ref) !== model ||
-    cloneProtocol(ref) !== protocol || effectiveProfile(ref)?.cloning !== 'cloud' ||
+    controlsFor(ref)?.protocol !== protocol || effectiveProfile(ref)?.cloning !== 'cloud' ||
     (hosted ? providerFor(ref)?.revision !== target.host_revision : (modelFor(ref)?.base_url || '') !== base);
   let destination = 'AstrBot 托管';
   if (!hosted) {
@@ -320,12 +323,7 @@ export function createClone({ row, source, service, choose }) {
       note.textContent = stale ? '服务已变更，未选用返回的音色。请先复制原服务返回的 ID。'
         : result.pending ? '已提交创建，请复制 ID，稍后到服务后台确认就绪。请勿重复创建。'
         : '云端创建成功，但本地未保存。请复制 ID，稍后手动添加。';
-      const id = document.createElement('input');
-      id.readOnly = true;
-      id.setAttribute('aria-label', result.pending ? '待确认的音色 ID' : '云端返回的音色 ID');
-      id.value = result.voice;
-      id.onclick = () => id.select();
-      q('.dialog-body').replaceChildren(note, id);
+      q('.dialog-body').replaceChildren(note, returnedVoiceId(result));
     }, async () => {
       await checkLength(await readRecording(target), protocol);
       if (protocol === 'openai' && !body.consent) {

@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { openSettings } = require('./settings-fixture.cjs');
 
-function fixture(config) {
+function fixture(config, { wav }) {
   let now = Date.now();
   Date.now = () => now;
   window.advance = ms => { now += ms; };
@@ -12,20 +12,15 @@ function fixture(config) {
     document.dispatchEvent(new Event('visibilitychange'));
   };
   window.items = config.library;
-  window.calls = [];
-  // Only explicit play actions get twelve seconds of silent WAV.
-  const audio = () => btoa(atob('UklGRiTuAgBXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQDuAgA=') + '\0'.repeat(192000));
-  window.AstrBotPluginView = {
-    ready: async () => {},
-    apiGet: async () => structuredClone(config),
+  return {
     apiPost: async (endpoint, body) => {
       calls.push({ endpoint, body: structuredClone(body) });
       if (endpoint === 'tts/preview') {
         await new Promise(resolve => { window.finishPreview = resolve; });
-        return { audio_base64: audio(), mime: 'audio/wav' };
+        return { audio_base64: wav(true), mime: 'audio/wav' };
       }
       if (endpoint !== 'library') throw Error(endpoint);
-      if (body.action === 'read') return { audio: audio(), mime: 'audio/wav' };
+      if (body.action === 'read') return { audio: wav(true), mime: 'audio/wav' };
       if (body.action === 'list') {
         const snapshot = structuredClone(items);
         if (window.holdList) await new Promise(resolve => { window.finishList = resolve; });
@@ -48,7 +43,7 @@ async function library(t, withHost = false) {
     if (withHost) config.tts_providers = [
       { id: 'host', label: '托管', protocol: 'fish_audio', model: 's1', revision: 'A' },
     ];
-    config.audio_profiles.fish_audio = { formats: ['mp3'], rates: [0], cloning: 'instant' };
+    config.audio_profiles.fish_audio = { formats: ['mp3'], rates: [0], cloning: 'instant', transcript: 'required' };
     config.library = [
       { id: 'one', source: 'm:direct', voice: 'a', name: '原音色' },
       { id: 'clip', mime: 'audio/wav', name: '原录音', transcript: '原文' },
@@ -104,7 +99,7 @@ test('cross-tab favorites use only matching connections and notice revision-only
     items.unshift(
       { source: 'm:direct', voice: 'private', name: '直连收藏', favorite: true, favorite_revision: 'plans' },
       { source: 'p:host', voice: 'private', name: '托管收藏', favorite: true, favorite_revision: 'A' },
-      { source: 'p:host', voice: 'legacy', name: '旧版收藏', favorite: true, favorite_stale: true },
+      { source: 'p:host', voice: 'revoked', name: '连接已失效的收藏', favorite: true, favorite_stale: true },
     );
     visibility(60_000);
   });
@@ -112,7 +107,7 @@ test('cross-tab favorites use only matching connections and notice revision-only
     await page.click(`.tone-pick:has-text("${name}")`);
     assert.equal(await page.locator('#toneDetail :is(#scriptPlay, [data-op=edit]):enabled').count(), 0);
   }
-  await checkBlocked('旧版收藏');
+  await checkBlocked('连接已失效的收藏');
   for (const name of ['直连收藏', '托管收藏']) {
     await page.click(`.tone-pick:has-text("${name}")`);
     assert.ok(await page.isVisible('#toneDetail .tone-info [data-op=edit]:enabled'));

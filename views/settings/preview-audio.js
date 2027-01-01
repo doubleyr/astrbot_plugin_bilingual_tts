@@ -1,5 +1,7 @@
 import { bounded, bridge } from './bridge.js';
-import { audioValues, effectiveProfile, modelFor, playbackVolume, providerFor, serviceProfile, sourceKey } from './models.js';
+import {
+  audioValues, effectiveProfile, modelFor, playbackVolume, providerFor, serviceLabel, serviceProfile, sourceKey,
+} from './models.js';
 import { state, syncState } from './store.js';
 import { onlineOriginFor } from './tones.js';
 import { directories, liveHostedProvider, OnlineToneExpired } from './voice-directory.js';
@@ -26,7 +28,7 @@ export async function hostedPreviewVoice(voice) {
 }
 
 // Both preview surfaces send only the service and fixed voice settings.
-export function previewPayload(v, text) {
+function previewPayload(v, text) {
   const model = modelFor(v);
   const profile = model?.protocol && serviceProfile(model.protocol, model.model);
   const options = {
@@ -53,29 +55,6 @@ function localPayload(draft, row) {
   return previewPayload(host ? {
     ...draft, model_id: state.hostModels.get(host.id) || host.model, host_revision: host.revision,
   } : draft, spoken(row));
-}
-
-// Direct discovery and synthesis share the page's confirmed configuration.
-// Only the host can change independently and needs a separate live lookup.
-export async function requestPreview(draft, line, { valid, force, replayOnly, makeTake }) {
-  if (!valid()) return;
-  let body = localPayload(draft, line);
-  let localKey;
-  if (draft.tts_provider_id && !replayOnly) {
-    localKey = requestKey(body);
-    const voice = await hostedPreviewVoice(draft);
-    if (!valid()) return;
-    body = previewPayload(voice, body.text);
-  } else if (body.custom_tts_model && !replayOnly) {
-    const origin = onlineOriginFor(draft);
-    if (origin) {
-      if (origin !== directories.get(sourceKey(draft))?.origin || !syncState.revision?.body)
-        throw new OnlineToneExpired('设置已变更');
-      body.config_revision = syncState.revision.body;
-    }
-  }
-  const audio = await previewAudio(line, body, { valid, force, replayOnly, localKey, makeTake });
-  if (valid()) return audio;
 }
 
 export function previewError(err) {
@@ -109,7 +88,7 @@ function cancelRequests(row, service) {
 
 function release(take) {
   identities.delete(take);
-  if (take.url) URL.revokeObjectURL(take.url);
+  URL.revokeObjectURL(take.url);
 }
 
 export function clearPreviewHistory(row) {
@@ -156,24 +135,39 @@ function localRecording(row, key) {
   });
 }
 
-function audioBytes(take) {
-  if (take.clip) return take.clip.blob.size;
-  const data = take.audio_base64;
-  return Math.floor(data.length * 3 / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
+export function makeClip(res, voice, language) {
+  const mime = (res.mime || 'audio/wav').split(';')[0].toLowerCase();
+  const ext = {
+    'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/mp4': 'm4a', 'audio/aac': 'aac',
+    'audio/flac': 'flac', 'audio/ogg': 'ogg', 'audio/opus': 'opus', 'audio/webm': 'webm',
+  }[mime] || 'wav';
+  const binary = atob(res.audio_base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  const stem = (voice.name || '试听').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
+  return { blob: new Blob([bytes], { type: mime }), name: `${stem}-${language}.${ext}` };
+}
+
+function makeTake(audio, line, draft) {
+  const { language } = line;
+  const clip = makeClip(audio, draft, language);
+  if (clip.blob.size > maxBytes) throw Error('音频过大，请缩短试听台词。');
+  return {
+    clip, url: URL.createObjectURL(clip.blob), voice: draft, service: serviceLabel(draft), language,
+    summary: [language, draft.speed && draft.speed + '×', draft.volume && draft.volume + ' dB',
+      draft.pitch && '音调 ' + draft.pitch].filter(Boolean).join(' · '),
+    text: spoken(line), script: line.text,
+  };
 }
 
 function retain(takes, take, identity) {
-  if (audioBytes(take) > maxBytes) {
-    release(take);
-    throw Error('音频过大，请缩短试听台词。');
-  }
   const previous = takes.findIndex(item => identities.get(item)?.key === identity.key);
   if (previous >= 0) release(takes.splice(previous, 1)[0]);
   identities.set(take, identity);
   takes.unshift(take);
   let bytes = 0;
   const overflow = takes.findIndex((item, i) => {
-    bytes += audioBytes(item);
+    bytes += item.clip.blob.size;
     return i >= maxPreviewTakes || bytes > maxBytes;
   });
   if (overflow >= 0) takes.splice(overflow).forEach(release);
@@ -183,14 +177,34 @@ export function canReplay(voice, row) {
   if (!modelFor(voice) && !providerFor(voice)) return false;
   return !!localRecording(row, requestKey(localPayload(voice, row)));
 }
-export async function previewAudio(row, body, { force, replayOnly, localKey, valid, makeTake } = {}) {
-  const key = requestKey(body);
+
+export async function requestPreview(draft, row, { valid, force, replayOnly }) {
+  if (!valid()) return;
+  let body = localPayload(draft, row);
   // A stale replay click must never turn into a billable synthesis.
   if (replayOnly) {
-    const audio = localRecording(row, key);
-    if (!audio) throw Error('回放已失效，请确认后再合成。');
-    return audio;
+    const take = localRecording(row, requestKey(body));
+    if (!take) throw Error('回放已失效，请确认后再合成。');
+    return take;
   }
+
+  // Direct discovery and synthesis share the page's confirmed configuration.
+  // Only the host can change independently and needs a separate live lookup.
+  let localKey;
+  if (draft.tts_provider_id) {
+    localKey = requestKey(body);
+    const voice = await hostedPreviewVoice(draft);
+    if (!valid()) return;
+    body = previewPayload(voice, body.text);
+  } else if (body.custom_tts_model) {
+    const origin = onlineOriginFor(draft);
+    if (origin) {
+      if (origin !== directories.get(sourceKey(draft))?.origin || !syncState.revision?.body)
+        throw new OnlineToneExpired('设置已变更');
+      body.config_revision = syncState.revision.body;
+    }
+  }
+  const key = requestKey(body);
   const takes = row.takes ??= [];
   // Only explicit playback can reuse unversioned hosted audio.
   const cacheable = !body.tts_provider_id || !!body.voice_options?.host_revision;
@@ -214,13 +228,13 @@ export async function previewAudio(row, body, { force, replayOnly, localKey, val
   try {
     const result = await entry.request;
     if (entry.invalidated) throw Error('语音服务已更改，请重新试听。');
-    if (valid && !valid()) return;
+    if (!valid()) return;
     if (entry.take) return entry.take;
     if (result?.conflict) throw new OnlineToneExpired('设置已变更');
     if (!result?.audio_base64)
       throw Error(result?.error?.message || result?.message || result?.error || '未收到音频，请检查服务响应。');
     // Only replace a playable take after the new request and conversion succeed.
-    const take = makeTake ? makeTake(result) : result;
+    const take = makeTake(result, row, draft);
     retain(takes, take, { key, localKey, service: entry.service });
     entry.take = take;
     return take;

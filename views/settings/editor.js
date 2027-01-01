@@ -2,6 +2,7 @@ import { impact } from './bindings.js';
 import {
   $,
   action,
+  backdropClick,
   confirmRemoval,
   dialog,
   errorBox,
@@ -19,8 +20,6 @@ import {
   audioValues,
   controlsFor,
   effectiveProfile,
-  cloneProtocol,
-  usesText,
   modelFor,
   modelUsers,
   needsTone,
@@ -28,28 +27,25 @@ import {
   protocols,
   providerFor,
   remoteSovits,
-  sharedModel,
   sourceKey,
   uid,
   voiceUsers,
-  volumeRange,
 } from './models.js';
 import { isStudio, state, syncState, viewState } from './store.js';
 import { flushChanges } from './sync.js';
 import { refresh } from './plans.js';
-import { guardVoice, selectSavedVoice } from './studio.js';
+import { tabs } from './tone-filters.js';
 import { mountAudition } from './audition.js';
 import {
-  cloneChoice, extraDisabled, onlineOriginFor, recordingFor, rememberOnlineOrigin, serviceRef, toneKey, toneServices,
+  cloneChoice, onlineOriginFor, recordingFor, rememberOnlineOrigin, serviceRef, toneKey, toneService,
 } from './tones.js';
 import { directories, discardOnlineDirectory, liveHostedProvider, OnlineToneExpired } from './voice-directory.js';
 import { bindToneInput, toneInput } from './tone-input.js';
 import { endSample } from './player.js';
-import { detachConnection } from './voices.js';
 import { audioFields, bindAudio } from './audio.js';
 import { bindTuning, tuningFields } from './tuning.js';
 import { createClone, importRecording } from './recordings.js';
-import { editHost, editModel, openConnectionPicker, serviceEntries, serviceInfo } from './connections.js';
+import { detachConnection, editHost, editModel, openConnectionPicker, serviceEntries, serviceInfo } from './connections.js';
 
 // A blank voice needs a service before we can offer tone sources or a player.
 // Leave imported voices, repairs and existing drafts in the full editor.
@@ -86,6 +82,38 @@ function startVoice(connections, draft, resume, back) {
   });
 }
 
+function normNum(val, def) {
+  if (val === '' || val == null) return String(def);
+  const n = Number(val);
+  return Number.isFinite(n) ? String(n) : String(val);
+}
+
+function normExtra(ex) {
+  if (!ex || typeof ex !== 'object') return {};
+  const keys = Object.keys(ex).filter((k) => ex[k] !== '' && ex[k] !== undefined).sort();
+  const res = {};
+  for (const k of keys) res[k] = typeof ex[k] === 'string' ? ex[k].trim() : ex[k];
+  return res;
+}
+
+function signature(o) {
+  const caps = effectiveProfile(o);
+  return JSON.stringify([
+    String(o.name ?? '').trim(),
+    sourceKey(o),
+    !!o.tone_missing,
+    !!o.use_default_tone,
+    String(o.voice_id ?? '').trim(),
+    o.sample_id || '',
+    o.sample_text || '',
+    audioValues(caps, o),
+    caps?.speed ? normNum(o.speed, 1) : '',
+    caps?.volume ? normNum(o.volume, 0) : '',
+    caps?.pitch ? normNum(o.pitch, 0) : '',
+    normExtra(o.extra),
+  ]);
+}
+
 function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origins = new Map() } = {}) {
   const inLibrary = isStudio(viewState.page);
   const root = dialog;
@@ -96,13 +124,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
   const original = state.voices[i];
   const users = original ? voiceUsers(i) : [];
 
-  const profile = effectiveProfile(v);
-  const min = profile?.speed_min ?? 0.25;
-  const max = profile?.speed_max ?? 2;
-  const volumeSupported = !!profile?.volume;
-  const [volumeMin, volumeMax] = volumeRange(profile);
   const current = sourceKey(v);
-  const needsText = usesText(cloneProtocol(v));
   const missing = current && !controls;
   const connections = serviceEntries();
   const resume = (d) => editVoice(p, i, d, back, { copy, sources, origins });
@@ -110,6 +132,9 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
   const count = state.voices.filter((o) => sourceKey(o) === current).length;
   const host = providerFor(v);
   const currentObj = connections.find((o) => o.key === current);
+  const service = controls && toneService(currentObj);
+  const profile = service?.profile;
+  const needsText = profile?.transcript === 'required';
   const currentLabel = missing
     ? m ? m.name + '（需重选协议）' : (v.tts_provider_id || '原服务') + '（未找到）'
     : currentObj?.name || (connections.length ? '请选择语音服务' : '添加语音服务');
@@ -123,52 +148,15 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
     ${icon('down')}
    </button>
   </div>
-  <small>${missing ? (m ? '原协议暂不支持，点右侧编辑重选协议或换服务。' : '请重选语音服务') : current ? '模型 · ' + esc(sharedModel(v) || '默认') + (count ? ' · ' + count + ' 个声音共用' : '') + (host ? ' · AstrBot 托管' : '') : '请选择或添加语音服务。'}</small>
+  <small>${missing ? (m ? '原协议暂不支持，点右侧编辑重选协议或换服务。' : '请重选语音服务') : current ? '模型 · ' + esc(service.model || '默认') + (count ? ' · ' + count + ' 个声音共用' : '') + (host ? ' · AstrBot 托管' : '') : '请选择或添加语音服务。'}</small>
  </div>`;
 
   const tunable = profile?.speed || profile?.volume || profile?.pitch;
   const extraSchema = controls ? state.extraSchemas?.[controls.protocol] || [] : [];
-  const activeFmt = audioValues(profile, v)?.format || '';
-  const unsupported = (spec, fmt) => extraDisabled(spec, profile, sharedModel(v), fmt);
-  const vExtra = v.extra && typeof v.extra === 'object' ? v.extra : {};
-  const renderExtraField = (spec) => {
-    const dis = unsupported(spec, activeFmt);
-    const val = vExtra[spec.key] ?? '';
-    const id = 'extra-' + spec.key;
-    const fmtAttr = spec.only_format ? ` data-only-format="${esc(spec.only_format)}"` : '';
-    const head = `<div class="param-head"><div class="gather"><label for="${id}">${esc(spec.label)}</label><small class="extra-dis-tag"${dis ? '' : ' hidden'}>不支持</small></div></div>`;
-    let ctrl = '';
-    if (spec.type === 'bool') {
-      const sv = val === true ? 'true' : val === false ? 'false' : '';
-      ctrl = `<div class="select-wrap"><select id="${id}" data-extra="${esc(spec.key)}" data-extra-type="bool" ${dis ? 'disabled' : ''}>${opt('', '默认', sv === '')}${opt('true', '开启', sv === 'true')}${opt('false', '关闭', sv === 'false')}</select>${icon('down')}</div>`;
-    } else if (spec.type === 'select') {
-      ctrl = `<div class="select-wrap"><select id="${id}" data-extra="${esc(spec.key)}" data-extra-type="select" ${dis ? 'disabled' : ''}>${(spec.options || []).map(([ov, ol]) => opt(ov, ol, String(val) === ov)).join('')}</select>${icon('down')}</div>`;
-    } else if (spec.type === 'textarea') {
-      ctrl = `<textarea id="${id}" rows="2" maxlength="${spec.max_len || 1000}" data-extra="${esc(spec.key)}" data-extra-type="text" placeholder="${esc(spec.placeholder || '')}" ${dis ? 'disabled' : ''}>${esc(val)}</textarea>`;
-    } else if (spec.type === 'int' || spec.type === 'float') {
-      ctrl = `<input id="${id}" type="number" data-extra="${esc(spec.key)}" data-extra-type="${spec.type}" ${spec.min != null ? `min="${spec.min}"` : ''} ${spec.max != null ? `max="${spec.max}"` : ''} step="${spec.step ?? (spec.type === 'int' ? '1' : '0.01')}" placeholder="${esc(spec.placeholder || '')}" value="${esc(val)}" ${dis ? 'disabled' : ''}>`;
-    } else {
-      ctrl = `<input id="${id}" type="text" maxlength="${spec.max_len || 500}" data-extra="${esc(spec.key)}" data-extra-type="text" placeholder="${esc(spec.placeholder || '')}" value="${esc(val)}" ${dis ? 'disabled' : ''}>`;
-    }
-    return `<div class="field extra-field${spec.type === 'textarea' || spec.full ? ' full' : ''}" aria-disabled="${dis}"${fmtAttr}>${head}${ctrl}${spec.hint ? `<small>${esc(spec.hint)}</small>` : ''}</div>`;
-  };
-  const extraSection = extraSchema.length
-    ? `<div class="protocol-options"><div class="gather"><strong>${esc(protocols[controls.protocol] || controls.protocol)} 参数</strong>
-      <small class="extra-badge"></small></div>
-      <div class="extra-grid">${extraSchema.map(renderExtraField).join('')}</div></div>`
-    : '';
-  const params = controls
-    ? `<div id="direct">
-  ${tunable ? tuningFields(profile, v) : '<small>当前模型不可调语速、音量、音调。</small>'}
-  <details class="extra-params voice-advanced">
-    <summary>音频格式${extraSection ? '与高级设置' : ''}<small></small>${icon('down')}</summary>
-    <div class="voice-options-extra">
-     ${audioFields(profile, v)}
-     ${extraSection}
-    </div>
-  </details>
- </div>`
-    : '';
+  const params = controls ? `<div id="direct">
+    ${tunable ? tuningFields(profile, v) : '<small>当前模型不可调语速、音量、音调。</small>'}
+    ${audioFields(service, v, extraSchema)}
+  </div>` : '<small>选择服务后可设置音频参数。</small>';
   const showOrigin = !!original || copy;
   const supportsClips = ['instant', 'cloud'].includes(profile?.cloning);
   const modeSelector = `<div class="segments" id="toneMode" role="group" aria-label="音色来源" ${supportsClips ? '' : 'hidden'}>
@@ -212,14 +200,14 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
         ${icon('sliders')}调音与试听${icon('up')}</button>` : ''}
       ${tunable ? '<button type="button" class="link" id="resetTuning" data-reset-tuning title="仅恢复语速、音量和音调">' + icon('reset') + '恢复默认</button>' : ''}
     </div>
-    ${params || '<small>选择服务后可设置音频参数。</small>'}
+    ${params}
     <div class="listen-editor"></div></section>`;
   popup(
     copy ? '复制声音' : original ? '编辑声音' : '添加声音',
     `<div class="studio-page">${fields}</div>` + errorBox,
     `<small class="voice-save-note">${icon('shield')}<span><span id="voiceState"></span>保存后同步到 AstrBot</span></small>` +
       ok(original ? '保存修改' : p ? '保存并选用' : '保存声音'),
-    inLibrary ? () => guardVoice(() => dialog.close()) : back
+    inLibrary ? () => closeVoiceEditor(i == null, commit) : back
   );
   const nameField = $('#voice-name');
   const saveButton = dialog.querySelector('[data-a=ok]');
@@ -235,25 +223,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
       dialog.close();
     };
   }
-  if (controls) {
-    bindAudio(root, profile, v);
-    const fmtEl = root.querySelector('#audioFormat');
-    const syncFormatExtras = () => {
-      const curFmt = fmtEl?.value || '';
-      root.querySelectorAll('.extra-field[data-only-format]').forEach((box) => {
-        const reqFmt = box.dataset.onlyFormat;
-        const spec = extraSchema.find((s) => s.key === box.querySelector('[data-extra]')?.dataset.extra);
-        const dis = spec ? unsupported(spec, curFmt) : curFmt !== reqFmt;
-        box.setAttribute('aria-disabled', String(dis));
-        const inp = box.querySelector('[data-extra]');
-        if (inp) inp.disabled = dis;
-        const tag = box.querySelector('.extra-dis-tag');
-        if (tag) tag.hidden = !dis;
-      });
-    };
-    if (fmtEl) fmtEl.addEventListener('input', syncFormatExtras);
-    syncFormatExtras();
-  }
+  const audio = controls && bindAudio(root, service, v, extraSchema);
   bindTuning(root);
   const dock = $('#editorDock');
   function expandTuning(show) {
@@ -274,7 +244,6 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
   const origin = root.querySelector('.voice-origin');
   const idField = $('#voiceId');
   const recording = $('#voiceRecording');
-  const service = toneServices(connections).find(s => s.key === current);
   const assets = state.library.filter(t => t.mime);
   const cloneIssue = profile?.cloning === 'cloud' ? '创建云端音色后会自动填入音色 ID。' : '';
   const lookupTone = bindToneInput(idField, service);
@@ -322,7 +291,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
     $('#cloneClip').hidden = !clip || profile?.cloning !== 'cloud';
     sourceLabel.textContent = serverPath ? '服务端参考音频路径'
       : !origin && supportsClips ? '源音色' : clips ? '参考录音' : '音色 ID';
-    $('#transcriptField').hidden = !instant || !(needsText || controls.protocol === 'gpt_sovits');
+    $('#transcriptField').hidden = !instant || !profile.transcript;
     transcript.value = instant ? sampleText : '';
     const id = toneId.trim();
     const match = lookupTone(id);
@@ -362,7 +331,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
     const clip = assets.find(t => t.id === id);
     const tone = clip && cloneChoice(clip, service).tone;
     selectedClip = clip?.id || '';
-    const text = tone && (needsText || controls.protocol === 'gpt_sovits')
+    const text = tone && profile.transcript
       ? remembered.texts.get(id) ?? tone.sample_text : '';
     applyTone('', tone?.sample_id || '', text);
   }
@@ -408,42 +377,6 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
     useDefault = missingTone = false;
     paintTone();
   };
-  const readExtra = () => {
-    const out = {};
-    root.querySelectorAll('[data-extra]').forEach((el) => {
-      if (el.disabled) return;
-      const key = el.dataset.extra;
-      const kind = el.dataset.extraType;
-      const raw = el.value;
-      if (raw === '' || raw == null) return;
-      if (kind === 'bool') {
-        if (raw === 'true' || raw === 'false') out[key] = raw === 'true';
-      } else if (kind === 'int' || kind === 'float') {
-        const num = Number(raw);
-        if (Number.isFinite(num)) out[key] = num;
-        else out[key] = raw;
-      } else {
-        const s = raw.trim();
-        if (s) out[key] = s;
-      }
-    });
-    return out;
-  };
-  const advanced = root.querySelector('.voice-advanced');
-  if (advanced) {
-    const describe = () => {
-      const count = Object.keys(readExtra()).length;
-      const rate = $('#sampleRate').selectedOptions[0]?.textContent.split(' · ')[0];
-      const badge = advanced.querySelector('.extra-badge');
-      if (badge) badge.textContent = count ? '已设 ' + count + ' 项' : '全部默认';
-      advanced.querySelector('summary small').textContent = [
-        (advanced.querySelector('#audioFormat')?.value || activeFmt).toUpperCase(),
-        rate === '自动' ? '默认采样率' : rate, count && '自定义参数',
-      ].filter(Boolean).join(' · ');
-    };
-    advanced.addEventListener('input', describe);
-    describe();
-  }
   const read = () => ({
     ...v,
     name: $('#voice-name').value,
@@ -457,9 +390,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
           sample_text: sampleText,
           speed: profile.speed ? ($('#speed').value || '1') : undefined,
           volume: profile.volume ? ($('#volume').value || '0') : undefined,
-          format: $('#audioFormat').value,
-          sample_rate: Number($('#sampleRate').value),
-          extra: readExtra(),
+          ...audio.read(),
         }
       : {}),
   });
@@ -468,12 +399,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
   // Keep its original preference when moving the draft between dialogs.
   function retainPreferences(voice, saved) {
     if (!profile || !saved || sourceKey(saved) !== sourceKey(voice)) return voice;
-    // A disabled protocol option still belongs to this service. It must not
-    // make an untouched form dirty or disappear on a rename.
-    for (const el of root.querySelectorAll('[data-extra]:disabled')) {
-      const key = el.dataset.extra;
-      if (saved.extra?.[key] != null) (voice.extra ??= {})[key] = saved.extra[key];
-    }
+    audio.retainDisabled(voice, saved);
     const effective = audioValues(profile, saved);
     if (voice.format === effective.format && voice.sample_rate === effective.sample_rate) {
       for (const key of ['format', 'sample_rate']) {
@@ -490,121 +416,50 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
   }
   const readDraft = () => retainPreferences(read(), v);
   const initial = inLibrary && viewState.desk?.id === v.id ? viewState.desk.initial : original || v;
-  const normNum = (val, def) => {
-    if (val === '' || val == null) return String(def);
-    const n = Number(val);
-    return Number.isFinite(n) ? String(n) : String(val);
-  };
-  const normExtra = (ex) => {
-    if (!ex || typeof ex !== 'object') return {};
-    const keys = Object.keys(ex).filter((k) => ex[k] !== '' && ex[k] !== undefined).sort();
-    const res = {};
-    for (const k of keys) res[k] = typeof ex[k] === 'string' ? ex[k].trim() : ex[k];
-    return res;
-  };
-  const signature = (o) => {
-    const caps = effectiveProfile(o);
-    return JSON.stringify([
-      String(o.name ?? '').trim(),
-      sourceKey(o),
-      !!o.tone_missing,
-      !!o.use_default_tone,
-      String(o.voice_id ?? '').trim(),
-      o.sample_id || '',
-      o.sample_text || '',
-      audioValues(caps, o),
-      caps?.speed ? normNum(o.speed, 1) : '',
-      caps?.volume ? normNum(o.volume, 0) : '',
-      caps?.pitch ? normNum(o.pitch, 0) : '',
-      normExtra(o.extra),
-    ]);
-  };
-  // 在同一份编辑草稿中，切换模型再返回时恢复该模型的音色参数。
-  const choose = (d, key, model) => {
-    const drafts = d.drafts || new Map();
-    drafts.set(sourceKey(d), {
-      tone_missing: d.tone_missing,
-      use_default_tone: d.use_default_tone,
-      pitch: d.pitch,
-      voice_id: d.voice_id,
-      sample_id: d.sample_id,
-      sample_text: d.sample_text,
-      format: d.format,
-      sample_rate: d.sample_rate,
-      speed: d.speed,
-      volume: d.volume,
-      extra: d.extra ? { ...d.extra } : {},
-    });
-    const recording = (clips || sampleId) && assets.find(t => t.id === selectedClip);
-    const next = toneServices(serviceEntries()).find(s => s.key === key);
-    const carry = recording && next && cloneChoice(recording, next).tone;
+  // Only the voice identity follows a service switch. Each service owns
+  // its draft, with an explicit exception for a reusable recording.
+  function choose(draft, key, model) {
+    const { id, name, drafts = new Map(), ...settings } = draft;
+    drafts.set(sourceKey(draft), settings);
+    let options = drafts.get(key);
+    if (!options && (clips || sampleId)) {
+      const recording = assets.find(t => t.id === selectedClip);
+      const next = toneService(serviceEntries().find(s => s.key === key));
+      if (recording && next) options = cloneChoice(recording, next).tone;
+    }
     resume({
-      ...d,
-      drafts,
-      tone_missing: false,
-      use_default_tone: false,
-      sample_id: '',
-      sample_text: '',
-      pitch: undefined,
-      format: undefined,
-      sample_rate: undefined,
-      extra: {},
-      voice_id: '', speed: undefined, volume: undefined,
-      ...(drafts.get(key) || carry),
+      id, name, drafts, ...options,
       active_custom_tts_id: model?.id || '',
       tts_provider_id: key.startsWith('p:') ? key.slice(2) : '',
     });
-  };
+  }
   const addConnection = (d, cancel) =>
     editModel(null, model => choose(d, 'm:' + model.id, model), cancel, d);
-  const chooseConnection = (d) => {
+  function chooseConnection(d) {
+    const reopen = () => chooseConnection(d);
     openConnectionPicker({
       current: sourceKey(d),
-      onSelect: (key, cm) => {
-        choose(d, key, cm);
-      },
-      onAdd: () => addConnection(d, () => chooseConnection(d)),
-      onEditModel: (cm) =>
-        editModel(
-          cm,
-          () => chooseConnection(d),
-          () => chooseConnection(d),
-          d
-        ),
-      onDeleteModel: (cm) =>
-        confirmRemoval(
-          '语音服务',
-          cm.name,
-          modelUsers(cm),
-          () => detachConnection(cm, d),
-          () => chooseConnection(d)
-        ),
-      onEditHost: (ch) => editHost(ch, d, () => chooseConnection(d)),
+      onSelect: (key, model) => choose(d, key, model),
+      onAdd: () => addConnection(d, reopen),
+      onEditModel: model => editModel(model, reopen, reopen, d),
+      onDeleteModel: model => confirmRemoval(
+        '语音服务', model.name, modelUsers(model), () => detachConnection(model, d), reopen
+      ),
+      onEditHost: provider => editHost(provider, d, reopen),
       back: () => resume(d),
     });
-  };
+  }
   $('#model').onclick = () => {
     const draft = readDraft();
     if (connections.length) chooseConnection(draft);
     else addConnection(draft, () => resume(draft));
   };
-  if (host) {
-    root.querySelector('[data-a=modify]').onclick = () => {
-      const d = readDraft();
-      editHost(host, d, () => resume(d));
-    };
-  }
-  if (m) {
-    root.querySelector('[data-a=modify]').onclick = () => {
-      const d = readDraft();
-      editModel(
-        m,
-        () => resume(d),
-        () => resume(d),
-        d
-      );
-    };
-  }
+  if (host || m) root.querySelector('[data-a=modify]').onclick = () => {
+    const d = readDraft();
+    const reopen = () => resume(d);
+    if (m) editModel(m, reopen, reopen, d);
+    else editHost(host, d, reopen);
+  };
   const showError = (reason, scroll = false) => {
     $('#error').textContent = reason;
     if (scroll) {
@@ -629,17 +484,12 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
     if (clips && !d.sample_id) return warn('请先选择可用录音。');
     if (d.sample_id && needsText && !d.sample_text) return warn('请填写录音原文。');
     if (needsTone(d)) return warn('尚未选择有效音色。');
-    if (profile.speed && !$('#speed').checkValidity()) return warn('语速范围为 ' + min + ' 到 ' + max + '，最多两位小数');
-    if (volumeSupported && !$('#volume').checkValidity())
-      return warn(`音量范围为 ${volumeMin} 到 ${volumeMax} dB，最多一位小数`);
-    if (profile.pitch && $('#pitch') && !$('#pitch').checkValidity()) return warn('音调应为 -12 到 12 的整数');
-    for (const el of root.querySelectorAll('[data-extra]')) {
-      if (!el.disabled && !el.checkValidity()) {
-        root.querySelector('.voice-advanced').open = true;
-        const spec = extraSchema.find((s) => s.key === el.dataset.extra);
-        return warn('请检查高级参数「' + (spec?.label || el.dataset.extra) + '」的取值范围');
-      }
-    }
+    const speed = $('#speed'), volume = $('#volume');
+    if (speed && !speed.checkValidity()) return warn(`语速范围为 ${speed.min} 到 ${speed.max}，最多两位小数`);
+    if (volume && !volume.checkValidity()) return warn(`音量范围为 ${volume.min} 到 ${volume.max} dB，最多一位小数`);
+    if ($('#pitch:invalid')) return warn('音调应为 -12 到 12 的整数');
+    const invalid = audio.invalid();
+    if (invalid) return warn('请检查高级参数「' + invalid + '」的取值范围');
     $('#error').textContent = '';
     const voice = {
       id: d.id,
@@ -655,7 +505,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
       format: d.format,
       sample_rate: d.sample_rate,
       ...(profile.speed && d.speed !== '' ? { speed: Number(d.speed) } : {}),
-      ...(volumeSupported && d.volume !== '' ? { volume: Number(d.volume) } : {}),
+      ...(profile.volume && d.volume !== '' ? { volume: Number(d.volume) } : {}),
       ...(d.extra && Object.keys(d.extra).length ? { extra: d.extra } : {}),
     };
     if (saving) retainPreferences(voice, state.voices[i]);
@@ -699,15 +549,17 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
     if (!original && p) p.voice = index;
     voiceUsers(index).forEach(refresh);
     viewState.desk = null;
-    viewState.studioAdding = false;
-    if (inLibrary) syncState.pendingVoiceSave = voice;
+    if (inLibrary) {
+      syncState.pendingVoiceSave = voice;
+      tabs.voices.reveal = { key: voice.id };
+      if (viewState.page === 'library') location.hash = '/studio';
+    }
     endSample();
-    state.test.voice = index;
-    if (inLibrary) selectSavedVoice(voice.id);
+    viewState.initialVoiceId = voice.id;
     flushChanges();
   };
   if (inLibrary) {
-    viewState.desk = { id: v.id, isNew: i == null, initial, commit };
+    viewState.desk = { id: v.id, initial };
     if (host) viewState.desk.refreshHost = () => {
       const live = providerFor(v);
       if (nameField.isConnected && (
@@ -729,6 +581,29 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
   saveButton.onclick = async () => {
     if (await commit() !== false) dialog.close();
   };
+}
+
+function closeVoiceEditor(isNew, commit) {
+  if (!viewState.desk?.changed) return dialog.close();
+  const leave = $('#leaveVoice');
+  if (leave.open) return;
+  leave.querySelector('#leave-title').textContent = isNew ? '新建声音尚未保存' : '声音有未保存的修改';
+  leave.querySelector('.dialog-body p').textContent = isNew ? '离开前要先保存这个新声音，还是直接放弃？' : '要先保存这次调音吗？';
+  leave.querySelector('[value="discard"]').textContent = isNew ? '放弃新建' : '放弃修改';
+  endSample();
+  leave.showModal();
+  // Autofocus is blocked by sandboxed dashboards.
+  leave.querySelector('[value="save"]').focus({ preventScroll: true });
+  leave.onclick = e => { if (backdropClick(e, leave)) leave.close(''); };
+  leave.addEventListener('close', async () => {
+    const choice = leave.returnValue;
+    leave.returnValue = '';
+    if (choice === 'save') {
+      if (await commit() === false) return;
+    } else if (choice !== 'discard') return;
+    viewState.desk = null;
+    dialog.close();
+  }, { once: true });
 }
 
 export { editVoice };

@@ -13,7 +13,7 @@ from .common import (
     Encoded,
     SpeechInput,
     encode_json,
-    pcm16_to_wav_bytes,
+    raw_audio,
     response_object,
 )
 
@@ -21,27 +21,7 @@ BASE_URL = "https://dashscope.aliyuncs.com"
 PATH = "/api/v1/services/audio/tts/SpeechSynthesizer"
 QWEN_PATH = "/api/v1/services/aigc/multimodal-generation/generation"
 DISPLAY_NAME = "阿里云百炼 DashScope"
-SAMPLE_MODEL = None
-NEEDS_TRANSCRIPT = False
-SUPPORTS_PITCH = True
-USES_V1_PREFIX = False
-
-
-def supports_sample(model: str) -> bool:
-    return False
-
-
-def is_qwen_multimodal(model: str) -> bool:
-    low = (model or "").strip().lower()
-    return low.startswith("qwen") and not low.startswith("qwen-audio")
-
-
-def _root_url(base_url: str) -> str:
-    url = (base_url or BASE_URL).strip().rstrip("/")
-    for suffix in (PATH, QWEN_PATH, "/api/v1/services/audio/tts/customization"):
-        if url.endswith(suffix):
-            return url[: -len(suffix)]
-    return url
+QWEN_PATTERN = re.compile(r"^qwen(?!-audio)", re.I)
 
 
 def _parse_hot_fix(raw: str) -> dict[str, Any] | None:
@@ -79,10 +59,10 @@ def _parse_hot_fix(raw: str) -> dict[str, Any] | None:
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     model = req.model or "cosyvoice-v3-flash"
-    root = _root_url(req.base_url)
+    root = req.endpoint.removesuffix(QWEN_PATH if req.endpoint.endswith(QWEN_PATH) else PATH)
     extra = req.extra or {}
 
-    if is_qwen_multimodal(model):
+    if QWEN_PATTERN.match(model.strip()):
         inp_q: dict[str, Any] = {
             "text": req.text,
             "voice": req.voice or "Cherry",
@@ -91,14 +71,8 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
             inp_q["language_type"] = str(extra["language_hints"]).split(",")[0].strip()
         return encode_json({"model": model, "input": inp_q}, "wav", "wav", url=root + QWEN_PATH)
 
-    ds_fmt = "pcm" if req.format == "pcm16" else (req.format if req.format in ("mp3", "wav", "opus") else "mp3")
-    out_ext = "wav" if ds_fmt == "pcm" else ("ogg" if ds_fmt == "opus" else ds_fmt)
-    sr = req.sample_rate or 22050
-    if ds_fmt == "opus" and sr in (22050, 44100):
-        sr = 24000
-    rate = round(max(0.5, min(2.0, req.speed)), 2)
-    vol = max(0, min(100, int(round(50.0 * (10.0 ** (req.volume / 20.0))))))
-    pitch = round(max(0.5, min(2.0, 2.0 ** (req.pitch / 12.0))), 2)
+    ds_fmt = "pcm" if req.format == "pcm16" else req.format
+    sr = req.sample_rate
 
     low_model = model.lower()
     default_voice = (
@@ -113,9 +87,9 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         "voice": req.voice or default_voice,
         "format": ds_fmt,
         "sample_rate": sr,
-        "rate": rate,
-        "volume": vol,
-        "pitch": pitch,
+        "rate": req.speed,
+        "volume": round(50 * req.linear_gain),
+        "pitch": round(2.0 ** (req.pitch / 12.0), 2),
     }
     if extra.get("language_hints"):
         hints = [h.strip() for h in re.split(r"[,，\s]+", str(extra["language_hints"])) if h.strip()]
@@ -138,7 +112,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
 
     body = {"model": model, "input": inp}
     wire = f"pcm:{sr}" if ds_fmt == "pcm" else ds_fmt
-    return encode_json(body, out_ext, wire, url=root + PATH)
+    return encode_json(body, req.container_extension, wire, url=root + PATH)
 
 
 def decode(raw_resp: bytes, wire_format: str):
@@ -148,11 +122,7 @@ def decode(raw_resp: bytes, wire_format: str):
     audio = (data.get("output") or {}).get("audio") or {}
     b64 = audio.get("data") or ""
     if isinstance(b64, str) and b64:
-        raw = base64.b64decode(b64)
-        if wire_format.startswith("pcm:"):
-            sr = int(wire_format.split(":", 1)[1])
-            return pcm16_to_wav_bytes(raw, sr), "", False
-        return raw, "", False
+        return raw_audio(base64.b64decode(b64), wire_format)
     dl_url = audio.get("url") or ""
     if isinstance(dl_url, str) and dl_url.startswith(("http://", "https://")):
         return b"", dl_url, False
@@ -161,7 +131,7 @@ def decode(raw_resp: bytes, wire_format: str):
 
 async def create_voice(post, cfg, req, name, sample, decode_clip):
     target_model = cfg.get("model") or "cosyvoice-v3-flash"
-    if is_qwen_multimodal(target_model):
+    if QWEN_PATTERN.match(target_model.strip()):
         raise ValueError("当前 Qwen-TTS 模型不支持云端声音复刻，请切换至 CosyVoice 或 Qwen-Audio-TTS 模型")
     cleaned = re.sub(r"[^a-z0-9]", "", name.lower())[:10]
     prefix = cleaned if cleaned else f"btts{uuid.uuid4().hex[:6]}"

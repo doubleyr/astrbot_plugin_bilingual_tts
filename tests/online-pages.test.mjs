@@ -51,7 +51,7 @@ test('number and token cursors stay separate, retry a failed provider without re
   ]);
 });
 
-test('sparse results have a request budget and a stopped search cannot publish its late page', async () => {
+test('sparse results have a request budget and a paused search cannot publish its late page', async () => {
   let reads = 0, changes = 0, release;
   const pages = createPages(services(1), {
     fetchPage() {
@@ -65,7 +65,8 @@ test('sparse results have a request budget and a stopped search cannot publish i
   assert.equal(pages.hasMore, true);
   const pending = pages.more();
   assert.equal(pages.loading, true);
-  pages.stop();
+  pages.pause();
+  assert.equal(pages.interrupted, true);
   const before = changes;
   release({ items: voices('late'), has_more: true, next_page: 5 });
   await pending;

@@ -44,7 +44,9 @@ jobs:
           "$RUNNER_TEMP/tools/node_modules/.bin/playwright" install --with-deps --only-shell chromium
           echo "NODE_PATH=$RUNNER_TEMP/tools/node_modules" >> "$GITHUB_ENV"
       - name: Build and install the plugin archive
-        run: python .github/ci/package.py "$RUNNER_TEMP/build"
+        run: |
+          python .github/ci/package.py "$RUNNER_TEMP/build"
+          cp -R tests "$RUNNER_TEMP/build/astrbot_plugin_bilingual_tts/"
       - name: Python unit tests
         run: |
           cd "$RUNNER_TEMP/build/astrbot_plugin_bilingual_tts"

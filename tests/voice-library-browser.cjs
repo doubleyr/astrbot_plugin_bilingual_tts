@@ -1,33 +1,26 @@
 // Use the shipped modules and an in-memory bridge. No real provider or bot.
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { openSettings } = require('./settings-fixture.cjs');
-const currentTakeDownload = '#takes .take-card:has([data-replay][aria-current=true]) .take-download';
+const { openSettings, currentTakeDownload } = require('./settings-fixture.cjs');
+const fishProfile = { formats: ['mp3'], rates: [0], cloning: 'instant', transcript: 'required' };
 
-function fixture(config) {
+function fixture(config, { saveResult, wav }) {
   if (config.initialSource) localStorage.setItem('btts.filters.online', JSON.stringify({ source: config.initialSource }));
-  const header = atob('UklGRmQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUADAAA=');
-  const audio = btoa(header + '\0'.repeat(832));
-  // Twelve seconds of silent mono WAV for duration checks and ongoing playback.
-  const recording = () => btoa(atob('UklGRiTuAgBXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQDuAgA=') + '\0'.repeat(192000));
-  window.calls = [];
-  window.AstrBotPluginView = {
-    ready: async () => {},
-    apiGet: async () => structuredClone(config),
+  const audio = wav();
+  return {
     apiPost: async (endpoint, body) => {
       calls.push({ endpoint, body: structuredClone(body) });
-      if (endpoint === 'config/save')
-        return { saved: true, revision: config.revision, access: { enable: true } };
+      if (endpoint === 'config/save') return saveResult();
       if (endpoint === 'tts/preview') {
         if (window.hold) await new Promise(resolve => { window.finishRequest = resolve; });
-        return { audio_base64: window.longPreview ? recording() : audio, mime: 'audio/wav' };
+        return { audio_base64: window.longPreview ? wav(true) : audio, mime: 'audio/wav' };
       }
       if (endpoint !== 'library') throw Error(endpoint);
       if (body.action === 'discover') return { items: [{
         voice: 'remote', name: '在线样本', preview_url: 'https://sample.invalid/audio',
       }] };
-      if (body.action === 'preview_sample') return { audio: window.longPreview ? recording() : audio, mime: 'audio/wav' };
-      if (body.action === 'read') return { audio: window.badMedia ? btoa('invalid') : recording(), mime: 'audio/wav' };
+      if (body.action === 'preview_sample') return { audio: window.longPreview ? wav(true) : audio, mime: 'audio/wav' };
+      if (body.action === 'read') return { audio: window.badMedia ? btoa('invalid') : wav(true), mime: 'audio/wav' };
       if (body.action === 'upload') {
         if (window.failUpload) return { error: '上传失败' };
         const id = 'new-clip';
@@ -66,7 +59,8 @@ async function library(t, mobile = false, initial = false, source = 'm:fish_audi
       ['mimo', 'MiMo', 'instant'],
     ]) {
       config.config.custom_tts_models.push({ id: protocol, name, protocol, model: 'model' });
-      config.audio_profiles[protocol] = { formats: ['mp3'], rates: [0], speed: true, cloning };
+      config.audio_profiles[protocol] = protocol === 'fish_audio' ? { ...fishProfile, speed: true } :
+        { formats: ['mp3'], rates: [0], speed: true, cloning };
     }
     config.library = [
       { id: 'a', source: 'm:direct', name: '第一项', voice: 'same' },
@@ -258,7 +252,7 @@ test('search stays local until explicitly requested, and returning keeps the fil
   assert.equal(await page.innerText('#toneDetail h3'), '第二项');
   assert.equal(await page.inputValue('#scriptText'), '试听草稿');
   assert.equal(await page.innerText('#scriptPlay'), '继续');
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.recordings')).source), 'm:fish_audio');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.custom')).source), 'm:fish_audio');
   assert.deepEqual(await page.evaluate(() => calls.slice(1).map(c => [c.body.action, c.body.source, c.body.query])),
     [['discover', 'm:fish_audio', '']]);
 });
@@ -394,7 +388,7 @@ test('live filters survive dismissal, tab switches and reload without persisting
   await page.fill('#findTone', '晓晓');
   await page.click('#dockToggle');
   await page.fill('#scriptText', '不要持久化');
-  await page.evaluate(() => localStorage.setItem('btts.filters.recordings',
+  await page.evaluate(() => localStorage.setItem('btts.filters.custom',
     JSON.stringify({ language: '多语种', status: 'linked', audio: true, used: true })));
   await page.reload();
   await page.click('.tone-tabs [data-op=featured]');
@@ -582,7 +576,7 @@ test('uploading from a filtered recording list selects the new clip on the displ
   assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '新录音');
   assert.match(await page.innerText('#toneDetail [data-op=clone]'), /云端创建/);
   assert.equal(await page.isVisible('#scriptPlay'), false);
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.recordings')).source), 'm:minimax');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.custom')).source), 'm:minimax');
   assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action)), ['upload']);
 });
 
@@ -601,7 +595,7 @@ test('switching service in the upload dialog keeps compatible filters and previe
   await page.waitForSelector('#toneDetail h3:has-text("新录音")');
   assert.equal(await page.inputValue('#toneDetail [data-service]'), 'm:mimo');
   assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '新录音');
-  const filters = await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.recordings')));
+  const filters = await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.custom')));
   assert.deepEqual(filters, { source: '', language: '其他', gender: '' });
   await page.click('#scriptPlay');
   await page.waitForSelector('.take-card', { state: 'attached' });
@@ -893,7 +887,7 @@ test('saved sample links survive another search only for local IDs on the same s
     config.initialSource = 'm:direct';
     Object.assign(config.config.custom_tts_models[0], { protocol: 'fish_audio', model: 's1' });
     config.config.custom_tts_models.push({ id: 'other', name: '另一服务', protocol: 'fish_audio', model: 's1' });
-    config.audio_profiles.fish_audio = { formats: ['mp3'], rates: [0], cloning: 'instant' };
+    config.audio_profiles.fish_audio = fishProfile;
     config.library = [
       { id: 'left', source: 'm:direct', voice: 'saved', name: '已存' },
       { id: 'right', source: 'm:other', voice: 'saved', name: '同 ID' },
@@ -1010,7 +1004,7 @@ test('a remote filter can hide the selected sample without cancelling playback o
 test('online searches preserve the audition and creation target until a result is picked', async t => {
   const page = await openSettings(t, fixture, false, config => {
     Object.assign(config.config.custom_tts_models[0], { protocol: 'fish_audio', model: 's1' });
-    config.audio_profiles.fish_audio = { formats: ['mp3'], rates: [0], cloning: 'instant' };
+    config.audio_profiles.fish_audio = fishProfile;
     config.library = [];
     config.routing.voice_presets = [];
     config.routing.voice_plans = [];
@@ -1641,7 +1635,7 @@ async function privateFishTone(t, { direct = false, favorite = false, stale = fa
     const fish = { protocol: 'fish_audio', model: 's1' };
     if (direct) Object.assign(config.config.custom_tts_models[0], fish);
     else config.tts_providers = [{ ...fish, id: 'host', revision: initial }];
-    config.audio_profiles.fish_audio = { formats: ['mp3'], rates: [0], cloning: 'instant' };
+    config.audio_profiles.fish_audio = fishProfile;
     config.library = [{ id: 'local', source, voice: 'saved', name: '本地预设' }];
     // On reopening there is no in-memory search result, preset ID or saved voice for this star.
     if (favorite) config.library.unshift({
@@ -2043,7 +2037,7 @@ test('remote GPT-SoVITS accepts a server path only, switching from local cannot 
       { id: 'local', name: '本机', protocol: 'gpt_sovits', model: 'api_v2', base_url: 'http://127.0.0.1:9880' },
       { id: 'remote', name: '远程', protocol: 'gpt_sovits', model: 'api_v2', base_url: 'http://tts.internal:9880' },
     ];
-    config.audio_profiles.gpt_sovits = { formats: ['wav'], rates: [0], cloning: 'instant' };
+    config.audio_profiles.gpt_sovits = { formats: ['wav'], rates: [0], cloning: 'instant', transcript: 'optional' };
     config.library = [{ id: 'clip', name: '录音', mime: 'audio/wav', size: 876 }];
     config.routing.voice_plans = [];
     config.routing.voice_presets = [];
@@ -2217,7 +2211,7 @@ test('recordings with unknown language and gender show the filtered service’s 
     config.config.custom_tts_models.push({ id: 'edge', name: 'Edge TTS', protocol: 'edge_tts' },
       { id: 'fish', name: 'Fish', protocol: 'fish_audio' });
     config.audio_profiles.edge_tts = { formats: ['mp3'], rates: [0], cloning: 'none' };
-    config.audio_profiles.fish_audio = { formats: ['mp3'], rates: [0], cloning: 'instant' };
+    config.audio_profiles.fish_audio = fishProfile;
     config.library = [
       { id: 'rec-1', mime: 'audio/wav', name: '已用录音', transcript: '原话', size: 876 },
       { id: 'rec-2', mime: 'audio/wav', name: '空闲录音', size: 876 },

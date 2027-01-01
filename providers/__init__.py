@@ -38,6 +38,12 @@ _CODECS = {
 }
 
 
+def _output_formats(outputs):
+    # For protocols with named wire formats the encoder already lists every valid rate.
+    rates = {fmt: list(names) for fmt, names in outputs.items()}
+    return dict(formats=list(outputs), rates=rates["mp3"], format_rates=rates)
+
+
 # The first format and rate are the recommendations shown in the editor.
 # Zero means the service chooses the rate and the wire field is omitted.
 # Volume defaults to -20..20 dB. For linear gain controls, the panel can
@@ -57,13 +63,14 @@ AUDIO_PROFILES = {
     "fish_audio": dict(
         formats=["mp3", "wav", "opus"],
         rates=[0, 16000, 24000, 32000, 44100],
-        fixed=["opus"],
+        format_rates={"opus": [0]},
         speed=True,
         speed_min=0.5,
         speed_max=2.0,
         volume=True,
         pitch=False,
         cloning="instant",
+        transcript="required",
     ),
     "openai": dict(
         formats=["mp3", "wav", "opus", "flac"],
@@ -82,17 +89,10 @@ AUDIO_PROFILES = {
         volume=False,
         pitch=False,
         cloning="instant",
+        sample_model="mimo-v2.5-tts-voiceclone",
     ),
     "elevenlabs": dict(
-        formats=["mp3", "wav", "opus", "pcm16"],
-        rates=[44100, 24000, 22050],
-        format_rates={
-            "mp3": [44100, 24000, 22050],
-            "wav": [24000, 16000, 22050, 44100],
-            "pcm16": [24000, 16000, 22050, 44100],
-            "opus": [0],
-        },
-        fixed=["opus"],
+        **_output_formats(elevenlabs.OUTPUT_FORMATS),
         speed=True,
         speed_min=0.7,
         speed_max=1.2,
@@ -136,6 +136,7 @@ AUDIO_PROFILES = {
         pitch=False,
         no_api_key=True,
         cloning="instant",
+        transcript="optional",
     ),
     "edge_tts": dict(
         formats=["mp3"],
@@ -151,14 +152,7 @@ AUDIO_PROFILES = {
         cloning="none",
     ),
     "azure": dict(
-        formats=["mp3", "wav", "opus", "pcm16"],
-        rates=[24000, 16000, 48000],
-        format_rates={
-            "mp3": [24000, 16000, 48000],
-            "opus": [24000, 16000, 48000],
-            "wav": [24000, 16000, 22050, 44100, 48000],
-            "pcm16": [24000, 16000, 22050, 44100, 48000],
-        },
+        **_output_formats(azure.OUTPUT_FORMATS),
         speed=True,
         speed_min=0.5,
         speed_max=2.0,
@@ -200,10 +194,11 @@ AUDIO_PROFILES = {
 # Sent to the panel together with AUDIO_PROFILES. Patterns use syntax
 # common to Python and JavaScript, in first-match order.
 AUDIO_OVERRIDES = [
-    dict(protocol="openai", pattern=openai.COSYVOICE_PATTERN.pattern, values={"cloning": "instant"}),
+    dict(protocol="openai", pattern=openai.COSYVOICE_PATTERN.pattern,
+         values=dict(cloning="instant", transcript="required")),
     dict(protocol="elevenlabs", pattern="^eleven_v4", values={"speed": False}),
-    dict(protocol="dashscope", pattern="^qwen(?!-audio)", values=dict(
-        formats=["wav"], rates=[0], format_rates={}, fixed=[], speed=False,
+    dict(protocol="dashscope", pattern=dashscope.QWEN_PATTERN.pattern, values=dict(
+        formats=["wav"], rates=[0], format_rates={}, speed=False,
         volume=False, pitch=False, cloning="none", qwen_multimodal=True,
     )),
 ]
@@ -229,16 +224,11 @@ def playback_volume(profile, value):
     return min(max(float(value), low), high)
 
 
-def audio_options(protocol, opts, model: str = ""):
-    profile = effective_profile(protocol, model) if model else AUDIO_PROFILES[protocol]
+def audio_options(profile, opts):
     fmt = opts.get("format") or profile["formats"][0]
     if fmt not in profile["formats"]:
         raise ValueError("当前语音服务不支持该音频格式")
-    fmt_rates = (profile.get("format_rates") or {}).get(fmt)
-    if fmt_rates is not None:
-        rates = fmt_rates
-    else:
-        rates = [0] if fmt in profile.get("fixed", ()) else profile["rates"]
+    rates = profile.get("format_rates", {}).get(fmt, profile["rates"])
     rate = opts.get("sample_rate", rates[0])
     if type(rate) is not int or rate not in rates:
         raise ValueError("当前语音服务或音频格式不支持该采样率")
@@ -273,8 +263,9 @@ def endpoint(base_url: str, protocol: str) -> str:
         return url.removesuffix("/v1") + provider.PATH
     if provider.PATH.startswith("/v1beta/"):
         return url.removesuffix("/v1beta") + provider.PATH
-    if getattr(provider, "USES_V1_PREFIX", True):
-        return url + ("" if url.endswith("/v1") else "/v1") + provider.PATH
+    # A custom base inherits the version prefix of the service's default base.
+    if provider.BASE_URL.endswith("/v1") and not url.endswith("/v1"):
+        url += "/v1"
     return url + provider.PATH
 
 
