@@ -10,7 +10,7 @@ import { needsTone, sourceKey, uid } from './models.js';
 import { mountAudition } from './audition.js';
 import { auditionTuning, mountTuning, setLibraryTuning } from './tuning.js';
 import { serviceEntries } from './connections.js';
-import { onlineControls, openDirectory, pageLength, supportsDiscovery } from './online-tones.js';
+import { bindOnlineSearch, onlineEmpty, onlinePage, onlinePageFor, pauseSearch, supportsDiscovery } from './online-tones.js';
 import { editTone, joinAccount, manualTone } from './tone-action.js';
 import { bindRecordingDrop, importRecording, editTranscript, createClone } from './recordings.js';
 import {
@@ -26,7 +26,6 @@ export { chooseSound } from './voices.js';
 export { editVoice, endSample };
 
 const compact = matchMedia('(max-width: 855px)');
-let online, searchTimer;
 let libraryTab = 'favorites';
 let tab = 'voices';
 let services, catalog, matches, selected, audition;
@@ -41,11 +40,6 @@ function releasePlayer(keepRecordingId) {
   sample?.dispose();
   sample = null;
   endSample();
-}
-
-function pauseSearch() {
-  clearTimeout(searchTimer);
-  online?.pause();
 }
 
 export function closeStudio() {
@@ -158,11 +152,7 @@ function rowState(row) {
 function emptyContent() {
   if (tab === 'online') {
     if (!services.some(s => s.discoverable)) return '<strong>当前没有可联网搜索的服务</strong>' + button('services', 'plus', '添加语音服务');
-    if (online.loading) return '<strong>正在查询音色…</strong>';
-    if (online.stale) return '<strong>服务连接已变更</strong>' + button('search', 'search', '重新搜索');
-    if (online.interrupted || online.errors.length) return '<strong>查询未完成</strong>' + button('search', 'search', '重新搜索');
-    if (online.hasMore) return '<strong>这批音色没有匹配项</strong><small>可继续加载或调整筛选条件</small>';
-    return '<strong>没有匹配的在线音色</strong>' + button('reset', 'reset', '清除筛选');
+    return onlineEmpty();
   }
   if (view().query || Object.values(view().filters).some(Boolean))
     return '<strong>没有匹配的结果</strong>' + button('reset', 'reset', '清除筛选');
@@ -178,13 +168,7 @@ function emptyContent() {
 function renderList(restore) {
   const v = view();
   const previous = selected;
-  if (tab === 'online') {
-    const rows = online.rows;
-    v.page = Math.min(v.page, Math.max(0, Math.ceil(rows.length / pageLength) - 1));
-    matches = rows.slice(v.page * pageLength, (v.page + 1) * pageLength)
-      .map(key => catalog.byKey.get(key)).filter(Boolean);
-    renderPager(rows.length);
-  } else matches = filterRows(catalog[tab], v);
+  matches = tab === 'online' ? onlinePage(catalog) : filterRows(catalog[tab], v);
   selected = restore?.row || (mine() ? catalog.voices.find(row => row.key === v.selection) : catalog.byKey.get(v.selection));
   // A historical tone can be outside the current directory or no longer
   // have a saved voice. Keep it in the player only while its source is valid.
@@ -264,7 +248,8 @@ function restoreTake(take) {
   // starting a search, writing a preset or changing unrelated filters.
   const historyScroll = $('#takes').scrollTop;
   const originalTab = tab;
-  if (tone && !catalog[tab]?.includes(tone) && !(tab === 'online' && online.rows.includes(key))) {
+  const page = tab === 'online' && !voice.sample_id ? onlinePageFor(source, voice.voice_id) : -1;
+  if (tone && page < 0 && !catalog[tab]?.includes(tone)) {
     const local = ['favorites', 'custom', 'featured'].find(t => catalog[t].includes(tone));
     if (local) setCategory(local);
   }
@@ -272,8 +257,7 @@ function restoreTake(take) {
   v.selection = row.key;
   if (row.clip) v.cloneService = source;
   if (tab === 'online') {
-    const index = online.rows.indexOf(key);
-    if (index >= 0) v.page = Math.floor(index / pageLength);
+    if (page >= 0) v.page = page;
   } else if (catalog[tab].includes(row)) {
     revealRow(tab, v, row, source);
     $('#findTone').value = v.query;
@@ -555,64 +539,6 @@ function refreshLibrary({ preservePlayback, connectionChanged = false } = {}) {
   renderList();
 }
 
-function startSearch() {
-  clearTimeout(searchTimer);
-  const v = tabs.online;
-  online?.stop();
-  v.query = $('#findTone').value.trim();
-  v.page = v.scroll = 0;
-  const available = services.filter(s => s.discoverable);
-  $('#onlineControls').innerHTML = onlineControls(available, v);
-  online = openDirectory(available, v, changed => {
-    if (viewState.page !== 'library' || !$('#toneRows') || dialog.open || $('#toneAction')) return;
-    const connectionChanged = online.stale;
-    if (connectionChanged || (changed && tab === 'online')) refreshLibrary({ connectionChanged });
-    else if (tab === 'online') renderList();
-  });
-  online.more();
-  if (!online.loading) renderList();
-}
-
-function changePage(direction) {
-  const v = tabs.online;
-  const target = Math.max(0, v.page + direction);
-  if (target * pageLength < online.rows.length) {
-    v.page = target;
-    v.scroll = 0;
-    renderList();
-  } else if (online.hasMore && !online.loading) {
-    const current = online;
-    // A sparse batch may still need to fill the current page. Don't skip
-    // those new matches when a retry brings back more than one page.
-    const full = current.rows.length === target * pageLength;
-    current.more().then(completed => {
-      if (completed && full && current === online && tab === 'online' && v.page === target - 1 &&
-          $('#findTone')?.value.trim() === v.query &&
-          target * pageLength < current.rows.length && $('#toneRows')) changePage(1);
-    });
-  }
-}
-
-function renderPager(total) {
-  const pager = $('#tonePager');
-  const page = view().page;
-  const more = (page + 1) * pageLength < total;
-  const pending = online.loading;
-  $('#toneRows').setAttribute('aria-busy', String(pending));
-  const errors = online.errors;
-  const status = $('#onlineStatus');
-  status.hidden = !errors.length;
-  status.textContent = errors.join(' / ');
-  status.title = status.textContent;
-  pager.hidden = !total && (!online.hasMore || online.interrupted);
-  pager.querySelector('[data-op=prev]').disabled = !page;
-  pager.querySelector('span').textContent = '第 ' + (page + 1) + ' 页';
-  const next = pager.querySelector('[data-op=next]');
-  next.disabled = !more && (!online.hasMore || pending || online.stale);
-  const partial = total < (page + 1) * pageLength;
-  next.textContent = !more && pending ? '加载中…' : partial && online.hasMore ? '继续加载' : '下一页';
-}
-
 export function displayVoice() {
   if (!isStudio(viewState.page) || $('#serviceDesk') || dialog.open || $('#toneAction')) return;
   // A modal close can run before hashchange. Only the destination page
@@ -645,7 +571,6 @@ export function displayVoice() {
 }
 
 function displayPicker(restore) {
-  clearTimeout(searchTimer);
   const v = view();
   const remote = tab === 'online';
   const available = remote ? services.filter(s => s.discoverable) : services;
@@ -676,7 +601,7 @@ function displayPicker(restore) {
     </div>`}
     <button type="button" id="libraryUpdate" class="link" hidden></button>
     ${tab === 'custom' ? upload : ''}
-    ${remote ? `<div id="onlineControls">${onlineControls(available, v)}</div>
+    ${remote ? `<div id="onlineControls"></div>
       <small id="onlineStatus" role="status" hidden></small>` : ''}
     <div id="toneRows" role="group" tabindex="0" aria-label="${mine() ? '已保存的声音' : '音色'}"></div>
     ${remote ? `<div id="tonePager" hidden>
@@ -708,39 +633,8 @@ function displayPicker(restore) {
     bindRecordingDrop(dropZone, uploadRecording);
   }
   const find = $('#findTone');
-  if (remote) {
-    // The input is a draft until submitted. Keep the cached query and page
-    // together when the user switches categories before the delay expires.
-    let composing = false;
-    function queueSearch(event) {
-      clearTimeout(searchTimer);
-      if (composing || event.isComposing || find.value.trim() === v.query) return;
-      const stale = online.stale;
-      searchTimer = setTimeout(() => {
-        if (!find.isConnected || dialog.open || $('#toneAction')) return;
-        // Never send a pending keyword to a replacement connection.
-        if (!stale && online.stale) {
-          find.value = v.query;
-          return;
-        }
-        startSearch();
-      }, 500);
-    }
-    find.addEventListener('compositionstart', () => { composing = true; clearTimeout(searchTimer); });
-    find.addEventListener('compositionend', e => { composing = false; queueSearch(e); });
-    find.oninput = queueSearch;
-    find.onkeydown = e => {
-      if (e.key !== 'Enter' || e.isComposing || composing || e.keyCode === 229) return;
-      e.preventDefault();
-      if (e.repeat || (online.loading && !online.stale && find.value.trim() === v.query)) return;
-      startSearch();
-    };
-    $('#onlineControls').onchange = e => {
-      if (e.target.id === 'onlineScope') v.scope = e.target.value;
-      else v.sort = e.target.value;
-      startSearch();
-    };
-  } else find.oninput = e => {
+  const search = remote && bindOnlineSearch(available, renderList, refreshLibrary);
+  if (!remote) find.oninput = e => {
     v.query = e.target.value;
     v.scroll = 0;
     renderList();
@@ -767,41 +661,26 @@ function displayPicker(restore) {
       case 'clone': return recordingAction(selected, true);
       case 'transcript': return recordingAction(selected, false);
       case 'upload': return uploadRecording();
-      case 'search': return startSearch();
+      case 'search': return search.start();
       case 'next':
-      case 'prev':
-        clearTimeout(searchTimer);
-        find.value = v.query;
-        return changePage(btn.dataset.op === 'next' ? 1 : -1);
+      case 'prev': return search.changePage(btn.dataset.op === 'next' ? 1 : -1);
       case 'manual':
         if (!services.length) return showServices();
         return manualTone({ services, preferred: v.filters.source || selected?.service?.key, choose: chooseTone });
       case 'services': return showServices();
       case 'filter':
-        clearTimeout(searchTimer);
-        openFilters(tab, v, available, btn, changed => {
-          if (!changed) return matches.length;
-          if (remote) return startSearch();
-          return renderList();
-        });
-        // Confirmation submits the keyword and filters in one request.
-        // Dismissal restores the query that produced the visible results.
-        if (remote) $('#toneFilters').addEventListener('close', () => { find.value = v.query; }, { once: true });
-        return;
+        if (remote) return search.filter(btn);
+        return openFilters(tab, v, available, btn, changed => changed ? renderList() : matches.length);
       case 'allServices':
         resetFilters(tab, v, 'source');
         return renderList();
       case 'reset':
         resetFilters(tab, v);
         find.value = v.query = '';
-        return remote ? startSearch() : renderList();
+        return remote ? search.start() : renderList();
     }
   };
-  const added = remote && online && !online.stale &&
-    available.some(s => (!v.filters.source || v.filters.source === s.key) && !online.hasSource(s.key));
-  if (remote && (!online || added)) startSearch();
-  else if (remote) refreshLibrary({ connectionChanged: online.stale });
-  else renderList(restore);
+  if (!remote) renderList(restore);
   bindLibraryRefresh(refreshLibrary);
 }
 

@@ -13,7 +13,7 @@ export function createPages(services, { fetchPage, accept = () => true, onChange
     service, items: [], offset: 0, ids: new Set(), cursors: new Set(), cursor: {},
   }));
   const errors = new Map();
-  let rows = [], pending, interrupted = false, stopped = false;
+  let rows = [], pending, interrupted = false;
 
   // Reserve a turn for a slow service, but publish other results immediately.
   // Exhausted/failed services give their unused turns to the remaining ones.
@@ -110,10 +110,9 @@ export function createPages(services, { fetchPage, accept = () => true, onChange
     finish();
   }
 
-  const hasMore = () => !stopped && sources.some(s => s.cursor || s.offset < s.items.length);
+  const hasMore = () => sources.some(s => s.cursor || s.offset < s.items.length);
   return {
     more, pause,
-    stop() { stopped = true; pause(); },
     get rows() { return rows; },
     get interrupted() { return interrupted; },
     get loading() { return !!pending; },

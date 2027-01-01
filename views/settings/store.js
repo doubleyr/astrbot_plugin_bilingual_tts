@@ -13,6 +13,7 @@ export const targetIndex = {
 };
 export const syncState = {
   baseline: undefined,
+  savedModels: new Map(),
   saving: false,
   revision: undefined,
   conflict: false,

@@ -119,8 +119,9 @@ function loadData(data) {
     samples: data.preview_samples,
     test: { language: data.preview_samples.中文 ? '中文' : '日语', text: '' },
   });
-  setLibrary(data.library || []);
   state.plans = r.voice_plans.map(makePlan);
+  setBaseline();
+  setLibrary(data.library || []);
   targetIndex.next = state.plans.length;
   openSet.clear();
   if (state.plans.length) openSet.add(state.plans[0].id);
@@ -130,7 +131,6 @@ function loadData(data) {
   $('#alert').hidden = !data.native_tts_enabled;
   if ($('#masterOff')) $('#masterOff').hidden = state.enabled;
   $('#version').textContent = 'v' + data.version;
-  setBaseline();
   showPage();
   updateNotices();
 }

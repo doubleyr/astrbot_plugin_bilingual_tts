@@ -1,6 +1,5 @@
-import { icon, opt } from './components.js';
+import { $, dialog, icon, opt } from './components.js';
 import { modelFor, providerFor } from './models.js';
-import { syncState } from './store.js';
 import {
   clearDirectDirectories, directConnectionReady, directories, directoryConflict, directoryOrigin, discover,
 } from './voice-directory.js';
@@ -8,6 +7,8 @@ import { matchesMetadata, toneMetadata } from './tone-metadata.js';
 import { builtinIndex } from './presets.js';
 import { retainSamples, toneKey } from './tones.js';
 import { createPages } from './online-pages.js';
+import { openFilters, tabs } from './tone-filters.js';
+import { button } from './tone-details.js';
 
 const sources = {
   fish_audio: {
@@ -24,7 +25,9 @@ const sources = {
 };
 
 export const supportsDiscovery = protocol => Object.hasOwn(sources, protocol);
-export const pageLength = 10;
+const pageLength = 10;
+const view = tabs.online;
+let directory, searchTimer;
 
 const locales = { 中文: 'zh', 英语: 'en', 日语: 'ja', 韩语: 'ko', 粤语: 'yue' };
 const geminiLocales = { 中文: 'zh-CN', 英语: 'en-US', 日语: 'ja-JP', 韩语: 'ko-KR' };
@@ -35,8 +38,7 @@ function controls(id, label, items, selected) {
 }
 
 // Scopes such as a private provider directory only apply to a single service.
-export function onlineControls(services, view) {
-  const active = services.filter(s => !view.filters.source || s.key === view.filters.source);
+function onlineControls(active) {
   const config = active.length === 1 && sources[active[0].protocol];
   const key = active.length === 1 ? active[0].key : '';
   if (view.service !== key) {
@@ -51,16 +53,16 @@ export function onlineControls(services, view) {
 function connectionReady(service) {
   const model = modelFor(service.ref);
   if (!model) return service.key.startsWith('p:') && !!providerFor(service.ref);
-  return directConnectionReady(model, JSON.parse(syncState.baseline).custom_tts_models);
+  return directConnectionReady(model);
 }
 
-function queryFor(service, view) {
+function queryFor(service) {
   const { protocol, key } = service;
   const cfg = sources[protocol];
   const { language, gender } = view.filters;
   const scope = view.service === key && view.scope || cfg.scopes?.[0][0] || 'all';
   const sort = scope !== 'account' && (view.service === key && view.sort || cfg.sorts?.[0][0]);
-  const query = cfg.full ? '' : view.query.trim();
+  const query = cfg.full ? '' : view.query;
   const body = { action: 'discover', source: key, query, scope, sort: sort || '', language: '', gender: '' };
   if (!cfg.full) {
     body.language = (protocol === 'gemini' ? geminiLocales : locales)[language] || '';
@@ -74,14 +76,13 @@ function queryFor(service, view) {
 
 // A cursor, a provider sample, and a private ID are valid only for the
 // directory which supplied them. Never repopulate a discarded directory.
-export function openDirectory(services, view, onChange) {
-  const active = services.filter(s => !view.filters.source || view.filters.source === s.key);
+function openDirectory(active, render, refresh) {
   const filters = { ...view.filters };
-  const term = view.query.trim().toLowerCase();
+  const term = view.query.toLowerCase();
   const requests = new Map();
   for (const service of active) {
     const { key } = service;
-    const body = queryFor(service, view);
+    const body = queryFor(service);
     const origin = directoryOrigin(key, body.host_revision);
     requests.set(key, { origin, body });
   }
@@ -105,15 +106,17 @@ export function openDirectory(services, view, onChange) {
         else directories.delete(key);
         throw Error(directoryConflict);
       }
-      if (!Array.isArray(data?.items) || data.error) throw Error(data?.error || '在线查询失败');
-      if (sources[protocol].full) origin.full = { items: data.items, scope: body.scope };
+      if (sources[protocol].full && Array.isArray(data?.items) && !data.error)
+        origin.full = { items: data.items, scope: body.scope };
       return data;
     },
     accept(service, item) {
       const { protocol } = service;
+      const localSearch = sources[protocol].full && term;
+      if (!localSearch && !filters.language && !filters.gender) return true;
       const meta = toneMetadata(protocol, builtinIndex(service).get(item.voice), item);
       if (!matchesMetadata(meta, filters)) return false;
-      return !sources[protocol].full || !term ||
+      return !localSearch ||
         [item.name, item.voice, item.tag, item.desc, item.language, ...meta.languages, meta.gender]
           .join(' ').toLowerCase().includes(term);
     },
@@ -139,13 +142,17 @@ export function openDirectory(services, view, onChange) {
         directories.set(key, { origin: request.origin, items, current, samples: retainSamples(key, previous, items) });
         changed = true;
       }
-      onChange(changed);
+      if (!$('#onlineControls') || dialog.open || $('#toneAction')) return;
+      const connectionChanged = directory.stale;
+      if (changed || connectionChanged) refresh({ connectionChanged });
+      else if (!pages.loading && pages.rows.length) renderPager(pages.rows.length);
+      else render();
     },
   });
   return {
+    pages,
     get rows() {
-      return pages.rows.filter(({ service }) => valid(service.key))
-        .map(({ service, item }) => toneKey(service.key, item.voice));
+      return this.stale ? pages.rows.filter(({ service }) => valid(service.key)) : pages.rows;
     },
     get errors() {
       return active.flatMap(s => {
@@ -155,11 +162,130 @@ export function openDirectory(services, view, onChange) {
     },
     get stale() { return active.some(s => !valid(s.key)); },
     hasSource: key => requests.has(key),
-    get loading() { return pages.loading; },
-    get interrupted() { return pages.interrupted; },
-    get hasMore() { return pages.hasMore; },
-    more: () => pages.more(),
-    pause: () => pages.pause(),
-    stop: () => pages.stop(),
   };
+}
+
+export function pauseSearch() {
+  clearTimeout(searchTimer);
+  directory?.pages.pause();
+}
+
+export function onlineEmpty() {
+  const { pages, stale, errors } = directory;
+  if (pages.loading) return '<strong>正在查询音色…</strong>';
+  if (stale) return '<strong>服务连接已变更</strong>' + button('search', 'search', '重新搜索');
+  if (pages.interrupted || errors.length) return '<strong>查询未完成</strong>' + button('search', 'search', '重新搜索');
+  if (pages.hasMore) return '<strong>这批音色没有匹配项</strong><small>可继续加载或调整筛选条件</small>';
+  return '<strong>没有匹配的在线音色</strong>' + button('reset', 'reset', '清除筛选');
+}
+
+export function onlinePageFor(source, voice) {
+  const index = directory.rows.findIndex(({ service, item }) => service.key === source && item.voice === voice);
+  return Math.floor(index / pageLength);
+}
+
+export function onlinePage(catalog) {
+  const rows = directory.rows;
+  view.page = Math.min(view.page, Math.max(0, Math.ceil(rows.length / pageLength) - 1));
+  renderPager(rows.length);
+  const start = view.page * pageLength;
+  return rows.slice(start, start + pageLength)
+    .map(({ service, item }) => catalog.byKey.get(toneKey(service.key, item.voice))).filter(Boolean);
+}
+
+function renderPager(total) {
+  const pager = $('#tonePager');
+  const { pages, errors, stale } = directory;
+  const page = view.page;
+  const more = (page + 1) * pageLength < total;
+  const pending = pages.loading;
+  $('#toneRows').setAttribute('aria-busy', String(pending));
+  const status = $('#onlineStatus');
+  status.hidden = !errors.length;
+  status.textContent = errors.join(' / ');
+  status.title = status.textContent;
+  pager.hidden = !total && (!pages.hasMore || pages.interrupted);
+  pager.querySelector('[data-op=prev]').disabled = !page;
+  pager.querySelector('span').textContent = '第 ' + (page + 1) + ' 页';
+  const next = pager.querySelector('[data-op=next]');
+  next.disabled = !more && (!pages.hasMore || pending || stale);
+  const partial = total < (page + 1) * pageLength;
+  next.textContent = !more && pending ? '加载中…' : partial && pages.hasMore ? '继续加载' : '下一页';
+}
+
+export function bindOnlineSearch(services, render, refresh) {
+  const find = $('#findTone');
+  function start(reuse = false) {
+    clearTimeout(searchTimer);
+    const active = services.filter(s => !view.filters.source || view.filters.source === s.key);
+    $('#onlineControls').innerHTML = onlineControls(active);
+    // A changed connection always waits for a manual search.
+    if (reuse && directory && (directory.stale || active.every(s => directory.hasSource(s.key)))) return render();
+    directory?.pages.pause();
+    view.query = find.value.trim();
+    view.page = view.scroll = 0;
+    directory = openDirectory(active, render, refresh);
+    if (active.length) directory.pages.more();
+    else render();
+  }
+
+  async function changePage(direction) {
+    clearTimeout(searchTimer);
+    find.value = view.query;
+    const current = directory;
+    const target = Math.max(0, view.page + direction);
+    const offset = target * pageLength;
+    if (offset >= current.rows.length) {
+      if (!current.pages.hasMore || current.pages.loading) return;
+      // A sparse batch fills its current page before it can advance.
+      const full = offset === current.rows.length;
+      const completed = await current.pages.more();
+      if (!completed || !full || current !== directory || !find.isConnected ||
+          view.page !== target - 1 || find.value.trim() !== view.query || offset >= current.rows.length) return;
+    }
+    view.page = target;
+    view.scroll = 0;
+    render();
+  }
+
+  function filter(trigger) {
+    clearTimeout(searchTimer);
+    openFilters('online', view, services, trigger, () => start());
+    // Confirmation submits the draft and filters together. Dismissal restores the visible query.
+    $('#toneFilters').addEventListener('close', () => { find.value = view.query; }, { once: true });
+  }
+
+  // The input is a draft until submitted. Keep the cached query and page
+  // together when the user switches categories before the delay expires.
+  let composing = false;
+  function queueSearch(event) {
+    clearTimeout(searchTimer);
+    if (composing || event.isComposing || find.value.trim() === view.query) return;
+    const stale = directory.stale;
+    searchTimer = setTimeout(() => {
+      if (!find.isConnected || dialog.open || $('#toneAction')) return;
+      // Never send a pending keyword to a replacement connection.
+      if (!stale && directory.stale) {
+        find.value = view.query;
+        return;
+      }
+      start();
+    }, 500);
+  }
+  find.addEventListener('compositionstart', () => { composing = true; clearTimeout(searchTimer); });
+  find.addEventListener('compositionend', e => { composing = false; queueSearch(e); });
+  find.oninput = queueSearch;
+  find.onkeydown = e => {
+    if (e.key !== 'Enter' || e.isComposing || composing || e.keyCode === 229) return;
+    e.preventDefault();
+    if (e.repeat || (directory.pages.loading && !directory.stale && find.value.trim() === view.query)) return;
+    start();
+  };
+  $('#onlineControls').onchange = e => {
+    if (e.target.id === 'onlineScope') view.scope = e.target.value;
+    else view.sort = e.target.value;
+    start();
+  };
+  start(true);
+  return { start, changePage, filter };
 }
