@@ -566,7 +566,10 @@ async function toggleFavorite(row, button) {
       const items = state.library.filter(item => item.id || !match(item));
       const local = items.find(match);
       if (local) local.favorite = favorite;
-      else if (favorite && !row.clip) items.push({ source, voice: row.id, name: row.name, favorite });
+      else if (favorite && !row.clip) {
+        const star = result.items.find(match);
+        if (star && !star.id) items.push(star);
+      }
       libraryWritten(items);
     }
     if (viewState.page === 'library' && $('#toneRows')) refreshLibrary({ preservePlayback: false });

@@ -1,5 +1,5 @@
 import { bounded, bridge } from './bridge.js';
-import { providerFor, sourceKey } from './models.js';
+import { providerFor, sameKeyTarget, sourceKey } from './models.js';
 import { state, syncState, viewState } from './store.js';
 
 // Keep search results and sample links in this tab only. A service change
@@ -7,18 +7,42 @@ import { state, syncState, viewState } from './store.js';
 export const directories = new Map();
 export const directoryConflict = '设置已变更，请刷新页面后重新选择语音服务。';
 
-// Only the initial config pairs local stars with the connections the server
-// checked. Never rebind a bookmark after that directory has been revoked.
-export function restoreFavoriteOrigins() {
-  for (const { source, voice, id, favorite, favorite_stale } of state.library) {
-    if (id || !favorite || !voice || !source || favorite_stale) continue;
-    const host = state.providers.find(p => 'p:' + p.id === source);
-    if (!host?.revision && !state.models.some(m => 'm:' + m.id === source)) continue;
-    if (!directories.has(source))
-      directories.set(source, { items: [], origin: { hostRevision: host?.revision } });
-    const { origin } = directories.get(source);
-    (origin.favorites ??= new Set()).add(voice);
+// The same directory owns search results and verified stars. Key the latter
+// by the row object so a replacement with the same ID needs its own check.
+export function directoryOrigin(source, hostRevision) {
+  if (!directories.has(source))
+    directories.set(source, { items: [], origin: { hostRevision, favorites: new WeakSet() } });
+  return directories.get(source).origin;
+}
+
+// Discovery and bookmarks must both ignore edits that are not saved yet.
+export function directConnectionReady(model, savedModels) {
+  const saved = savedModels.find(m => m.id === model.id);
+  return saved && !model.api_key && !!saved.has_api_key === !!model.has_api_key && sameKeyTarget(saved, model) &&
+    saved.model === model.model && (saved.proxy || '') === (model.proxy || '');
+}
+
+// Verify at application time, including updates deferred during playback.
+// A response from another connection must never replace this page's revision.
+export function setLibrary(items) {
+  const connections = new Map();
+  let saved;
+  function revision(source) {
+    if (source.startsWith('p:')) return state.providers.find(p => p.id === source.slice(2))?.revision;
+    if (!source.startsWith('m:') || syncState.conflict) return;
+    const model = state.models.find(m => m.id === source.slice(2));
+    saved ??= syncState.baseline ? JSON.parse(syncState.baseline).custom_tts_models : state.models;
+    if (model && directConnectionReady(model, saved)) return syncState.revision.body;
   }
+  for (const item of items) {
+    const { source, favorite_revision } = item;
+    if (!favorite_revision || !source || item.id || !item.favorite || item.favorite_stale) continue;
+    if (!connections.has(source)) connections.set(source, revision(source));
+    if (favorite_revision !== connections.get(source)) continue;
+    const hostRevision = source.startsWith('p:') ? favorite_revision : undefined;
+    directoryOrigin(source, hostRevision).favorites.add(item);
+  }
+  state.library = items;
 }
 
 export class OnlineToneExpired extends Error {

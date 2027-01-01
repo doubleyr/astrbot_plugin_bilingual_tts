@@ -1,7 +1,9 @@
 import { icon, opt } from './components.js';
-import { modelFor, providerFor, sameKeyTarget } from './models.js';
+import { modelFor, providerFor } from './models.js';
 import { syncState } from './store.js';
-import { clearDirectDirectories, directories, directoryConflict, discover } from './voice-directory.js';
+import {
+  clearDirectDirectories, directConnectionReady, directories, directoryConflict, directoryOrigin, discover,
+} from './voice-directory.js';
 import { matchesMetadata, toneMetadata } from './tone-metadata.js';
 import { builtinVoicesFor } from './presets.js';
 import { retainSamples, toneKey } from './tones.js';
@@ -49,9 +51,7 @@ export function onlineControls(services, view) {
 function connectionReady(service) {
   const model = modelFor(service.ref);
   if (!model) return service.key.startsWith('p:') && !!providerFor(service.ref);
-  const saved = JSON.parse(syncState.baseline).custom_tts_models.find(m => m.id === model.id);
-  return saved && !model.api_key && !!saved.has_api_key === !!model.has_api_key && sameKeyTarget(saved, model) &&
-    saved.model === model.model && (saved.proxy || '') === (model.proxy || '');
+  return directConnectionReady(model, JSON.parse(syncState.baseline).custom_tts_models);
 }
 
 function queryFor(service, view) {
@@ -82,8 +82,7 @@ export function openDirectory(services, view, onChange) {
   for (const service of active) {
     const { key, protocol, model, base } = service;
     const body = queryFor(service, view);
-    const origin = directories.get(key)?.origin || { hostRevision: body.host_revision };
-    if (!directories.has(key)) directories.set(key, { items: [], origin });
+    const origin = directoryOrigin(key, body.host_revision);
     const presets = new Map(builtinVoicesFor(protocol, model, base).map(item => [item.voice, item]));
     requests.set(key, { origin, body, presets });
   }

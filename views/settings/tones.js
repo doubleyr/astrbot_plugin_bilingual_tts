@@ -119,7 +119,7 @@ export function buildCatalog(services, remote) {
     const builtin = builtinVoicesFor(protocol, model, base);
     const official = new Map(builtin.map(item => [item.voice, item]));
     const referenced = referencedTones(source);
-    const stars = new Set(saved.filter(t => t.favorite).map(t => t.voice));
+    const stars = new Map(saved.filter(t => t.favorite).map(t => [t.voice, t]));
     const rows = [...saved.filter(t => t.id || !t.favorite), ...builtin, ...online, ...saved.filter(t => !t.id && t.favorite), ...referenced];
     // The active tone can still be auditioned without appearing in unrelated results.
     const retained = current && !onlineById.has(current.voice) ? current : null;
@@ -137,9 +137,9 @@ export function buildCatalog(services, remote) {
       const hit = onlineById.get(id);
       // A new search can confirm a star on this connection. Keep that
       // check even if a later query no longer includes the same ID.
-      const favorite = stars.has(id);
-      if (favorite && hit && origin) (origin.favorites ??= new Set()).add(id);
-      const onlineTone = hit || (favorite && origin?.favorites?.has(id));
+      const star = stars.get(id);
+      if (star && hit) origin?.favorites?.add(star);
+      const onlineTone = hit || (star && origin?.favorites?.has(star));
       const name = item.builtin ? item.name.split(' · ')[0] : item.name || hit?.name || id;
       const { languages, gender } = toneMetadata(protocol, preset, hit);
       // Keep model/region restrictions visible even when the user has renamed a preset.
@@ -148,7 +148,7 @@ export function buildCatalog(services, remote) {
         .replace(/\*\*|`/g, '');
       const tone = {
         key, name, id, service,
-        favorite, featured: !!preset?.featured, builtin: !!preset, tag: preset?.tag,
+        favorite: !!star, featured: !!preset?.featured, builtin: !!preset, tag: preset?.tag,
         kind: local ? '自定义' : preset ? '预设音色' : onlineTone ? '在线音色' : '音色 ID',
         preset: local ? item : null, family: [],
         onlineOrigin: onlineTone && !preset && !local ? origin : undefined,

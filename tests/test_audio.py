@@ -1288,12 +1288,16 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         with sqlite3.connect(path) as db:
             self.assertEqual(db.execute("SELECT id,recording_id FROM clone_origins").fetchall(), [(preset, key)])
 
+    async def _library_index(self, req, **kwargs):
+        # Audio tests stub Settings but still exercise real SQLite reads and writes.
+        return await asyncio.to_thread(self.library.execute, req, **kwargs)
+
     async def test_explicit_clones_can_repeat_but_not_overlap_or_use_a_stale_configuration(self):
         key = self.library.execute({"action": "upload", "audio": base64.b64encode(WAV).decode()})["id"]
         self.plans.get_active_custom_tts_model = lambda _: dict(MODEL, protocol="elevenlabs")
         manager = cloning.VoiceManager(
             config={}, catalog=self.catalog, plans=self.plans, http=self.http, library=self.library,
-            settings=NS(revision=lambda: "saved"),
+            settings=NS(revision=lambda: "saved", library_index=self._library_index),
         )
         req = dict(action="clone", source="m:voice", protocol="elevenlabs", id=key, revision="saved")
         request = NS(json=AsyncMock(return_value=req))
@@ -1338,7 +1342,8 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.library.read_clip = lambda _: ("测试", "audio/wav", WAV)
         self.library.decode_clip = lambda _: (MP3, "audio/mpeg")
         manager = cloning.VoiceManager(
-            config={}, catalog=self.catalog, plans=self.plans, http=self.http, settings=None, library=self.library
+            config={}, catalog=self.catalog, plans=self.plans, http=self.http, library=self.library,
+            settings=NS(library_index=self._library_index),
         )
         if mock_save:
             manager._save_cloud_voice = AsyncMock(return_value={"voice": "voice_ready"})
@@ -1501,7 +1506,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
     async def test_online_preset_requires_its_original_connection_but_manual_ids_do_not(self):
         cfg = self._host()
         manager = self._cloning("openai")
-        manager.settings = NS(revision=lambda: {"body": "current"})
+        manager.settings.revision = lambda: {"body": "current"}
         request = NS(json=AsyncMock())
         self.enterContext(patch.object(cloning, "web_request", request))
         self.enterContext(patch.object(cloning, "json_response", lambda result: result))

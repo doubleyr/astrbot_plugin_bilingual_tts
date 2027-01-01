@@ -1645,7 +1645,8 @@ async function privateFishTone(t, { direct = false, favorite = false, stale = fa
     config.library = [{ id: 'local', source, voice: 'saved', name: '本地预设' }];
     // On reopening there is no in-memory search result, preset ID or saved voice for this star.
     if (favorite) config.library.unshift({
-      source, voice: 'private-A', name: '私有音色 A', favorite: true, ...(stale && { favorite_stale: true }),
+      source, voice: 'private-A', name: '私有音色 A', favorite: true,
+      ...(stale ? { favorite_stale: true } : { favorite_revision: initial }),
     });
   });
   await page.evaluate(initial => {

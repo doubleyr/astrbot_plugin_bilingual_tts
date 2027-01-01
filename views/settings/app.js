@@ -26,7 +26,7 @@ import {
   suggestPreviewLanguage,
 } from './models.js';
 import { isStudio, loadState, state, syncState, targetIndex, viewState } from './store.js';
-import { restoreFavoriteOrigins } from './voice-directory.js';
+import { setLibrary } from './voice-directory.js';
 import { dirty, flushChanges, retryChanges, setBaseline, updateNotices } from './sync.js';
 import { showPage, loadStudio, voiceTools } from './navigation.js';
 import {
@@ -106,7 +106,6 @@ function loadData(data) {
     audioProfiles: data.audio_profiles,
     audioOverrides: data.audio_overrides.map(o => ({ ...o, pattern: new RegExp(o.pattern, 'i') })),
     extraSchemas: data.extra_schemas || {},
-    library: data.library || [],
     users: Array.isArray(data.users) ? data.users : [],
     enabled: cfg.enable,
     cfg: { tts_concurrency: cfg.tts_concurrency },
@@ -119,7 +118,7 @@ function loadData(data) {
     samples: data.preview_samples,
     test: { voice: r.voice_presets.length ? 0 : -1, language: data.preview_samples.中文 ? '中文' : '日语', text: '' },
   });
-  restoreFavoriteOrigins();
+  setLibrary(data.library || []);
   state.plans = r.voice_plans.map(makePlan);
   targetIndex.next = state.plans.length;
   openSet.clear();

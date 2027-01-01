@@ -33,6 +33,8 @@ function fixture(config) {
         return { items: snapshot };
       }
       if (body.action === 'preset') items.unshift({ ...body, id: 'saved' });
+      else if (body.action === 'favorite' && body.favorite === false)
+        window.items = items.filter(item => item.source !== body.source || item.voice !== body.voice);
       else if (body.action === 'transcript') items.find(item => item.id === body.id).transcript = body.text;
       else throw Error(body.action);
       return { items: structuredClone(items) };
@@ -40,9 +42,12 @@ function fixture(config) {
   };
 }
 
-async function library(t) {
+async function library(t, withHost = false) {
   const page = await openSettings(t, fixture, false, config => {
     Object.assign(config.config.custom_tts_models[0], { protocol: 'fish_audio', model: 's1' });
+    if (withHost) config.tts_providers = [
+      { id: 'host', label: '托管', protocol: 'fish_audio', model: 's1', revision: 'A' },
+    ];
     config.audio_profiles.fish_audio = { formats: ['mp3'], rates: [0], cloning: 'instant' };
     config.library = [
       { id: 'one', source: 'm:direct', voice: 'a', name: '原音色' },
@@ -92,9 +97,59 @@ test('config seeds the library, and only a visible return after a minute reads t
   assert.deepEqual(await page.evaluate(() => calls), [list, list, list, list]);
 });
 
+test('cross-tab favorites use only matching connections and notice revision-only changes', async t => {
+  const page = await library(t, true);
+  await page.click('.tone-tabs [data-op=favorites]');
+  await page.evaluate(() => {
+    items.unshift(
+      { source: 'm:direct', voice: 'private', name: '直连收藏', favorite: true, favorite_revision: 'plans' },
+      { source: 'p:host', voice: 'private', name: '托管收藏', favorite: true, favorite_revision: 'A' },
+      { source: 'p:host', voice: 'legacy', name: '旧版收藏', favorite: true, favorite_stale: true },
+    );
+    visibility(60_000);
+  });
+  async function checkBlocked(name) {
+    await page.click(`.tone-pick:has-text("${name}")`);
+    assert.equal(await page.locator('#toneDetail :is(#scriptPlay, [data-op=edit]):enabled').count(), 0);
+  }
+  await checkBlocked('旧版收藏');
+  for (const name of ['直连收藏', '托管收藏']) {
+    await page.click(`.tone-pick:has-text("${name}")`);
+    assert.ok(await page.isVisible('#toneDetail .tone-info [data-op=edit]:enabled'));
+    await page.click('#scriptPlay');
+    await page.waitForFunction(() => !!window.finishPreview);
+    await page.evaluate(() => { finishPreview(); delete window.finishPreview; });
+    await page.waitForSelector('#scriptPlay:has-text("暂停")');
+  }
+  // End playback so a visible return applies the new index immediately.
+  await page.fill('#scriptText', '保留这句台词');
+  await page.evaluate(() => {
+    items[0].favorite_revision = 'other';
+    items[1].favorite_revision = 'B';
+    visibility(60_000);
+  });
+  await page.waitForSelector('#scriptPlay:enabled', { state: 'hidden' });
+  await checkBlocked('直连收藏');
+  await checkBlocked('托管收藏');
+  await page.click('.tone-row:has-text("托管收藏") .tone-star[aria-pressed=true]');
+  await page.waitForSelector('.tone-row:has-text("托管收藏")', { state: 'detached' });
+  assert.ok(await page.isVisible('.tone-row:has-text("直连收藏") .tone-star[aria-pressed=true]'));
+  assert.deepEqual(await page.evaluate(() => calls.map(({ endpoint, body }) => {
+    if (endpoint !== 'tts/preview') return body.action;
+    return body.custom_tts_model ? [body.custom_tts_model.id, body.voice_options.voice_id, body.config_revision]
+      : [body.tts_provider_id, body.voice_options.voice_id, body.voice_options.host_revision];
+  })), ['list', ['direct', 'private', 'plans'], ['host', 'private', 'A'], 'list', 'favorite']);
+});
+
 test('concurrent reads coalesce and a late snapshot never replaces a manual write', async t => {
   const page = await library(t);
-  await page.evaluate(() => { window.holdList = true; visibility(60_000); visibility(60_000); });
+  await page.evaluate(() => {
+    window.holdList = true;
+    visibility(60_000);
+    visibility(60_000);
+    // Another tab's star appears first in the write response, not the pending list.
+    items.push({ source: 'm:direct', voice: 'new', name: '同步收藏', favorite: true, favorite_revision: 'plans' });
+  });
   await page.click('[data-op=manual]');
   await page.fill('#manualId', 'local-id');
   await page.click('#dialog [data-a=ok]');
@@ -102,6 +157,10 @@ test('concurrent reads coalesce and a late snapshot never replaces a manual writ
   await page.evaluate(() => { finishList(); visibility(59_999); });
   assert.equal(await page.isVisible('#libraryUpdate'), false);
   assert.match(await page.innerText('#toneRows'), /local-id/);
+  await page.click('.tone-tabs [data-op=favorites]');
+  await page.click('.tone-pick:has-text("同步收藏")');
+  assert.ok(await page.isVisible('#scriptPlay:enabled'));
+  assert.ok(await page.isVisible('#toneDetail .tone-info [data-op=edit]:enabled'));
   assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action)), ['list', 'preset']);
 });
 

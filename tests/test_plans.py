@@ -893,37 +893,54 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
         )
         request = NS(json=AsyncMock())
         self.enterContext(patch.object(cloning, "web_request", request))
-        hidden = (self.plans.routes.identities["direct"], catalog.provider_identity(host))
+        hidden = {"direct-key-", "host-key-"}
+        expected = [dict(source="m:direct", voice="legacy", name="旧收藏", favorite=True, favorite_stale=True)]
 
-        def stars(response, field):
+        def check_index(response, field):
+            hidden.update((self.plans.routes.identities["direct"], catalog.provider_identity(host)))
             exported = json.dumps(response)
-            for value in ("direct-key-", "host-key-", *hidden):
+            for value in hidden:
                 self.assertNotIn(value, exported)
-            rows = response[field]
-            for row in rows:
-                self.assertLessEqual(row.keys(), {"source", "voice", "name", "favorite", "favorite_stale"})
-                self.assertIs(row["favorite"], True)
-            return {(r["source"], r["voice"]): r.get("favorite_stale", False) for r in rows}
+            self.assertCountEqual([row for row in response[field] if row.get("favorite")], expected)
 
-        for source, guard in (
-            ("m:direct", dict(config_revision=self.settings.revision()["body"])),
-            ("p:host", dict(host_revision=catalog.list_tts_providers()[0]["revision"])),
+        async def library(**body):
+            request.json.return_value = body
+            check_index(await manager.api_library(), "items")
+
+        async def mark(source, guard, revision):
+            star = dict(source=source, voice="private", name="私有", favorite=True)
+            expected.append(dict(star, favorite_revision=revision))
+            await library(action="favorite", **star, **{guard: revision})
+            return expected[-1]
+
+        async def check_reads():
+            check_index(await self.settings.api_get_config(), "library")
+            await library(action="list")
+
+        direct_star = await mark("m:direct", "config_revision", self.settings.revision()["body"])
+        hosted_star = await mark("p:host", "host_revision", catalog.list_tts_providers()[0]["revision"])
+        self.settings.library = manager.library = module.VoiceLibrary(files=files)
+        await check_reads()
+
+        # An unrelated setting changes the direct preview guard, not the saved connection.
+        self.config["tts_concurrency"] += 1
+        direct_star["favorite_revision"] = self.settings.revision()["body"]
+        await library(action="preset", source="m:direct", voice="manual", name="本地预设")
+        await check_reads()
+        for star, config, key in (
+            (direct_star, direct, "direct-key-B"), (hosted_star, host.provider_config, "host-key-B"),
         ):
-            request.json.return_value = dict(
-                action="favorite", favorite=True, source=source, voice="private", name="私有", **guard
-            )
-            self.assertIs(stars(await manager.api_library(), "items")[source, "private"], False)
+            config["api_key"] = key
+            self.plans.settings_changed()
+            del star["favorite_revision"]
+            star["favorite_stale"] = True
+            await check_reads()
 
-        self.settings.library = module.VoiceLibrary(files=files)
-        expected = {("m:direct", "legacy"): True, ("m:direct", "private"): False, ("p:host", "private"): False}
-        self.assertEqual(stars(await self.settings.api_get_config(), "library"), expected)
-        direct["api_key"] = "direct-key-B"
-        self.plans.settings_changed()
-        expected["m:direct", "private"] = True
-        self.assertEqual(stars(await self.settings.api_get_config(), "library"), expected)
-        host.provider_config["api_key"] = "host-key-B"
-        expected["p:host", "private"] = True
-        self.assertEqual(stars(await self.settings.api_get_config(), "library"), expected)
+        # Replacing the direct star must not revalidate the same ID on the host.
+        expected.remove(direct_star)
+        await library(action="favorite", source="m:direct", voice="private", favorite=False)
+        await mark("m:direct", "config_revision", self.settings.revision()["body"])
+        await check_reads()
 
     async def test_temporary_hosted_tone_is_checked_at_write_but_the_guard_is_not_persisted(self):
         cfg = dict(type="fishaudio_tts_api", id="host", model="s1", api_key="first")
