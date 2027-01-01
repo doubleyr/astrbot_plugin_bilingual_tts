@@ -1,55 +1,22 @@
-import { submission, turnReport, validRating } from './turn-report.js';
-
-// Use the threshold from this turn. A later synthesis or delivery failure
-// does not undo the score, but a pre-scoring rejection never reached it.
-function rating({ smart, submitted, skip, mode, decision }) {
-  if (!smart || !submitted || skip === 'blocked' || skip === 'unsupported_platform' || !validRating(mode.score)) return null;
-  return { score: mode.score, met: mode.score >= decision.threshold };
-}
-
-export function ratingFor(row) {
-  return rating(submission(row));
-}
-
-export function scoreStats(rows) {
+export function scoreStats(reports) {
   const stats = { counts: [0, 0, 0, 0, 0], passed: 0, failed: 0, missing: 0, invalid: 0 };
-  for (const row of rows) {
-    const info = submission(row);
+  for (const info of reports) {
     if (!info.smart) continue;
-    const result = rating(info);
-    if (result) {
-      stats.counts[result.score - 1]++;
-      stats[result.met ? 'passed' : 'failed']++;
+    if (info.rating) {
+      stats.counts[info.rating.score - 1]++;
+      stats[info.rating.met ? 'passed' : 'failed']++;
     } else if (info.missing) stats.missing++;
     else if (info.submitted && info.skip === 'score') stats.invalid++;
   }
   return stats;
 }
 
-const validProbability = n => Number.isInteger(n) && n >= 0 && n <= 100;
-
-// prepare_line makes at most one decision per turn. The recorded outcome
-// survives later failures, including cleaning, synthesis and delivery.
-function drawOutcome(steps) {
-  return steps.find(s => s.stage === 'probability' && (s.status === 'selected' || s.status === 'missed'))?.status;
-}
-
-export function probabilityFor(row) {
-  const { decision, eligible, missing, skip } = submission(row);
-  if (!eligible || !validProbability(decision.probability)) return null;
-  const value = decision.probability;
-  if (missing) return { value, outcome: 'missing' };
-  if (skip === 'blocked' || skip === 'unsupported_platform') return { value, outcome: 'other' };
-  return { value, outcome: drawOutcome(row.steps) ?? 'other' };
-}
-
-export function probabilityStats(rows) {
+export function probabilityStats(reports) {
   const counts = () => ({ total: 0, selected: 0, missed: 0, missing: 0, other: 0 });
   const stats = counts(), groups = new Map();
-  for (const row of rows) {
-    const result = probabilityFor(row);
-    if (!result) continue;
-    const { value, outcome } = result;
+  for (const { chance } of reports) {
+    if (!chance) continue;
+    const { value, outcome } = chance;
     if (!groups.has(value)) groups.set(value, { value, ...counts() });
     for (const bucket of [stats, groups.get(value)]) {
       bucket.total++;
@@ -82,25 +49,24 @@ function modelNode({ decision, mode, skip, eligible, missing, empty, submitted }
   return eligible && pending ? ['等待提交', 'pending'] : unknown;
 }
 
-function judgmentNode(info, probability) {
-  const { decision, skip, eligible, smart, missing, submitted } = info;
+function judgmentNode(info) {
+  const { decision, skip, eligible, smart, missing, submitted, rating, chance } = info;
   if (!Object.hasOwn(checks, decision?.status)) return unknown;
   if (missing || !eligible) return idle;
-  if (skip === 'blocked' || skip === 'unsupported_platform') return ['检查未通过', 'warn'];
+  if (info.blocked) return ['检查未通过', 'warn'];
   if (smart) {
     if (!submitted) return idle;
-    const result = rating(info);
-    if (!result) return skip === 'score' ? ['无有效评分', 'warn'] : unknown;
-    return [`${result.score} 分${result.met ? '达到' : '低于'}门槛 ${decision.threshold} 分`, result.met ? 'ok' : 'skip'];
+    if (!rating) return skip === 'score' ? ['无有效评分', 'warn'] : unknown;
+    return [`${rating.score} 分${rating.met ? '达到' : '低于'}门槛 ${decision.threshold} 分`, rating.met ? 'ok' : 'skip'];
   }
-  const chance = decision.probability;
-  if (!validProbability(chance)) return unknown;
-  if (probability === 'missed') return [chance === 0 ? '0% · 跳过' : chance + '% · 未抽中', 'skip'];
-  if (probability === 'selected') return [chance === 100 ? '100% · 通过' : chance + '% · 抽中', 'ok'];
+  if (!chance) return unknown;
+  const { value, outcome } = chance;
+  if (outcome === 'missed') return [value === 0 ? '0% · 跳过' : value + '% · 未抽中', 'skip'];
+  if (outcome === 'selected') return [value === 100 ? '100% · 通过' : value + '% · 抽中', 'ok'];
   return submitted ? unknown : idle;
 }
 
-function synthesisNode({ status, steps }, skip, pending) {
+function synthesisNode({ status, row: { steps }, skip, clean }, pending) {
   const synthesis = steps.findLast(s => s.stage === 'synthesis')?.status;
   const queue = steps.findLast(s => s.stage === 'queue')?.status;
   if (synthesis === 'ready') return ['已合成', 'ok'];
@@ -115,8 +81,8 @@ function synthesisNode({ status, steps }, skip, pending) {
   if (queue === 'ready' && pending) return ['准备合成', 'pending'];
   if (skip === 'invalid_rule') return ['文本处理失败', 'error'];
   if (skip === 'long') return ['台词过长', 'warn'];
-  if (skip === 'short' && steps.some(s => s.stage === 'clean')) return ['无可读内容', 'warn'];
-  if (pending && steps.some(s => s.stage === 'clean')) return ['等待合成', 'pending'];
+  if (skip === 'short' && clean) return ['无可读内容', 'warn'];
+  if (pending && clean) return ['等待合成', 'pending'];
   if (queue && status === 'incomplete_turn') return ['未见后续记录', 'warn'];
   return idle;
 }
@@ -140,19 +106,17 @@ function sendNode({ steps, status }, pending, ready) {
   return idle;
 }
 
-export function turnFlow(row) {
-  const info = submission(row);
+export function turnFlow(info) {
   const pending = info.status === 'pending' || info.status === 'waiting_body';
   const check = info.decision?.status;
-  const probability = drawOutcome(row.steps);
-  const synthesis = synthesisNode(row, info.skip, pending);
-  const sending = sendNode(row, pending, synthesis[1] === 'ok');
-  const progressed = synthesis !== idle || sending !== idle || probability != null;
+  const synthesis = synthesisNode(info, pending);
+  const sending = sendNode(info.row, pending, synthesis[1] === 'ok');
+  const progressed = synthesis !== idle || sending !== idle || info.draw != null;
   const labels = ['方案检查', '模型提交', '发声判断', '语音合成', '语音发送'];
   const nodes = [
     Object.hasOwn(checks, check) ? checks[check] : unknown,
     modelNode(info, pending && !progressed),
-    judgmentNode(info, probability),
+    judgmentNode(info),
     synthesis,
     sending,
   ];
@@ -169,7 +133,7 @@ const phases = {
   synthesis: '语音合成', body: '文字发送', send: '语音发送',
 };
 
-export function phaseSpans(row, times = turnReport(row).times) {
+export function phaseSpans({ row, times }) {
   const spans = [];
   for (const { stage, status, at, ms } of row.steps) {
     // Request durations are nested in synthesis. Delivery and the host callback
