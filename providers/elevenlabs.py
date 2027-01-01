@@ -11,7 +11,6 @@ from .common import Encoded, SpeechInput, encode_json, pop_bearer_key, raw_audio
 BASE_URL = "https://api.elevenlabs.io/v1"
 PATH = "/text-to-speech"
 DISPLAY_NAME = "ElevenLabs"
-USES_V1_PREFIX = True
 
 OUTPUT_FORMATS = {
     "mp3": {44100: "mp3_44100_128", 24000: "mp3_24000_48", 22050: "mp3_22050_32"},
@@ -67,10 +66,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     if extra.get("next_text"):
         body["next_text"] = str(extra["next_text"])[:500]
 
-    base = (req.base_url or BASE_URL).rstrip("/")
-    if not base.endswith(PATH):
-        base = base + ("" if base.endswith("/v1") else "/v1") + PATH
-    url = f"{base}/{urllib.parse.quote(voice_id, safe='')}?output_format={el_fmt}"
+    url = f"{req.endpoint}/{urllib.parse.quote(voice_id, safe='')}?output_format={el_fmt}"
     return encode_json(body, req.container_extension, wire, url=url)
 
 

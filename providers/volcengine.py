@@ -19,7 +19,6 @@ from .common import (
 BASE_URL = "https://openspeech.bytedance.com"
 PATH = "/api/v3/tts/unidirectional"
 DISPLAY_NAME = "火山引擎豆包 TTS"
-USES_V1_PREFIX = False
 
 _V1_RESOURCES = frozenset({"seed-tts-1.0", "seed-tts-1.0-concurr", "volc.seedicl.default"})
 
@@ -46,8 +45,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     loudness = round(req.linear_gain, 2)
     extra = req.extra or {}
 
-    base = (req.base_url or "").rstrip("/")
-    if base.endswith("/api/v1/tts"):
+    if req.endpoint.endswith("/api/v1/tts"):
         parts = _split_key(raw_key)
         appid = parts[0] if len(parts) >= 2 else ""
         token = parts[1] if len(parts) >= 2 else raw_key
@@ -77,7 +75,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         if "silence_duration" in extra:
             body["request"]["silence_duration"] = max(0, min(30000, int(extra["silence_duration"])))
         wire = f"v1_pcm:{sr}" if wire_fmt == "pcm" else "v1"
-        return encode_json(body, req.container_extension, wire, url=base)
+        return encode_json(body, req.container_extension, wire, url=req.endpoint)
 
     # Volcengine v3 HTTP unidirectional.
     parts = _split_key(raw_key)

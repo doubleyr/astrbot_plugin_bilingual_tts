@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import uuid
 from typing import Any
 
@@ -14,19 +13,8 @@ PATH = "/t2a_v2"
 DISPLAY_NAME = "MiniMax T2A v2"
 
 
-def ping_params(model_cfg: dict[str, Any]) -> tuple[str, dict[str, str], bytes]:
-    base = str(model_cfg.get("base_url") or BASE_URL).strip().rstrip("/")
-    if "://" not in base:
-        base = f"https://{base}"
-    if not base.lower().startswith(("http://", "https://")):
-        raise ValueError("MiniMax 接口地址仅支持 http:// 或 https://")
-    if base.endswith("/t2a_v2"):
-        probe_url = base[: -len("/t2a_v2")] + "/get_voice"
-    elif base.endswith("/v1"):
-        probe_url = f"{base}/get_voice"
-    else:
-        probe_url = f"{base}/v1/get_voice"
-    api_key = str(model_cfg.get("api_key") or "").strip()
+def voice_catalog(endpoint: str, api_key: str) -> tuple[str, dict[str, str]]:
+    api_key = str(api_key or "").strip()
     if not api_key:
         raise ValueError("MiniMax 需要填写 API Key")
     headers = {
@@ -34,8 +22,7 @@ def ping_params(model_cfg: dict[str, Any]) -> tuple[str, dict[str, str], bytes]:
         "Authorization": f"Bearer {api_key}",
         "User-Agent": f"AstrBot-BetterTTS/{PLUGIN_VERSION}",
     }
-    payload = json.dumps({"voice_type": "all"}).encode("utf-8")
-    return probe_url, headers, payload
+    return endpoint.removesuffix(PATH) + "/get_voice", headers
 
 
 def check_status(data: dict, *, required=False):
@@ -47,13 +34,6 @@ def check_status(data: dict, *, required=False):
         raise ValueError("MiniMax 未返回有效状态码，请检查服务商后台")
     if status:
         raise ValueError(f"MiniMax 请求失败（状态码 {status}），请检查服务权限和参数")
-
-
-def ping_result(data: dict[str, Any]) -> dict[str, Any]:
-    check_status(data, required=True)
-    sys_cnt = len(data.get("system_voice") or [])
-    clone_cnt = len(data.get("voice_cloning") or [])
-    return {"detail": f"可用音色：系统 {sys_cnt} 个 / 克隆 {clone_cnt} 个"}
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:

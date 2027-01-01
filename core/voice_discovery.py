@@ -14,7 +14,7 @@ from typing import Any
 import aiohttp
 
 from ..defaults import AUDIO_MIME_MAP, PLUGIN_VERSION
-from ..providers import minimax
+from ..providers import elevenlabs, endpoint, fish_audio, gemini, minimax
 from ..providers.common import compressed_audio_format, wav_has_frames
 from .http import SendCheck, Transport
 from .validation import clamp_int, normalize_proxy_url
@@ -63,7 +63,7 @@ def _clean_base_url(raw: str, default: str) -> str:
 
 
 def _fish_root(base_url: str) -> str:
-    url = _clean_base_url(base_url, "https://api.fish.audio")
+    url = _clean_base_url(base_url, fish_audio.BASE_URL)
     for suffix in ("/v1/tts", "/v1"):
         if url.endswith(suffix):
             return url[: -len(suffix)]
@@ -71,7 +71,7 @@ def _fish_root(base_url: str) -> str:
 
 
 def _elevenlabs_root(base_url: str) -> str:
-    url = _clean_base_url(base_url, "https://api.elevenlabs.io/v1")
+    url = _clean_base_url(base_url, elevenlabs.BASE_URL)
     for suffix in ("/v1/text-to-speech", "/text-to-speech", "/v1", "/v2"):
         if url.endswith(suffix):
             url = url[: -len(suffix)]
@@ -79,7 +79,7 @@ def _elevenlabs_root(base_url: str) -> str:
 
 
 def _gemini_root(base_url: str) -> str:
-    url = _clean_base_url(base_url, "https://generativelanguage.googleapis.com")
+    url = _clean_base_url(base_url, gemini.BASE_URL)
     if ":generateContent" in url:
         url = url.split(":generateContent", 1)[0]
     for suffix in ("/v1beta/models", "/v1/models", "/v1beta", "/v1"):
@@ -651,14 +651,15 @@ class VoiceDiscovery:
         return {"items": items, "has_more": bool(next_token), "next_page_token": next_token}
 
     async def _discover_minimax(self, cfg: dict[str, Any], req: dict[str, Any]) -> dict[str, Any]:
-        probe_url, headers, _ = minimax.ping_params(cfg)
+        address = endpoint(cfg.get("base_url", ""), "minimax")
+        url, headers = minimax.voice_catalog(address, cfg.get("api_key", ""))
         scope = str(req.get("scope") or "all").strip().lower()
         voice_type = "system" if scope == "system" else ("voice_cloning" if scope == "cloning" else "all")
         proxy = normalize_proxy_url(cfg.get("proxy")) or None
         data = await self._request_json(
             "POST",
-            probe_url,
-            headers={"Authorization": headers["Authorization"]},
+            url,
+            headers=headers,
             json_body={"voice_type": voice_type},
             proxy=proxy,
         )

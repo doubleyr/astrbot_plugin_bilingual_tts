@@ -12,7 +12,6 @@ from .common import Encoded, SpeechInput, encode_json, raw_audio
 BASE_URL = "http://127.0.0.1:9880"
 PATH = "/tts"
 DISPLAY_NAME = "GPT-SoVITS (api_v2)"
-USES_V1_PREFIX = False
 
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -31,7 +30,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     extra = req.extra or {}
 
     if req.sample:
-        if not is_local_url(req.base_url):
+        if not is_local_url(req.endpoint):
             raise ValueError(
                 "GPT-SoVITS api_v2 要求参考音频在服务端本地，远程地址无法直接上传样本，请在音色 ID 填写服务端文件路径"
             )

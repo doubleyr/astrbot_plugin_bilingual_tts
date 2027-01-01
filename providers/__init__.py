@@ -263,8 +263,9 @@ def endpoint(base_url: str, protocol: str) -> str:
         return url.removesuffix("/v1") + provider.PATH
     if provider.PATH.startswith("/v1beta/"):
         return url.removesuffix("/v1beta") + provider.PATH
-    if getattr(provider, "USES_V1_PREFIX", True):
-        return url + ("" if url.endswith("/v1") else "/v1") + provider.PATH
+    # A custom base inherits the version prefix of the service's default base.
+    if provider.BASE_URL.endswith("/v1") and not url.endswith("/v1"):
+        url += "/v1"
     return url + provider.PATH
 
 

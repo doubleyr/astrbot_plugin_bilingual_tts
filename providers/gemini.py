@@ -19,7 +19,6 @@ from .common import (
 BASE_URL = "https://generativelanguage.googleapis.com"
 PATH = "/v1beta/models"
 DISPLAY_NAME = "Google Gemini TTS"
-USES_V1_PREFIX = False
 
 _RATE_RE = re.compile(r"rate=(\d+)", re.IGNORECASE)
 
@@ -54,15 +53,9 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         headers["x-goog-api-key"] = api_key
 
     model = (req.model or "gemini-3.8-flash-tts").strip().removeprefix("models/")
-    base = (req.base_url or BASE_URL).strip().rstrip("/")
-    if ":generateContent" in base:
-        url = base
-    else:
-        for suffix in ("/v1beta/models", "/v1/models", "/v1beta", "/v1"):
-            if base.endswith(suffix):
-                base = base[: -len(suffix)]
-                break
-        url = f"{base}/v1beta/models/{urllib.parse.quote(model, safe='')}:generateContent"
+    url = req.endpoint
+    if ":generateContent" not in url:
+        url += f"/{urllib.parse.quote(model, safe='')}:generateContent"
 
     extra = req.extra or {}
     prompt = req.text

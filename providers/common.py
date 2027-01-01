@@ -21,7 +21,7 @@ class SpeechInput(NamedTuple):
     transcript: str
     sample: Callable[..., Any] | None
     sample_rate: int
-    base_url: str
+    endpoint: str
     extra: dict[str, Any] | None = None
 
     @property

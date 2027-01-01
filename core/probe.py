@@ -65,7 +65,8 @@ def probe_request(cfg):
         if not key:
             return head("查询 MiniMax 音色需要填写密钥")
         # get_voice is a read-only POST. Its body only contains the voice type.
-        return ProbeRequest(*minimax.ping_params(cfg))
+        url, headers = minimax.voice_catalog(address, key)
+        return ProbeRequest(url, headers, b'{"voice_type": "all"}')
     if protocol in ("openai", "mimo", "stepfun", "deepseek"):
         url = address.rsplit("/", 2)[0] + "/models"
         if key:
@@ -136,9 +137,12 @@ def catalog_result(cfg, raw):
             data.get(k) is not None and not isinstance(data[k], list) for k in ("system_voice", "voice_cloning")
         ):
             raise ValueError("MiniMax 未返回有效音色目录")
-        detail = minimax.ping_result(data)["detail"]
-        if not data.get("system_voice") and not data.get("voice_cloning"):
+        minimax.check_status(data, required=True)
+        system = len(data.get("system_voice") or [])
+        cloned = len(data.get("voice_cloning") or [])
+        if not system and not cloned:
             return reachable("未找到可用音色")
+        detail = f"可用音色：系统 {system} 个 / 克隆 {cloned} 个"
     elif protocol in ("edge_tts", "azure"):
         if data == []:
             return reachable("未找到可用音色")

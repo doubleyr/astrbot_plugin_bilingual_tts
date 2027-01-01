@@ -21,16 +21,7 @@ BASE_URL = "https://dashscope.aliyuncs.com"
 PATH = "/api/v1/services/audio/tts/SpeechSynthesizer"
 QWEN_PATH = "/api/v1/services/aigc/multimodal-generation/generation"
 DISPLAY_NAME = "阿里云百炼 DashScope"
-USES_V1_PREFIX = False
 QWEN_PATTERN = re.compile(r"^qwen(?!-audio)", re.I)
-
-
-def _root_url(base_url: str) -> str:
-    url = (base_url or BASE_URL).strip().rstrip("/")
-    for suffix in (PATH, QWEN_PATH, "/api/v1/services/audio/tts/customization"):
-        if url.endswith(suffix):
-            return url[: -len(suffix)]
-    return url
 
 
 def _parse_hot_fix(raw: str) -> dict[str, Any] | None:
@@ -68,7 +59,7 @@ def _parse_hot_fix(raw: str) -> dict[str, Any] | None:
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     model = req.model or "cosyvoice-v3-flash"
-    root = _root_url(req.base_url)
+    root = req.endpoint.removesuffix(QWEN_PATH if req.endpoint.endswith(QWEN_PATH) else PATH)
     extra = req.extra or {}
 
     if QWEN_PATTERN.match(model.strip()):

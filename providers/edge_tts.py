@@ -8,7 +8,6 @@ from .common import Encoded, SpeechInput, raw_audio
 BASE_URL = "https://speech.platform.bing.com"
 PATH = ""
 DISPLAY_NAME = "Edge TTS (免费)"
-USES_V1_PREFIX = False
 LOCAL_ASYNC = True
 
 

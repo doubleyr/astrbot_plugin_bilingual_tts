@@ -7,7 +7,6 @@ from .common import Encoded, SpeechInput, encode_json, pcm16_to_wav_bytes
 BASE_URL = "https://api.deepseek.com/v1"
 PATH = "/tools/tts"
 DISPLAY_NAME = "DeepSeek TTS"
-USES_V1_PREFIX = True
 
 _MAX_BILLABLE_CHARS = 10_000
 _MAX_BODY_BYTES = 65_536

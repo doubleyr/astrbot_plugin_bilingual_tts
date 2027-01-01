@@ -10,7 +10,6 @@ from .common import Encoded, SpeechInput, pop_bearer_key, raw_audio
 BASE_URL = "https://eastus.tts.speech.microsoft.com"
 PATH = "/cognitiveservices/v1"
 DISPLAY_NAME = "微软 Azure AI Speech"
-USES_V1_PREFIX = False
 
 _LOCALE_RE = re.compile(r"^([a-z]{2,3}-[A-Za-z0-9]{2,4})-")
 

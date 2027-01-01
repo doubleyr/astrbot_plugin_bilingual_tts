@@ -326,7 +326,7 @@ class Synthesizer:
         wire = encoded.wire_format
         # DashScope wraps PCM in JSON. For URL mode only the GET carries audio.
         raw = await request(
-            "synthesize", encoded.url or prepared.request.base_url, prepared.headers, encoded.payload,
+            "synthesize", encoded.url or prepared.request.endpoint, prepared.headers, encoded.payload,
             pcm=wire.startswith("pcm:") and prepared.protocol != "dashscope",
         )
         if not raw:

@@ -15,7 +15,6 @@ from .common import (
 BASE_URL = "https://api.stepfun.com/v1"
 PATH = "/audio/speech"
 DISPLAY_NAME = "阶跃星辰 StepFun TTS"
-USES_V1_PREFIX = True
 
 
 def uses_instruction(model: str) -> bool:
