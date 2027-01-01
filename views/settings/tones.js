@@ -2,7 +2,7 @@ import { state } from './store.js';
 import { builtinIndex } from './presets.js';
 import { toneMetadata } from './tone-metadata.js';
 import {
-  audioValues, cloneProtocol, controlsFor, effectiveProfile, needsTone, playbackVolume,
+  audioValues, cloneProtocol, controlsFor, effectiveProfile, extraDisabled, needsTone, playbackVolume,
   remoteSovits, sharedModel, sourceKey, usesText, voiceUsers,
 } from './models.js';
 
@@ -247,13 +247,4 @@ export function restoredOptions(saved, take) {
     changes.extra = extra;
   }
   return changes;
-}
-
-export function extraDisabled(spec, profile, model, format) {
-  const id = model.trim().toLowerCase();
-  return !!((spec.non_qwen3 && profile.qwen_multimodal) ||
-    (spec.only_models && !spec.only_models.includes(id)) ||
-    (spec.only_prefixes && !spec.only_prefixes.some(prefix => id.startsWith(prefix))) ||
-    spec.exclude_prefixes?.some(prefix => id.startsWith(prefix)) ||
-    (spec.only_format && format !== spec.only_format));
 }
