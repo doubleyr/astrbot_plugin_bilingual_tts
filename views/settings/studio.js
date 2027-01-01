@@ -1,9 +1,9 @@
 import { mountServices } from './services.js';
 import { flushChanges, showConflict } from './sync.js';
 import { editVoice } from './editor.js';
-import { deleteVoice } from './voices.js';
-import { button, cloneSelector, detailHeader, mountSample, related, renderRow, status, tuning } from './tone-details.js';
-import { $, dialog, errorBox, esc, field, icon, message, ok, openSet, opt, popup, studio } from './components.js';
+import { choosePlan, deleteVoice, openPlan } from './voices.js';
+import { button, cloneSelector, detailHeader, mountSample, related, renderRow } from './tone-details.js';
+import { $, dialog, errorBox, esc, field, icon, message, ok, opt, popup, studio } from './components.js';
 import { isStudio, pages, state, syncState, viewState } from './store.js';
 import { endSample, playbackActive } from './player.js';
 import { needsTone, sourceKey, uid } from './models.js';
@@ -19,7 +19,7 @@ import {
   toneKey, toneService,
 } from './tones.js';
 import { categories, cloneOptions, filterLabel, filterRows, openFilters, resetFilters, revealRow, tabs } from './tone-filters.js';
-import { controlPlan, refresh } from './plans.js';
+import { refresh } from './plans.js';
 import { directories, discardOnlineDirectory } from './voice-directory.js';
 import { bindLibraryRefresh, favoriteRequest, libraryWritten, unbindLibraryRefresh } from './library-refresh.js';
 
@@ -326,7 +326,6 @@ function renderDetail(restored) {
   const playable = !row.missing && !needsTone(draft()) && (!row.clip || !!choice?.tone);
   root.innerHTML = `<div class="tone-preview">${detailHeader(row, choice, playable)}
     <div class="listen" id="auditionStage" ${playable ? '' : 'hidden'}></div></div>${related(row)}`;
-  if (row.voice) state.test.voice = row.index;
   if (playable) {
     audition = mountAudition($('#auditionStage'), {
       draft, buildVoice: () => validTuning() && draft(),
@@ -413,20 +412,6 @@ function followTone(next, target, source) {
   else if (!wasOpen) displayVoice();
 }
 
-function viewPlan(id) {
-  const plan = state.plans.find(p => p.id === Number(id));
-  if (!plan) return;
-  if (dialog.open) dialog.close();
-  window.addEventListener('hashchange', () => {
-    if (viewState.page !== 'plans') return;
-    if (!openSet.has(plan.id)) controlPlan(plan);
-    const node = $('#list [data-id="' + plan.id + '"]');
-    node?.querySelector('.fold')?.focus({ preventScroll: true });
-    node?.scrollIntoView({ block: 'start' });
-  }, { once: true });
-  location.hash = '/plans';
-}
-
 function bindDetail(root, row) {
   if (row.clip && row.clip.id === sample?.id) {
     root.querySelector('.sample-player').replaceWith(sample.node);
@@ -452,7 +437,7 @@ function bindDetail(root, row) {
     const btn = event.target.closest('button');
     if (!btn) return;
     if (btn.hasAttribute('data-binding')) return changeCloneService(row, btn.dataset.binding);
-    if (btn.hasAttribute('data-plan')) return viewPlan(btn.dataset.plan);
+    if (btn.hasAttribute('data-plan')) return openPlan(btn.dataset.plan);
     if (btn.hasAttribute('data-child')) return followTone('voices', row.family[btn.dataset.child]);
     if (btn.hasAttribute('data-tune')) return editVoice(null, Number(btn.dataset.tune));
     if (!btn.dataset.op) return;
@@ -493,37 +478,6 @@ async function copyId(btn) {
     btn.title = '请手动复制';
     message('已选中音色 ID，请手动复制。');
   }
-}
-
-function choosePlan(row) {
-  state.test.voice = row.index;
-  popup('用于方案', `<div class="plan-picker">
-    <div><strong>${esc(row.name)}</strong><small>${esc([row.service.name, tuning(row)].filter(Boolean).join(' · '))}</small></div>
-    ${state.plans.map((plan, i) =>
-      `<label><input type="radio" name="targetPlan" data-bind="${i}">
-        <span class="fill"><strong>${esc(plan.name)}</strong>
-          <small>当前声音 · ${esc(state.voices[plan.voice]?.name || '未选声音')}</small></span>
-        <small>${status(plan)}</small></label>`).join('')}
-    <label><input type="radio" name="targetPlan" data-bind="new">新建语音方案</label>
-  </div>`, ok('选择方案'));
-  const confirm = dialog.querySelector('.action .primary');
-  confirm.disabled = true;
-  const picker = dialog.querySelector('.plan-picker');
-  picker.onchange = e => {
-    const plan = state.plans[e.target.dataset.bind];
-    confirm.disabled = false;
-    confirm.dataset.a = plan ? 'ok' : 'useVoice';
-    confirm.textContent = plan ? (plan.voice === row.index ? '查看方案' : '应用到方案') : '继续新建方案';
-    confirm.onclick = plan ? () => {
-      if (plan.voice !== row.index) {
-        plan.voice = row.index;
-        refresh(plan);
-        flushChanges();
-      }
-      viewPlan(plan.id);
-    } : null;
-  };
-  if (!state.plans.length) picker.querySelector('input').click();
 }
 
 function openServices() {
@@ -812,7 +766,7 @@ export function displayVoice() {
   v.reveal = null;
   const reveal = target && catalog[tab]?.find(row => row.key === target.key);
   if (reveal) revealRow(tab, v, reveal, target.source);
-  if (mine() && !v.selection) v.selection = state.voices[state.test.voice]?.id;
+  if (mine() && !v.selection) v.selection = viewState.initialVoiceId;
   studio.innerHTML = `${header()}<div class="catalog${mine() ? '' : ' library'}">
     <section class="tone-picker tone-paper" aria-label="${pages[viewState.page]}"></section>
     <aside id="toneDetail" aria-label="详情与试听"></aside>

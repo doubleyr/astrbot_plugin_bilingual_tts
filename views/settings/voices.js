@@ -10,31 +10,73 @@ import {
   voiceUsers,
 } from './models.js';
 import { flushChanges } from './sync.js';
-import { refresh } from './plans.js';
+import { addPlan, controlPlan, refresh } from './plans.js';
 import { editVoice } from './editor.js';
-import { endSample } from './player.js';
-import { $, action, confirmRemoval, dialog, esc, icon, popup, wave } from './components.js';
+import { status, tuning } from './tone-details.js';
+import { $, action, confirmRemoval, dialog, esc, getPlan, icon, ok, openSet, popup, wave } from './components.js';
 
 function deleteVoice(i, back) {
   const users = voiceUsers(i);
   const remove = () => {
-    state.voices.splice(i, 1);
+    const [removed] = state.voices.splice(i, 1);
     for (const plan of state.plans) {
       if (plan.voice === i) plan.voice = -1;
       else if (plan.voice > i) plan.voice--;
     }
     users.forEach(refresh);
     viewState.desk = null;
-    if (state.test.voice === i) {
-      endSample();
-      state.test.voice = state.voices.length ? 0 : -1;
-    } else if (state.test.voice > i) {
-      state.test.voice--;
-    }
+    if (viewState.initialVoiceId === removed.id) viewState.initialVoiceId = state.voices[0]?.id;
     flushChanges();
   };
   confirmRemoval('声音', state.voices[i].name, users, remove, back);
 }
+
+function assignVoice(plan, index) {
+  if (plan.voice === index) return;
+  plan.voice = index;
+  refresh(plan);
+  flushChanges();
+}
+
+export function openPlan(id, voiceIndex) {
+  const plan = getPlan(id);
+  if (!plan && id !== 'new') return;
+  if (plan && voiceIndex !== undefined) assignVoice(plan, voiceIndex);
+  dialog.close();
+  window.addEventListener('hashchange', () => {
+    if (viewState.page !== 'plans') return;
+    if (!plan) return addPlan(null, voiceIndex);
+    if (!openSet.has(plan.id)) controlPlan(plan);
+    const node = $('#list [data-id="' + plan.id + '"]');
+    node?.querySelector('.fold')?.focus({ preventScroll: true });
+    node?.scrollIntoView({ block: 'start' });
+  }, { once: true });
+  location.hash = '/plans';
+}
+
+export function choosePlan(row) {
+  popup('用于方案', `<div class="plan-picker">
+    <div><strong>${esc(row.name)}</strong><small>${esc([row.service.name, tuning(row)].filter(Boolean).join(' · '))}</small></div>
+    ${state.plans.map(plan =>
+      `<label><input type="radio" name="targetPlan" data-bind="${plan.id}">
+        <span class="fill"><strong>${esc(plan.name)}</strong>
+          <small>当前声音 · ${esc(state.voices[plan.voice]?.name || '未选声音')}</small></span>
+        <small>${status(plan)}</small></label>`).join('')}
+    <label><input type="radio" name="targetPlan" data-bind="new">新建语音方案</label>
+  </div>`, ok('选择方案'));
+  const confirm = dialog.querySelector('[data-a=ok]');
+  confirm.disabled = true;
+  const picker = dialog.querySelector('.plan-picker');
+  picker.onchange = e => {
+    const id = e.target.dataset.bind;
+    const plan = getPlan(id);
+    confirm.disabled = false;
+    confirm.textContent = plan ? (plan.voice === row.index ? '查看方案' : '应用到方案') : '继续新建方案';
+    confirm.onclick = () => openPlan(id, row.index);
+  };
+  if (!state.plans.length) picker.querySelector('input').click();
+}
+
 function chooseSound(p) {
   const selected = p.voice;
   const back = () => chooseSound(p);
@@ -90,9 +132,7 @@ function chooseSound(p) {
     // Legacy GPT-SoVITS voices can still be repaired with the adjacent edit button.
     btn.disabled = controlsFor(voice)?.protocol === 'gpt_sovits' && needsTone(voice);
     btn.onclick = () => {
-      p.voice = n;
-      refresh(p);
-      flushChanges();
+      assignVoice(p, n);
       dialog.close();
     };
     row.querySelector('[data-a=modify]').onclick = () => editVoice(p, n, null, back);

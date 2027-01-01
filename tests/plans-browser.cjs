@@ -317,7 +317,7 @@ test('creating from a voice and duplicating an active plan both require explicit
   const page = await openPlans(t, true);
   await page.click('[data-page=studio]');
   await page.click('[data-op=use]');
-  await page.click('#dialog [data-a=useVoice]');
+  await page.click(accept);
   await page.click('#tab1');
   await page.check('#choices [value=""]');
   await page.click(accept);
@@ -390,7 +390,7 @@ test('clearing the last active target warns about fallback, clearing a draft sta
   const page = await openPlans(t, true);
   await page.click('[data-page=studio]');
   await page.click('[data-op=use]');
-  await page.click('#dialog [data-a=useVoice]');
+  await page.click(accept);
   await page.check('#choices [value=A]');
   await page.click(accept);
   const remove = '[data-a=remove][data-group=personas]';

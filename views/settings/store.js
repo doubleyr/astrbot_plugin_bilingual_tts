@@ -25,6 +25,7 @@ export const syncState = {
 export const viewState = {
   page: '',
   dialogBack: undefined,
+  initialVoiceId: undefined,
   dockExpanded: false,
   refreshServices: null,
   libraryCheckedAt: 0,

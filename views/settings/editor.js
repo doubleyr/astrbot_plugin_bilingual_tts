@@ -557,7 +557,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
       if (viewState.page === 'library') location.hash = '/studio';
     }
     endSample();
-    state.test.voice = index;
+    viewState.initialVoiceId = voice.id;
     flushChanges();
   };
   if (inLibrary) {
