@@ -1,5 +1,5 @@
 import { sameKeyTarget, serializePlan, sourceKey, uid } from './models.js';
-import { state, syncState, viewState } from './store.js';
+import { isStudio, state, syncState, viewState } from './store.js';
 import { $, dialog, message } from './components.js';
 import { bounded, bridge } from './bridge.js';
 import { updateProviders } from './voice-directory.js';
@@ -45,7 +45,7 @@ function updateNotices() {
   $('#empty [data-a=startVoice]').hidden = !!state.voices.length;
   $('#empty p').textContent = state.voices.length
     ? '新方案存为草稿，配好目标和声音后点「启用」。'
-    : '先去声音库加声音，再建方案并启用。';
+    : '先在「我的声音」添加声音，再建方案并启用。';
   const box = $('#planCheck'),
     enabled = state.plans.filter(p => p.status === 'enabled');
   const all = enabled.findIndex(
@@ -236,7 +236,7 @@ async function flushChanges() {
     $('#sync').dataset.state = 'saved';
     if (voiceSaved && syncState.pendingVoiceSave === voiceSaved) {
       syncState.pendingVoiceSave = null;
-      if (viewState.page === 'studio') message('声音已保存');
+      if (isStudio(viewState.page)) message('声音已保存');
     }
   } catch (e) {
     // If a regular save was definitively rejected while the user switched

@@ -1,5 +1,6 @@
-import { esc, icon, opt } from './components.js';
+import { esc, icon, message, opt } from './components.js';
 import { toneName } from './voice-search.js';
+import { sharedVoice } from './online-tones.js';
 import { previewVoice } from './tones.js';
 import { bounded, bridge } from './bridge.js';
 import { viewState } from './store.js';
@@ -17,12 +18,9 @@ const tool = (op, symbol, title) =>
   `<button type="button" class="icon" title="${title}" aria-label="${title}" data-op="${op}">${icon(symbol)}</button>`;
 
 function action(row, choice, inline = false) {
-  if (row.preset && row.missing) return '';
-  let op = 'edit', symbol = 'plus', label = '创建声音';
-  if (row.voice) {
-    symbol = 'sliders';
-    label = '调音';
-  } else if (choice?.kind === 'path') {
+  if (row.missing) return '';
+  let op = 'edit', symbol = 'plus', label = '添加到我的声音';
+  if (choice?.kind === 'path') {
     symbol = 'pen';
     label = '填写路径';
   } else if (row.clip && (!choice || choice.kind === 'unsupported')) {
@@ -41,7 +39,7 @@ function action(row, choice, inline = false) {
 }
 
 function description(row, options = []) {
-  if (row.preset && row.missing) return '原服务不可用';
+  if (row.missing) return '原服务不可用';
   if (row.voice) return join([row.tone?.name || toneName(row.voice), row.service?.name,
     row.service?.profile.speed && (row.voice.speed || 1) + '×']);
   if (row.clip) {
@@ -51,21 +49,39 @@ function description(row, options = []) {
   return join([row.service.name, row.languages.slice(0, 2).join(' / '), row.gender, suffix(row)]);
 }
 
+export function favoriteButton(name, active, disabled = false) {
+  const label = active ? '取消收藏' : '收藏';
+  return `<button type="button" class="icon tone-star" data-op="favorite" ${disabled ? 'disabled' : ''} aria-pressed="${!!active}"
+    title="${label}" aria-label="${label} · ${esc(name)}">${icon('star')}</button>`;
+}
+
+// Only recordings and provider samples have a one-tap play button. A
+// synthesis always needs the explicit action in the audition controls.
+export function sampleShortcut(key, name, recording = false) {
+  const label = recording ? '播放原声' : '播放样音';
+  return `<button type="button" class="tone-hear" data-op="hear" data-key="${esc(key)}"
+    title="${label}" aria-label="${label} · ${esc(name)}" aria-pressed="false">
+    ${icon('play')}${icon('pause')}</button>`;
+}
+
 export function renderRow(row, index, { options, choice, current }) {
   const used = row.voice ? row.missing ? '待配置' : plans(row) || '未使用'
     : row.family.length ? row.family.length + ' 个声音' : '';
   const id = row.id && row.id !== row.name && !row.duplicate ? `<span class="row-id"> · ${esc(shortId(row.id))}</span>` : '';
   const badge = row.voice ? 'assignment' + (row.users.length && !row.missing ? ' used' : '') : 'usage-count';
-  const tag = used ? `<small class="cut ${badge}" title="${esc(used)}">${esc(used)}</small>` : '';
+  const tag = row.tag ? `<small class="cut tone-tag">${esc(row.tag)}</small>` : '';
+  const usage = used ? `<small class="cut ${badge}" title="${esc(used)}">${esc(used)}</small>` : '';
   return `<div class="tone-row" data-index="${index}" aria-current="${current}">
+    ${row.clip || row.preview ? sampleShortcut(row.key, row.name, !!row.clip) : ''}
     <button type="button" class="tone-pick" data-op="select" aria-pressed="${current}"
       title="${esc(join([row.name, row.id || row.clip?.id]))}">
-      <span class="row-title"><strong class="cut">${esc(row.name)}</strong>${tag}</span>
+      <span class="row-title"><strong class="cut">${esc(row.name)}</strong>${tag}${usage}</span>
       <small class="cut row-caption">${esc(description(row, options))}${id}</small>
     </button>
-    ${action(row, choice, true)}
-    <button type="button" class="row-action tone-more" data-op="details" aria-label="查看${esc(row.name)}详情">
-      <span>详情${icon('right')}</span></button>
+    ${row.voice ? '' : favoriteButton(row.name, row.favorite)}
+    ${row.clip && !choice?.tone ? action(row, choice, true) : ''}
+    <button type="button" class="row-action tone-more${row.voice ? ' voice-more' : ''}" data-op="details" aria-label="查看${esc(row.name)}详情">
+      <span>${icon('more')}</span></button>
   </div>`;
 }
 
@@ -101,7 +117,7 @@ function voiceInfo(row) {
       `<div><small>${name}</small><strong>${esc(value)}</strong></div>`).join('')}</div>` : ''}
     ${row.missing ? '<p class="tone-warning">需要重新配置语音服务或音色。</p>' : ''}
     <div class="voice-actions">
-      ${button('edit', 'sliders', '调音与试听')}
+      ${button('edit', 'pen', '编辑声音')}
       <button type="button" class="btn primary" data-op="use" ${row.missing ? 'disabled' : ''}>${icon('layers')}用于方案</button>
     </div>
   </section>`;
@@ -142,6 +158,7 @@ export function detailHeader(row, choice, selectorInPlayer = false) {
     <summary class="icon" aria-label="更多操作" title="更多操作">${icon('more')}</summary>
     <div>${button('rename', 'pen', '改名', 'link')}${button('remove', 'bin', '删除', 'link')}</div>
   </details>` : '';
+  const account = sharedVoice(row);
   const media = row.clip || row.preview ? samplePlayer(!!row.clip) : '';
   const options = choice && !selectorInPlayer ? `<div class="clone-options">${cloneSelector(row, choice)}</div>` : '';
   const caption = row.clip ? `<span class="recording-caption">${row.clip.mime === 'audio/wav' ? 'WAV' : 'MP3'} ·
@@ -156,6 +173,7 @@ export function detailHeader(row, choice, selectorInPlayer = false) {
     ${row.note ? `<small class="tone-note">${esc(row.note)}</small>` : ''}
     ${row.id ? `<button type="button" class="tone-code" data-op="copyId" aria-label="复制音色 ID" title="${esc(row.id)}">
       <span>${esc(row.id)}</span>${icon('copy')}</button>` : ''}
+    ${account ? button('join', 'plus', '加入 ElevenLabs 账号', 'link online-add-account') : ''}
     ${media}${options}${row.clip ? recordingLinks(row, choice) : ''}
   </section>`;
 }
@@ -176,8 +194,8 @@ export function related(row) {
               <small class="cut">${esc(join([item.service?.name, tuning(item)]))}</small></span>
             ${item.users.length ? `<small class="cut" title="${esc(plans(item))}">${esc(plans(item))}</small>` : ''}
           </button>
-          <button type="button" class="row-action" data-tune="${item.index}" aria-label="调音 · ${esc(item.name)}">
-            <span>${icon('sliders')}调音</span></button>
+          <button type="button" class="row-action" data-tune="${item.index}" aria-label="编辑 · ${esc(item.name)}">
+            <span>${icon('pen')}编辑</span></button>
         </div>`).join('')}
   </section>`;
 }
@@ -200,9 +218,21 @@ export function mountSample(root, row) {
       take = null;
     }
     note.textContent = row.clip ? '原声无法播放，请重试。' : '样音无法播放，请重试。';
+    if (!box.getClientRects().length) message(note.textContent);
+  }
+  function syncButtons() {
+    const pause = document.getElementById('pauseSample');
+    if (pause) pause.hidden = disposed || !audio.playing;
+    for (const play of document.querySelectorAll('.tone-hear[data-key="' + CSS.escape(row.key) + '"]')) {
+      play.disabled = btn.disabled;
+      play.setAttribute('aria-pressed', String(audio.playing));
+      play.title = audio.playing ? '暂停' : audio.paused ? '继续' : row.clip ? '播放原声' : '播放样音';
+      play.setAttribute('aria-label', play.title + ' · ' + row.name);
+    }
   }
   function update() {
     btn.innerHTML = audio.playing ? icon('pause') + '暂停' : label;
+    syncButtons();
     if (!disposed && onIdle && !busy()) onIdle();
   }
   const audio = transport(box, update, fail);
@@ -215,6 +245,7 @@ export function mountSample(root, row) {
     const body = row.clip ? { action: 'read', id: row.clip.id } :
       { action: 'preview_sample', source: row.service.key, url: row.preview };
     btn.disabled = true;
+    syncButtons();
     btn.textContent = '加载中…';
     try {
       const data = await bounded(bridge.apiPost('library', body), 22000);
@@ -231,14 +262,16 @@ export function mountSample(root, row) {
     }
   };
   return {
-    node: box, id: row.clip?.id,
+    node: box, id: row.clip?.id, syncButtons,
     whenIdle(refresh) {
       if (busy()) onIdle = refresh;
       else refresh();
     },
     dispose() {
       disposed = true;
+      btn.disabled = false;
       audio.dispose();
+      syncButtons();
       if (take) URL.revokeObjectURL(take.url);
     },
   };

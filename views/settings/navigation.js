@@ -1,5 +1,5 @@
 import { $, dialog, dismiss, message, studio, updateBackTop } from './components.js';
-import { pages, syncState, viewState } from './store.js';
+import { isStudio, pages, syncState, viewState } from './store.js';
 import { updateNotices } from './sync.js';
 import { drop } from './drag.js';
 // Plan editing and diagnostics work even if a voice asset is unavailable.
@@ -9,7 +9,7 @@ export async function loadStudio() {
     voiceTools ??= await import('./studio.js');
     return voiceTools;
   } catch {
-    message('声音库加载失败。请检查网络，确认修改已保存后从侧栏重新打开设置。');
+    message('声音面板加载失败。请检查网络，确认修改已保存后从侧栏重新打开设置。');
   }
 }
 
@@ -19,44 +19,46 @@ async function showPage() {
   if (viewState.page === nextPage) return;
   $('#toneFilters[open]')?.close();
   const overlay = $('#toneAction');
-  if (overlay && (!overlay.classList.contains('online-search') || overlay.dataset.busy === 'true')) {
+  if (overlay) {
     location.replace('#/' + viewState.page);
     // Browser Back must offer the same unsaved-transcript choice as the close button.
     if (overlay.dataset.busy !== 'true') overlay.querySelector('#closeToneAction')?.click();
     return;
   }
-  if (viewState.page === 'studio' && dialog.open) {
+  if (isStudio(viewState.page) && dialog.open) {
     // Keep supplier dialogs and their captured drafts together on browser Back.
-    location.replace('#/studio');
+    location.replace('#/' + viewState.page);
     dismiss();
     return;
   }
-  if (viewState.page === 'studio') voiceTools?.closeStudio();
+  if (isStudio(viewState.page)) voiceTools?.closeStudio();
   viewState.desk = null;
   drop(true);
-  if (viewState.page !== 'studio') voiceTools?.endSample();
+  if (!isStudio(viewState.page)) voiceTools?.endSample();
   if (dialog.open) dialog.close();
   if (viewState.page === 'general') $('#general .runtimeBody').replaceChildren();
   viewState.page = nextPage;
   $('#toast').hidden = true;
   updateNotices();
   for (const key of Object.keys(pages)) {
-    $('#' + key).hidden = key !== viewState.page;
+    if (!isStudio(key)) $('#' + key).hidden = key !== viewState.page;
     const tab = $('[data-page="' + key + '"]');
     if (key === viewState.page) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   }
   document.title = '更好的TTS · ' + pages[viewState.page];
   if (viewState.page === 'general') $('#general .runtime button').click();
-  if (viewState.page === 'studio') {
-    if (!voiceTools) studio.textContent = '正在加载声音库…';
+  studio.hidden = !isStudio(nextPage);
+  if (!studio.hidden) {
+    studio.setAttribute('aria-label', pages[nextPage]);
+    if (!voiceTools) studio.textContent = '正在加载' + pages[nextPage] + '…';
     const tools = voiceTools || await loadStudio();
-    if (viewState.page !== 'studio') return;
+    if (viewState.page !== nextPage) return;
     if (!tools) {
-      studio.textContent = '未能加载声音库。请在设置保存后从侧栏重新打开。';
+      studio.textContent = '未能加载声音面板。请在设置保存后从侧栏重新打开。';
       return;
     }
-    tools.displayVoice();
+    tools.openStudio();
     updateNotices();
   }
   window.scrollTo(0, 0);

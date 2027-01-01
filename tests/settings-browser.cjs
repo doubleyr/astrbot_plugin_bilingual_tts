@@ -44,9 +44,10 @@ test('About keeps guides readable offline and links back to each settings page',
     assert.deepEqual(overflow, [], `overflow at ${width}px`);
   }
   assert.deepEqual(await page.evaluate(() => calls), ['config']);
-  for (const id of ['plans', 'studio', 'general']) {
+  for (const id of ['plans', 'studio', 'library', 'general']) {
     await about.locator(`a[href="#/${id}"]`).click();
-    await page.waitForSelector(`#${id}`);
+    await page.waitForSelector(id === 'library' ? '#studio .library' : '#' + id);
+    assert.ok(await page.isVisible(`[data-page="${id}"][aria-current=page]`));
     await page.click('[data-page=about]');
     await about.waitFor();
   }
@@ -67,8 +68,7 @@ test('service dialogs isolate pending credentials and external help keeps both d
     };
   });
   await page.click('[data-page=studio]');
-  await page.click('#myVoices');
-  await page.click('.tone-row[aria-current=true] [data-op=edit]');
+  await page.click('#toneDetail [data-op=edit]');
   await page.click('[data-a=modify]');
   await page.fill('#key', 'pending');
   await page.click('#dialog [data-a=ok]');
@@ -170,7 +170,6 @@ test('a hosted model change affects previews without overwriting the original se
   await page.click('#dialog [data-a=ok]');
   await page.waitForSelector('#sync[data-state=saved]', { state: 'attached' });
   await page.click('[data-page=studio]');
-  await page.click('#myVoices');
   await page.fill('#scriptText', '测试');
   await page.click('#scriptPlay');
   await page.waitForFunction(() => preview.length === 1);
@@ -214,8 +213,7 @@ test('direct preview uses only text, service and voice parameters', async t => {
     };
   });
   await page.click('[data-page=studio]');
-  await page.click('#myVoices');
-  await page.click('.tone-row[aria-current=true] [data-op=edit]');
+  await page.click('#toneDetail [data-op=edit]');
   assert.equal(await page.isVisible('#fixedEmotion'), false);
   await page.click('.voice-advanced summary');
   assert.equal(await page.locator('#fixedEmotion').count(), 0);
@@ -259,6 +257,10 @@ function previewFixture(config) {
       return structuredClone(config);
     },
     apiPost: async (path, body) => {
+      if (path === 'config/save' && window.saves) {
+        saves.push(body);
+        return { saved: true, revision: config.revision, access: { enable: true } };
+      }
       if (path !== 'tts/preview') throw Error('仅允许试听');
       previews.push(body);
       return { mime: 'audio/wav', audio_base64 };
@@ -266,31 +268,37 @@ function previewFixture(config) {
   };
 }
 
+const loadedTake = '#takes .take-card:has([data-replay][aria-current=true]) .take-download[href]';
+
 test('each preview sends the entire text once and history replays across layout changes', async t => {
   const page = await openSettings(t, previewFixture);
   await page.click('[data-page=studio]');
-  await page.click('#myVoices');
+  await page.waitForSelector('#scriptText');
+  assert.equal(await page.isVisible('#takeHistory'), false);
   assert.equal(await page.locator('.take-card').count(), 0);
   assert.equal(await page.locator('#auditionStage textarea').count(), 1);
   await page.fill('#scriptText', '你好。\nまたね。');
   await page.click('#scriptPlay');
-  await page.waitForSelector('#resultDownload[href]');
-  const first = await page.getAttribute('#resultDownload', 'href');
+  await page.waitForSelector(loadedTake);
+  const first = await page.getAttribute(loadedTake, 'href');
+  assert.equal(await page.locator('#showHistory, #resultDownload, #takes [data-reuse]').count(), 0);
   await page.fill('#scriptText', '换一句');
+  assert.equal(await page.locator(loadedTake).count(), 0);
   await page.click('#scriptPlay');
-  await page.waitForSelector('.take-card:nth-child(2)');
+  await page.waitForSelector('.take-card:nth-child(2)', { state: 'attached' });
   assert.equal(await page.getAttribute('.take-card:last-child .take-download', 'href'), first);
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.isVisible('#scriptText'), false);
   assert.equal(await page.isVisible('#scriptPlay'), true);
   assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);
   await page.click('#dockToggle');
-  await page.click('[data-replay="1"]');
-  assert.equal(await page.getAttribute('#resultDownload', 'href'), first);
+  await page.click('#takes [data-replay="1"]');
+  assert.equal(await page.getAttribute(loadedTake, 'href'), first);
   assert.equal(await page.inputValue('#scriptText'), '换一句');
   assert.equal(await page.locator('#auditionStage textarea').count(), 1);
   await page.setViewportSize({ width: 1160, height: 844 });
-  assert.equal(await page.getAttribute('.take-card:last-child .take-download', 'href'), first);
+  await page.waitForSelector('#takes [data-replay="1"][aria-current=true][aria-pressed=false]');
+  assert.equal(await page.getAttribute(loadedTake, 'href'), first);
   assert.deepEqual(await page.evaluate(() => previews.map(p => p.text)), ['你好。\nまたね。', '换一句']);
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(previews)), /expression_test|voice_draft|emotion_tuning/);
   assert.equal(await page.locator('.take-pin, #takeComparison').count(), 0);
@@ -310,7 +318,6 @@ test('editing a pending script prevents stale playback and further billed reques
     };
   });
   await page.click('[data-page=studio]');
-  await page.click('#myVoices');
   await page.fill('#scriptText', '一');
   await page.click('#scriptPlay');
   await page.waitForFunction(() => !!window.finishFirst);
@@ -333,12 +340,11 @@ test('one line follows plan and studio in both directions without changing the v
   await page.waitForSelector('#download[href]');
   await page.click('#dialog .action [data-a=cancel]');
   await page.click('[data-page=studio]');
-  await page.click('#myVoices');
   assert.equal(await page.inputValue('#scriptText'), '按这句原文朗读');
   assert.equal(await page.innerText('[data-language][aria-pressed=true]'), '日语');
   assert.match(await page.innerText('#scriptPlay'), /回放/);
   await page.click('#scriptPlay');
-  await page.waitForSelector('#resultDownload[href]');
+  await page.waitForSelector(loadedTake);
   await page.click('[data-language=中文]');
   assert.match(await page.innerText('#scriptPlay'), /回放/);
   await page.click('#scriptPlay');
@@ -380,17 +386,15 @@ test('recent takes replay inside the editor without replacing the script or subm
 test('paid regeneration requires confirmation and replaces the equivalent take in both editors', async t => {
   const page = await openSettings(t, previewFixture);
   await page.click('[data-page=studio]');
-  await page.click('#myVoices');
   await page.click('#scriptPlay');
-  await page.waitForSelector('#resultDownload[href]');
-  const original = await page.getAttribute('#resultDownload', 'href');
+  await page.waitForSelector(loadedTake);
+  const original = await page.getAttribute(loadedTake, 'href');
   await page.click('.preview-regenerate summary');
   assert.match(await page.innerText('.preview-regenerate'), /可能产生费用/);
   assert.equal(await page.evaluate(() => previews.length), 1);
   await page.click('.preview-regenerate button');
-  await page.waitForFunction(url => document.querySelector('#resultDownload').href !== url, original);
+  await page.waitForSelector(`${loadedTake}:not([href="${original}"])`);
   assert.equal(await page.locator('.take-card').count(), 1);
-  assert.equal(await page.getAttribute('.take-download', 'href'), await page.getAttribute('#resultDownload', 'href'));
   assert.equal(await page.evaluate(() => previews.length), 2);
   await page.click('[data-page=plans]');
   await page.click('[data-a=audition]');
@@ -403,14 +407,16 @@ test('paid regeneration requires confirmation and replaces the equivalent take i
   assert.equal(await page.getAttribute('#editorTakes .take-download', 'href'), await page.getAttribute('#download', 'href'));
 });
 
-test('the last ten recordings replay locally, and using their settings preserves the current line', async t => {
+test('the last ten recordings replay locally and only restoring one replaces the line and tuning', async t => {
   const page = await openSettings(t, previewFixture);
+  await page.evaluate(() => { window.saves = []; });
   await page.click('[data-page=studio]');
-  await page.click('#myVoices');
+  await page.click('[data-language=中文]');
+  await page.fill('#listen-speed', '0.8');
   for (let i = 0; i < 11; i++) {
     await page.fill('#scriptText', '台词' + i);
     await page.click('#scriptPlay');
-    await page.waitForSelector('#resultDownload[href]');
+    await page.waitForSelector(loadedTake);
   }
   assert.equal(await page.locator('#takes .take-card').count(), 10);
   const oldest = await page.getAttribute('#takes .take-card:last-child .take-download', 'href');
@@ -419,22 +425,26 @@ test('the last ten recordings replay locally, and using their settings preserves
   await page.fill('#scriptText', '台词1');
   assert.equal(await page.innerText('#scriptPlay'), '回放');
   await page.click('#scriptPlay');
-  await page.waitForSelector('#resultDownload[href]');
-  assert.equal(await page.getAttribute('#resultDownload', 'href'), oldest);
+  await page.waitForSelector(loadedTake);
+  assert.equal(await page.getAttribute(loadedTake, 'href'), oldest);
   await page.click('[data-language=日语]');
   await page.fill('#scriptText', '临时草稿');
+  await page.fill('#listen-speed', '1.2');
   await page.click('#takes [data-replay="9"]');
-  assert.equal(await page.getAttribute('#resultDownload', 'href'), oldest);
-  await page.click('#takes [data-reuse="9"]');
-  assert.equal(await page.inputValue('#words'), '临时草稿');
-  assert.equal(await page.innerText('#dialog [data-language][aria-pressed=true]'), '日语');
-  await page.click('#dialog .action [data-a=cancel]');
-  // The queued close handler replaces #scriptText after the dialog is hidden.
-  await page.waitForSelector('#dialog .studio-page', { state: 'detached' });
+  assert.equal(await page.getAttribute(loadedTake, 'href'), oldest);
   assert.equal(await page.inputValue('#scriptText'), '临时草稿');
-  await page.fill('#scriptText', '台词1');
+  assert.equal(await page.innerText('[data-language][aria-pressed=true]'), '日语');
+  assert.equal(await page.inputValue('#listen-speed'), '1.2');
+  await page.click('#takes [data-restore="9"]');
   assert.equal(await page.inputValue('#scriptText'), '台词1');
+  assert.equal(await page.innerText('[data-language][aria-pressed=true]'), '中文');
+  assert.equal(await page.inputValue('#listen-speed'), '0.8');
   assert.equal(await page.innerText('#scriptPlay'), '回放');
+  assert.equal(await page.evaluate(() => saves.length), 0);
+  await page.click('#saveTuning');
+  await page.waitForSelector('#sync[data-state=saved]', { state: 'attached' });
+  assert.deepEqual(await page.evaluate(() => saves.map(s => s.voice_presets.map(v => [v.id, v.speed]))),
+    [[['one', .8]]]);
   await page.click('#clearHistory');
   assert.equal(await page.locator('.take-card').count(), 0);
   assert.equal(await page.innerText('#scriptPlay'), '合成试听');
@@ -465,12 +475,11 @@ test('hosted previews replay locally across editors and recheck only for a new s
   // A remote change cannot turn a local replay into a paid request.
   await page.evaluate(() => { host.revision = 'v2'; });
   await page.click('[data-page=studio]');
-  await page.click('#myVoices');
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.innerText('#scriptPlay'), '回放');
   await page.click('#scriptPlay');
-  await page.waitForSelector('#resultDownload[href]', { state: 'attached' });
-  assert.equal(await page.getAttribute('#resultDownload', 'href'), first);
+  await page.waitForSelector(loadedTake, { state: 'attached' });
+  assert.equal(await page.getAttribute(loadedTake, 'href'), first);
   assert.deepEqual(await requests(), firstRequest);
 
   await page.setViewportSize({ width: 1160, height: 844 });
@@ -478,8 +487,8 @@ test('hosted previews replay locally across editors and recheck only for a new s
   await page.click('.preview-regenerate summary');
   assert.deepEqual(await requests(), firstRequest);
   await page.click('.preview-regenerate button:has-text("确认重新合成")');
-  await page.waitForSelector('#takes .take-card:nth-child(2)');
-  const second = await page.getAttribute('#resultDownload', 'href');
+  await page.waitForSelector('#takes .take-card:nth-child(2)', { state: 'attached' });
+  const second = await page.getAttribute(loadedTake, 'href');
   assert.notEqual(second, first);
   assert.equal(await page.getAttribute('#takes .take-card:nth-child(2) .take-download', 'href'), first);
   assert.deepEqual(await requests(), regenerated);

@@ -45,7 +45,7 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
   .master { gap: 6px; font-size: 12.5px; }
 
   nav { gap: 0; justify-content: space-between; }
-  nav a { flex: 1; font-size: 13.5px; min-height: 42px; padding: 0 2px; }
+  nav a { flex: 1 1 auto; white-space: nowrap; font-size: 13.5px; min-height: 42px; padding: 0 2px; }
   nav svg { display: none; }
 
   .workspace { margin-top: 16px; }
@@ -139,6 +139,7 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
 @media (max-width: 350px) {
   #top, #top .row, .top-right { gap: 3px; }
   #top h1 { font-size: 15px; }
+  nav a { padding: 0; font-size: 12px; }
   #top .brand { width: 26px; height: 26px; }
   #top .master { gap: 4px; }
   #sync { padding-inline: 0; background: none; font-size: 10px; gap: 2px; }

@@ -49,21 +49,24 @@ async function library(t) {
       { id: 'clip', mime: 'audio/wav', name: '原录音', transcript: '原文' },
     ];
   });
-  await page.click('[data-page=studio]');
-  await page.waitForSelector('.tone-pick');
+  await page.click('[data-page=library]');
+  await page.click('.tone-tabs [data-op=custom]');
+  await page.click('.tone-pick:has-text("原音色")');
   return page;
 }
 
 test('config seeds the library, and only a visible return after a minute reads the local index', async t => {
   const page = await library(t);
   await page.evaluate(() => visibility(59_999));
-  await page.click('#myVoices');
+  await page.click('[data-page=studio]');
+  await page.waitForSelector('[data-page=studio][aria-current=page]');
   await page.evaluate(() => {
     visibility(1);
     items.unshift({ id: 'two', source: 'm:direct', voice: 'b', name: '新音色' });
   });
   assert.deepEqual(await page.evaluate(() => calls), []);
-  await page.click('#toneLibrary');
+  await page.click('[data-page=library]');
+  await page.click('.tone-tabs [data-op=custom]');
   await page.waitForSelector('#toneRows :text("新音色")');
   await page.fill('#findTone', '音色');
   await page.fill('#scriptText', '保留这句台词');
@@ -128,7 +131,7 @@ test('a pending preview and playing audio survive manual updates without a secon
 
 test('a paused recording keeps its seek position and defers removal until the user switches', async t => {
   const page = await library(t);
-  await page.click('[data-op=recordings]');
+  await page.click('.tone-pick:has-text("原录音")');
   const play = page.locator('#toneDetail [data-op=sample]');
   await play.click();
   await page.waitForSelector('#toneDetail [data-op=sample]:has-text("暂停")');
@@ -162,7 +165,7 @@ test('a paused recording keeps its seek position and defers removal until the us
 
 test('a dirty transcript blocks automatic merging and its successful write supersedes the prompt', async t => {
   const page = await library(t);
-  await page.click('[data-op=recordings]');
+  await page.click('.tone-pick:has-text("原录音")');
   await page.click('#toneDetail [data-op=transcript]');
   await page.fill('#referenceText', '正在修改的原文');
   await page.evaluate(() => {

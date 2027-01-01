@@ -276,7 +276,7 @@ class VoiceManager:
             if action == "read" and req.get("source"):
                 # A cloud creation dialog reads the clip locally to check its duration.
                 self._library_connection(req["source"], target=req)
-            if action == "preset":
+            if action in ("preset", "favorite"):
                 # Only online results carry a revision. Manually entered IDs
                 # are local presets and don't require a connected service.
                 source = req.get("source")

@@ -1235,6 +1235,40 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(path.exists())
         self.assertEqual(self.library.read_clip(key)[2], clip)
 
+    def test_local_favorites_share_neither_audio_nor_provider_state(self):
+        run = self.library.execute
+        key = run({"action": "upload", "audio": base64.b64encode(WAV).decode()})["id"]
+        mark = dict(action="favorite", favorite=True)
+        online = dict(mark, source="m:one", voice="same", name="在线", preview_url="temporary")
+        run(online)
+        run(online)
+        run(dict(mark, id=key))
+        run(dict(action="preset", source="m:two", voice="same", name="另一服务"))
+        run = speech.VoiceLibrary(files=self.files).execute
+        other, clip, star = run({"action": "list"})["items"]
+        self.assertFalse(other.get("favorite"))
+        self.assertTrue(clip["favorite"])
+        self.assertNotIn("audio", clip)
+        self.assertEqual(star, dict(source="m:one", voice="same", name="在线", favorite=True))
+
+        saved = run(dict(online, action="preset", name="自定义"))["items"]
+        self.assertEqual(len(saved), 3)
+        self.assertTrue(saved[0]["favorite"])
+        self.assertEqual(saved[0]["name"], "自定义")
+        unmarked = run(dict(online, favorite=False))["items"]
+        self.assertEqual(unmarked[0]["id"], saved[0]["id"])
+        self.assertFalse(unmarked[0].get("favorite"))
+        run(dict(mark, id=key, favorite=False))
+        self.assertEqual(self.library.read_clip(key)[2], WAV)
+        run(dict(mark, id=key))
+        run({"action": "delete", "id": key})
+        with self.assertRaises(ValueError):
+            run(dict(mark, id=key))
+        with self.assertRaises(ValueError):
+            run(dict(online, favorite="false"))
+        with sqlite3.connect(self.folder / "voice_library.sqlite3") as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM favorites").fetchone()[0], 0)
+
     def test_recording_and_cloud_preset_remain_independent_with_a_legacy_link(self):
         run = self.library.execute
         key = run({"action": "upload", "audio": base64.b64encode(WAV).decode()})["id"]
@@ -1474,11 +1508,12 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         write = self.enterContext(patch.object(self.library, "execute", return_value={"items": []}))
         manual = dict(action="preset", source="p:A", voice="private", name="本地预设")
         revision = self.catalog.list_tts_providers()[0]["revision"]
-        request.json.return_value = dict(manual, host_revision=revision)
         cfg["api_key"] = "changed"
-        self.assertEqual(await manager.api_library(), {"target_changed": True})
-        request.json.return_value = dict(manual, source="m:voice", config_revision="old")
-        self.assertEqual(await manager.api_library(), {"conflict": True})
+        for body in (manual, dict(manual, action="favorite", favorite=True)):
+            request.json.return_value = dict(body, host_revision=revision)
+            self.assertEqual(await manager.api_library(), {"target_changed": True})
+            request.json.return_value = dict(body, source="m:voice", config_revision="old")
+            self.assertEqual(await manager.api_library(), {"conflict": True})
         write.assert_not_called()
         for body in (manual, dict(manual, host_revision=self.catalog.list_tts_providers()[0]["revision"]),
                      dict(manual, source="m:voice", config_revision="current")):

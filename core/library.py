@@ -102,6 +102,39 @@ class VoiceLibrary:
             raise ValueError("参考音频正在变更，请重新选择")
         return revision
 
+    @staticmethod
+    def _tone_key(req):
+        source, voice = req.get("source"), req.get("voice")
+        if not isinstance(source, str) or not 1 <= len(source) <= 210:
+            raise ValueError("请选择语音服务")
+        if not isinstance(voice, str) or not 1 <= len(voice.strip()) <= 200:
+            raise ValueError("请输入音色 ID，最多 200 字")
+        return source, voice.strip()
+
+    def _set_favorite(self, db, req, key):
+        # An empty source identifies a recording by its local ID. Provider
+        # tones use the service + exact voice ID, including before import.
+        enabled = req.get("favorite")
+        if not isinstance(enabled, bool):
+            raise ValueError("收藏状态无效")
+        if key:
+            source, voice, name = "", key, ""
+            db.execute("BEGIN IMMEDIATE")
+            if enabled and not db.execute(
+                "SELECT 1 FROM library WHERE id=? AND mime<>''", (key,)
+            ).fetchone():
+                raise ValueError("录音不存在，请刷新")
+        else:
+            source, voice = self._tone_key(req)
+            name = req.get("name", "")
+            if not isinstance(name, str):
+                raise ValueError("音色名称无效")
+            name = name.strip()[:80]
+        if enabled:
+            db.execute("INSERT OR REPLACE INTO favorites VALUES (?,?,?)", (source, voice, name))
+        else:
+            db.execute("DELETE FROM favorites WHERE source=? AND voice=?", (source, voice))
+
     def execute(self, req, *, raw_audio=False):
         """样本和预设独立于方案保存。索引查询不读取音频。"""
         action = req.get("action", "list")
@@ -125,6 +158,9 @@ class VoiceLibrary:
             )""")
             db.execute("CREATE TABLE IF NOT EXISTS clip_names (id TEXT PRIMARY KEY, stem TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS clip_texts (id TEXT PRIMARY KEY, transcript TEXT)")
+            db.execute("""CREATE TABLE IF NOT EXISTS favorites (
+                source TEXT, voice TEXT, name TEXT, PRIMARY KEY (source,voice)
+            )""")
             if action in ("upload", "preset", "rename"):
                 name = req.get("name", "")
                 if not isinstance(name, str) or len(name.strip()) > 80:
@@ -149,6 +185,8 @@ class VoiceLibrary:
                 raw, mime = self.decode_clip(req.get("audio"))
                 key = uuid.uuid4().hex
                 db.execute("INSERT INTO library VALUES (?,?, '', '', ?,?)", (key, name, mime, raw))
+            elif action == "favorite":
+                self._set_favorite(db, req, key)
             elif action == "transcript":
                 value = req.get("text")
                 if not isinstance(value, str) or len(value) > 2000:
@@ -161,20 +199,17 @@ class VoiceLibrary:
                 # An explicitly cleared transcript overrides the voice's saved text.
                 db.execute("INSERT OR REPLACE INTO clip_texts VALUES (?,?)", (key, value.strip()))
             elif action == "preset":
-                source, voice = req.get("source"), req.get("voice")
-                if not isinstance(source, str) or not 1 <= len(source) <= 210:
-                    raise ValueError("请选择语音服务")
-                if not isinstance(voice, str) or not 1 <= len(voice.strip()) <= 200:
-                    raise ValueError("请输入音色 ID，最多 200 字")
+                source, voice = self._tone_key(req)
                 key = uuid.uuid4().hex
                 db.execute(
                     "INSERT INTO library (id,name,source,voice,mime,audio) VALUES (?,?,?,?, '',NULL)",
-                    (key, name, source, voice.strip()),
+                    (key, name, source, voice),
                 )
             elif action == "rename":
                 if not db.execute("UPDATE library SET name=? WHERE id=?", (name, key)).rowcount:
                     raise ValueError("条目不存在，请刷新")
             elif action == "delete":
+                db.execute("DELETE FROM favorites WHERE source='' AND voice=?", (key,))
                 db.execute("DELETE FROM library WHERE id=?", (key,))
                 db.execute("DELETE FROM clip_names WHERE id=?", (key,))
                 db.execute("DELETE FROM clip_texts WHERE id=?", (key,))
@@ -182,4 +217,19 @@ class VoiceLibrary:
                 raise ValueError("未知的管理操作")
             rows = db.execute("""SELECT id,name,source,voice,mime,length(audio) AS size,
                               transcript FROM library LEFT JOIN clip_texts USING(id) ORDER BY library.rowid DESC""")
-            return {"items": [dict(row) for row in rows], "id": key}
+            items = [dict(row) for row in rows]
+            favorites = {(r["source"], r["voice"]): r["name"] for r in db.execute(
+                "SELECT source,voice,name FROM favorites ORDER BY rowid DESC"
+            )}
+            # No second preset or duplicate recording. Only a standalone star
+            # needs a label so that an online result survives a restart.
+            for item in items:
+                identity = ("", item["id"]) if item["mime"] else (item["source"], item["voice"])
+                if identity in favorites:
+                    item["favorite"] = True
+                    del favorites[identity]
+            items.extend(
+                dict(source=source, voice=voice, name=name or voice, favorite=True)
+                for (source, voice), name in favorites.items() if source
+            )
+            return {"items": items, "id": key}

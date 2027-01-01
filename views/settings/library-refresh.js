@@ -1,7 +1,7 @@
 import { bounded, bridge } from './bridge.js';
 import { $, message } from './components.js';
 import { playbackActive } from './player.js';
-import { state, viewState } from './store.js';
+import { state, syncState, viewState } from './store.js';
 
 // The initial config and every library write already contain the local index.
 // Never fetch recordings or contact a voice provider to refresh this list.
@@ -9,13 +9,25 @@ const interval = 60_000;
 let panel, reading, pending;
 
 function sameIndex(items) {
-  const fields = ['id', 'name', 'source', 'voice', 'mime', 'size', 'transcript'];
+  const fields = ['id', 'name', 'source', 'voice', 'mime', 'size', 'transcript', 'favorite'];
   return items.length === state.library.length &&
     items.every((item, i) => fields.every(key => item[key] === state.library[i][key]));
 }
 
 function showUpdate() {
   if (panel) panel.button.hidden = !pending;
+}
+
+// A star stores the local identity and label only. Temporary online IDs
+// carry the same connection check as a preset, without any account action.
+export function favoriteRequest({ source, voice, name, id }, favorite, origin) {
+  if (id) return { action: 'favorite', favorite, id };
+  const body = { action: 'favorite', favorite, source, voice, name: name || voice };
+  if (favorite && origin) {
+    if (source.startsWith('p:')) body.host_revision = origin.hostRevision || '';
+    else body.config_revision = syncState.revision.body;
+  }
+  return body;
 }
 
 export function libraryWritten(items) {
@@ -79,7 +91,7 @@ export function unbindLibraryRefresh() {
 
 export function bindLibraryRefresh({ refresh }) {
   const button = $('#libraryUpdate');
-  if (!button || !$('#toneLibrary[aria-pressed=true]')) return unbindLibraryRefresh();
+  if (!button || viewState.page !== 'library') return unbindLibraryRefresh();
   const entering = !panel;
   panel = { button, refresh };
   button.textContent = '音色库有更新';

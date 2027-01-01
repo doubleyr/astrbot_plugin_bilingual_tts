@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { openSettings } = require('./settings-fixture.cjs');
 
-async function editor(t, prepare) {
+async function editor(t, prepare, adding = false) {
   const page = await openSettings(t, config => {
     window.calls = [];
     window.AstrBotPluginView = {
@@ -32,9 +32,55 @@ async function editor(t, prepare) {
     ];
     prepare?.(data);
   });
-  await page.click('[data-a=audition]');
+  if (adding) {
+    await page.click('[data-page=studio]');
+    await page.click('#studioHead [data-op=create]');
+  } else await page.click('[data-a=audition]');
   return page;
 }
+
+test('a blank voice starts with service choices and offers only supported tone sources', async t => {
+  const page = await editor(t, data => {
+    Object.assign(data.config.custom_tts_models[1], { protocol: 'edge_tts', model: '' });
+    data.audio_profiles.edge_tts = { formats: ['mp3'], rates: [0], cloning: 'none', speed: true };
+  }, true);
+  await page.setViewportSize({ width: 320, height: 640 });
+  assert.equal(await page.locator('#voiceId, #voice-name, #editorDock, #saveVoice').count(), 0);
+  assert.equal(await page.locator('.voice-services [data-conn]').count(), 2);
+  await page.click('[data-conn="m:other"]');
+  assert.ok(await page.isVisible('#voiceId'));
+  assert.equal(await page.isVisible('#toneMode'), false);
+  assert.ok(await page.isVisible('#editorDock'));
+  await page.fill('#voice-name', '小声说话');
+  await page.fill('#voiceId', 'my-id');
+  await page.click('#model');
+  await page.click('[data-conn="m:direct"]');
+  assert.ok(await page.isVisible('#toneMode [data-kind=clip]'));
+  assert.equal(await page.inputValue('#voice-name'), '小声说话');
+  assert.equal(await page.inputValue('#voiceId'), '');
+  await page.click('#model');
+  await page.click('[data-conn="m:other"]');
+  assert.equal(await page.inputValue('#voiceId'), 'my-id');
+  assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
+test('an incompatible recording can be replaced by an ID without an unavailable clone option', async t => {
+  const page = await editor(t, data => {
+    data.audio_profiles.fish_audio.cloning = 'none';
+    Object.assign(data.routing.voice_presets[0], { voice_id: '', sample_id: 'first', sample_text: '原文' });
+  });
+  await page.waitForSelector('#voiceId');
+  assert.equal(await page.isVisible('#toneMode'), false);
+  assert.match(await page.innerText('#sourceStatus'), /不支持原录音/);
+  assert.deepEqual(await page.evaluate(() => calls), []);
+  await page.fill('#voiceId', 'replacement');
+  await page.click('#dialog [data-a=ok]');
+  await page.waitForFunction(() => calls.length === 1);
+  const [voice] = await page.evaluate(() => calls[0].body.voice_presets);
+  assert.equal(voice.voice_id, 'replacement');
+  assert.equal(voice.sample_id, undefined);
+  assert.equal(voice.sample_text, undefined);
+});
 
 test('editor suggestions are scoped to the service and require an explicit selection', async t => {
   const page = await editor(t);
@@ -173,12 +219,13 @@ test('switching source preserves each draft and only the active recording is sav
   assert.deepEqual([voice.sample_id, voice.sample_text, voice.voice_id], ['first', '这是原文', '']);
 });
 
-test('empty recording picker points to the library and switching back preserves the service default', async t => {
+test('empty recording picker offers an upload and switching back preserves the service default', async t => {
   const page = await editor(t, data => { data.library = []; });
   await page.click('#toneDefault');
   await page.click('#toneMode [data-kind=clip]');
   assert.ok(await page.isDisabled('#voiceRecording'));
-  assert.match(await page.innerText('#voiceRecording option:checked'), /声音库.*导入录音/);
+  assert.equal(await page.isVisible('#voiceRecording'), false);
+  assert.ok(await page.isVisible('#importClip'));
   await page.click('#toneMode [data-kind=id]');
   assert.match(await page.innerText('#sourceStatus'), /服务默认/);
   assert.deepEqual(await page.evaluate(() => calls), []);

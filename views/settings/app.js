@@ -25,7 +25,7 @@ import {
   ruleFor,
   suggestPreviewLanguage,
 } from './models.js';
-import { loadState, state, syncState, targetIndex, viewState } from './store.js';
+import { isStudio, loadState, state, syncState, targetIndex, viewState } from './store.js';
 import { dirty, flushChanges, retryChanges, setBaseline, updateNotices } from './sync.js';
 import { showPage, loadStudio, voiceTools } from './navigation.js';
 import {
@@ -155,14 +155,16 @@ async function init() {
 }
 dialog.addEventListener('close', () => {
   if (!dialog.open) {
-    // A layout change can move the same recording back to the desktop panel.
-    if (!dialog.querySelector('[data-keep-recording]')) voiceTools?.endSample();
+    // Closing the saved voice's read-only details keeps the same player
+    // mounted. Only changing the selection should discard its tuning.
+    const keepPlayer = dialog.querySelector('[data-keep-player]');
+    if (!keepPlayer && !dialog.querySelector('[data-keep-recording]')) voiceTools?.endSample();
     dialog.replaceChildren();
     viewState.dialogBack = null;
     viewState.audition?.dispose();
     viewState.audition = null;
     viewState.desk = null;
-    if (viewState.page === 'studio') voiceTools.displayVoice();
+    if (!keepPlayer && isStudio(viewState.page)) voiceTools.displayVoice();
     updateBackTop();
   }
 });
@@ -339,7 +341,7 @@ document.addEventListener('click', (e) => {
     btn.disabled = true;
     const name = btn.querySelector('.cut');
     const title = name?.textContent;
-    if (name) name.textContent = '正在加载声音库…';
+    if (name) name.textContent = '正在加载声音面板…';
     loadStudio().then(tools => {
       btn.disabled = false;
       if (name) name.textContent = title;
@@ -424,7 +426,7 @@ list.addEventListener('change', (e) => {
   flushChanges();
 });
 document.addEventListener('keydown', (e) => {
-  if ($('#leaveVoice').open) return;
+  if ($('#leaveVoice').open || $('#toneAction[open]')) return;
   if (e.target.matches('[data-exact]') && !e.isComposing && e.key === 'Enter') {
     e.target.blur();
     return;
