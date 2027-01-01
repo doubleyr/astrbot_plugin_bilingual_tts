@@ -7,6 +7,20 @@ import { state, syncState, viewState } from './store.js';
 export const directories = new Map();
 export const directoryConflict = '设置已变更，请刷新页面后重新选择语音服务。';
 
+// Only the initial config pairs local stars with the connections the server
+// checked. Never rebind a bookmark after that directory has been revoked.
+export function restoreFavoriteOrigins() {
+  for (const { source, voice, id, favorite, favorite_stale } of state.library) {
+    if (id || !favorite || !voice || !source || favorite_stale) continue;
+    const host = state.providers.find(p => 'p:' + p.id === source);
+    if (!host?.revision && !state.models.some(m => 'm:' + m.id === source)) continue;
+    if (!directories.has(source))
+      directories.set(source, { items: [], origin: { hostRevision: host?.revision } });
+    const { origin } = directories.get(source);
+    (origin.favorites ??= new Set()).add(voice);
+  }
+}
+
 export class OnlineToneExpired extends Error {
   constructor(reason) {
     super(reason + '，临时在线音色已失效。请刷新页面后重新选择。');

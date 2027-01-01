@@ -18,8 +18,8 @@ function showUpdate() {
   if (panel) panel.button.hidden = !pending;
 }
 
-// A star stores the local identity and label only. Temporary online IDs
-// carry the same connection check as a preset, without any account action.
+// A star is local. Only adding an online ID needs a connection check.
+// Removing the marker stays possible even if the service is gone.
 export function favoriteRequest({ source, voice, name, id }, favorite, origin) {
   if (id) return { action: 'favorite', favorite, id };
   const body = { action: 'favorite', favorite, source, voice, name: name || voice };

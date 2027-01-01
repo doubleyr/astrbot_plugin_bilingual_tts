@@ -59,6 +59,41 @@ const directory = page => page.evaluate(async () =>
   (await import('./voice-directory.js')).directories.get('m:direct').items.map(t => t.voice));
 const next = '#tonePager [data-op=next]';
 
+test('leaving online search cancels pending pages and preserves the last visible page for manual continuation', async t => {
+  const items = Array.from({ length: 11 }, (_, i) => ({ voice: 'item-' + i, language: 'zh' }));
+  const page = await search(t, 'fish_audio', [
+    { items: [{ voice: 'initial' }] },
+    { wait: true, items: [{ voice: 'late', language: 'zh' }], has_more: true, next_page: 2 },
+    { items: items.slice(0, 10), has_more: true, next_page: 2 },
+    { wait: true, conflict: true },
+    { items: items.slice(10) },
+  ]);
+  await page.fill('#findTone', '旁白');
+  await filter(page, { language: '中文' });
+  await page.waitForFunction(() => !!window.finishPage);
+  await page.click('[data-page=plans]');
+  await page.waitForSelector('[data-page=plans][aria-current=page]');
+  await page.evaluate(() => { finishPage(); delete window.finishPage; });
+  assert.deepEqual(await directory(page), ['initial']);
+  assert.equal(await page.evaluate(() => calls.length), 2);
+
+  await page.click('[data-page=library]');
+  await page.click('.tone-tabs [data-op=online]');
+  assert.equal(await page.inputValue('#findTone'), '旁白');
+  await page.click('#toneRows [data-op=search]');
+  await page.waitForFunction(() => !!window.finishPage);
+  await page.click('.tone-tabs [data-op=favorites]');
+  await page.click('.tone-tabs [data-op=online]');
+  assert.deepEqual(await names(page), items.slice(0, 10).map(t => t.voice));
+  assert.equal(await page.evaluate(() => calls.length), 4);
+  await page.click(next);
+  await page.waitForSelector('.tone-pick:has-text("item-10")');
+  await page.evaluate(() => finishPage());
+  assert.deepEqual(await directory(page), items.map(t => t.voice));
+  assert.deepEqual(await page.evaluate(() => calls.slice(1).map(c => [c.query, c.language, c.page])),
+    [1, 1, 2, 2].map(p => ['旁白', 'zh', p]));
+});
+
 test('online typing waits 500 ms after composition, Enter submits once, and navigation cancels drafts', async t => {
   const items = Array.from({ length: 12 }, (_, i) => ({ voice: 'voice-' + i }));
   const page = await search(t, 'fish_audio', [{ items }, { items }, { items }, { items }]);
@@ -258,6 +293,9 @@ test('starring a public result only saves a plugin marker, even when the provide
     action: 'favorite', source: 'm:direct', voice: 'other', name: '共享旁白', favorite: true, config_revision: 'plans',
   }]);
   assert.deepEqual(await names(page), ['共享旁白']);
+  // A different query removed the hit, but the connection did not change.
+  await page.click('.tone-pick:has-text("共享旁白")');
+  assert.ok(await page.isVisible('#scriptPlay:enabled'));
 });
 
 test('a local ID never blocks an explicit ElevenLabs add or causes a repeat cloud write', async t => {

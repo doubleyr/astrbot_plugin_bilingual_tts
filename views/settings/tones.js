@@ -135,6 +135,11 @@ export function buildCatalog(services, remote) {
       const local = item.source === source && (item.id || !item.favorite);
       const preset = official.get(id);
       const hit = onlineById.get(id);
+      // A new search can confirm a star on this connection. Keep that
+      // check even if a later query no longer includes the same ID.
+      const favorite = stars.has(id);
+      if (favorite && hit && origin) (origin.favorites ??= new Set()).add(id);
+      const onlineTone = hit || (favorite && origin?.favorites?.has(id));
       const name = item.builtin ? item.name.split(' · ')[0] : item.name || hit?.name || id;
       const { languages, gender } = toneMetadata(protocol, preset, hit);
       // Keep model/region restrictions visible even when the user has renamed a preset.
@@ -143,10 +148,10 @@ export function buildCatalog(services, remote) {
         .replace(/\*\*|`/g, '');
       const tone = {
         key, name, id, service,
-        favorite: stars.has(id), featured: !!preset?.featured, builtin: !!preset, tag: preset?.tag,
-        kind: local ? '自定义' : preset ? '预设音色' : hit ? '在线音色' : '音色 ID',
+        favorite, featured: !!preset?.featured, builtin: !!preset, tag: preset?.tag,
+        kind: local ? '自定义' : preset ? '预设音色' : onlineTone ? '在线音色' : '音色 ID',
         preset: local ? item : null, family: [],
-        onlineOrigin: hit && !preset && !local ? origin : undefined,
+        onlineOrigin: onlineTone && !preset && !local ? origin : undefined,
         preview: hit ? hit.preview_url : samples?.get(id),
         info: [preset?.name, preset?.tag, preset?.meta, note, hit?.desc, ...languages, gender].filter(Boolean).join(' '),
         languages, gender, note,
@@ -194,6 +199,10 @@ export function buildCatalog(services, remote) {
   // Same-name items need a visible identifier even where the ID column is hidden.
   const names = new Map();
   for (const row of byKey.values()) {
+    if (row.favorite && row.service && !localSource(row) && !row.onlineOrigin) {
+      row.staleFavorite = true;
+      row.missing = true;
+    }
     const key = toneKey(row.service?.key || row.preset?.source || '', row.name);
     const previous = names.get(key);
     if (previous) previous.duplicate = row.duplicate = true;

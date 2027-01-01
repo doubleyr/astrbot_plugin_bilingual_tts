@@ -111,7 +111,7 @@ class VoiceLibrary:
             raise ValueError("请输入音色 ID，最多 200 字")
         return source, voice.strip()
 
-    def _set_favorite(self, db, req, key):
+    def _set_favorite(self, db, req, key, origin):
         # An empty source identifies a recording by its local ID. Provider
         # tones use the service + exact voice ID, including before import.
         enabled = req.get("favorite")
@@ -135,7 +135,12 @@ class VoiceLibrary:
         else:
             db.execute("DELETE FROM favorites WHERE source=? AND voice=?", (source, voice))
 
-    def execute(self, req, *, raw_audio=False):
+        if source:
+            db.execute("DELETE FROM favorite_origins WHERE source=? AND voice=?", (source, voice))
+            if enabled and origin:
+                db.execute("INSERT INTO favorite_origins VALUES (?,?,?)", (source, voice, origin))
+
+    def execute(self, req, *, raw_audio=False, favorite_origin="", favorite_origins=None):
         """样本和预设独立于方案保存。索引查询不读取音频。"""
         action = req.get("action", "list")
         key = req.get("id", "")
@@ -160,6 +165,10 @@ class VoiceLibrary:
             db.execute("CREATE TABLE IF NOT EXISTS clip_texts (id TEXT PRIMARY KEY, transcript TEXT)")
             db.execute("""CREATE TABLE IF NOT EXISTS favorites (
                 source TEXT, voice TEXT, name TEXT, PRIMARY KEY (source,voice)
+            )""")
+            # Keep legacy bookmarks intact. Their original connection is unknown.
+            db.execute("""CREATE TABLE IF NOT EXISTS favorite_origins (
+                source TEXT, voice TEXT, identity TEXT, PRIMARY KEY (source,voice)
             )""")
             if action in ("upload", "preset", "rename"):
                 name = req.get("name", "")
@@ -186,7 +195,7 @@ class VoiceLibrary:
                 key = uuid.uuid4().hex
                 db.execute("INSERT INTO library VALUES (?,?, '', '', ?,?)", (key, name, mime, raw))
             elif action == "favorite":
-                self._set_favorite(db, req, key)
+                self._set_favorite(db, req, key, favorite_origin)
             elif action == "transcript":
                 value = req.get("text")
                 if not isinstance(value, str) or len(value) > 2000:
@@ -218,9 +227,15 @@ class VoiceLibrary:
             rows = db.execute("""SELECT id,name,source,voice,mime,length(audio) AS size,
                               transcript FROM library LEFT JOIN clip_texts USING(id) ORDER BY library.rowid DESC""")
             items = [dict(row) for row in rows]
-            favorites = {(r["source"], r["voice"]): r["name"] for r in db.execute(
-                "SELECT source,voice,name FROM favorites ORDER BY rowid DESC"
-            )}
+            favorites = {}
+            for source, voice, name, origin in db.execute(
+                "SELECT source,voice,name,identity FROM favorites "
+                "LEFT JOIN favorite_origins USING(source,voice) ORDER BY favorites.rowid DESC"
+            ):
+                favorites[source, voice] = name
+                # Connection identities stay server-side, outside the JSON result.
+                if favorite_origins is not None and origin:
+                    favorite_origins[source, voice] = origin
             # No second preset or duplicate recording. Only a standalone star
             # needs a label so that an online result survives a restart.
             for item in items:

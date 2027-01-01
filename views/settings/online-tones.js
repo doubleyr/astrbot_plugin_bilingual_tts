@@ -89,7 +89,7 @@ export function openDirectory(services, view, onChange) {
   }
   const valid = key => directories.get(key)?.origin === requests.get(key).origin;
   const pages = createPages(active, {
-    async fetchPage(service, cursor, pageSize) {
+    async fetchPage(service, cursor, pageSize, signal) {
       const { key, protocol } = service;
       const { body, origin } = requests.get(key);
       if (!valid(key)) throw Error(directoryConflict);
@@ -98,9 +98,9 @@ export function openDirectory(services, view, onChange) {
       // keyword or language changes instead of fetching the same list again.
       if (sources[protocol].full && origin.full?.scope === body.scope) return origin.full;
       const data = await discover({ ...body, ...cursor, page_size: pageSize });
-      // The next search may reuse this connection. A late response from a
-      // superseded search must not invalidate its results or update its cache.
-      if (pages.stopped) return;
+      // The next batch may reuse this connection. Ignore even conflicts
+      // from a batch cancelled by navigation or a new search.
+      if (signal.aborted) return;
       if (!valid(key)) throw Error(directoryConflict);
       if (data?.conflict || body.host_revision !== providerFor(service.ref)?.revision) {
         if (key.startsWith('m:')) clearDirectDirectories();
@@ -153,8 +153,10 @@ export function openDirectory(services, view, onChange) {
     get stale() { return active.some(s => !valid(s.key)); },
     hasSource: key => requests.has(key),
     get loading() { return pages.loading; },
+    get interrupted() { return pages.interrupted; },
     get hasMore() { return pages.hasMore; },
     more: () => pages.more(),
+    pause: () => pages.pause(),
     stop: () => pages.stop(),
   };
 }

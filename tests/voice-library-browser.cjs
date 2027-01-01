@@ -1634,7 +1634,7 @@ test('a hosted connection update clears the open online choice before it can be 
     .map(c => [c.body.host_revision, c.body.query])), [['initial', ''], ['updated', '']]);
 });
 
-async function privateFishTone(t, { direct = false } = {}) {
+async function privateFishTone(t, { direct = false, favorite = false, stale = false } = {}) {
   const source = direct ? 'm:direct' : 'p:host';
   const initial = direct ? 'plans' : 'A';
   const page = await openSettings(t, fixture, false, config => {
@@ -1643,6 +1643,10 @@ async function privateFishTone(t, { direct = false } = {}) {
     else config.tts_providers = [{ ...fish, id: 'host', revision: initial }];
     config.audio_profiles.fish_audio = { formats: ['mp3'], rates: [0], cloning: 'instant' };
     config.library = [{ id: 'local', source, voice: 'saved', name: '本地预设' }];
+    // On reopening there is no in-memory search result, preset ID or saved voice for this star.
+    if (favorite) config.library.unshift({
+      source, voice: 'private-A', name: '私有音色 A', favorite: true, ...(stale && { favorite_stale: true }),
+    });
   });
   await page.evaluate(initial => {
     const api = window.AstrBotPluginView, get = api.apiGet, post = api.apiPost;
@@ -1669,10 +1673,14 @@ async function privateFishTone(t, { direct = false } = {}) {
     };
   }, initial);
   await page.click('[data-page=library]');
-  await searchDirectory(page, source);
-  await page.selectOption('#onlineScope', 'self');
-  await page.click('.tone-pick:has-text("私有音色 A")');
-  await page.waitForSelector('#toneDetail h3:has-text("私有音色 A")');
+  if (!favorite) {
+    await searchDirectory(page, source);
+    await page.selectOption('#onlineScope', 'self');
+  }
+  if (!stale) {
+    await page.click('.tone-pick:has-text("私有音色 A")');
+    await page.waitForSelector('#toneDetail h3:has-text("私有音色 A")');
+  }
   const requests = () => page.evaluate(() => calls.map(({ endpoint, body }) => {
     if (endpoint === 'tts/preview') {
       const { host_revision, voice_id } = body.voice_options;
@@ -1681,7 +1689,7 @@ async function privateFishTone(t, { direct = false } = {}) {
     }
     return [endpoint, body.action || body.providers_only, body.config_revision || body.host_revision || body.revision];
   }));
-  const expected = [['library', 'discover', initial], ['library', 'discover', initial]];
+  const expected = favorite ? [] : [['library', 'discover', initial], ['library', 'discover', initial]];
   const preview = ['tts/preview', direct ? 'direct' : 'host', initial, 'private-A'];
   // Only the next direct preview or providers_only lookup can observe the other tab's change.
   const replaceHost = () => page.evaluate(() => { window.revision = 'B'; });
@@ -1692,35 +1700,48 @@ async function privateFishTone(t, { direct = false } = {}) {
   };
 }
 
-function testPrivatePreview(title, run) {
+function testPrivatePreview(title, run, options) {
   for (const service of ['hosted', 'direct']) {
-    test(title(service), async t => run(await privateFishTone(t, { direct: service === 'direct' })));
+    test(title(service), async t => run(await privateFishTone(t, { ...options, direct: service === 'direct' })));
   }
+}
+
+async function rejectChangedPreview({ page, requests, expected, replaceHost, success, rejected }, regenerate) {
+  let cached;
+  if (regenerate) {
+    await page.click('#scriptPlay');
+    await page.waitForSelector('#scriptPlay:has-text("回放")');
+    cached = await page.getAttribute(currentTakeDownload, 'href');
+    expected.push(...success);
+  }
+  await replaceHost();
+  await page.click('#scriptPlay');
+  if (regenerate) {
+    await page.waitForSelector('#scriptPlay:has-text("回放")');
+    await page.click('.preview-regenerate summary');
+    assert.equal(await page.getAttribute(currentTakeDownload, 'href'), cached);
+    assert.deepEqual(await requests(), expected);
+    await page.click('.preview-regenerate button');
+  }
+  await page.waitForFunction(() => !document.querySelector('#scriptPlay[aria-busy=true]'));
+  expected.push(rejected);
+  assert.deepEqual(await requests(), expected);
+  return cached;
+}
+
+async function checkStaleFavorite(page) {
+  const row = page.locator('.tone-row:has-text("私有音色 A")');
+  await row.locator('.tone-star[aria-pressed=true]').waitFor();
+  const pick = row.locator('.tone-pick');
+  if (await pick.isEnabled()) await pick.click();
+  assert.equal(await page.locator('#toneDetail :is(#scriptPlay, [data-op=edit]):enabled').count(), 0);
 }
 
 for (const regenerate of [false, true]) {
   const action = regenerate ? 'regeneration' : 'first synthesis';
   testPrivatePreview(s => `a live revision check protects a private ${s} tone on ${action}`, async setup => {
-    const { page, requests, expected, replaceHost, success, rejected } = setup;
-    let cached, beforeReplay;
-    if (regenerate) {
-      await page.click('#scriptPlay');
-      await page.waitForSelector('#scriptPlay:has-text("回放")');
-      cached = await page.getAttribute(currentTakeDownload, 'href');
-      beforeReplay = await requests();
-      expected.push(...success);
-    }
-    await replaceHost();
-    await page.click('#scriptPlay');
-    if (regenerate) {
-      await page.waitForSelector('#scriptPlay:has-text("回放")');
-      await page.click('.preview-regenerate summary');
-      assert.deepEqual(await requests(), beforeReplay);
-      await page.click('.preview-regenerate button');
-    }
-    await page.waitForFunction(() => !document.querySelector('#scriptPlay[aria-busy=true]'));
-    expected.push(rejected);
-    assert.deepEqual(await requests(), expected);
+    const { page, requests, expected } = setup;
+    const cached = await rejectChangedPreview(setup, regenerate);
     assert.equal(await page.locator('.tone-row[aria-current=true], #toneDetail #scriptPlay:enabled').count(), 0);
     assert.doesNotMatch(await page.innerText('#toneRows'), /私有音色 A|private-A/);
     await page.click('.tone-tabs [data-op=custom]');
@@ -1736,7 +1757,44 @@ for (const regenerate of [false, true]) {
       assert.deepEqual(await requests(), expected);
     }
   });
+
+  testPrivatePreview(s => `a reopened ${s} favorite rejects a connection change on ${action}`, async setup => {
+    const { page, requests, expected } = setup;
+    await rejectChangedPreview(setup, regenerate);
+    await checkStaleFavorite(page);
+    assert.equal(await page.locator('#takes .take-card').count(), regenerate ? 1 : 0);
+    await page.click('#toneRows .tone-star');
+    await page.waitForSelector('#toneRows .tone-row', { state: 'detached' });
+    assert.deepEqual(await requests(), [...expected, ['library', 'favorite', undefined]]);
+    await page.click('.tone-tabs [data-op=custom]');
+    await page.click('.tone-pick:has-text("本地预设")');
+    assert.ok(await page.isVisible('#scriptPlay:enabled'));
+    assert.ok(await page.isVisible('#toneDetail .tone-info [data-op=edit]'));
+  }, { favorite: true });
 }
+
+test('a reopened hosted favorite checks the original revision when saved as a voice', async t => {
+  const { page } = await privateFishTone(t, { favorite: true });
+  await page.click('#toneDetail [data-op=edit]');
+  await page.click('#saveVoice');
+  await page.waitForSelector('#sync[data-state=saved]', { state: 'attached' });
+  assert.deepEqual(await page.evaluate(() => calls.map(({ endpoint, body }) => {
+    const voice = body.voice_presets?.at(-1);
+    return voice ? [endpoint, voice.voice_id, voice.host_revision] : [endpoint, body.providers_only, body.revision];
+  })), [['config', '1', 'A'], ['config/save', 'private-A', 'A']]);
+});
+
+test('a reopened stale favorite waits for an explicit search before the same ID can be used', async t => {
+  const { page, requests, success } = await privateFishTone(t, { favorite: true, stale: true });
+  await checkStaleFavorite(page);
+  assert.deepEqual(await requests(), []);
+  await searchDirectory(page, 'p:host');
+  await page.selectOption('#onlineScope', 'self');
+  await page.click('.tone-pick:has-text("私有音色 A")');
+  await page.click('#scriptPlay');
+  await page.waitForSelector(currentTakeDownload);
+  assert.deepEqual(await requests(), [['library', 'discover', 'A'], ['library', 'discover', 'A'], ...success]);
+});
 
 test('a private favorite checks the selected host revision and never stores a revoked ID', async t => {
   const { page, requests, expected, replaceHost } = await privateFishTone(t);

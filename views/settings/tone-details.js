@@ -39,6 +39,7 @@ function action(row, choice, inline = false) {
 }
 
 function description(row, options = []) {
+  if (row.staleFavorite) return join([row.service.name, '请到「在线搜索」重新查找']);
   if (row.missing) return '原服务不可用';
   if (row.voice) return join([row.tone?.name || toneName(row.voice), row.service?.name,
     row.service?.profile.speed && (row.voice.speed || 1) + '×']);

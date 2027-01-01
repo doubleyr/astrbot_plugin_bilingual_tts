@@ -13,7 +13,7 @@ export function createPages(services, { fetchPage, accept = () => true, onChange
     service, items: [], offset: 0, ids: new Set(), cursors: new Set(), cursor: {},
   }));
   const errors = new Map();
-  let rows = [], loading = false, stopped = false;
+  let rows = [], pending, interrupted = false, stopped = false;
 
   // Reserve a turn for a slow service, but publish other results immediately.
   // Exhausted/failed services give their unused turns to the remaining ones.
@@ -34,11 +34,11 @@ export function createPages(services, { fetchPage, accept = () => true, onChange
     return { selected, needed };
   }
 
-  async function read(source) {
+  async function read(source, signal) {
     const { service, cursor } = source;
     try {
-      const data = await fetchPage(service, cursor, size);
-      if (stopped) return;
+      const data = await fetchPage(service, cursor, size, signal);
+      if (signal.aborted) return;
       if (!Array.isArray(data?.items) || data.error) throw Error(data?.error || '在线查询失败');
       for (const item of data.items) {
         if (!item?.voice || source.ids.has(item.voice) || !accept(service, item)) continue;
@@ -55,14 +55,16 @@ export function createPages(services, { fetchPage, accept = () => true, onChange
       }
       source.reads++;
     } catch (e) {
-      if (!stopped) errors.set(service.key, e.message || '在线查询失败');
+      if (!signal.aborted) errors.set(service.key, e.message || '在线查询失败');
     }
   }
 
   async function more() {
-    if (stopped || loading || !hasMore()) return;
+    if (pending || !hasMore()) return;
     const previous = rows;
-    loading = true;
+    interrupted = false;
+    pending = { start: previous.length, controller: new AbortController() };
+    const { signal } = pending.controller;
     errors.clear();
     for (const source of sources) source.reads = 0;
     const update = () => {
@@ -73,34 +75,49 @@ export function createPages(services, { fetchPage, accept = () => true, onChange
     };
     let queue = update();
     async function worker() {
-      while (!stopped && queue.length) {
-        await read(queue.shift());
-        if (!stopped) update();
+      while (!signal.aborted && queue.length) {
+        await read(queue.shift(), signal);
+        if (!signal.aborted) update();
       }
     }
-    while (!stopped && queue.length) {
+    while (!signal.aborted && queue.length) {
       await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
-      if (!stopped) queue = [...plan().needed];
+      if (!signal.aborted) queue = [...plan().needed];
     }
-    if (stopped) return;
-    // Freeze completed pages and resume the rotation after the last pick.
-    for (let i = previous.length; i < rows.length; i++)
+    if (signal.aborted) return;
+    finish();
+    onChange();
+    return true;
+  }
+
+  // Keep everything already displayed, even when leaving mid-batch. A
+  // manual continuation starts at the first unread cursor of each source.
+  function finish() {
+    const { start } = pending;
+    pending = null;
+    for (let i = start; i < rows.length; i++)
       sources.find(s => s.service === rows[i].service).offset++;
-    if (rows.length > previous.length) {
+    if (rows.length > start) {
       const last = sources.findIndex(s => s.service === rows[rows.length - 1].service);
       sources.push(...sources.splice(0, last + 1));
     }
-    loading = false;
-    onChange();
+  }
+
+  function pause() {
+    if (!pending) return;
+    interrupted = true;
+    pending.controller.abort();
+    finish();
   }
 
   const hasMore = () => !stopped && sources.some(s => s.cursor || s.offset < s.items.length);
   return {
-    more,
-    stop() { stopped = true; loading = false; },
+    more, pause,
+    stop() { stopped = true; pause(); },
     get rows() { return rows; },
     get stopped() { return stopped; },
-    get loading() { return loading; },
+    get interrupted() { return interrupted; },
+    get loading() { return !!pending; },
     get hasMore() { return hasMore(); },
     get errors() { return errors; },
   };

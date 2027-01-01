@@ -48,8 +48,13 @@ function releasePlayer(keepRecordingId) {
   endSample();
 }
 
-export function closeStudio() {
+function pauseSearch() {
   clearTimeout(searchTimer);
+  online?.pause();
+}
+
+export function closeStudio() {
+  pauseSearch();
   setLibraryTuning();
   unbindLibraryRefresh();
   viewState.checkLibraryConnection = null;
@@ -73,6 +78,7 @@ function header() {
 }
 
 function setCategory(next) {
+  if (tab === 'online' && next !== tab) pauseSearch();
   tab = libraryTab = next;
 }
 
@@ -164,7 +170,7 @@ function emptyContent() {
     if (!services.some(s => s.discoverable)) return '<strong>当前没有可联网搜索的服务</strong>' + button('services', 'plus', '添加语音服务');
     if (online.loading) return '<strong>正在查询音色…</strong>';
     if (online.stale) return '<strong>服务连接已变更</strong>' + button('search', 'search', '重新搜索');
-    if (online.errors.length) return '<strong>查询未完成</strong>' + button('search', 'search', '重新搜索');
+    if (online.interrupted || online.errors.length) return '<strong>查询未完成</strong>' + button('search', 'search', '重新搜索');
     if (online.hasMore) return '<strong>这批音色没有匹配项</strong><small>可继续加载或调整筛选条件</small>';
     return '<strong>没有匹配的在线音色</strong>' + button('reset', 'reset', '清除筛选');
   }
@@ -769,8 +775,8 @@ function changePage(direction) {
     // A sparse batch may still need to fill the current page. Don't skip
     // those new matches when a retry brings back more than one page.
     const full = current.rows.length === target * pageLength;
-    current.more().then(() => {
-      if (full && current === online && tab === 'online' && v.page === target - 1 &&
+    current.more().then(completed => {
+      if (completed && full && current === online && tab === 'online' && v.page === target - 1 &&
           $('#findTone')?.value.trim() === v.query &&
           target * pageLength < current.rows.length && $('#toneRows')) changePage(1);
     });
@@ -788,7 +794,7 @@ function renderPager(total) {
   status.hidden = !errors.length;
   status.textContent = errors.join(' / ');
   status.title = status.textContent;
-  pager.hidden = !total && !online.hasMore;
+  pager.hidden = !total && (!online.hasMore || online.interrupted);
   pager.querySelector('[data-op=prev]').disabled = !page;
   pager.querySelector('span').textContent = '第 ' + (page + 1) + ' 页';
   const next = pager.querySelector('[data-op=next]');

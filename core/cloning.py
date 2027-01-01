@@ -285,6 +285,11 @@ class VoiceManager:
                         return json_response({"target_changed": True})
                 if "config_revision" in req and req["config_revision"] != self.settings.revision()["body"]:
                     return json_response({"conflict": True})
+                if action == "favorite" and req.get("favorite") and isinstance(source, str):
+                    revision = "host_revision" if source.startswith("p:") else "config_revision"
+                    if revision in req:
+                        origin = self.settings.favorite_origin(source)
+                        return json_response(await asyncio.to_thread(self.library.execute, req, favorite_origin=origin))
             if action == "discover":
                 return json_response(await self._discover(req))
             if action == "add_shared":

@@ -427,6 +427,15 @@ class Settings:
         self.config["voice_presets"] = presets
         return self._persist(previous)
 
+    def favorite_origin(self, source):
+        if source.startswith("m:"):
+            return self.plans.routes.identities.get(source[2:], "")
+        if source.startswith("p:"):
+            provider = self.catalog.connected_provider(source[2:])
+            if provider is not None:
+                return self.catalog.provider_identity(provider)
+        return ""
+
     async def api_get_config(self):
         # Check the live host locally before synthesis or saving a temporary tone.
         # Direct calls during host startup have no web request context.
@@ -439,10 +448,22 @@ class Settings:
         personas = await self.plans.persona_ids()
         unavailable = False
         try:
-            library = (await asyncio.to_thread(self.library.execute, {}))["items"]
+            origins = {}
+            library = (await asyncio.to_thread(self.library.execute, {}, favorite_origins=origins))["items"]
         except (OSError, sqlite3.Error):
             library = []
             unavailable = True
+        # Compare after the disk read, in the same snapshot as the revisions
+        # sent to the page. A star alone is not a saved voice or preset.
+        current = {}
+        for item in library:
+            if item.get("id") or not item.get("favorite"):
+                continue
+            source = item["source"]
+            if source not in current:
+                current[source] = self.favorite_origin(source)
+            if not current[source] or current[source] != origins.get((source, item["voice"])):
+                item["favorite_stale"] = True
         revision = self.revision()
         last = self._last_write
         return json_response(
