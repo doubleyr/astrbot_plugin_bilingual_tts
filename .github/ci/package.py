@@ -15,6 +15,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = "astrbot_plugin_bilingual_tts"
+EXCLUDED = (".github/", "tests/")
 
 
 def git(*args):
@@ -28,7 +29,7 @@ def build(output: Path):
     output.mkdir(parents=True, exist_ok=False)
     archive = output / f"tts-refactor-{commit[:7]}.zip"
     git("archive", "--format=zip", f"--prefix={PLUGIN}/", f"--output={archive}",
-        commit, "--", ".", ":(exclude).github")
+        commit, "--", ".", *(f":(exclude){path}" for path in EXCLUDED))
 
     with ZipFile(archive) as package:
         if package.comment != commit.encode() or package.testzip() is not None:
@@ -47,7 +48,7 @@ def build(output: Path):
         _PluginUpdater()._extract_plugin_archive(str(staged), str(plugin))
 
     tracked = git("ls-tree", "-rz", "--name-only", commit).decode().split("\0")
-    expected = {name for name in tracked if name and not name.startswith(".github/")}
+    expected = {name for name in tracked if name and not name.startswith(EXCLUDED)}
     installed = {p.relative_to(plugin).as_posix() for p in plugin.rglob("*") if p.is_file()}
     if installed != expected:
         raise SystemExit(f"Unexpected file list: {sorted(installed ^ expected)}")

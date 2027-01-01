@@ -110,7 +110,7 @@ cd ../tts-build
 sha256sum -c SHA256SUMS
 ```
 
-脚本从 HEAD 打包，排除 `.github`，用 AstrBot 安装器解压并逐个核对文件。工作流在解压后的 `astrbot_plugin_bilingual_tts` 目录运行上述测试，全部通过才上传单层 ZIP。
+脚本从 HEAD 打包，排除 `.github/` 和 `tests/`，用 AstrBot 安装器解压并逐个核对文件。核对通过后，工作流将同一提交的 `tests/` 复制到安装目录，在该目录运行上述测试。全部通过后上传原始 ZIP。
 
 ## 在测试机器人上复核
 
