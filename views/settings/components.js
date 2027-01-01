@@ -31,7 +31,6 @@ const paths = {
   back: 'M19 12H4m7-7-7 7 7 7',
   history: 'M3 11a9 9 0 1 1 2.4 7M3 5v6h5m4-4v5l3.5 2',
   download: 'M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
-  eye: 'M2 12q10-16 20 0-10 16-20 0Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   shield: 'M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8.5 11.5l2.5 2.5 4.5-5',
   layers: 'm12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5',
   server:
@@ -48,7 +47,6 @@ const paths = {
   question:
     'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM9 9a3 3 0 1 1 4.6 2.5c-1.4.8-1.6 1.2-1.6 2.5M12 17h.01',
   pen: 'm15 5 4 4M4 20l4.5-1L21 6.5 17.5 3 5 15.5Z',
-  stop: 'M6 6h12v12H6z',
   user: 'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4.5 21v-2a5 5 0 0 1 5-5h5a5 5 0 0 1 5 5v2',
   chat: 'M21 13a5 5 0 0 1-5 5h-5l-6 3v-4a5 5 0 0 1-2-4V9a5 5 0 0 1 5-5h8a5 5 0 0 1 5 5ZM8 11h.1M12 11h.1M16 11h.1',
   wave: 'M3 10v4M7.5 6v12M12 3v18M16.5 8v8M21 10v4',
@@ -155,17 +153,6 @@ function expand(node, yes) {
 }
 const studio = $('#studio');
 const mobile = matchMedia('(max-width:940px)');
-function optionRow(kind, index, selected, badge, title, subtitle, editable = true) {
-  const type = kind === 'model' ? '模型' : '声音';
-  const tools = `<div class="option-tools">
-  ${editable ? action('modify', 'pen', '编辑' + type + '「' + title + '」') : ''}
-  ${action('removeItem', 'bin', '删除' + type + '「' + title + '」', 'icon trash')}
- </div>`;
-  return `<div class="option-row ${selected ? 'selected' : ''}">
-  <button class="option-main" data-${kind}="${index}" aria-pressed="${selected}">
-   ${badge}<span class="option-copy"><strong class="cut">${esc(title)}</strong><small class="cut">${esc(subtitle)}</small></span>
-  </button>${tools}</div>`;
-}
 function confirmRemoval(type, name, users, remove, back, after = back) {
   const connection = type === '语音服务';
   const plans = connection ? impactedPlans(users) : users;
@@ -198,19 +185,16 @@ function warn(msg) {
 }
 const backTopBtn = $('#backTop');
 function updateBackTop() {
-  if (!backTopBtn) return;
-  const show = window.scrollY > 140 && !dialog.open && !$('#leaveVoice').open;
-  backTopBtn.hidden = !show;
-  if (show) {
-    const label = '回到顶部';
-    if (backTopBtn.dataset.label !== label) {
-      backTopBtn.dataset.label = label;
-      backTopBtn.setAttribute('aria-label', label);
-      backTopBtn.title = label;
-      backTopBtn.innerHTML = icon('up');
-    }
-  }
+  if (backTopBtn) backTopBtn.hidden = window.scrollY <= 140 || dialog.open || $('#leaveVoice').open;
 }
+
+// A click on padding inside a dialog also targets the dialog itself.
+export function backdropClick(event, box) {
+  if (event.target !== box) return false;
+  const { left, right, top, bottom } = box.getBoundingClientRect();
+  return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
+}
+
 let beforeDialog;
 export function configureDialogs(callback) {
   beforeDialog = callback;
@@ -239,7 +223,6 @@ export {
   studio,
   opt,
   confirmRemoval,
-  optionRow,
   expand,
   getPlan,
   mobile,

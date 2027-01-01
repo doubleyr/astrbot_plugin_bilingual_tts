@@ -1,4 +1,4 @@
-import { esc, icon } from './components.js';
+import { backdropClick, esc, icon } from './components.js';
 import { commonLanguages, matchesMetadata } from './tone-metadata.js';
 
 const initial = tab => tab === 'voices' ? { source: '', status: '' } : { source: '', language: '', gender: '' };
@@ -55,7 +55,7 @@ function matchesFilters(row, f) {
 // Only explicit choices can relax filters. Keep each condition that still fits.
 export function revealRow(tab, view, row, source) {
   view.selection = row.key;
-  if (!matchesRow(row, { ...view, filters: initial(tab) })) view.query = '';
+  if (!matchesSearch(row, keywords(view.query))) view.query = '';
   view.scroll = 0;
   // A recording can match a filter on another service. Reveal the one used for this upload.
   const choice = row.bindings?.find(b => b.service.key === source);
@@ -70,18 +70,23 @@ export function revealRow(tab, view, row, source) {
   persist(tab, filters);
 }
 
-export function matchesRow(row, view) {
-  if (!matchesFilters(row, view.filters)) return false;
-  if (!view.query.trim()) return true;
+const keywords = query => query.toLowerCase().match(/\S+/g);
+
+export function filterRows(rows, { query, filters }) {
+  const words = keywords(query);
+  return rows.filter(row => matchesFilters(row, filters) && matchesSearch(row, words));
+}
+
+function matchesSearch(row, words) {
+  if (!words) return true;
   const plans = row.users?.length === 0 ? '未使用' : row.users?.map(p => p.name);
   const haystack = [row.name, row.id, row.kind, row.info, row.service?.name, row.voice?.voice_id,
     row.tone?.name, row.tone?.info, plans, row.family?.map(v => v.name), row.clip?.id,
     row.bindings?.map(b => b.service.name), row.clip && row.family.map(v => v.voice.voice_id)].join(' ').toLowerCase();
-  return view.query.toLowerCase().trim().split(/\s+/).every(part => haystack.includes(part));
+  return words.every(part => haystack.includes(part));
 }
 
-export function filterLabel(filters) {
-  const count = Object.values(filters).filter(Boolean).length;
+export function filterLabel(count) {
   return icon('filter') + '筛选' + (count ? `<b>${count}</b>` : '');
 }
 
@@ -138,11 +143,7 @@ export function openFilters(tab, view, services, trigger, refresh) {
     if (box.open) position();
   }
   box.onclick = e => {
-    if (e.target === box) {
-      const r = box.getBoundingClientRect();
-      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) box.close();
-      return;
-    }
+    if (backdropClick(e, box)) return box.close();
     const btn = e.target.closest('button');
     if (!btn) return;
     if (btn.hasAttribute('data-close')) {

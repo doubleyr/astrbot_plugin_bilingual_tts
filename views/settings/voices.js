@@ -13,7 +13,7 @@ import { flushChanges } from './sync.js';
 import { refresh } from './plans.js';
 import { editVoice } from './editor.js';
 import { endSample } from './player.js';
-import { $, confirmRemoval, dialog, esc, icon, optionRow, popup, wave } from './components.js';
+import { $, action, confirmRemoval, dialog, esc, icon, popup, wave } from './components.js';
 
 function deleteVoice(i, back) {
   const users = voiceUsers(i);
@@ -56,7 +56,13 @@ function chooseSound(p) {
      .map((i) => {
        const voice = state.voices[i];
        const sub = controlsFor(voice) ? toneName(voice) : '需选语音服务';
-       return optionRow('voice', i, selected === i, wave(i), voice.name, sub);
+       return `<div class="option-row ${selected === i ? 'selected' : ''}">
+         <button class="option-main" data-voice="${i}" aria-pressed="${selected === i}">
+           ${wave(i)}<span class="option-copy"><strong class="cut">${esc(voice.name)}</strong><small class="cut">${esc(sub)}</small></span>
+         </button>
+         <div class="option-tools">${action('modify', 'pen', '试听与调音 · ' + voice.name)}
+           ${action('removeItem', 'bin', '删除声音「' + voice.name + '」')}</div>
+       </div>`;
      })
      .join('')}</section>`;
   });
@@ -89,10 +95,7 @@ function chooseSound(p) {
       flushChanges();
       dialog.close();
     };
-    const edit = row.querySelector('[data-a=modify]');
-    edit.title = '试听与调音 · ' + state.voices[n].name;
-    edit.setAttribute('aria-label', edit.title);
-    edit.onclick = () => editVoice(p, n, null, back);
+    row.querySelector('[data-a=modify]').onclick = () => editVoice(p, n, null, back);
     row.querySelector('[data-a=removeItem]').onclick = () => deleteVoice(n, back);
   });
 }

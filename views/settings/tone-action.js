@@ -1,4 +1,4 @@
-import { esc, field, icon } from './components.js';
+import { backdropClick, esc, field, icon } from './components.js';
 import { libraryWritten } from './library-refresh.js';
 import { bounded, bridge } from './bridge.js';
 import { state, syncState, viewState } from './store.js';
@@ -32,11 +32,7 @@ export function toneAction({ title, content, confirm, className = '', cancel = '
     e.preventDefault();
     dismiss();
   };
-  box.onclick = e => {
-    if (e.target !== box || busy()) return;
-    const r = box.getBoundingClientRect();
-    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dismiss();
-  };
+  box.onclick = e => { if (backdropClick(e, box)) dismiss(); };
   box.onclose = () => {
     if (!box.isConnected) return;
     box.querySelectorAll('audio').forEach(a => a.pause());

@@ -2,6 +2,7 @@ import {
   $,
   action,
   backTopBtn,
+  backdropClick,
   configureDialogs,
   copyFieldSelection,
   dialog,
@@ -9,6 +10,7 @@ import {
   esc,
   finish,
   getPlan,
+  icon,
   info,
   list,
   message,
@@ -240,12 +242,7 @@ function showExternalLink(url) {
   if (initial) copyBtn.textContent = '再次复制';
 }
 document.addEventListener('click', (e) => {
-  if (e.target === dialog) {
-    const box = dialog.getBoundingClientRect();
-    if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom)
-      dismiss();
-    return;
-  }
+  if (backdropClick(e, dialog)) return dismiss();
   const link = e.target.closest('a[href^="http://"], a[href^="https://"]');
   if (link) {
     if (window.origin === 'null') {
@@ -459,6 +456,8 @@ document.addEventListener('keydown', (e) => {
   }
 });
 if (backTopBtn) {
+  backTopBtn.title = backTopBtn.getAttribute('aria-label');
+  backTopBtn.innerHTML = icon('up');
   backTopBtn.onclick = () => window.scrollTo({ top: 0, behavior: reduce.matches ? 'instant' : 'smooth' });
 }
 window.addEventListener('scroll', updateBackTop, { passive: true });

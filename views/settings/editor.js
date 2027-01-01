@@ -2,6 +2,7 @@ import { impact } from './bindings.js';
 import {
   $,
   action,
+  backdropClick,
   confirmRemoval,
   dialog,
   errorBox,
@@ -595,12 +596,7 @@ function closeVoiceEditor(isNew, commit) {
   leave.showModal();
   // Autofocus is blocked by sandboxed dashboards.
   leave.querySelector('[value="save"]').focus({ preventScroll: true });
-  leave.onclick = event => {
-    if (event.target !== leave) return;
-    const box = leave.getBoundingClientRect();
-    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom)
-      leave.close('');
-  };
+  leave.onclick = e => { if (backdropClick(e, leave)) leave.close(''); };
   leave.addEventListener('close', async () => {
     const choice = leave.returnValue;
     leave.returnValue = '';

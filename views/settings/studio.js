@@ -13,12 +13,12 @@ import { auditionTuning, mountTuning, setLibraryTuning } from './tuning.js';
 import { serviceEntries } from './connections.js';
 import { onlineControls, openDirectory, pageLength, sharedVoice, supportsDiscovery } from './online-tones.js';
 import { editTone, toneAction } from './tone-action.js';
-import { importRecording, editTranscript, createClone } from './recordings.js';
+import { bindRecordingDrop, importRecording, editTranscript, createClone } from './recordings.js';
 import {
   buildCatalog, expiredOnlineTone, localSource, onlineOriginFor, previewVoice, recordingKey, rememberOnlineOrigin, restoredOptions,
   toneKey, toneService,
 } from './tones.js';
-import { categories, cloneOptions, filterLabel, matchesRow, openFilters, resetFilters, revealRow, tabs } from './tone-filters.js';
+import { categories, cloneOptions, filterLabel, filterRows, openFilters, resetFilters, revealRow, tabs } from './tone-filters.js';
 import { controlPlan, refresh } from './plans.js';
 import { directories, discardOnlineDirectory } from './voice-directory.js';
 import { bindLibraryRefresh, favoriteRequest, libraryWritten, unbindLibraryRefresh } from './library-refresh.js';
@@ -171,10 +171,9 @@ function emptyContent() {
     (catalog.featured.length ? button('explore', 'spark', '浏览精选音色', 'btn soft') :
       services.some(s => s.discoverable) ? button('explore', 'globe', '在线搜索音色', 'btn soft') : button('services', 'plus', '添加语音服务'));
   if (tab === 'custom') return '<strong>还没有自定义音色</strong><small>手动添加音色 ID 或导入录音</small>';
-  if (tab === 'featured' && services.length) return '<strong>当前服务暂无精选音色</strong>';
   if (mine()) return '<strong>还没有添加声音</strong><a class="link" href="#/library">去音色库找音色' + icon('right') + '</a>';
-  if (!services.length) return '先添加语音服务，就能浏览音色。' + button('services', 'plus', '添加语音服务');
-  return '当前服务没有内置音色。' + button('custom', 'plus', '添加自定义音色');
+  return services.length ? '<strong>当前服务暂无精选音色</strong>' :
+    '先添加语音服务，就能浏览音色。' + button('services', 'plus', '添加语音服务');
 }
 
 function renderList(restore) {
@@ -186,7 +185,7 @@ function renderList(restore) {
     matches = rows.slice(v.page * pageLength, (v.page + 1) * pageLength)
       .map(key => catalog.byKey.get(key)).filter(Boolean);
     renderPager(rows.length);
-  } else matches = catalog[tab].filter(row => matchesRow(row, v));
+  } else matches = filterRows(catalog[tab], v);
   selected = restore?.row || (mine() ? catalog.voices.find(row => row.key === v.selection) : catalog.byKey.get(v.selection));
   // A historical tone can be outside the current directory or no longer
   // have a saved voice. Keep it in the player only while its source is valid.
@@ -202,11 +201,11 @@ function renderList(restore) {
   if (!selected && v.selection !== null && matches.length) {
     selected = matches[0];
     v.selection = selected.key;
-    if (selected.clip && (v.filters.source || v.filters.status))
+    if (selected.clip && v.filters.source)
       v.cloneService = rowState(selected).choice?.service.key;
   }
-  $('#filterTones').innerHTML = filterLabel(v.filters);
   const count = Object.values(v.filters).filter(Boolean).length;
+  $('#filterTones').innerHTML = filterLabel(count);
   $('#filterTones').setAttribute('aria-label', count ? '筛选，已选 ' + count + ' 项' : '筛选');
   if (tab === 'custom') {
     const service = services.find(s => s.key === v.filters.source);
@@ -804,7 +803,7 @@ export function displayVoice() {
   // A modal close can run before hashchange. Only the destination page
   // should consume a pending selection or reopen its mobile detail sheet.
   if (viewState.page !== location.hash.replace(/^#\/?/, '')) return;
-  releasePlayer(selected?.clip && tab && view().selection === selected.key && selected.clip.id);
+  releasePlayer(selected?.clip && view().selection === selected.key && selected.clip.id);
   services = serviceEntries().map(toneService).filter(Boolean);
   for (const service of services) service.discoverable = supportsDiscovery(service.protocol);
   catalog = buildCatalog(services, directories);
@@ -891,17 +890,7 @@ function displayPicker(restore) {
   const dropZone = $('.recording-upload');
   if (dropZone) {
     dropZone.title = '选择或拖入 MP3 / WAV 录音，最大 4 MiB';
-    dropZone.ondragover = e => {
-      e.preventDefault();
-      dropZone.classList.add('over');
-    };
-    dropZone.ondragleave = () => dropZone.classList.remove('over');
-    dropZone.ondrop = e => {
-      e.preventDefault();
-      dropZone.classList.remove('over');
-      const file = e.dataTransfer.files[0];
-      if (file) uploadRecording(file);
-    };
+    bindRecordingDrop(dropZone, uploadRecording);
   }
   const find = $('#findTone');
   if (remote) {

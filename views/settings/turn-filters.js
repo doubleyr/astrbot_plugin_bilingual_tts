@@ -1,4 +1,4 @@
-import { esc, icon } from './components.js';
+import { backdropClick, esc, icon } from './components.js';
 import { groups } from './turn-report.js';
 
 const fields = {
@@ -153,11 +153,7 @@ export function filterControls(root, reports, chatName, label, apply) {
   }
   dialog.onclose = () => toggle.setAttribute('aria-expanded', 'false');
   dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
-  dialog.onclick = e => {
-    if (e.target !== dialog) return;
-    const { left, top, right, bottom } = dialog.getBoundingClientRect();
-    if (e.clientX < left || e.clientX > right || e.clientY < top || e.clientY > bottom) dialog.close();
-  };
+  dialog.onclick = e => { if (backdropClick(e, dialog)) dialog.close(); };
   return (selected, dashboard) => {
     const title = dashboard ? '统计范围' : '筛选回复';
     toggle.title = title;

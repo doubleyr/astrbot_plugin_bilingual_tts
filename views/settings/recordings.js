@@ -50,6 +50,20 @@ function encode(file) {
   });
 }
 
+export function bindRecordingDrop(target, select) {
+  target.ondragover = e => {
+    e.preventDefault();
+    target.classList.add('over');
+  };
+  target.ondragleave = () => target.classList.remove('over');
+  target.ondrop = e => {
+    e.preventDefault();
+    target.classList.remove('over');
+    const file = e.dataTransfer.files[0];
+    if (file) select(file);
+  };
+}
+
 export function importRecording({ services, source, file, uploaded }) {
   const { box, q, submit, request, msg } = toneAction({
     title: '导入克隆音色', className: 'recording-action', confirm: '确认上传', onDismiss: dismissRecording,
@@ -102,16 +116,7 @@ export function importRecording({ services, source, file, uploaded }) {
     stage(input.files[0]);
     input.value = '';
   };
-  pick.ondragover = e => {
-    e.preventDefault();
-    pick.classList.add('over');
-  };
-  pick.ondragleave = () => pick.classList.remove('over');
-  pick.ondrop = e => {
-    e.preventDefault();
-    pick.classList.remove('over');
-    stage(e.dataTransfer.files[0]);
-  };
+  bindRecordingDrop(pick, stage);
   stage(file);
   submit.onclick = async () => {
     if (!validFile(selected)) return;
