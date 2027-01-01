@@ -5,9 +5,9 @@ const initial = tab => tab === 'voices' ? { source: '', status: '' } : { source:
 const languages = [...commonLanguages, '其他'];
 const genders = { 男声: '男', 女声: '女', 其他: '其他' };
 const statuses = { busy: '使用中', free: '未使用', setup: '待配置' };
-const preference = tab => 'btts.filters.' + (tab === 'custom' ? 'recordings' : tab);
+const preference = tab => 'btts.filters.' + tab;
 
-export function tabState(tab) {
+function tabState(tab) {
   const filters = initial(tab);
   try {
     const stored = JSON.parse(localStorage.getItem(preference(tab)));
@@ -21,6 +21,11 @@ export function tabState(tab) {
   } catch { /* Opaque plugin frames can still remember filters while mounted. */ }
   return { filters, selection: '', reveal: null, query: '', scroll: 0 };
 }
+
+export const categories = {
+  favorites: ['star', '收藏'], custom: ['mic', '自定义'], featured: ['spark', '精选'], online: ['globe', '在线搜索'],
+};
+export const tabs = Object.fromEntries([...Object.keys(categories), 'voices'].map(name => [name, tabState(name)]));
 
 export function resetFilters(tab, view, field) {
   if (field) view.filters[field] = '';

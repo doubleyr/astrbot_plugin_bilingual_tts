@@ -284,25 +284,13 @@
   .voice-save-note svg { display: none; }
 }
 
-.tune-note, .usage { display: block; margin-top: 4px; line-height: 1.6; }
-.usage { color: var(--strong); }
 #error { font-size: 13px; margin-top: 10px; }
 #error:empty { margin: 0; }
 
-.parameter[aria-disabled="true"], .field[aria-disabled="true"] { filter: grayscale(1); opacity: .55; }
+.field[aria-disabled="true"] { filter: grayscale(1); opacity: .55; }
 #urlField[aria-disabled="true"] { filter: none; opacity: 1; }
 #urlField[aria-disabled="true"] input { filter: grayscale(1); opacity: .55; }
-.parameter[aria-disabled="true"] .slider-wrap { cursor: not-allowed; }
-.parameter[aria-disabled="true"] .snap-reset { display: none !important; }
 .param-head .gather small, .field[aria-disabled="true"] small { font-size: 11px; font-weight: 400; color: var(--dim); }
-.conn-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr);
-  gap: 10px;
-  align-items: end;
-}
-.conn-row .field { margin-bottom: 12px; min-width: 0; }
-.conn-row .select-wrap, .conn-row select, .conn-row input { width: 100%; min-width: 0; }
 .conn-url-head {
   display: flex;
   align-items: center;

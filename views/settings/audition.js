@@ -1,7 +1,7 @@
 import {
   canReplay, clearPreviewHistory, example, maxPreviewTakes, previewError, requestPreview, spoken,
 } from './preview-audio.js';
-import { makeClip, endSample, transport, waveform } from './player.js';
+import { endSample, transport, waveform } from './player.js';
 import { esc, icon, message } from './components.js';
 import { state, viewState } from './store.js';
 import { onlineOriginFor } from './tones.js';
@@ -26,7 +26,7 @@ function previewAction(voice, line, gallery) {
 }
 
 // Do not replace or dismiss an open plan editor to confirm a paid rerun.
-export function bindRegenerate(container, start) {
+function bindRegenerate(container, start) {
   const details = document.createElement('details');
   details.className = 'preview-regenerate';
   details.hidden = true;
@@ -42,17 +42,6 @@ export function bindRegenerate(container, start) {
   return show => {
     if (!show) details.open = false;
     details.hidden = !show;
-  };
-}
-
-function makeTake(audio, line, draft) {
-  const { language } = line;
-  const clip = makeClip(audio, draft, language);
-  return {
-    clip, url: URL.createObjectURL(clip.blob), voice: draft, service: serviceLabel(draft), language,
-    summary: [language, draft.speed && draft.speed + '×', draft.volume && draft.volume + ' dB',
-      draft.pitch && '音调 ' + draft.pitch].filter(Boolean).join(' · '),
-    text: spoken(line), script: line.text,
   };
 }
 
@@ -298,9 +287,7 @@ export function mountAudition(root, { draft, buildVoice, restoreTake, subtitle, 
     pending = true;
     render();
     try {
-      const next = await requestPreview(voice, line, {
-        valid, force, replayOnly, makeTake: result => makeTake(result, line, voice),
-      });
+      const next = await requestPreview(voice, line, { valid, force, replayOnly });
       if (!next || !valid()) return;
       renderHistory();
       play(next);

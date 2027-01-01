@@ -37,7 +37,7 @@ import {
 import { isStudio, state, syncState, viewState } from './store.js';
 import { flushChanges } from './sync.js';
 import { refresh } from './plans.js';
-import { guardVoice, selectSavedVoice } from './studio.js';
+import { tabs } from './tone-filters.js';
 import { mountAudition } from './audition.js';
 import {
   cloneChoice, extraDisabled, onlineOriginFor, recordingFor, rememberOnlineOrigin, serviceRef, toneKey, toneServices,
@@ -45,11 +45,10 @@ import {
 import { directories, discardOnlineDirectory, liveHostedProvider, OnlineToneExpired } from './voice-directory.js';
 import { bindToneInput, toneInput } from './tone-input.js';
 import { endSample } from './player.js';
-import { detachConnection } from './voices.js';
 import { audioFields, bindAudio } from './audio.js';
 import { bindTuning, tuningFields } from './tuning.js';
 import { createClone, importRecording } from './recordings.js';
-import { editHost, editModel, openConnectionPicker, serviceEntries, serviceInfo } from './connections.js';
+import { detachConnection, editHost, editModel, openConnectionPicker, serviceEntries, serviceInfo } from './connections.js';
 
 // A blank voice needs a service before we can offer tone sources or a player.
 // Leave imported voices, repairs and existing drafts in the full editor.
@@ -219,7 +218,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
     `<div class="studio-page">${fields}</div>` + errorBox,
     `<small class="voice-save-note">${icon('shield')}<span><span id="voiceState"></span>保存后同步到 AstrBot</span></small>` +
       ok(original ? '保存修改' : p ? '保存并选用' : '保存声音'),
-    inLibrary ? () => guardVoice(() => dialog.close()) : back
+    inLibrary ? () => closeVoiceEditor(i == null, commit) : back
   );
   const nameField = $('#voice-name');
   const saveButton = dialog.querySelector('[data-a=ok]');
@@ -699,15 +698,17 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
     if (!original && p) p.voice = index;
     voiceUsers(index).forEach(refresh);
     viewState.desk = null;
-    viewState.studioAdding = false;
-    if (inLibrary) syncState.pendingVoiceSave = voice;
+    if (inLibrary) {
+      syncState.pendingVoiceSave = voice;
+      tabs.voices.reveal = { key: voice.id };
+      if (viewState.page === 'library') location.hash = '/studio';
+    }
     endSample();
     state.test.voice = index;
-    if (inLibrary) selectSavedVoice(voice.id);
     flushChanges();
   };
   if (inLibrary) {
-    viewState.desk = { id: v.id, isNew: i == null, initial, commit };
+    viewState.desk = { id: v.id, initial };
     if (host) viewState.desk.refreshHost = () => {
       const live = providerFor(v);
       if (nameField.isConnected && (
@@ -729,6 +730,34 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
   saveButton.onclick = async () => {
     if (await commit() !== false) dialog.close();
   };
+}
+
+function closeVoiceEditor(isNew, commit) {
+  if (!viewState.desk?.changed) return dialog.close();
+  const leave = $('#leaveVoice');
+  if (leave.open) return;
+  leave.querySelector('#leave-title').textContent = isNew ? '新建声音尚未保存' : '声音有未保存的修改';
+  leave.querySelector('.dialog-body p').textContent = isNew ? '离开前要先保存这个新声音，还是直接放弃？' : '要先保存这次调音吗？';
+  leave.querySelector('[value="discard"]').textContent = isNew ? '放弃新建' : '放弃修改';
+  endSample();
+  leave.showModal();
+  // Autofocus is blocked by sandboxed dashboards.
+  leave.querySelector('[value="save"]').focus({ preventScroll: true });
+  leave.onclick = event => {
+    if (event.target !== leave) return;
+    const box = leave.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom)
+      leave.close('');
+  };
+  leave.addEventListener('close', async () => {
+    const choice = leave.returnValue;
+    leave.returnValue = '';
+    if (choice === 'save') {
+      if (await commit() === false) return;
+    } else if (choice !== 'discard') return;
+    viewState.desk = null;
+    dialog.close();
+  }, { once: true });
 }
 
 export { editVoice };

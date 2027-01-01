@@ -28,31 +28,6 @@ export function time(seconds) {
   return Math.floor(value / 60) + ':' + String(value % 60).padStart(2, '0');
 }
 
-export function makeClip(res, voice, language) {
-  const mime = (res.mime || 'audio/wav').split(';')[0].toLowerCase();
-  const ext =
-    {
-      'audio/mpeg': 'mp3',
-      'audio/mp3': 'mp3',
-      'audio/aac': 'aac',
-      'audio/flac': 'flac',
-      'audio/mp4': 'm4a',
-      'audio/ogg': 'ogg',
-      'audio/opus': 'opus',
-      'audio/webm': 'webm',
-    }[mime] || 'wav';
-  const binary = atob(res.audio_base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  const name =
-      (voice.name || '试听').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) +
-      '-' +
-      language +
-      '.' +
-      ext;
-  return { blob: new Blob([bytes], { type: mime }), name };
-}
-
 async function peaksFor(clip) {
   const context = new OfflineAudioContext(1, 1, 16000);
   const buffer = await context.decodeAudioData(await clip.blob.arrayBuffer());

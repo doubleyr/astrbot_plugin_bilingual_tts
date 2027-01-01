@@ -14,7 +14,6 @@ import {
   message,
   ok,
   openSet,
-  popup,
   reduce,
   updateBackTop,
 } from './components.js';

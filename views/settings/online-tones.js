@@ -126,16 +126,21 @@ export function openDirectory(services, view, onChange) {
         if (!groups.has(service.key)) groups.set(service.key, []);
         groups.get(service.key).push(item);
       }
+      let changed = false;
       for (const [key, request] of requests) {
         if (!valid(key) || !groups.has(key) && (pages.loading || pages.errors.has(key))) continue;
         const items = groups.get(key) || [];
         const previous = directories.get(key);
-        const current = [...previous.items, previous.current].find(
-          item => item && toneKey(key, item.voice) === view.selection
-        );
+        const selected = item => item && toneKey(key, item.voice) === view.selection;
+        // Paging also reports loading and completion. Compare objects, not IDs:
+        // a fresh response can replace a sample URL without changing the ID.
+        if ((!previous.current || selected(previous.current)) &&
+            items.length === previous.items.length && items.every((item, i) => item === previous.items[i])) continue;
+        const current = [...previous.items, previous.current].find(selected);
         directories.set(key, { origin: request.origin, items, current, samples: retainSamples(key, previous, items) });
+        changed = true;
       }
-      onChange();
+      onChange(changed);
     },
   });
   return {

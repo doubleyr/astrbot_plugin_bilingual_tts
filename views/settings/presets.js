@@ -180,8 +180,7 @@ function minimaxRows(lowUrl) {
   );
 }
 
-function builtinRows(protocol, model, baseUrl) {
-  const proto = protocol === 'nimo' ? 'mimo' : protocol;
+function builtinRows(proto, model, baseUrl) {
   const lowModel = String(model || '').trim().toLowerCase();
   const lowUrl = String(baseUrl || '').trim().toLowerCase().replace(/\/+$/, '');
   let rows = [];

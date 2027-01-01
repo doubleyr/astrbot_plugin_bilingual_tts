@@ -228,5 +228,4 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
   button, a, input, textarea, select { touch-action: manipulation; }
 }
 .start-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; }
-#firstPlan { margin: 0; }
 #empty .start-actions .btn { white-space: nowrap; }

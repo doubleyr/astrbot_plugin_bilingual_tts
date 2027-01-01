@@ -18,7 +18,7 @@ import {
   buildCatalog, expiredOnlineTone, localSource, onlineOriginFor, previewVoice, recordingKey, rememberOnlineOrigin, restoredOptions,
   toneKey, toneServices,
 } from './tones.js';
-import { cloneOptions, filterLabel, matchesRow, openFilters, resetFilters, revealRow, tabState } from './tone-filters.js';
+import { categories, cloneOptions, filterLabel, matchesRow, openFilters, resetFilters, revealRow, tabs } from './tone-filters.js';
 import { controlPlan, refresh } from './plans.js';
 import { directories, discardOnlineDirectory } from './voice-directory.js';
 import { bindLibraryRefresh, favoriteRequest, libraryWritten, unbindLibraryRefresh } from './library-refresh.js';
@@ -27,10 +27,6 @@ export { chooseSound } from './voices.js';
 export { editVoice, endSample };
 
 const compact = matchMedia('(max-width: 855px)');
-const categories = {
-  favorites: ['star', '收藏'], custom: ['mic', '自定义'], featured: ['spark', '精选'], online: ['globe', '在线搜索'],
-};
-const tabs = Object.fromEntries([...Object.keys(categories), 'voices'].map(name => [name, tabState(name)]));
 let online, searchTimer;
 let libraryTab = 'favorites';
 let tab = 'voices';
@@ -117,11 +113,6 @@ function showServices() {
   viewState.refreshServices = mountServices;
   mountServices();
   $('#newService').focus({ preventScroll: true });
-}
-
-export function selectSavedVoice(id) {
-  tabs.voices.reveal = { key: id };
-  if (viewState.page === 'library') location.hash = '/studio';
 }
 
 function binding(row, options = row.bindings) {
@@ -572,7 +563,7 @@ async function toggleFavorite(row, button) {
       }
       libraryWritten(items);
     }
-    if (viewState.page === 'library' && $('#toneRows')) refreshLibrary({ preservePlayback: false });
+    if (viewState.page === 'library' && $('#toneRows')) refreshLibrary();
   } catch (err) {
     message(err.message || '收藏更新失败，请重试。');
   } finally {
@@ -723,7 +714,7 @@ function refreshToneHeader() {
 }
 
 // Rebuild list data without replacing the transport or a focused script.
-function refreshLibrary({ preservePlayback, connectionChanged = false }) {
+function refreshLibrary({ preservePlayback, connectionChanged = false } = {}) {
   const next = buildCatalog(services, directories);
   const row = selected && next.byKey.get(selected.key);
   // The key includes the service and tone ID. A new sample URL or label
@@ -758,9 +749,11 @@ function startSearch() {
   v.page = v.scroll = 0;
   const available = services.filter(s => s.discoverable);
   $('#onlineControls').innerHTML = onlineControls(available, v);
-  online = openDirectory(available, v, () => {
+  online = openDirectory(available, v, changed => {
     if (viewState.page !== 'library' || !$('#toneRows') || dialog.open || $('#toneAction')) return;
-    if (tab === 'online' || online.stale) refreshLibrary({ connectionChanged: online.stale });
+    const connectionChanged = online.stale;
+    if (connectionChanged || (changed && tab === 'online')) refreshLibrary({ connectionChanged });
+    else if (tab === 'online') renderList();
   });
   online.more();
   if (!online.loading) renderList();
@@ -1021,39 +1014,3 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && compact.matches && viewState.dockExpanded &&
     !document.querySelector('dialog:modal') && !e.isComposing) $('#dockToggle')?.click();
 });
-
-export function guardVoice(next) {
-  const editor = viewState.desk;
-  if (!editor?.changed) return next();
-  const leave = $('#leaveVoice');
-  if (leave.open) return;
-  const isNew = !!editor.isNew;
-  const titleEl = leave.querySelector('#leave-title');
-  const bodyEl = leave.querySelector('.dialog-body p');
-  const discardEl = leave.querySelector('[value="discard"]');
-  const saveEl = leave.querySelector('[value="save"]');
-  if (titleEl) titleEl.textContent = isNew ? '新建声音尚未保存' : '声音有未保存的修改';
-  if (bodyEl) bodyEl.textContent = isNew ? '离开前要先保存这个新声音，还是直接放弃？' : '要先保存这次调音吗？';
-  if (discardEl) discardEl.textContent = isNew ? '放弃新建' : '放弃修改';
-  if (saveEl) saveEl.textContent = '保存声音';
-  endSample();
-  leave.showModal();
-  // Autofocus is blocked by sandboxed dashboards. Set the safe default on user action.
-  saveEl.focus({ preventScroll: true });
-  leave.onclick = (e) => {
-    if (e.target === leave) {
-      const b = leave.getBoundingClientRect();
-      if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom)
-        leave.close('');
-    }
-  };
-  leave.onclose = async () => {
-    const choice = leave.returnValue;
-    leave.returnValue = '';
-    if (choice === 'save') {
-      if (await editor.commit() === false) return;
-    } else if (choice !== 'discard') return;
-    viewState.desk = null;
-    next();
-  };
-}

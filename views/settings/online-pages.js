@@ -115,7 +115,6 @@ export function createPages(services, { fetchPage, accept = () => true, onChange
     more, pause,
     stop() { stopped = true; pause(); },
     get rows() { return rows; },
-    get stopped() { return stopped; },
     get interrupted() { return interrupted; },
     get loading() { return !!pending; },
     get hasMore() { return hasMore(); },

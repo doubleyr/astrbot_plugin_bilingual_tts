@@ -1,8 +1,7 @@
 import { $, confirmRemoval, dialog, esc, icon } from './components.js';
-import { bindProbe, editHost, editModel, serviceEntries, serviceInfo } from './connections.js';
+import { bindProbe, detachConnection, editHost, editModel, serviceEntries, serviceInfo } from './connections.js';
 import { impactedPlans } from './models.js';
 import { serviceImpact } from './bindings.js';
-import { detachConnection } from './voices.js';
 
 // A manager entry operates on a service alone. The same editors are also
 // used from a voice, where they have an explicit draft to return to.

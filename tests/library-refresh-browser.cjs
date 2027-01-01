@@ -104,7 +104,7 @@ test('cross-tab favorites use only matching connections and notice revision-only
     items.unshift(
       { source: 'm:direct', voice: 'private', name: '直连收藏', favorite: true, favorite_revision: 'plans' },
       { source: 'p:host', voice: 'private', name: '托管收藏', favorite: true, favorite_revision: 'A' },
-      { source: 'p:host', voice: 'legacy', name: '旧版收藏', favorite: true, favorite_stale: true },
+      { source: 'p:host', voice: 'revoked', name: '连接已失效的收藏', favorite: true, favorite_stale: true },
     );
     visibility(60_000);
   });
@@ -112,7 +112,7 @@ test('cross-tab favorites use only matching connections and notice revision-only
     await page.click(`.tone-pick:has-text("${name}")`);
     assert.equal(await page.locator('#toneDetail :is(#scriptPlay, [data-op=edit]):enabled').count(), 0);
   }
-  await checkBlocked('旧版收藏');
+  await checkBlocked('连接已失效的收藏');
   for (const name of ['直连收藏', '托管收藏']) {
     await page.click(`.tone-pick:has-text("${name}")`);
     assert.ok(await page.isVisible('#toneDetail .tone-info [data-op=edit]:enabled'));

@@ -1,7 +1,5 @@
 /* A service is shared by voices and lives independently of the editor. */
 #studioHead { gap: 10px; }
-.studio-tabs { min-width: 0; }
-.studio-tabs button { white-space: nowrap; min-width: 92px; }
 #serviceDesk, #serviceDesk section, .service-card, .service-info {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -56,7 +54,6 @@
   .service-row { flex-wrap: wrap; }
   .service-actions { width: 100%; }
   .service-actions .btn { flex: 1; }
-  .studio-tabs button { min-width: 0; padding-inline: 9px; }
 }
 @media (max-width: 410px) {
   #studioHead .btn { padding-inline: 7px; font-size: 13px; }
@@ -65,5 +62,4 @@
 }
 @media (max-width: 350px) {
   #studioHead .btn svg { display: none; }
-  .studio-tabs button { padding-inline: 7px; }
 }

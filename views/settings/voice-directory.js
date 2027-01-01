@@ -75,7 +75,7 @@ export function discardOnlineDirectory(voice, origin) {
   if (!origin || directories.get(key)?.origin !== origin) return;
   if (key.startsWith('m:')) clearDirectDirectories();
   else directories.delete(key);
-  if (viewState.checkLibraryConnection) viewState.checkLibraryConnection(true, key);
+  if (viewState.checkLibraryConnection) viewState.checkLibraryConnection(true);
   else viewState.refreshServices?.();
 }
 

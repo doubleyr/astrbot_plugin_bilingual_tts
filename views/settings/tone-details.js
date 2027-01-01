@@ -4,7 +4,8 @@ import { sharedVoice } from './online-tones.js';
 import { previewVoice } from './tones.js';
 import { bounded, bridge } from './bridge.js';
 import { viewState } from './store.js';
-import { endSample, makeClip, transport, waveform } from './player.js';
+import { makeClip } from './preview-audio.js';
+import { endSample, transport, waveform } from './player.js';
 
 export const status = p => ({ draft: '草稿', disabled: '已停用', enabled: '已启用' })[p.status];
 const join = values => values.filter(Boolean).join(' · ');
@@ -50,15 +51,15 @@ function description(row, options = []) {
   return join([row.service.name, row.languages.slice(0, 2).join(' / '), row.gender, suffix(row)]);
 }
 
-export function favoriteButton(name, active, disabled = false) {
+function favoriteButton(name, active) {
   const label = active ? '取消收藏' : '收藏';
-  return `<button type="button" class="icon tone-star" data-op="favorite" ${disabled ? 'disabled' : ''} aria-pressed="${!!active}"
+  return `<button type="button" class="icon tone-star" data-op="favorite" aria-pressed="${!!active}"
     title="${label}" aria-label="${label} · ${esc(name)}">${icon('star')}</button>`;
 }
 
 // Only recordings and provider samples have a one-tap play button. A
 // synthesis always needs the explicit action in the audition controls.
-export function sampleShortcut(key, name, recording = false) {
+function sampleShortcut(key, name, recording) {
   const label = recording ? '播放原声' : '播放样音';
   return `<button type="button" class="tone-hear" data-op="hear" data-key="${esc(key)}"
     title="${label}" aria-label="${label} · ${esc(name)}" aria-pressed="false">
@@ -124,7 +125,7 @@ function voiceInfo(row) {
   </section>`;
 }
 
-export function samplePlayer(recording) {
+function samplePlayer(recording) {
   return `<div class="sample-player">
     ${button('sample', 'play', recording ? '播放原声' : '播放样音', 'link')}${waveform}
     <small role="status"></small></div>`;

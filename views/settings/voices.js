@@ -3,9 +3,7 @@ import { state, viewState } from './store.js';
 import {
   connectionName,
   controlsFor,
-  impactedPlans,
   modelFor,
-  modelUsers,
   needsTone,
   sourceKey,
   serviceLabel,
@@ -14,26 +12,10 @@ import {
 import { flushChanges } from './sync.js';
 import { refresh } from './plans.js';
 import { editVoice } from './editor.js';
-import { displayVoice } from './studio.js';
 import { endSample } from './player.js';
-import { directories } from './voice-directory.js';
 import { $, confirmRemoval, dialog, esc, icon, optionRow, popup, wave } from './components.js';
-function detachConnection(model, draft) {
-  const affected = modelUsers(model);
-  state.models = state.models.filter((m) => m.id !== model.id);
-  directories.delete('m:' + model.id);
-  draft?.drafts?.delete('m:' + model.id);
-  const targets = [...affected, ...(draft ? [draft] : [])];
-  for (const v of targets) {
-    if (v.active_custom_tts_id !== model.id) continue;
-    v.active_custom_tts_id = '';
-    v.voice_id = '';
-    for (const k of ['sample_id', 'sample_text', 'tone_missing', 'use_default_tone', 'format', 'sample_rate', 'speed', 'volume', 'pitch', 'extra']) delete v[k];
-  }
-  impactedPlans(affected).forEach(refresh);
-  flushChanges();
-}
-function deleteVoice(i, back, after = back) {
+
+function deleteVoice(i, back) {
   const users = voiceUsers(i);
   const remove = () => {
     state.voices.splice(i, 1);
@@ -49,10 +31,9 @@ function deleteVoice(i, back, after = back) {
     } else if (state.test.voice > i) {
       state.test.voice--;
     }
-    displayVoice();
     flushChanges();
   };
-  confirmRemoval('声音', state.voices[i].name, users, remove, back, after);
+  confirmRemoval('声音', state.voices[i].name, users, remove, back);
 }
 function chooseSound(p) {
   const selected = p.voice;
@@ -116,4 +97,4 @@ function chooseSound(p) {
   });
 }
 
-export { detachConnection, deleteVoice, chooseSound };
+export { deleteVoice, chooseSound };

@@ -258,7 +258,7 @@ test('search stays local until explicitly requested, and returning keeps the fil
   assert.equal(await page.innerText('#toneDetail h3'), '第二项');
   assert.equal(await page.inputValue('#scriptText'), '试听草稿');
   assert.equal(await page.innerText('#scriptPlay'), '继续');
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.recordings')).source), 'm:fish_audio');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.custom')).source), 'm:fish_audio');
   assert.deepEqual(await page.evaluate(() => calls.slice(1).map(c => [c.body.action, c.body.source, c.body.query])),
     [['discover', 'm:fish_audio', '']]);
 });
@@ -394,7 +394,7 @@ test('live filters survive dismissal, tab switches and reload without persisting
   await page.fill('#findTone', '晓晓');
   await page.click('#dockToggle');
   await page.fill('#scriptText', '不要持久化');
-  await page.evaluate(() => localStorage.setItem('btts.filters.recordings',
+  await page.evaluate(() => localStorage.setItem('btts.filters.custom',
     JSON.stringify({ language: '多语种', status: 'linked', audio: true, used: true })));
   await page.reload();
   await page.click('.tone-tabs [data-op=featured]');
@@ -582,7 +582,7 @@ test('uploading from a filtered recording list selects the new clip on the displ
   assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '新录音');
   assert.match(await page.innerText('#toneDetail [data-op=clone]'), /云端创建/);
   assert.equal(await page.isVisible('#scriptPlay'), false);
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.recordings')).source), 'm:minimax');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.custom')).source), 'm:minimax');
   assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action)), ['upload']);
 });
 
@@ -601,7 +601,7 @@ test('switching service in the upload dialog keeps compatible filters and previe
   await page.waitForSelector('#toneDetail h3:has-text("新录音")');
   assert.equal(await page.inputValue('#toneDetail [data-service]'), 'm:mimo');
   assert.equal(await page.innerText('.tone-row[aria-current=true] strong'), '新录音');
-  const filters = await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.recordings')));
+  const filters = await page.evaluate(() => JSON.parse(localStorage.getItem('btts.filters.custom')));
   assert.deepEqual(filters, { source: '', language: '其他', gender: '' });
   await page.click('#scriptPlay');
   await page.waitForSelector('.take-card', { state: 'attached' });
