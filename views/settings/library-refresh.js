@@ -43,8 +43,6 @@ export function libraryWritten(items) {
 }
 
 const editing = () => viewState.transcriptDirty || viewState.desk?.changed || $('dialog[open], #toneAction');
-const listening = () => playbackActive() ||
-  !!$('#scriptPlay[aria-busy=true], .sample-player [data-op=sample]:disabled');
 
 function applyUpdate(manual = false) {
   if (!pending || !panel || document.hidden) return;
@@ -52,7 +50,7 @@ function applyUpdate(manual = false) {
     if (manual) message('请先完成当前编辑或关闭面板，再更新音色库。');
     return;
   }
-  const preservePlayback = listening();
+  const preservePlayback = playbackActive();
   if (preservePlayback && !manual) return;
   const previous = state.library;
   setLibrary(pending);

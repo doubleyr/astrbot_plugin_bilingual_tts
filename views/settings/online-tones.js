@@ -5,7 +5,7 @@ import {
   clearDirectDirectories, directConnectionReady, directories, directoryConflict, directoryOrigin, discover,
 } from './voice-directory.js';
 import { matchesMetadata, toneMetadata } from './tone-metadata.js';
-import { builtinVoicesFor } from './presets.js';
+import { builtinIndex } from './presets.js';
 import { retainSamples, toneKey } from './tones.js';
 import { createPages } from './online-pages.js';
 
@@ -80,11 +80,10 @@ export function openDirectory(services, view, onChange) {
   const term = view.query.trim().toLowerCase();
   const requests = new Map();
   for (const service of active) {
-    const { key, protocol, model, base } = service;
+    const { key } = service;
     const body = queryFor(service, view);
     const origin = directoryOrigin(key, body.host_revision);
-    const presets = new Map(builtinVoicesFor(protocol, model, base).map(item => [item.voice, item]));
-    requests.set(key, { origin, body, presets });
+    requests.set(key, { origin, body });
   }
   const valid = key => directories.get(key)?.origin === requests.get(key).origin;
   const pages = createPages(active, {
@@ -111,8 +110,8 @@ export function openDirectory(services, view, onChange) {
       return data;
     },
     accept(service, item) {
-      const { protocol, key } = service;
-      const meta = toneMetadata(protocol, requests.get(key).presets.get(item.voice), item);
+      const { protocol } = service;
+      const meta = toneMetadata(protocol, builtinIndex(service).get(item.voice), item);
       if (!matchesMetadata(meta, filters)) return false;
       return !sources[protocol].full || !term ||
         [item.name, item.voice, item.tag, item.desc, item.language, ...meta.languages, meta.gender]

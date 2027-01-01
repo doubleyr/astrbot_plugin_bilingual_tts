@@ -40,7 +40,7 @@ import { refresh } from './plans.js';
 import { tabs } from './tone-filters.js';
 import { mountAudition } from './audition.js';
 import {
-  cloneChoice, extraDisabled, onlineOriginFor, recordingFor, rememberOnlineOrigin, serviceRef, toneKey, toneServices,
+  cloneChoice, extraDisabled, onlineOriginFor, recordingFor, rememberOnlineOrigin, serviceRef, toneKey, toneService,
 } from './tones.js';
 import { directories, discardOnlineDirectory, liveHostedProvider, OnlineToneExpired } from './voice-directory.js';
 import { bindToneInput, toneInput } from './tone-input.js';
@@ -273,7 +273,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
   const origin = root.querySelector('.voice-origin');
   const idField = $('#voiceId');
   const recording = $('#voiceRecording');
-  const service = toneServices(connections).find(s => s.key === current);
+  const service = toneService(currentObj);
   const assets = state.library.filter(t => t.mime);
   const cloneIssue = profile?.cloning === 'cloud' ? '创建云端音色后会自动填入音色 ID。' : '';
   const lookupTone = bindToneInput(idField, service);
@@ -535,7 +535,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
       extra: d.extra ? { ...d.extra } : {},
     });
     const recording = (clips || sampleId) && assets.find(t => t.id === selectedClip);
-    const next = toneServices(serviceEntries()).find(s => s.key === key);
+    const next = toneService(serviceEntries().find(s => s.key === key));
     const carry = recording && next && cloneChoice(recording, next).tone;
     resume({
       ...d,

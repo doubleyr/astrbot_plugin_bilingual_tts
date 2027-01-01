@@ -6,8 +6,9 @@ let current;
 const player = new Audio();
 player.preload = 'metadata';
 
-// Retain the seek position even when the user has paused the shared player.
-export const playbackActive = () => !!current && !player.ended && !player.error;
+// A list update must preserve paused playback and requests still loading.
+export const playbackActive = () => (!!current && !player.ended && !player.error) ||
+  !!document.querySelector('#scriptPlay[aria-busy=true], .sample-player [data-op=sample]:disabled');
 
 export function endSample() {
   viewState.generation++;

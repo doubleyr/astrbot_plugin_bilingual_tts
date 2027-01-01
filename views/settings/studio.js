@@ -16,7 +16,7 @@ import { editTone, toneAction } from './tone-action.js';
 import { importRecording, editTranscript, createClone } from './recordings.js';
 import {
   buildCatalog, expiredOnlineTone, localSource, onlineOriginFor, previewVoice, recordingKey, rememberOnlineOrigin, restoredOptions,
-  toneKey, toneServices,
+  toneKey, toneService,
 } from './tones.js';
 import { categories, cloneOptions, filterLabel, matchesRow, openFilters, resetFilters, revealRow, tabs } from './tone-filters.js';
 import { controlPlan, refresh } from './plans.js';
@@ -87,7 +87,7 @@ function switchTab(next) {
   if (next === tab) return;
   // Changing a category is also a list operation. A running audition
   // keeps its target, even when the new list doesn't contain that row.
-  const keep = playbackActive() || $('#scriptPlay[aria-busy=true], .sample-player button:disabled');
+  const keep = playbackActive();
   const old = view();
   setCategory(next);
   if (keep && selected) {
@@ -805,7 +805,7 @@ export function displayVoice() {
   // should consume a pending selection or reopen its mobile detail sheet.
   if (viewState.page !== location.hash.replace(/^#\/?/, '')) return;
   releasePlayer(selected?.clip && tab && view().selection === selected.key && selected.clip.id);
-  services = toneServices(serviceEntries());
+  services = serviceEntries().map(toneService).filter(Boolean);
   for (const service of services) service.discoverable = supportsDiscovery(service.protocol);
   catalog = buildCatalog(services, directories);
   const v = view();

@@ -233,8 +233,13 @@ function builtinVoicesFor(protocol, model = '', baseUrl = '') {
     featured: !!featured,
     meta: meta || '',
     note: note || '',
-    builtin: true,
   }));
+}
+
+// Each service snapshot owns one index for both local lists and online filters.
+export function builtinIndex(service) {
+  return service.presets ??= new Map(builtinVoicesFor(service.protocol, service.model, service.base)
+    .map(item => [item.voice, item]));
 }
 
 function builtinVoiceName(protocol, model, voiceId, baseUrl = '') {
