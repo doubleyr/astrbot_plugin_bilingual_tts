@@ -14,33 +14,23 @@ COSYVOICE_PATTERN = re.compile("^" + re.escape(COSYVOICE_MODEL) + "$", re.I)
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
-    text = req.text
-    transcript = req.transcript
-    speed = req.speed
-    voice_id = req.voice
-    model_name = req.model
-    fmt = req.format
-    out_ext = fmt
-    if fmt not in ("mp3", "wav", "opus", "flac"):
-        fmt = "mp3"
-        out_ext = "mp3"
     body = {
-        "model": model_name or "tts-1",
-        "input": text,
-        "voice": {"id": voice_id} if voice_id.startswith("voice_") else voice_id or "alloy",
-        "response_format": fmt,
-        "speed": speed,
+        "model": req.model or "tts-1",
+        "input": req.text,
+        "voice": {"id": req.voice} if req.voice.startswith("voice_") else req.voice or "alloy",
+        "response_format": req.format,
+        "speed": req.speed,
     }
     if COSYVOICE_PATTERN.fullmatch(req.model.strip()):
         if req.sample:
             sample = req.sample()
             body.pop("voice")
             body["references"] = [
-                {"audio": f"data:{sample['mime']};base64,{sample['audio']}", "text": transcript}
+                {"audio": f"data:{sample['mime']};base64,{sample['audio']}", "text": req.transcript}
             ]
-        elif not voice_id:
+        elif not req.voice:
             body.pop("voice")
-    return encode_json(body, out_ext)
+    return encode_json(body, req.format)
 
 
 decode = raw_audio

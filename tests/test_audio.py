@@ -53,7 +53,7 @@ speech, network, preview, providers, runtime, cloning = load_audio()
 MODEL = {"id": "voice", "protocol": "openai", "base_url": "https://example.invalid", "api_key": "secret"}
 MP3 = b"\xff\xfb\x90\x64" + bytes(413)
 PCM = b"\x01\x00\x02\x00"
-WAV = speech.pcm16_to_wav_bytes(PCM)
+WAV = providers.common.pcm16_to_wav_bytes(PCM)
 # Short, decodable 24 kHz silent recordings from FFmpeg anullsrc. Keep
 # just one frame for AAC/FLAC and one complete audio page for Opus.
 AAC = bytes.fromhex("fff15840017ffc01182007")
@@ -130,7 +130,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
     def test_preview_volume_scale_matches_every_slider_step_on_the_wire(self):
         # Convert each protocol's encoded gain to its smallest integer unit.
         def edge_gain(request):
-            percent = providers.edge_tts.format_prosody(1, request.request.volume, 0)[1]
+            percent = providers.edge_tts.format_prosody(request.request)[1]
             return 100 + int(percent.removesuffix("%"))
 
         def body(request):
@@ -217,6 +217,31 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(delivered.wait(), 1)
         await queue.close()
         self.assertFalse(queue.services)
+
+    def test_opus_rejects_custom_rates_when_the_service_selects_the_rate(self):
+        for protocol in ("fish_audio", "elevenlabs"):
+            with self.subTest(protocol=protocol):
+                model = dict(MODEL, protocol=protocol, format="opus")
+                prepared = self.syn._prepare_custom_tts_request(model, "好")
+                self.assertEqual(prepared.request.sample_rate, 0)
+                with self.assertRaisesRegex(ValueError, "采样率"):
+                    self.syn._prepare_custom_tts_request(dict(model, sample_rate=24000), "好")
+
+    async def test_inline_pcm_keeps_the_requested_sample_rate(self):
+        data = {"data": base64.b64encode(PCM).decode()}
+        expected = providers.common.pcm16_to_wav_bytes(PCM, 16000)
+        for protocol, path, response in (
+            ("elevenlabs", "", PCM),
+            ("dashscope", "", json.dumps({"output": {"audio": data}}).encode()),
+            ("volcengine", "/api/v1/tts", json.dumps(data).encode()),
+            ("volcengine", "", b"data: " + json.dumps(data).encode()),
+        ):
+            with self.subTest(protocol=protocol, path=path):
+                model = dict(
+                    MODEL, protocol=protocol, base_url=MODEL["base_url"] + path, format="pcm16", sample_rate=16000
+                )
+                self.http.request = AsyncMock(return_value=(200, response))
+                self.assertEqual(await self.syn.render_audio(model, "好"), (expected, "wav"))
 
     async def test_stepfun_download_wraps_pcm_once(self):
         model = dict(MODEL, protocol="stepfun", format="pcm16", sample_rate=24000, extra={"timestamp": True})

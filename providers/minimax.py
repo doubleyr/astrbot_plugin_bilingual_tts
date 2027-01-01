@@ -15,7 +15,7 @@ DISPLAY_NAME = "MiniMax T2A v2"
 
 
 def ping_params(model_cfg: dict[str, Any]) -> tuple[str, dict[str, str], bytes]:
-    base = str(model_cfg.get("base_url") or "https://api.minimaxi.com/v1").strip().rstrip("/")
+    base = str(model_cfg.get("base_url") or BASE_URL).strip().rstrip("/")
     if "://" not in base:
         base = f"https://{base}"
     if not base.lower().startswith(("http://", "https://")):
@@ -57,41 +57,29 @@ def ping_result(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
-    text = req.text
-    volume = req.volume
-    speed = req.speed
-    voice_id = req.voice
-    model_name = req.model
-    fmt = req.format
-    out_ext = fmt
-    mm_fmt = fmt if fmt in ("mp3", "wav", "flac") else "mp3"
-    out_ext = mm_fmt
-    mm_speed = round(max(0.5, min(2.0, speed)), 2)
-    # 物理分贝换算：dB (-20..20) -> 线性倍率 (0.1..10.0)
-    mm_vol = round(max(0.1, min(10.0, 10.0 ** (volume / 20.0))), 2)
     voice_setting: dict[str, Any] = {
-        "voice_id": voice_id or "female-shaonv",
-        "speed": mm_speed,
-        "vol": mm_vol,
+        "voice_id": req.voice or "female-shaonv",
+        "speed": req.speed,
+        "vol": round(req.linear_gain, 2),
         "pitch": req.pitch,
     }
     audio_setting: dict[str, Any] = {
-        "format": mm_fmt,
-        "sample_rate": req.sample_rate or 32000,
+        "format": req.format,
+        "sample_rate": req.sample_rate,
         "channel": 1,
     }
-    if mm_fmt == "mp3":
+    if req.format == "mp3":
         audio_setting["bitrate"] = 128000
     body = {
-        "model": model_name or "speech-2.8-hd",
-        "text": text,
+        "model": req.model or "speech-2.8-hd",
+        "text": req.text,
         "stream": False,
         "voice_setting": voice_setting,
         "audio_setting": audio_setting,
         "language_boost": "auto",
         "output_format": "hex",
     }
-    return encode_json(body, out_ext)
+    return encode_json(body, req.format)
 
 
 def decode(raw_resp: bytes, wire_format: str):

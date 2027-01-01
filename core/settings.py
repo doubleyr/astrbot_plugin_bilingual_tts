@@ -288,12 +288,12 @@ class Settings:
                 presets[ref] = dict(previous)
                 continue
 
-            self._apply_tuning(preset, v, protocol, model_name, profile, previous if same_service else {})
+            self._apply_tuning(preset, v, protocol, profile, previous if same_service else {})
             presets[ref] = preset
         return presets
 
     @staticmethod
-    def _apply_tuning(preset, v, protocol, model_name, profile, old):
+    def _apply_tuning(preset, v, protocol, profile, old):
         mid, provider, name = preset["active_custom_tts_id"], preset["tts_provider_id"], preset["name"]
         if "pitch" in v:
             if type(v["pitch"]) is not int or not -12 <= v["pitch"] <= 12:
@@ -309,10 +309,10 @@ class Settings:
                 for k in ("format", "sample_rate")
             )
             if unchanged:
-                saved_audio_options(protocol, old, model_name)
+                saved_audio_options(protocol, profile, old)
                 preset.update({k: old[k] for k in ("format", "sample_rate") if k in old})
             else:
-                preset.update(audio_options(protocol, v, model_name))
+                preset.update(audio_options(profile, v))
         elif provider:
             # Preserve settings for a temporarily offline host without guessing its protocol.
             if "format" in v:

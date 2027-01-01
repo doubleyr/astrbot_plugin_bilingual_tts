@@ -9,6 +9,8 @@ from typing import Any, Callable, NamedTuple
 
 
 class SpeechInput(NamedTuple):
+    """Playback values after validation and per-model limits, before wire encoding."""
+
     text: str
     model: str
     voice: str
@@ -18,9 +20,22 @@ class SpeechInput(NamedTuple):
     pitch: int
     transcript: str
     sample: Callable[..., Any] | None
-    sample_rate: int = 0
-    base_url: str = ""
+    sample_rate: int
+    base_url: str
     extra: dict[str, Any] | None = None
+
+    @property
+    def speed_percent(self) -> int:
+        return round((self.speed - 1.0) * 100)
+
+    @property
+    def linear_gain(self) -> float:
+        return 10.0 ** (self.volume / 20.0)
+
+    @property
+    def container_extension(self) -> str:
+        """For services returning Ogg Opus or raw PCM that we wrap in WAV."""
+        return {"opus": "ogg", "pcm16": "wav"}.get(self.format, self.format)
 
 
 class Encoded(NamedTuple):
@@ -52,8 +67,14 @@ def response_object(raw: bytes | str) -> dict[str, Any]:
     return data
 
 
+def wrap_pcm(data: bytes, wire_format: str) -> bytes:
+    if wire_format.startswith("pcm:"):
+        return pcm16_to_wav_bytes(data, int(wire_format.split(":", 1)[1]))
+    return data
+
+
 def raw_audio(data, wire_format):
-    return data, "", False
+    return wrap_pcm(data, wire_format), "", False
 
 
 def pop_bearer_key(headers: dict[str, str]) -> str:

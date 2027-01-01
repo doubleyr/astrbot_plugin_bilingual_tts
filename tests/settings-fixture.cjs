@@ -11,7 +11,7 @@ const [defaultRule] = require('../_conf_schema.json').voice_rules.default;
 const { id, name, ...ruleTemplate } = defaultRule;
 const audioOverrides = [{
   protocol: 'dashscope', pattern: '^qwen(?!-audio)',
-  values: { formats: ['wav'], rates: [0], format_rates: {}, fixed: [], speed: false, volume: false,
+  values: { formats: ['wav'], rates: [0], format_rates: {}, speed: false, volume: false,
     pitch: false, cloning: 'none', qwen_multimodal: true },
 }];
 const data = {

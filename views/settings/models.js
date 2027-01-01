@@ -19,8 +19,7 @@ function sharedModel(v) {
     ''
   );
 }
-export const ratesFor = (profile, format) =>
-  profile.format_rates?.[format] ?? (profile.fixed?.includes(format) ? [0] : profile.rates);
+export const ratesFor = (profile, format) => profile.format_rates?.[format] ?? profile.rates;
 export function volumeRange(profile) {
   return [profile?.volume_min ?? -20, profile?.volume_max ?? 20];
 }

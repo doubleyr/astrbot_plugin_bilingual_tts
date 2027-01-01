@@ -18,7 +18,7 @@ from ..defaults import (
     TTS_QUEUE_SEC,
     TTS_TIMEOUT_SEC,
 )
-from ..providers import audio_options
+from ..providers import audio_options, effective_profile
 from .catalog import ProviderCatalog, connection_identity
 from .errors import SpeechQueueError, preview_error
 from .http import PROXY_AUTH_FAILED, HTTPStatusError, ServiceConnectionError, Transport
@@ -236,6 +236,6 @@ class Preview:
         if "config_revision" in payload and payload["config_revision"] != self.settings.revision()["body"]:
             raise _ServiceChanged("语音服务已变更，请重新选择音色")
         model = self._direct_service(direct)
-        audio = audio_options(model["protocol"], options, model["model"])
+        audio = audio_options(effective_profile(model["protocol"], model["model"]), options)
         model = apply_voice(model, {**options, **audio})
         return model, ("direct", model["id"])

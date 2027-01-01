@@ -218,7 +218,7 @@ class VoicePlans:
                 return {**off, "_source": name + " · 缺少参考音频"}
             # Canonicalize omitted defaults when choosing the voice, before
             # freezing it. Materializing them on first save is not a change.
-            result.update(saved_audio_options(protocol, result, model))
+            result.update(saved_audio_options(protocol, profile, result))
             if profile.get("speed"):
                 result.setdefault("speed", 1)
             result["volume"] = playback_volume(profile, result.get("volume"))

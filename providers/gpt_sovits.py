@@ -26,7 +26,6 @@ def is_local_url(url: str) -> bool:
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
-    media_type = req.format if req.format in ("wav", "ogg", "aac") else "wav"
     ref_path = req.voice
     cleanup: tuple[str, ...] = ()
     extra = req.extra or {}
@@ -61,8 +60,8 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         "ref_audio_path": ref_path,
         "prompt_lang": str(extra.get("prompt_lang") or "auto"),
         "prompt_text": req.transcript or "",
-        "speed_factor": round(max(0.5, min(2.0, req.speed)), 2),
-        "media_type": media_type,
+        "speed_factor": req.speed,
+        "media_type": req.format,
         "streaming_mode": False,
     }
     if extra.get("aux_ref_audio_paths"):
@@ -91,7 +90,7 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         if key in extra:
             body[key] = bool(extra[key])
 
-    return encode_json(body, media_type, cleanup_paths=cleanup)
+    return encode_json(body, req.format, cleanup_paths=cleanup)
 
 
 decode = raw_audio

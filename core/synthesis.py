@@ -28,8 +28,8 @@ from ..providers import (
 from ..providers.common import (
     Encoded,
     compressed_audio_format,
-    pcm16_to_wav_bytes,
     wav_has_frames,
+    wrap_pcm,
 )
 from .catalog import ProviderCatalog
 from .diagnostics import current_speech, step
@@ -167,7 +167,7 @@ class Synthesizer:
         model_name = str(model_cfg.get("model") or "").strip()
         voice_id = str(model_cfg.get("voice_id") or "").strip()
         profile = effective_profile(protocol, model_name)
-        audio = audio_options(protocol, model_cfg, model_name)
+        audio = audio_options(profile, model_cfg)
         fmt, sample_rate = audio["format"], audio["sample_rate"]
         raw_speed = model_cfg.get("speed")
         speed = float(raw_speed) if raw_speed is not None else 1.0
@@ -227,14 +227,6 @@ class Synthesizer:
     def _cleanup_paths(self, paths: tuple[str, ...]):
         for p in paths:
             self.files.safe_remove_file_sync(p)
-
-    @staticmethod
-    def _wrap_pcm_if_needed(audio_bytes: bytes, wire_format: str) -> bytes:
-        inner = wire_format.split("|")[-1]
-        if inner.startswith("pcm:"):
-            sr = int(inner.split(":", 1)[1])
-            return pcm16_to_wav_bytes(audio_bytes, sr)
-        return audio_bytes
 
     async def _file_job(self, work, *args, paths):
         """A worker may finish after the host's deadline. Dispose of unclaimed files."""
@@ -347,11 +339,12 @@ class Synthesizer:
             raise RuntimeError("语音服务请求被内容过滤拦截")
         if not download_url:
             return audio
+        download_format = wire.split("|")[-1]
         raw = await request(
             "download", download_url, {"User-Agent": f"AstrBot-BetterTTS/{PLUGIN_VERSION}"}, None,
-            pcm=wire.split("|")[-1].startswith("pcm:"),
+            pcm=download_format.startswith("pcm:"),
         )
-        return self._wrap_pcm_if_needed(raw, wire)
+        return wrap_pcm(raw, download_format)
 
     async def provider_audio(
         self, provider, text, *, total_timeout=TTS_TIMEOUT_SEC,

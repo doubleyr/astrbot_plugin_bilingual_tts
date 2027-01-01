@@ -12,7 +12,7 @@ from astrbot.api import logger
 from astrbot.api.star import Context
 
 from ..defaults import PLUGIN_DISPLAY_NAME
-from ..providers import audio_options, dashscope, effective_profile
+from ..providers import audio_options, effective_profile
 from .validation import normalize_proxy_url
 
 _DEFAULT_MODELS = {
@@ -52,18 +52,18 @@ def hosted_model(config, host, default):
     )
 
 
-def saved_audio_options(protocol, opts, model):
+def saved_audio_options(protocol, profile, opts):
     """Adapt a saved voice after a model change, never a newly supplied format."""
     try:
-        return audio_options(protocol, opts, model)
+        return audio_options(profile, opts)
     except ValueError:
         if protocol != "dashscope":
             raise
         # CosyVoice and Qwen multimodal have disjoint sample-rate profiles.
         # Reset only a combination supported by the other profile.
-        other = "" if dashscope.is_qwen_multimodal(model) else "qwen3-tts-flash"
-        audio_options(protocol, opts, other)
-        return audio_options(protocol, {}, model)
+        other = "" if profile.get("qwen_multimodal") else "qwen3-tts-flash"
+        audio_options(effective_profile(protocol, other), opts)
+        return audio_options(profile, {})
 
 
 class HostedRevisionChanged(ValueError):
@@ -317,7 +317,7 @@ class ProviderCatalog:
         profile = effective_profile(service["protocol"], service["model"])
         return dict(
             **service,
-            **audio_options(service["protocol"], opts, service["model"]),
+            **audio_options(profile, opts),
             sample_id=opts.get("sample_id"),
             sample_text=opts.get("sample_text"),
             pitch=opts.get("pitch"),

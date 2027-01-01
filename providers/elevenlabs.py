@@ -6,16 +6,19 @@ import re
 import urllib.parse
 from typing import Any
 
-from .common import Encoded, SpeechInput, encode_json, pcm16_to_wav_bytes, pop_bearer_key
+from .common import Encoded, SpeechInput, encode_json, pop_bearer_key, raw_audio
 
 BASE_URL = "https://api.elevenlabs.io/v1"
 PATH = "/text-to-speech"
 DISPLAY_NAME = "ElevenLabs"
 USES_V1_PREFIX = True
 
-_MP3_FORMATS = {44100: "mp3_44100_128", 24000: "mp3_24000_48", 22050: "mp3_22050_32"}
-_WAV_FORMATS = {24000: "wav_24000", 16000: "wav_16000", 22050: "wav_22050", 44100: "wav_44100"}
-_PCM_FORMATS = {24000: "pcm_24000", 16000: "pcm_16000", 22050: "pcm_22050", 44100: "pcm_44100"}
+OUTPUT_FORMATS = {
+    "mp3": {44100: "mp3_44100_128", 24000: "mp3_24000_48", 22050: "mp3_22050_32"},
+    "wav": {24000: "wav_24000", 16000: "wav_16000", 22050: "wav_22050", 44100: "wav_44100"},
+    "opus": {0: "opus_48000_64"},
+    "pcm16": {24000: "pcm_24000", 16000: "pcm_16000", 22050: "pcm_22050", 44100: "pcm_44100"},
+}
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
@@ -26,38 +29,17 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     model = req.model or "eleven_multilingual_v2"
     low = model.lower()
     voice_id = req.voice or "JBFqnCBsd6RMkjVDRZzb"
-    fmt = req.format if req.format in ("mp3", "wav", "opus", "pcm16") else "mp3"
-    sr = req.sample_rate
+    el_fmt = OUTPUT_FORMATS[req.format][req.sample_rate]
+    wire = f"pcm:{req.sample_rate}" if req.format == "pcm16" else ""
     extra = req.extra or {}
 
-    if fmt == "mp3":
-        el_fmt = _MP3_FORMATS.get(sr, "mp3_44100_128")
-        out_ext = "mp3"
-        wire = ""
-    elif fmt == "opus":
-        el_fmt = "opus_48000_64"
-        out_ext = "ogg"
-        wire = ""
-    elif fmt == "wav":
-        el_fmt = _WAV_FORMATS.get(sr, "wav_24000")
-        out_ext = "wav"
-        wire = ""
-    else:
-        pcm_sr = sr if sr in _PCM_FORMATS else 24000
-        el_fmt = _PCM_FORMATS[pcm_sr]
-        out_ext = "wav"
-        wire = f"pcm:{pcm_sr}"
-
-    text = req.text
-
     body: dict[str, Any] = {
-        "text": text,
+        "text": req.text,
         "model_id": model,
     }
     voice_settings: dict[str, Any] = {}
-    # Eleven v4 / v4 Turbo reject voice_settings.speed; v2/v2.5/v3 accept 0.7..1.2.
-    if not low.startswith("eleven_v4") and abs(req.speed - 1.0) > 1e-6:
-        voice_settings["speed"] = round(max(0.7, min(1.2, req.speed)), 2)
+    if req.speed != 1.0:
+        voice_settings["speed"] = req.speed
 
     if "stability" in extra:
         stab = max(0.0, min(1.0, float(extra["stability"])))
@@ -89,14 +71,10 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     if not base.endswith(PATH):
         base = base + ("" if base.endswith("/v1") else "/v1") + PATH
     url = f"{base}/{urllib.parse.quote(voice_id, safe='')}?output_format={el_fmt}"
-    return encode_json(body, out_ext, wire, url=url)
+    return encode_json(body, req.container_extension, wire, url=url)
 
 
-def decode(raw_resp: bytes, wire_format: str):
-    if wire_format.startswith("pcm:"):
-        sr = int(wire_format.split(":", 1)[1])
-        return pcm16_to_wav_bytes(raw_resp, sr), "", False
-    return raw_resp, "", False
+decode = raw_audio
 
 
 async def create_voice(post, cfg, req, name, sample, decode_clip):

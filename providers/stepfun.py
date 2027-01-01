@@ -8,7 +8,7 @@ from .common import (
     Encoded,
     SpeechInput,
     encode_json,
-    pcm16_to_wav_bytes,
+    raw_audio,
     response_object,
 )
 
@@ -25,9 +25,7 @@ def uses_instruction(model: str) -> bool:
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
     model = req.model or "stepaudio-3-tts"
-    fmt = req.format if req.format in ("mp3", "wav", "flac", "opus", "pcm16") else "mp3"
-    sf_fmt = "pcm" if fmt == "pcm16" else fmt
-    out_ext = "wav" if sf_fmt == "pcm" else ("ogg" if sf_fmt == "opus" else sf_fmt)
+    sf_fmt = "pcm" if req.format == "pcm16" else req.format
     extra = req.extra or {}
 
     body: dict[str, Any] = {
@@ -35,11 +33,10 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
         "input": req.text,
         "voice": req.voice or "cixingnansheng",
         "response_format": sf_fmt,
-        "speed": round(max(0.5, min(2.0, req.speed)), 2),
-        "volume": round(max(0.1, min(2.0, 10.0 ** (req.volume / 20.0))), 2),
+        "speed": req.speed,
+        "volume": round(req.linear_gain, 2),
+        "sample_rate": req.sample_rate,
     }
-    if req.sample_rate:
-        body["sample_rate"] = req.sample_rate
 
     # Newer models do not accept voice_label.
     if not uses_instruction(model):
@@ -60,17 +57,13 @@ def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
             body["pronunciation_map"] = rules
     if "markdown_filter" in extra:
         body["markdown_filter"] = bool(extra["markdown_filter"])
-    use_url = False
+    wire = f"pcm:{req.sample_rate}" if sf_fmt == "pcm" else sf_fmt
     if extra.get("timestamp") is True:
         # Official docs require return_url=true (or sse) whenever timestamp=true.
         body["timestamp"] = True
         body["return_url"] = True
-        use_url = True
-
-    wire = f"pcm:{req.sample_rate or 24000}" if sf_fmt == "pcm" else sf_fmt
-    if use_url:
         wire = "url|" + wire
-    return encode_json(body, out_ext, wire)
+    return encode_json(body, req.container_extension, wire)
 
 
 def decode(raw_resp: bytes, wire_format: str):
@@ -80,10 +73,7 @@ def decode(raw_resp: bytes, wire_format: str):
         if dl_url.startswith(("http://", "https://")):
             return b"", dl_url, False
         raise RuntimeError("阶跃星辰未返回有效音频下载链接")
-    if wire_format.startswith("pcm:"):
-        sr = int(wire_format.split(":", 1)[1])
-        return pcm16_to_wav_bytes(raw_resp, sr), "", False
-    return raw_resp, "", False
+    return raw_audio(raw_resp, wire_format)
 
 
 async def create_voice(post, cfg, req, name, sample, decode_clip):
