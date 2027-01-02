@@ -8,12 +8,13 @@ from .common import Encoded, SpeechInput, encode_json, raw_audio
 
 BASE_URL = "https://api.fish.audio"
 PATH = "/v1/tts"
+DEFAULT_MODEL = "s3-pro-free"
 DISPLAY_NAME = "Fish Audio 直连"
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
-    if req.model:
-        headers["model"] = req.model
+    # The server bills an omitted header as S3 Pro. Always name the selected tier.
+    headers["model"] = req.model or DEFAULT_MODEL
     body: dict[str, Any] = {
         "text": req.text,
         "format": req.format,

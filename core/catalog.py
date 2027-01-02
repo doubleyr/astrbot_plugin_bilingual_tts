@@ -12,13 +12,12 @@ from astrbot.api import logger
 from astrbot.api.star import Context
 
 from ..defaults import PLUGIN_DISPLAY_NAME
-from ..providers import audio_options, effective_profile
+from ..providers import AUDIO_PROFILES, MODEL_DEFAULTS, audio_options, effective_profile
 from .validation import normalize_proxy_url
 
 _DEFAULT_MODELS = {
-    "fish_audio": "s3-pro",
+    **MODEL_DEFAULTS,
     "minimax": "speech-2.8-hd",
-    "openai": "gpt-4o-mini-tts",
     "mimo": "mimo-v2.5-tts",
     "elevenlabs": "eleven_multilingual_v2",
     "volcengine": "seed-tts-2.0",
@@ -57,6 +56,10 @@ def saved_audio_options(protocol, profile, opts):
     try:
         return audio_options(profile, opts)
     except ValueError:
+        if protocol == "openai" and profile.get("realtime"):
+            # A compatible HTTP provider and Realtime have different output formats.
+            audio_options(AUDIO_PROFILES[protocol], opts)
+            return audio_options(profile, {})
         if protocol != "dashscope":
             raise
         # CosyVoice and Qwen multimodal have disjoint sample-rate profiles.

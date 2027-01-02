@@ -8,6 +8,55 @@ const signed = 'https://' + 'a'.repeat(32) +
   '.r2.cloudflarestorage.com/fish-platform-data/task/a%2Fb.mp3?sig=%2B+%2F%3D&v=2&v=1';
 const trusted = { FISH_R2_HOST: new URL(signed).hostname };
 const eleven = 'https://storage.googleapis.com/eleven-public-prod/v/clip.mp3';
+const realtime = '/openai/v1/realtime?model=gpt-realtime-2.1-mini';
+const handshake = { authorization: 'Bearer test', upgrade: 'websocket' };
+
+test('OpenAI Realtime forwards only the authenticated WebSocket upgrade', async t => {
+  // Node's Response constructor cannot create a Workers 101 response.
+  const upgraded = { status: 101, webSocket: {} };
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const req = new Request(url, init);
+    assert.equal(req.url, 'https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini');
+    assert.equal(req.method, 'GET');
+    assert.equal(req.redirect, 'manual');
+    assert.deepEqual(Object.fromEntries(req.headers), handshake);
+    return upgraded;
+  });
+  const response = await relay.fetch(new Request(base + realtime, {
+    headers: { ...handshake, upgrade: 'WebSocket', cookie: 'private', origin: base,
+      'sec-websocket-key': 'local', 'openai-beta': 'realtime=v1', 'content-type': 'text/plain' },
+  }));
+  assert.equal(response, upgraded);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('OpenAI Realtime rejects other routes, models, queries and protocols before forwarding', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response());
+  const call = (url, headers = handshake, method = 'GET') => relay.fetch(new Request(url, { headers, method }));
+  const url = base + realtime;
+  for (const invalid of [
+    url.replace('https:', 'http:'), url.replace('/openai/', '/gemini/'), url.replace('realtime?', 'realtime/calls?'),
+    url.split('?')[0], url.replace('2.1-mini', '2.1'), url + '&model=other', url + '&call_id=test',
+  ]) assert.equal((await call(invalid)).status, 404);
+  assert.equal((await call(url, handshake, 'POST')).status, 404);
+  assert.equal((await call(base + '/openai/v1/audio/speech', handshake, 'POST')).status, 404);
+  assert.equal((await call(url, { authorization: handshake.authorization })).status, 404);
+  assert.equal((await call(url, { ...handshake, upgrade: 'h2c' })).status, 404);
+  assert.equal((await call(url, { ...handshake, 'sec-websocket-protocol': 'custom' })).status, 404);
+  assert.equal((await call(url, { upgrade: 'websocket' })).status, 401);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('OpenAI Realtime never follows redirects or returns a plain HTTP success', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.redirect('https://other.invalid/'));
+  const call = () => relay.fetch(new Request(base + realtime, { headers: handshake }));
+  assert.equal((await call()).status, 502);
+  fetch.mock.mockImplementation(async () => new Response('no socket'));
+  assert.equal((await call()).status, 502);
+  fetch.mock.mockImplementation(async () => new Response('upstream error', { status: 403 }));
+  assert.equal((await call()).status, 403);
+  assert.equal(fetch.mock.callCount(), 3);
+});
 
 for (const [route, source] of [
   ['/fishaudio/model?title=voice', cdn], ['/fishaudio/model/voice', signed],

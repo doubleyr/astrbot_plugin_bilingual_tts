@@ -1,6 +1,7 @@
 import { state } from './store.js';
 import { builtinIndex } from './presets.js';
 import { toneMetadata } from './tone-metadata.js';
+import { playbackSpeed } from './tuning-scale.js';
 import {
   audioValues, controlsFor, effectiveProfile, extraDisabled, needsTone, playbackVolume,
   remoteSovits, sharedModel, sourceKey, voiceUsers,
@@ -125,7 +126,7 @@ export function serviceTones(service, { items = [], current, origin, samples } =
     const onlineOrigin = onlineTone && !independent ? origin : undefined;
     const stale = !!star && !independent && !onlineOrigin;
     const name = local?.name || preset?.name.split(' · ')[0] || (result || star || hit)?.name || id;
-    const metadata = toneMetadata(protocol, preset, hit);
+    const { languages, gender } = toneMetadata(protocol, preset, hit);
     // Regional restrictions stay visible even on a renamed preset.
     const note = (preset?.note || preset?.name.split(' · ').slice(1).join(' · ') || '').replace(/\*\*|`/g, '');
     tones.set(id, {
@@ -133,9 +134,8 @@ export function serviceTones(service, { items = [], current, origin, samples } =
       favorite: !!star, featured: !!preset?.featured, builtin: !!preset, tag: preset?.tag,
       kind: local ? '自定义' : preset ? '预设音色' : onlineTone ? '在线音色' : '音色 ID',
       onlineOrigin, staleFavorite: stale, missing: stale, preview: hit ? hit.preview_url : samples?.get(id),
-      info: [preset?.name, preset?.tag, preset?.meta, note, hit?.desc,
-        ...metadata.languages, ...metadata.languageTags, metadata.gender].filter(Boolean).join(' '),
-      ...metadata, note,
+      info: [preset?.name, preset?.tag, preset?.meta, note, hit?.desc, ...languages, gender].filter(Boolean).join(' '),
+      languages, gender, note,
     });
   }
   return tones;
@@ -218,7 +218,7 @@ export function previewVoice(voice) {
   const schema = state.extraSchemas?.[controlsFor(voice).protocol];
   return {
     ...voice, ...audio, voice_id: voice.voice_id || '',
-    speed: profile.speed ? Number(voice.speed || 1) : undefined,
+    speed: profile.speed ? playbackSpeed(profile, voice.speed) : undefined,
     volume: profile.volume ? playbackVolume(profile, voice.volume) : undefined,
     pitch: profile.pitch ? Number(voice.pitch || 0) : undefined,
     extra: Object.fromEntries(Object.entries(voice.extra || {}).filter(([key]) => {

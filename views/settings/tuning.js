@@ -1,15 +1,16 @@
 import { esc, icon } from './components.js';
 import { impact } from './bindings.js';
 import { playbackVolume, volumeRange } from './models.js';
-import { tuningPosition } from './tuning-scale.js';
+import { playbackSpeed, tuningPosition } from './tuning-scale.js';
 
 // Give the dock independent inputs while the editor is open above it.
 export function tuningFields(profile, v, prefix = '') {
   const [volumeMin, volumeMax] = volumeRange(profile);
+  const values = auditionTuning(profile, v);
   const numeric = (label, id, lo, hi, step, unit) => {
     const def = id === 'speed' ? 1 : 0;
     if (!profile[id]) return '';
-    const raw = id === 'volume' ? playbackVolume(profile, v.volume) : v[id];
+    const raw = values[id];
     const field = prefix + id;
     const cur = raw === '' || raw == null || !Number.isFinite(Number(raw)) ? def : Number(raw);
     const display = cur === def ? '' : cur;
@@ -85,8 +86,7 @@ export function setLibraryTuning(profile, voice) {
 export function auditionTuning(profile, values = libraryTuning) {
   const tuning = {};
   if (!profile) return tuning;
-  if (profile.speed && values.speed != null)
-    tuning.speed = Math.max(profile.speed_min ?? .25, Math.min(profile.speed_max ?? 2, values.speed));
+  if (profile.speed && values.speed != null) tuning.speed = playbackSpeed(profile, values.speed);
   if (profile.volume && values.volume != null) tuning.volume = playbackVolume(profile, values.volume);
   if (profile.pitch && values.pitch != null) tuning.pitch = Number(values.pitch);
   return tuning;
@@ -107,7 +107,7 @@ export function mountTuning(root, profile, changed, saved) {
   panel.innerHTML = `<div class="tuning-head"><strong>调音</strong>
       <button type="button" class="link" data-reset-tuning>${icon('reset')}${saved ? '恢复原值' : '恢复默认'}</button>
     </div>
-    ${tuningFields(profile, auditionTuning(profile, { ...saved?.row.voice, ...values }), 'listen-')}
+    ${tuningFields(profile, { ...saved?.row.voice, ...values }, 'listen-')}
     ${restored.length ? `<small class="restored-options">同时恢复了${restored.join('、')}</small>` : ''}
     ${saved ? `<div class="tuning-save" hidden>${impact('受影响的方案', saved.row.users)}
       <button type="button" class="btn soft" id="saveTuning">${icon('save')}保存修改</button></div>` : ''}`;

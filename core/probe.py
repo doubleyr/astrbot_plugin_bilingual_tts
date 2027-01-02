@@ -7,7 +7,7 @@ import re
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
-from ..providers import endpoint, minimax
+from ..providers import endpoint, minimax, openai
 from .voice_discovery import EDGE_VOICES_URL
 
 
@@ -112,6 +112,8 @@ def _models(rows, cfg):
         names[name] = None
     if rows and not names:
         raise ValueError("目录没有有效的模型标识，请检查接口地址和协议")
+    if cfg["protocol"] == "openai":
+        names = [name for name in names if not openai.RETIRED_MODEL.fullmatch(name)]
     # These directories also include unrelated chat models.
     if cfg["protocol"] in ("gemini", "deepseek"):
         return sorted((name for name in names if "tts" in name.lower()), key=str.lower)[:500]

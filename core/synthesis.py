@@ -17,6 +17,7 @@ from ..defaults import (
     TTS_TIMEOUT_SEC,
 )
 from ..providers import (
+    MODEL_DEFAULTS,
     SpeechInput,
     audio_options,
     codec,
@@ -164,7 +165,7 @@ class Synthesizer:
         protocol = str(model_cfg.get("protocol") or "fish_audio").lower()
         url = endpoint(str(model_cfg.get("base_url") or ""), protocol)
         api_key = str(model_cfg.get("api_key") or "").strip()
-        model_name = str(model_cfg.get("model") or "").strip()
+        model_name = str(model_cfg.get("model") or "").strip() or MODEL_DEFAULTS.get(protocol, "")
         voice_id = str(model_cfg.get("voice_id") or "").strip()
         profile = effective_profile(protocol, model_name)
         audio = audio_options(profile, model_cfg)
@@ -324,6 +325,26 @@ class Synthesizer:
 
         encoded = prepared.encoded
         wire = encoded.wire_format
+        if encoded.url.startswith(("ws://", "wss://")):
+            async def before_send():
+                await check()
+                step(event, "request", "synthesize")
+
+            async def exchange(ws):
+                return await provider.realtime_audio(ws, prepared.request, encoded, before_send)
+
+            start = time.monotonic()
+            try:
+                audio = await self.http.websocket(
+                    encoded.url, headers=prepared.headers, proxy=prepared.proxy, timeout=total_timeout,
+                    before_send=check, exchange=exchange,
+                )
+            except (HTTPStatusError, OSError, RuntimeError, ValueError) as exc:
+                step(event, "request", "failed", start=start, http=getattr(exc, "status", None),
+                     error=type(exc).__name__)
+                raise
+            step(event, "request", "returned", start=start, http=101)
+            return audio
         # DashScope wraps PCM in JSON. For URL mode only the GET carries audio.
         raw = await request(
             "synthesize", encoded.url or prepared.request.endpoint, prepared.headers, encoded.payload,

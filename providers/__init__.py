@@ -38,6 +38,10 @@ _CODECS = {
 }
 
 
+# Explicit defaults for both direct services and inherited, unnamed models.
+MODEL_DEFAULTS = {"fish_audio": fish_audio.DEFAULT_MODEL, "openai": openai.DEFAULT_MODEL}
+
+
 def _output_formats(outputs):
     # For protocols with named wire formats the encoder already lists every valid rate.
     rates = {fmt: list(names) for fmt, names in outputs.items()}
@@ -194,6 +198,10 @@ AUDIO_PROFILES = {
 # Sent to the panel together with AUDIO_PROFILES. Patterns use syntax
 # common to Python and JavaScript, in first-match order.
 AUDIO_OVERRIDES = [
+    dict(protocol="openai", pattern=openai.REALTIME_PATTERN.pattern,
+         values=dict(formats=["wav"], speed_max=1.5, realtime=True)),
+    dict(protocol="fish_audio", pattern=r"^(s3|s2\.1)-pro-free$",
+         values=dict(speed=False, volume=False)),
     dict(protocol="openai", pattern=openai.COSYVOICE_PATTERN.pattern,
          values=dict(cloning="instant", transcript="required")),
     dict(protocol="elevenlabs", pattern="^eleven_v4", values={"speed": False}),
@@ -206,8 +214,9 @@ AUDIO_OVERRIDES = [
 
 def effective_profile(protocol: str, model: str = "") -> dict:
     base = AUDIO_PROFILES.get(protocol, {})
+    model = (model or "").strip() or MODEL_DEFAULTS.get(protocol, "")
     for rule in AUDIO_OVERRIDES:
-        if rule["protocol"] == protocol and re.search(rule["pattern"], (model or "").strip(), re.I):
+        if rule["protocol"] == protocol and re.search(rule["pattern"], model, re.I):
             return {**base, **rule["values"]}
     return dict(base)
 

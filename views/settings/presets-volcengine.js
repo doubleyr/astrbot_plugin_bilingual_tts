@@ -1,21 +1,9 @@
-import { localeLanguages } from './tone-metadata.js';
-
 // Official Volcengine Doubao TTS built-in voices.
 // Verified from https://docs.volcengine.com/docs/doubao-voice/tone-list-3 (updated 2026-12-24).
-// Format: [voiceId, displayName, categoryTag, featured?, languages?]
+// Format: [voiceId, displayName, categoryTag, featured?]
 
-function volcPresets(rows) {
-  return rows.map(([voice, name, tag, featured, languages]) => {
-    const [, locale, gender] = voice.match(/^(?:ICL_uranus_)?(multi|[a-z]{2})(?:_zh)?_(female|male)_/) || [];
-    return {
-      voice, name, tag, featured: !!featured, gender, meta: locale === 'multi' ? '多语种' : '', note: '',
-      languages: languages ?? localeLanguages(locale === 'mx' ? 'es' : locale || ''),
-    };
-  });
-}
-
-const VOLCENGINE_2_VOICES = volcPresets([
-  ["zh_female_vv_uranus_bigtts", "Vivi 2.0 · 中英日多语/方言女声（默认）", "通用", 1, ['中文', '英语', '日语']],
+const VOLCENGINE_2_VOICES = [
+  ["zh_female_vv_uranus_bigtts", "Vivi 2.0 · 中英日多语/方言女声（默认）", "通用", 1],
   ["zh_female_xiaohe_uranus_bigtts", "小何 2.0 · 通用/方言女声", "通用", 1],
   ["zh_male_m191_uranus_bigtts", "云舟 2.0 · 通用/方言男声", "通用", 1],
   ["zh_male_taocheng_uranus_bigtts", "小天 2.0 · 通用/方言男声", "通用", 1],
@@ -488,13 +476,13 @@ const VOLCENGINE_2_VOICES = volcPresets([
   ["vi_female_wu_uranus_bigtts", "Wu · 越南语", "多语种"],
   ["vi_male_wumg_uranus_bigtts", "Wumg · 越南语", "多语种"],
   ["it_male_enzo_uranus_bigtts", "Enzo · 意大利语", "多语种"],
-]);
+];
 
-const VOLCENGINE_1_VOICES = volcPresets([
-  ["zh_female_shuangkuaisisi_moon_bigtts", "爽快思思/Skye · 中英双语（默认）", "通用", 1, ['中文', '英语']],
-  ["zh_female_cancan_mars_bigtts", "灿灿/Shiny · 中英双语", "通用", 1, ['中文', '英语']],
-  ["zh_male_wennuanahu_moon_bigtts", "温暖阿虎/Alvin · 中英双语", "通用", 1, ['中文', '英语']],
-  ["zh_male_shaonianzixin_moon_bigtts", "少年梓辛/Brayan · 中英双语", "通用", 1, ['中文', '英语']],
+const VOLCENGINE_1_VOICES = [
+  ["zh_female_shuangkuaisisi_moon_bigtts", "爽快思思/Skye · 中英双语（默认）", "通用", 1],
+  ["zh_female_cancan_mars_bigtts", "灿灿/Shiny · 中英双语", "通用", 1],
+  ["zh_male_wennuanahu_moon_bigtts", "温暖阿虎/Alvin · 中英双语", "通用", 1],
+  ["zh_male_shaonianzixin_moon_bigtts", "少年梓辛/Brayan · 中英双语", "通用", 1],
   ["zh_female_shuangkuaisisi_emo_v2_mars_bigtts", "爽快思思（多情感）", "多情感", 1],
   ["zh_female_roumeinvyou_emo_v2_mars_bigtts", "柔美女友（多情感）", "多情感", 1],
   ["zh_male_yangguangqingnian_emo_v2_mars_bigtts", "阳光青年（多情感）", "多情感", 1],
@@ -503,12 +491,12 @@ const VOLCENGINE_1_VOICES = volcPresets([
   ["zh_female_linjianvhai_moon_bigtts", "邻家女孩", "通用", 1],
   ["zh_female_gaolengyujie_moon_bigtts", "高冷御姐", "角色", 1],
   ["zh_male_qingcang_mars_bigtts", "擎苍", "配音有声", 1],
-  ["zh_female_yueyunv_mars_bigtts", "粤语小溏 · 粤语", "方言", 1, ['粤语', '中文']],
+  ["zh_female_yueyunv_mars_bigtts", "粤语小溏 · 粤语", "方言", 1],
   ["zh_female_wanwanxiaohe_moon_bigtts", "湾湾小何 · 台湾口音", "方言", 1],
   ["zh_female_daimengchuanmei_moon_bigtts", "呆萌川妹 · 四川口音", "方言", 1],
   ["zh_male_beijingxiaoye_moon_bigtts", "北京小爷 · 北京口音", "方言", 1],
-  ["multi_female_gaolengyujie_moon_bigtts", "あけみ（朱美）· 日语", "日语", 1, ['日语']],
-  ["multi_zh_male_youyoujunzi_moon_bigtts", "ひかる（光）· 日语", "日语", 1, ['日语']],
+  ["multi_female_gaolengyujie_moon_bigtts", "あけみ（朱美）· 日语", "日语", 1],
+  ["multi_zh_male_youyoujunzi_moon_bigtts", "ひかる（光）· 日语", "日语", 1],
   ["en_female_amanda_mars_bigtts", "Amanda · 美式英语", "英语", 1],
   ["en_male_adam_mars_bigtts", "Adam · 美式英语", "英语", 1],
   ["zh_female_tianxinxiaomei_emo_v2_mars_bigtts", "甜心小美（多情感）", "多情感"],
@@ -521,10 +509,10 @@ const VOLCENGINE_1_VOICES = volcPresets([
   ["zh_male_beijingxiaoye_emo_v2_mars_bigtts", "北京小爷（多情感）", "多情感"],
   ["zh_female_meilinvyou_emo_v2_mars_bigtts", "魅力女友（多情感）", "多情感"],
   ["en_female_candice_emo_v2_mars_bigtts", "Candice · 美式英语", "多情感"],
-  ["zh_female_yingyujiaoyu_mars_bigtts", "Tina老师 · 中英双语", "通用", 0, ['中文', '英语']],
+  ["zh_female_yingyujiaoyu_mars_bigtts", "Tina老师 · 中英双语", "通用"],
   ["zh_female_qinqienvsheng_moon_bigtts", "亲切女声", "通用"],
   ["zh_male_qingyiyuxuan_mars_bigtts", "阳光阿辰", "通用"],
-  ["zh_male_xudong_conversation_wvae_bigtts", "快乐小东 / Daniel · 中英双语", "通用", 0, ['中文', '英语']],
+  ["zh_male_xudong_conversation_wvae_bigtts", "快乐小东 / Daniel · 中英双语", "通用"],
   ["en_male_jason_conversation_wvae_bigtts", "开朗学长", "通用"],
   ["zh_female_tianmeitaozi_mars_bigtts", "甜美桃子", "通用"],
   ["zh_female_qingxinnvsheng_mars_bigtts", "清新女声", "通用"],
@@ -546,7 +534,7 @@ const VOLCENGINE_1_VOICES = volcPresets([
   ["zh_female_wanqudashu_moon_bigtts", "湾区大叔 · 广东口音", "方言"],
   ["zh_male_guozhoudege_moon_bigtts", "广州德哥 · 广东口音", "方言"],
   ["zh_male_haoyuxiaoge_moon_bigtts", "浩宇小哥 · 青岛口音", "方言"],
-  ["zh_male_jingqiangkanye_moon_bigtts", "京腔侃爷/Harmony · 北京口音,美式英语", "方言", 0, ['英语', '中文']],
+  ["zh_male_jingqiangkanye_moon_bigtts", "京腔侃爷/Harmony · 北京口音,美式英语", "方言"],
   ["zh_female_meituojieer_moon_bigtts", "妹坨洁儿 · 长沙口音", "方言"],
   ["zh_male_naiqimengwa_mars_bigtts", "奶气萌娃", "角色"],
   ["zh_female_popo_mars_bigtts", "婆婆", "角色"],
@@ -556,19 +544,19 @@ const VOLCENGINE_1_VOICES = volcPresets([
   ["zh_female_sajiaonvyou_moon_bigtts", "柔美女友", "角色"],
   ["zh_female_yuanqinvyou_moon_bigtts", "撒娇学妹", "角色"],
   ["zh_male_dongfanghaoran_moon_bigtts", "东方浩然", "角色"],
-  ["zh_male_M100_conversation_wvae_bigtts", "悠悠君子 / Lucas · 中英双语", "配音有声", 0, ['中文', '英语']],
+  ["zh_male_M100_conversation_wvae_bigtts", "悠悠君子 / Lucas · 中英双语", "配音有声"],
   ["en_male_jackson_mars_bigtts", "Jackson · 美式英语", "英语"],
   ["en_male_smith_mars_bigtts", "Smith · 英式英语", "英语"],
   ["en_female_anna_mars_bigtts", "Anna · 英式英语", "英语"],
   ["en_female_sarah_mars_bigtts", "Sarah · 澳洲英语", "英语"],
   ["en_male_dryw_mars_bigtts", "Dryw · 澳洲英语", "英语"],
-  ["multi_female_maomao_conversation_wvae_bigtts", "つき（月）/ Diana · 日语/西语", "日语", 0, ['日语', '西班牙语']],
-  ["multi_male_M100_conversation_wvae_bigtts", "Lucía · 西语", "多语种", 0, ['西班牙语']],
-  ["multi_female_sophie_conversation_wvae_bigtts", "さとみ（智美）/ Sofía · 日语/西语", "日语", 0, ['日语', '西班牙语']],
-  ["multi_male_xudong_conversation_wvae_bigtts", "まさお（正男）/ Daníel · 日语/西语", "日语", 0, ['日语', '西班牙语']],
-  ["multi_male_jingqiangkanye_moon_bigtts", "かずね（和音）/JavierorÁlvaro · 日语,西语", "日语", 0, ['日语', '西班牙语']],
-  ["multi_female_shuangkuaisisi_moon_bigtts", "はるこ（晴子）/Esmeralda · 日语,西语", "日语", 0, ['日语', '西班牙语']],
-  ["multi_male_wanqudashu_moon_bigtts", "ひろし（広志）/Roberto · 日语,西语", "日语", 0, ['日语', '西班牙语']],
+  ["multi_female_maomao_conversation_wvae_bigtts", "つき（月）/ Diana · 日语/西语", "日语"],
+  ["multi_male_M100_conversation_wvae_bigtts", "Lucía · 西语", "多语种"],
+  ["multi_female_sophie_conversation_wvae_bigtts", "さとみ（智美）/ Sofía · 日语/西语", "日语"],
+  ["multi_male_xudong_conversation_wvae_bigtts", "まさお（正男）/ Daníel · 日语/西语", "日语"],
+  ["multi_male_jingqiangkanye_moon_bigtts", "かずね（和音）/JavierorÁlvaro · 日语,西语", "日语"],
+  ["multi_female_shuangkuaisisi_moon_bigtts", "はるこ（晴子）/Esmeralda · 日语,西语", "日语"],
+  ["multi_male_wanqudashu_moon_bigtts", "ひろし（広志）/Roberto · 日语,西语", "日语"],
   ["zh_female_maomao_conversation_wvae_bigtts", "文静毛毛", "配音有声"],
   ["zh_female_wenrouxiaoya_moon_bigtts", "温柔小雅", "配音有声"],
   ["zh_male_tiancaitongsheng_mars_bigtts", "天才童声", "配音有声"],
@@ -594,9 +582,9 @@ const VOLCENGINE_1_VOICES = volcPresets([
   ["zh_female_gufengshaoyu_mars_bigtts", "古风少御", "配音有声"],
   ["zh_female_wenroushunv_mars_bigtts", "温柔淑女", "配音有声"],
   ["zh_male_fanjuanqingnian_mars_bigtts", "反卷青年", "配音有声"],
-]);
+];
 
-const VOLCENGINE_V1_VOICES = volcPresets([
+const VOLCENGINE_V1_VOICES = [
   ['BV001_streaming', '通用女声（旧版 v1 · 默认）', 'v1', 1],
   ['BV002_streaming', '通用男声（旧版 v1）', 'v1', 1],
   ['BV700_streaming', '灿灿 · 多情感女声', 'v1', 1],
@@ -610,10 +598,66 @@ const VOLCENGINE_V1_VOICES = volcPresets([
   ['BV056_streaming', '阳光男声', 'v1'],
   ['BV102_streaming', '儒雅青年', 'v1'],
   ['BV522_streaming', '气质女生', 'v1'],
-  ['BV524_streaming', '日语男声', 'v1', 0, ['日语']],
+  ['BV524_streaming', '日语男声', 'v1'],
   ['BV019_streaming', '重庆小伙 · 方言', 'v1'],
   ['BV021_streaming', '东北老铁 · 方言', 'v1'],
   ['BV213_streaming', '广西表哥 · 方言', 'v1'],
-]);
+];
+
+// Keep language assignments scoped to the bundled tables. A custom speaker
+// with a similar ID does not inherit these capabilities.
+const languagesByVoice = new Map();
+const chineseEnglish = ['zh', 'en'];
+// Languages named in the 2.0 automatic detection list. The final entry
+// names a country (India), not a specific language.
+const automatic = [
+  'zh', 'en', 'ja', 'ko', 'ru', 'id', 'de', 'ar', 'fr', 'nl', 'pt', 'es', 'tl', 'it',
+  'th', 'vi', 'pl', 'tr', 'sv', 'ms', 'no', 'uk', 'fi', 'da', 'cs', 'hu', 'el', 'ro',
+];
+const automaticWithCantonese = [...automatic, 'yue'];
+
+// In the 2.0 catalog all Chinese voices also support English. The 90
+// automatic entries exclude Tuanzi and the ICL character voices.
+for (const [id] of VOLCENGINE_2_VOICES) {
+  const code = id.replace(/^ICL_uranus_/, '').split('_', 1)[0];
+  if (code !== 'zh') languagesByVoice.set(id, [code === 'mx' ? 'es' : code]);
+  else if (id.startsWith('ICL_') || id === 'zh_female_tuanzi_uranus_bigtts')
+    languagesByVoice.set(id, chineseEnglish);
+  else languagesByVoice.set(id, automatic);
+}
+for (const id of [
+  'zh_female_vv_uranus_bigtts', 'zh_female_xiaohe_uranus_bigtts',
+  'zh_male_m191_uranus_bigtts', 'zh_male_taocheng_uranus_bigtts',
+]) languagesByVoice.set(id, automaticWithCantonese);
+
+// The 1.0 list sometimes uses a single ID for rows in two languages.
+for (const [id] of VOLCENGINE_1_VOICES) {
+  if (id.startsWith('multi_')) languagesByVoice.set(id, ['ja', 'es']);
+  else languagesByVoice.set(id, [id.startsWith('en_') ? 'en' : 'zh']);
+}
+for (const id of [
+  'zh_female_shuangkuaisisi_moon_bigtts', 'zh_female_cancan_mars_bigtts',
+  'zh_male_wennuanahu_moon_bigtts', 'zh_male_shaonianzixin_moon_bigtts',
+  'zh_female_shuangkuaisisi_emo_v2_mars_bigtts', 'zh_female_yingyujiaoyu_mars_bigtts',
+  'zh_male_xudong_conversation_wvae_bigtts', 'zh_male_jingqiangkanye_moon_bigtts',
+  'zh_male_M100_conversation_wvae_bigtts', 'zh_female_jitangmeimei_mars_bigtts',
+  'zh_female_tiexinnvsheng_mars_bigtts', 'zh_female_mengyatou_mars_bigtts',
+]) languagesByVoice.set(id, chineseEnglish);
+languagesByVoice.set('en_male_jason_conversation_wvae_bigtts', ['zh']);
+languagesByVoice.set('zh_female_yueyunv_mars_bigtts', ['zh', 'yue']);
+languagesByVoice.set('multi_female_gaolengyujie_moon_bigtts', ['ja']);
+languagesByVoice.set('multi_zh_male_youyoujunzi_moon_bigtts', ['ja']);
+languagesByVoice.set('multi_male_M100_conversation_wvae_bigtts', ['es']);
+
+// Legacy HTTP voices use a separate table at
+// https://docs.volcengine.com/docs/doubao-voice/tone-list
+for (const [id] of VOLCENGINE_V1_VOICES) languagesByVoice.set(id, ['zh']);
+languagesByVoice.set('BV700_streaming', ['zh', 'en', 'ja', 'pt', 'es', 'id']);
+languagesByVoice.set('BV522_streaming', ['ja']);
+languagesByVoice.set('BV524_streaming', ['ja']);
+
+export function volcengineLanguages(voice) {
+  return languagesByVoice.get(voice) || [];
+}
 
 export { VOLCENGINE_2_VOICES, VOLCENGINE_1_VOICES, VOLCENGINE_V1_VOICES };

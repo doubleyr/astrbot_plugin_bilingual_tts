@@ -94,6 +94,17 @@ def _gender_label(raw: Any) -> str:
     return _GENDER_ZH.get(key, "")
 
 
+def _languages(*fields: Any) -> list[str]:
+    """Keep full language metadata separate from the abbreviated display text."""
+    codes = {}
+    for field in fields:
+        values = field if isinstance(field, list) else (field,)
+        for value in values:
+            if isinstance(value, str) and (code := value.strip()):
+                codes.setdefault(code.lower().replace("_", "-"), code)
+    return list(codes.values())
+
+
 def _detect_audio_mime(raw: bytes) -> str:
     # A successful CDN response can carry a valid media type but no audio.
     if raw.startswith(b"RIFF") and raw[8:12] == b"WAVE":
@@ -188,20 +199,12 @@ def _safe_preview_href(raw: Any, protocol: str, base_url: str) -> str:
         return ""
 
 
-def _language_codes(codes: Any, primary: Any = None) -> list[str]:
-    # Keep every language for filtering, even when the display text is abbreviated.
-    if not isinstance(codes, list):
-        codes = [codes]
-    values = (code.strip() for code in [primary, *codes] if isinstance(code, str))
-    return list(dict.fromkeys(code for code in values if code))
-
-
 def _parse_fish_item(item: dict[str, Any], base_url: str) -> dict[str, Any] | None:
     vid = str(item.get("_id") or item.get("id") or "").strip()
     if not vid:
         return None
     title = str(item.get("title") or vid).strip()
-    langs = _language_codes(item.get("languages"))
+    langs = _languages(item.get("languages"))
     tags = [str(x).strip() for x in (item.get("tags") or []) if str(x).strip()]
     desc = str(item.get("description") or "").strip()
     samples = item.get("samples") if isinstance(item.get("samples"), list) else []
@@ -230,28 +233,36 @@ def _parse_fish_item(item: dict[str, Any], base_url: str) -> dict[str, Any] | No
     }
 
 
-def _parse_elevenlabs_voice(item: dict[str, Any], base_url: str, *, account: bool) -> dict[str, Any] | None:
+def _parse_elevenlabs_voice(
+    item: dict[str, Any], base_url: str, *, account: bool, model: str
+) -> dict[str, Any] | None:
     vid = str(item.get("voice_id") or "").strip()
     if not vid:
         return None
+    labels = item.get("labels") if account else item
+    if not isinstance(labels, dict):
+        labels = {}
+    fields = [labels.get("language")]
+    if not account:
+        fields.append(item.get("locale"))
+    # A voice can have different verified languages on different models.
+    verified = item.get("verified_languages")
+    if isinstance(verified, list):
+        for entry in verified:
+            if isinstance(entry, dict) and entry.get("model_id") == model:
+                fields.extend((entry.get("language"), entry.get("locale")))
+    langs = _languages(fields)
     if account:
-        labels = item.get("labels") if isinstance(item.get("labels"), dict) else {}
-        primary = labels.get("language")
         category = str(item.get("category") or "").strip()
         tags = {"premade": "官方", "cloned": "克隆", "generated": "设计", "professional": "专业"}
         tag = tags.get(category.lower(), category or "账号")
         use_case = str(labels.get("use_case") or labels.get("use case") or "").strip()
+        detail = ", ".join(langs[:4])
     else:
-        labels = item
-        primary = str(item.get("language") or item.get("locale") or "").strip()
         use_case = str(item.get("use_case") or "").strip()
-        tag = primary.upper() if primary else (use_case or "社区")
+        tag = langs[0].upper() if langs else (use_case or "社区")
+        detail = str(item.get("descriptive") or "").strip()
 
-    verified = item.get("verified_languages")
-    if isinstance(verified, list):
-        verified = [x.get("language") or x.get("locale") for x in verified if isinstance(x, dict)]
-    lang = ", ".join(_language_codes(verified, primary))
-    detail = lang[:32] if account else str(item.get("descriptive") or "").strip()
     gender = _gender_label(labels.get("gender"))
     age = str(labels.get("age") or "").strip()
     accent = str(labels.get("accent") or "").strip()
@@ -261,7 +272,7 @@ def _parse_elevenlabs_voice(item: dict[str, Any], base_url: str, *, account: boo
         "voice": vid,
         "name": str(item.get("name") or vid).strip()[:80],
         "tag": tag[:16],
-        "language": lang,
+        "language": ", ".join(langs),
         "gender": gender,
         "desc": " · ".join(p for p in info if p)[:220],
         "preview_url": _safe_preview_href(item.get("preview_url"), "elevenlabs", base_url),
@@ -287,9 +298,8 @@ def _parse_gemini_voice(item: dict[str, Any]) -> dict[str, Any] | None:
         return None
     display = str(item.get("displayName") or item.get("display_name") or vid).strip()
     gender = _gender_label(item.get("gender"))
-    codes = _language_codes(
-        item.get("languageCodes") or item.get("language_codes"),
-        item.get("languageCode") or item.get("language_code"),
+    langs = _languages(
+        item.get("language_code"), item.get("languageCode"), item.get("language_codes"), item.get("languageCodes")
     )
     persona = item.get("persona") or item.get("personas") or ""
     if isinstance(persona, list):
@@ -298,15 +308,15 @@ def _parse_gemini_voice(item: dict[str, Any]) -> dict[str, Any] | None:
         persona = str(persona).strip()
     pitch = str(item.get("pitch") or "").strip()
     desc = str(item.get("description") or "").strip()
-    tag = codes[0] if codes else (persona or ("自定义" if vid.startswith("voice_") else "扩展"))
-    info = [p for p in (gender, ", ".join(codes[:4]), persona, pitch) if p]
+    tag = langs[0] if langs else (persona or ("自定义" if vid.startswith("voice_") else "扩展"))
+    info = [p for p in (gender, ", ".join(langs[:4]), persona, pitch) if p]
     if desc:
         info.append(desc[:140])
     return {
         "voice": vid,
         "name": display[:80],
         "tag": tag[:16],
-        "language": ", ".join(codes),
+        "language": ", ".join(langs),
         "gender": gender,
         "desc": " · ".join(info)[:220],
         "preview_url": "",
@@ -345,6 +355,7 @@ def _parse_minimax_items(data: dict[str, Any], scope: str) -> list[dict[str, Any
             items.append(
                 {
                     "voice": vid,
+                    "voice_type": field,
                     "name": vname[:80],
                     "tag": badge,
                     "language": "",
@@ -366,7 +377,7 @@ def _parse_edge_items(raw_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not vid or vid in seen:
             continue
         seen.add(vid)
-        locale = str(row.get("Locale") or "").strip()
+        locale = row["Locale"].strip() if isinstance(row.get("Locale"), str) else ""
         gender = _gender_label(row.get("Gender"))
         friendly = str(row.get("FriendlyName") or "").strip()
         short_label = friendly.removeprefix("Microsoft ").split(" Online", 1)[0].strip() or vid
@@ -574,9 +585,11 @@ class VoiceDiscovery:
         if not isinstance(data, dict):
             raise ValueError("ElevenLabs 响应格式异常")
         raw_voices = data.get("voices") if isinstance(data.get("voices"), list) else []
+        model = str(cfg.get("model") or "").strip() or "eleven_multilingual_v2"
+        base_url = cfg.get("base_url") or ""
         items = [
             voice for row in raw_voices
-            if isinstance(row, dict) and (voice := _parse_elevenlabs_voice(row, cfg.get("base_url") or "", account=account))
+            if isinstance(row, dict) and (voice := _parse_elevenlabs_voice(row, base_url, account=account, model=model))
         ]
         has_more = bool(data.get("has_more"))
         if account:

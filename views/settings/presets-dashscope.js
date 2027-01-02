@@ -1,18 +1,16 @@
-import { presetGroup } from './preset-group.js';
-
 // Official Alibaba Cloud DashScope TTS built-in voices (strictly scoped by model).
 // Verified 2026-12-25: v3-plus (2), v3-flash (88), v2 (106), qwen3-tts (48), qwen-audio (1).
-// Format: [voiceId, displayName, categoryTag, featured?, searchMeta?, note?, modelScopes?, languages?]
+// Format: [voiceId, displayName, categoryTag, featured?, searchMeta?, note?]
 
-const DASHSCOPE_COSY_V3_PLUS_VOICES = presetGroup(['中文', '英语'], [
+const DASHSCOPE_COSY_V3_PLUS_VOICES = [
   ["longanyang", "龙安洋 · 阳光大男孩（默认）", "通用", 1, "男声 中/英 通用", "标杆；支持 SSML/Instruct/时间戳；京/新"],
   ["longanhuan", "龙安欢 · 欢脱元气女", "通用", 1, "女声 中/英 通用", "标杆；支持 SSML/Instruct/时间戳；京/新"],
-]);
+];
 
-const flashDomestic = presetGroup(['中文', '英语'], [
+const DASHSCOPE_COSY_V3_FLASH_VOICES = [
   ["longanyang", "龙安洋 · 阳光大男孩（默认）", "通用", 1, "男声 中/英 通用", "标杆；支持 SSML/Instruct/时间戳；京/新"],
   ["longanhuan", "龙安欢 · 欢脱元气女", "通用", 1, "女声 中/英 通用", "标杆；支持 SSML/Instruct/时间戳；京/新"],
-  ["longanhuan_v3", "龙安欢(V3) · 9方言女", "方言", 1, "女声 9方言/英 方言", "Instruct 可切粤/东北/豫/湘/陕/鲁/川/皖", '', ['粤语', '英语', '东北话', '河南话', '湖南话', '陕西话', '山东话', '四川话', '安徽话']],
+  ["longanhuan_v3", "龙安欢(V3) · 9方言女", "方言", 1, "女声 中文(普通话、粤语等9方言) 英语 方言", "Instruct 可切粤/东北/豫/湘/陕/鲁/川/皖"],
   ["longhuhu_v3", "龙呼呼 · 天真女童", "角色", 1, "女声 中/英 角色", "童声标杆；支持情感/角色 Instruct"],
   ["longpaopao_v3", "龙泡泡 · 飞天泡泡音", "角色", 0, "女声 中/英 角色", "智能玩具（6~15岁）"],
   ["longjielidou_v3", "龙杰力豆 · 顽皮男童", "角色", 0, "男声 中/英 角色", "智能玩具（10岁）；京/新"],
@@ -20,12 +18,12 @@ const flashDomestic = presetGroup(['中文', '英语'], [
   ["longling_v3", "龙铃 · 稚气呆板女", "角色", 0, "女声 中/英 角色", "智能玩具（10岁）"],
   ["longshanshan_v3", "龙闪闪 · 戏剧化童声", "配音有声", 0, "中性 中/英 角色 配音有声", "儿童有声书；京/新"],
   ["longniuniu_v3", "龙牛牛 · 阳光男童声", "配音有声", 0, "男声 中/英 角色 配音有声", "儿童有声书；京/新"],
-  ["longjiaxin_v3", "龙嘉欣 · 优雅粤语女", "方言", 0, "女声 粤语/英 方言", "30~35岁", '', ['粤语', '英语']],
-  ["longjiayi_v3", "龙嘉怡 · 知性粤语女", "方言", 0, "女声 粤语/英 方言", "25~30岁", '', ['粤语', '英语']],
-  ["longanyue_v3", "龙安粤 · 欢脱粤语男", "方言", 0, "男声 粤语/英 方言", "25~35岁；京/新", '', ['粤语', '英语']],
-  ["longlaotie_v3", "龙老铁 · 东北直率男", "方言", 0, "男声 东北话/英 方言", "25~30岁", '', ['东北话', '英语']],
-  ["longshange_v3", "龙陕哥 · 原味陕北男", "方言", 0, "男声 陕西话/英 方言", "25~35岁；京/新", '', ['陕西话', '英语']],
-  ["longanmin_v3", "龙安闽 · 清纯萝莉女", "方言", 0, "女声 闽南话/英 方言", "18~25岁；京/新", '', ['闽南话', '英语']],
+  ["longjiaxin_v3", "龙嘉欣 · 优雅粤语女", "方言", 0, "女声 中文(粤语) 英语 方言", "30~35岁"],
+  ["longjiayi_v3", "龙嘉怡 · 知性粤语女", "方言", 0, "女声 中文(粤语) 英语 方言", "25~30岁"],
+  ["longanyue_v3", "龙安粤 · 欢脱粤语男", "方言", 0, "男声 中文(粤语) 英语 方言", "25~35岁；京/新"],
+  ["longlaotie_v3", "龙老铁 · 东北直率男", "方言", 0, "男声 中文(东北话) 英语 方言", "25~30岁"],
+  ["longshange_v3", "龙陕哥 · 原味陕北男", "方言", 0, "男声 中文(陕西话) 英语 方言", "25~35岁；京/新"],
+  ["longanmin_v3", "龙安闽 · 清纯萝莉女", "方言", 0, "女声 中文(闽南话) 英语 方言", "18~25岁；京/新"],
   ["longfei_v3", "龙飞 · 热血磁性男", "配音有声", 0, "男声 中/英 配音有声", "诗词朗诵"],
   ["longyingxiao_v3", "龙应笑 · 清甜推销女", "客服教育", 0, "女声 中/英 客服教育", "电话销售；京/新"],
   ["longyingxun_v3", "龙应询 · 年轻青涩男", "客服教育", 0, "男声 中/英 客服教育", "客服；京/新"],
@@ -76,9 +74,6 @@ const flashDomestic = presetGroup(['中文', '英语'], [
   ["longshuo_v3", "龙硕 · 博才干练男", "新闻播报", 0, "男声 中/英 新闻播报 配音有声", "新闻播报"],
   ["longshu_v3", "龙书 · 沉稳青年男", "新闻播报", 0, "男声 中/英 新闻播报 配音有声", "新闻播报"],
   ["loongbella_v3", "Bella3.0 · 精准干练女", "新闻播报", 1, "女声 中/英 新闻播报 配音有声", "新闻播报"],
-]);
-
-const flashEnglish = presetGroup(['英语'], [
   ["loongabby_v3", "Abby · 美式英语女声", "英语", 0, "女声 英语(美国) 英语 通用 出海营销", "出海营销外语（不支持 SSML/Instruct/时间戳）"],
   ["loongandy_v3", "Andy · 美式英语男声", "英语", 0, "男声 英语(美国) 英语 通用 出海营销", "出海营销外语（不支持 SSML/Instruct/时间戳）；京/新"],
   ["loongannie_v3", "Annie · 美式英语女声", "英语", 0, "女声 英语(美国) 英语 通用 出海营销", "出海营销外语（不支持 SSML/Instruct/时间戳）"],
@@ -93,37 +88,24 @@ const flashEnglish = presetGroup(['英语'], [
   ["loongeric_v3", "Eric · 英式英语男声", "英语", 0, "男声 英语(英国) 英语 通用 出海营销", "出海营销外语（不支持 SSML/Instruct/时间戳）"],
   ["loongluna_v3", "Luna · 英式英语女声", "英语", 0, "女声 英语(英国) 英语 通用 出海营销", "出海营销外语（不支持 SSML/Instruct/时间戳）"],
   ["loongluca_v3", "Luca · 英式英语男声", "英语", 0, "男声 英语(英国) 英语 通用 出海营销", "出海营销外语（不支持 SSML/Instruct/时间戳）"],
-]);
-
-const flashJapanese = presetGroup(['日语'], [
   ["loongriko_v3", "Riko · 日语女声", "日语", 0, "女声 日语 通用 出海营销", "出海营销外语（不支持 SSML/Instruct/时间戳）"],
   ["loongtomoka_v3", "Tomoka · 日语女声", "日语", 0, "女声 日语 通用 出海营销", "出海营销外语（不支持 SSML/Instruct/时间戳）"],
   ["loongtomoya_v3", "Tomoya · 日语男声", "日语", 0, "男声 日语 通用 出海营销", "出海营销外语（不支持 SSML/Instruct/时间戳）"],
   ["loongyuuna_v3", "Yuuna · 日语女声", "日语", 0, "女声 日语 通用 出海营销", "出海营销外语（不支持 SSML/Instruct/时间戳）"],
   ["loongyuuma_v3", "Yuuma · 日语男声", "日语", 0, "男声 日语 通用 出海营销", "出海营销外语（不支持 SSML/Instruct/时间戳）"],
-]);
-
-const flashKorean = presetGroup(['韩语'], [
   ["loongkyong_v3", "Kyong · 韩语女声", "韩语", 0, "女声 韩语 通用 出海营销", "出海营销外语（不支持 SSML/Instruct/时间戳）"],
   ["loongjihun_v3", "Jihun · 韩语男声", "韩语", 0, "男声 韩语 通用 出海营销", "出海营销外语（不支持 SSML/Instruct/时间戳）"],
-]);
-
-const flashIndonesian = presetGroup(['印尼语'], [
   ["loongindah_v3", "Indah · 印尼语女声", "多语种", 0, "女声 印尼语 多语种 通用 出海营销", "出海营销外语（不支持 SSML/Instruct/时间戳）；京/新"],
-]);
-
-const DASHSCOPE_COSY_V3_FLASH_VOICES = [
-  ...flashDomestic, ...flashEnglish, ...flashJapanese, ...flashKorean, ...flashIndonesian,
 ];
 
-const v2Domestic = presetGroup(['中文', '英语'], [
+const DASHSCOPE_COSY_V2_VOICES = [
   ["longyingxiao", "龙应笑 · 清甜推销女", "角色", 0, "女声 中/英 角色 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
   ["longjiqi", "龙机器 · 呆萌机器人", "角色", 0, "中性 中/英 角色 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
   ["longhouge", "龙猴哥 · 经典猴哥", "角色", 0, "男声 中/英 角色 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
   ["longjixin", "龙机心 · 电销/短视频女声", "角色", 0, "女声 中/英 角色 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
-  ["longanyue", "龙安粤 · 欢脱粤语男", "方言", 0, "男声 粤语/英 方言 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）", '', ['粤语', '英语']],
-  ["longshange", "龙陕哥 · 原味陕北男", "方言", 0, "男声 陕西话/英 方言 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）", '', ['陕西话', '英语']],
-  ["longanmin", "龙安闽 · 清纯萝莉女", "方言", 0, "女声 闽南话/英 方言 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）", '', ['闽南话', '英语']],
+  ["longanyue", "龙安粤 · 欢脱粤语男", "方言", 0, "男声 中文(粤语) 英语 方言 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
+  ["longshange", "龙陕哥 · 原味陕北男", "方言", 0, "男声 中文(陕西话) 英语 方言 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
+  ["longanmin", "龙安闽 · 清纯萝莉女", "方言", 0, "女声 中文(闽南话) 英语 方言 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
   ["longdaiyu", "龙黛玉 · 娇率才女音", "角色", 0, "女声 中/英 角色 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
   ["longgaoseng", "龙高僧 · 沉稳诵读男声", "角色", 0, "男声 中/英 角色 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
   ["longanli", "龙安莉 · 利落从容女", "通用", 1, "女声 中/英 通用 语音助手", "CosyVoice V2 · 语音助手（仅北京地域，不支持 Instruct）"],
@@ -189,9 +171,9 @@ const v2Domestic = presetGroup(['中文', '英语'], [
   ["longling_v2", "龙铃 · 稚气呆板女", "角色", 0, "女声 中/英 角色 童声", "CosyVoice V2 · 童声（仅北京地域，不支持 Instruct）"],
   ["longke_v2", "龙可 · 可爱童声女", "角色", 0, "女声 中/英 角色 童声", "CosyVoice V2 · 童声（仅北京地域，不支持 Instruct）"],
   ["longxian_v2", "龙仙 · 豪放可爱女", "角色", 0, "女声 中/英 角色 童声", "CosyVoice V2 · 童声（仅北京地域，不支持 Instruct）"],
-  ["longlaotie_v2", "龙老铁 · 东北直率男", "方言", 1, "男声 东北话/英 方言", "CosyVoice V2 · 方言（仅北京地域，不支持 Instruct）", '', ['东北话', '英语']],
-  ["longjiayi_v2", "龙嘉怡 · 知性粤语女", "方言", 0, "女声 粤语/英 方言", "CosyVoice V2 · 方言（仅北京地域，不支持 Instruct）", '', ['粤语', '英语']],
-  ["longtao_v2", "龙桃 · 粤语女声", "方言", 0, "女声 粤语/英 方言", "CosyVoice V2 · 方言（仅北京地域，不支持 Instruct）", '', ['粤语', '英语']],
+  ["longlaotie_v2", "龙老铁 · 东北直率男", "方言", 1, "男声 中文(东北话) 英语 方言", "CosyVoice V2 · 方言（仅北京地域，不支持 Instruct）"],
+  ["longjiayi_v2", "龙嘉怡 · 知性粤语女", "方言", 0, "女声 中文(粤语) 英语 方言", "CosyVoice V2 · 方言（仅北京地域，不支持 Instruct）"],
+  ["longtao_v2", "龙桃 · 粤语女声", "方言", 0, "女声 中文(粤语) 英语 方言", "CosyVoice V2 · 方言（仅北京地域，不支持 Instruct）"],
   ["longfei_v2", "龙飞 · 热血磁性男", "新闻播报", 0, "男声 中/英 新闻播报 诗词/新闻", "CosyVoice V2 · 诗词/新闻（仅北京地域，不支持 Instruct）"],
   ["libai_v2", "李白 · 诗词朗诵男声", "新闻播报", 0, "男声 中/英 新闻播报 诗词/新闻", "CosyVoice V2 · 诗词/新闻（仅北京地域，不支持 Instruct）"],
   ["longjin_v2", "龙津 · 诗词/新闻男声", "新闻播报", 0, "男声 中/英 新闻播报 诗词/新闻", "CosyVoice V2 · 诗词/新闻（仅北京地域，不支持 Instruct）"],
@@ -201,21 +183,12 @@ const v2Domestic = presetGroup(['中文', '英语'], [
   ["longxiaobai_v2", "龙小白 · 清晰播报女声", "新闻播报", 0, "女声 中/英 新闻播报 诗词/新闻", "CosyVoice V2 · 诗词/新闻（仅北京地域，不支持 Instruct）"],
   ["longjing_v2", "龙婧 · 干练播报女声", "新闻播报", 0, "女声 中/英 新闻播报 诗词/新闻", "CosyVoice V2 · 诗词/新闻（仅北京地域，不支持 Instruct）"],
   ["loongstella_v2", "Stella 2.0 · 新闻播报女声", "新闻播报", 0, "女声 中/英 新闻播报 诗词/新闻", "CosyVoice V2 · 诗词/新闻（仅北京地域，不支持 Instruct）"],
-]);
-
-const v2Japanese = presetGroup(['日语'], [
   ["loongyuuna_v2", "Yuuna · 日语女声", "日语", 0, "女声 日语 通用 出海营销", "CosyVoice V2 出海营销（仅北京地域，不支持 Instruct）"],
   ["loongyuuma_v2", "Yuuma · 日语男声", "日语", 0, "男声 日语 通用 出海营销", "CosyVoice V2 出海营销（仅北京地域，不支持 Instruct）"],
   ["loongtomoka_v2", "Tomoka · 日语女声", "日语", 0, "女声 日语 通用 出海营销", "CosyVoice V2 出海营销（仅北京地域，不支持 Instruct）"],
   ["loongtomoya_v2", "Tomoya · 日语男声", "日语", 0, "男声 日语 通用 出海营销", "CosyVoice V2 出海营销（仅北京地域，不支持 Instruct）"],
-]);
-
-const v2Korean = presetGroup(['韩语'], [
   ["loongjihun_v2", "Jihun · 韩语男声", "韩语", 0, "男声 韩语 通用 出海营销", "CosyVoice V2 出海营销（仅北京地域，不支持 Instruct）"],
   ["loongkyong_v2", "Kyong · 韩语女声", "韩语", 0, "女声 韩语 通用 出海营销", "CosyVoice V2 出海营销（仅北京地域，不支持 Instruct）"],
-]);
-
-const v2English = presetGroup(['英语'], [
   ["loongeva_v2", "Eva · 英式英语女声", "英语", 0, "女声 英语(英国) 英语 通用 出海营销", "CosyVoice V2 出海营销（仅北京地域，不支持 Instruct）"],
   ["loongbrian_v2", "Brian · 英式英语男声", "英语", 0, "男声 英语(英国) 英语 通用 出海营销", "CosyVoice V2 出海营销（仅北京地域，不支持 Instruct）"],
   ["loongluna_v2", "Luna · 英式英语女声", "英语", 0, "女声 英语(英国) 英语 通用 出海营销", "CosyVoice V2 出海营销（仅北京地域，不支持 Instruct）"],
@@ -232,15 +205,9 @@ const v2English = presetGroup(['英语'], [
   ["loongcally_v2", "Cally · 美式英语女声", "英语", 0, "女声 英语(美国) 英语 通用 出海营销", "CosyVoice V2 出海营销（仅北京地域，不支持 Instruct）"],
   ["loongdavid_v2", "David · 美式英语男声", "英语", 0, "男声 英语(美国) 英语 通用 出海营销", "CosyVoice V2 出海营销（仅北京地域，不支持 Instruct）"],
   ["loongdonna_v2", "Donna · 美式英语女声", "英语", 0, "女声 英语(美国) 英语 通用 出海营销", "CosyVoice V2 出海营销（仅北京地域，不支持 Instruct）"],
-]);
+];
 
-const DASHSCOPE_COSY_V2_VOICES = [...v2Domestic, ...v2Japanese, ...v2Korean, ...v2English];
-
-const qwenLanguages = ['中文', '英语', '日语', '韩语', '法语', '德语', '俄语', '意大利语', '西班牙语', '葡萄牙语'];
-
-const qwenPrimary = first => [first, ...qwenLanguages.filter(language => language !== first)];
-
-const DASHSCOPE_QWEN3_VOICES = presetGroup(qwenLanguages, [
+const DASHSCOPE_QWEN3_VOICES = [
   ["Cherry", "芊悦 · 默认女声", "通用", 1, "女声 10语种 通用 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
   ["Nini", "邻家妹妹", "角色", 0, "女声 10语种 角色 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
   ["Serena", "苏瑶 · 通用女声", "通用", 1, "女声 10语种 通用 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
@@ -258,18 +225,18 @@ const DASHSCOPE_QWEN3_VOICES = presetGroup(qwenLanguages, [
   ["Maia", "四月", "通用", 0, "女声 10语种 通用 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
   ["Dolce", "多尔切(意)", "角色", 0, "男声 10语种 多语种 角色", "支持 10 语种（中英法德俄意西葡日韩）"],
   ["Kai", "凯", "通用", 0, "男声 10语种 通用 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
-  ["Sohee", "素熙(韩)", "韩语", 0, "女声 10语种 韩语 多语种", "支持 10 语种（中英法德俄意西葡日韩）", '', qwenPrimary('韩语')],
+  ["Sohee", "素熙(韩)", "韩语", 0, "女声 10语种 韩语 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
   ["Nofish", "不吃鱼", "角色", 0, "男声 10语种 角色 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
-  ["Ono Anna", "小野杏(日)", "日语", 0, "女声 10语种 日语 多语种", "支持 10 语种（中英法德俄意西葡日韩）；注意 ID 含内部空格", '', qwenPrimary('日语')],
+  ["Ono Anna", "小野杏(日)", "日语", 0, "女声 10语种 日语 多语种", "支持 10 语种（中英法德俄意西葡日韩）；注意 ID 含内部空格"],
   ["Bella", "萌宝", "角色", 0, "女声 10语种 角色 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
   ["Lenn", "莱恩(德)", "角色", 0, "男声 10语种 多语种 角色", "支持 10 语种（中英法德俄意西葡日韩）"],
-  ["Jennifer", "詹妮弗", "英语", 0, "女声 10语种 英语 配音有声", "支持 10 语种（中英法德俄意西葡日韩）", '', qwenPrimary('英语')],
+  ["Jennifer", "詹妮弗", "英语", 0, "女声 10语种 英语 配音有声", "支持 10 语种（中英法德俄意西葡日韩）"],
   ["Emilien", "埃米尔安(法)", "角色", 0, "男声 10语种 多语种 角色", "支持 10 语种（中英法德俄意西葡日韩）"],
-  ["Ryan", "甜茶", "英语", 0, "男声 10语种 英语 配音有声", "支持 10 语种（中英法德俄意西葡日韩）", '', qwenPrimary('英语')],
+  ["Ryan", "甜茶", "英语", 0, "男声 10语种 英语 配音有声", "支持 10 语种（中英法德俄意西葡日韩）"],
   ["Andre", "安德雷", "通用", 0, "男声 10语种 通用 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
   ["Katerina", "卡捷琳娜", "角色", 0, "女声 10语种 角色 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
   ["Radio Gol", "拉迪奥·戈尔", "配音有声", 0, "男声 10语种 配音有声 多语种", "支持 10 语种（中英法德俄意西葡日韩）；注意 ID 含内部空格"],
-  ["Aiden", "艾登", "英语", 0, "男声 10语种 英语 多语种", "支持 10 语种（中英法德俄意西葡日韩）", '', qwenPrimary('英语')],
+  ["Aiden", "艾登", "英语", 0, "男声 10语种 英语 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
   ["Jada", "上海-阿珍", "方言", 0, "女声 10语种 方言 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
   ["Eldric Sage", "沧明子", "配音有声", 0, "男声 10语种 角色 配音有声", "支持 10 语种（中英法德俄意西葡日韩）；注意 ID 含内部空格"],
   ["Dylan", "北京-晓东", "方言", 0, "男声 10语种 方言 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
@@ -286,13 +253,30 @@ const DASHSCOPE_QWEN3_VOICES = presetGroup(qwenLanguages, [
   ["Neil", "阿闻", "配音有声", 0, "男声 10语种 通用 配音有声", "支持 10 语种（中英法德俄意西葡日韩）"],
   ["Eric", "四川-程川", "方言", 0, "男声 10语种 方言 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
   ["Elias", "墨讲师", "客服教育", 0, "女声 10语种 客服教育 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
-  ["Rocky", "粤语-阿强", "方言", 0, "男声 10语种 方言 多语种", "支持 10 语种（中英法德俄意西葡日韩）", '', qwenPrimary('粤语')],
+  ["Rocky", "粤语-阿强", "方言", 0, "男声 10语种 方言 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
   ["Arthur", "徐大爷", "配音有声", 0, "男声 10语种 角色 配音有声", "支持 10 语种（中英法德俄意西葡日韩）"],
-  ["Kiki", "粤语-阿清", "方言", 0, "女声 10语种 方言 多语种", "支持 10 语种（中英法德俄意西葡日韩）", '', qwenPrimary('粤语')],
-]);
+  ["Kiki", "粤语-阿清", "方言", 0, "女声 10语种 方言 多语种", "支持 10 语种（中英法德俄意西葡日韩）"],
+];
 
-const DASHSCOPE_QWEN_AUDIO_VOICES = presetGroup(['中文', '英语'], [
-  ["longanhuan_v3.1", "龙安欢 v3.1 · 官方音色", "通用", 1, "女声 中/英 通用", "Qwen-Audio-TTS 官方音色"],
-]);
+const DASHSCOPE_QWEN_AUDIO_VOICES = [
+  ["longanhuan_v3.1", "龙安欢 v3.1 · 官方音色", "通用", 1, "女声 通用", "Qwen-Audio-TTS 官方音色"],
+];
+
+// The two Cantonese entries list 中文（粤语） plus the same nine foreign languages.
+const qwen3Languages = ['zh', 'en', 'ja', 'ko', 'fr', 'de', 'ru', 'it', 'es', 'pt'];
+// The 3.1 multilingual example lists this voice for both models. Only Flash
+// explicitly lists 广东话 for it in the system voice table.
+const longanhuan31Languages = ['zh', 'en', 'ja', 'ko', 'fr', 'de', 'ru', 'es', 'ar', 'th', 'vi', 'id', 'ms', 'tl', 'it', 'pt'];
+
+export function dashscopeLanguages(lowModel, voice) {
+  if (!lowModel.startsWith('qwen')) return undefined;
+  if (/^qwen3-tts(?:-flash(?:-realtime)?)?$/.test(lowModel))
+    return voice === 'Kiki' || voice === 'Rocky' ? ['zh', 'yue', ...qwen3Languages.slice(1)] : qwen3Languages;
+  if (voice === 'longanhuan_v3.1') {
+    if (lowModel === 'qwen-audio-3.1-tts-flash') return [...longanhuan31Languages, 'yue'];
+    if (lowModel === 'qwen-audio-3.1-tts-plus') return longanhuan31Languages;
+  }
+  return [];
+}
 
 export { DASHSCOPE_COSY_V3_PLUS_VOICES, DASHSCOPE_COSY_V3_FLASH_VOICES, DASHSCOPE_COSY_V2_VOICES, DASHSCOPE_QWEN3_VOICES, DASHSCOPE_QWEN_AUDIO_VOICES };
