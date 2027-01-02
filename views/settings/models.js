@@ -271,7 +271,7 @@ const CTTS_PRESETS = {
     name: 'Fish Audio 官方',
     protocol: 'fish_audio',
     base_url: 'https://api.fish.audio',
-    model: 's1',
+    model: 's3-pro',
   },
   siliconflow: {
     name: '硅基流动 CosyVoice2',
@@ -313,7 +313,7 @@ const CTTS_PRESETS = {
     name: 'OpenAI 官方 TTS',
     protocol: 'openai',
     base_url: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini-tts',
+    model: 'gpt-realtime-2.1-mini',
   },
   elevenlabs: {
     name: 'ElevenLabs 官方',
@@ -349,7 +349,7 @@ const CTTS_PRESETS = {
     name: '自定义中转兼容',
     protocol: 'fish_audio',
     base_url: 'https://',
-    model: 's1',
+    model: 's3-pro',
   },
 };
 function connectionName(m) {

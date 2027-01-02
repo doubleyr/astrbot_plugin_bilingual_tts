@@ -52,6 +52,7 @@ def load_audio():
 speech, network, preview, providers, runtime, cloning = load_audio()
 MODEL = {"id": "voice", "protocol": "openai", "base_url": "https://example.invalid", "api_key": "secret"}
 MP3 = b"\xff\xfb\x90\x64" + bytes(413)
+REALTIME = dict(MODEL, model="gpt-realtime-2.1-mini")
 PCM = b"\x01\x00\x02\x00"
 WAV = providers.common.pcm16_to_wav_bytes(PCM)
 # Short, decodable 24 kHz silent recordings from FFmpeg anullsrc. Keep
@@ -105,6 +106,137 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(
             patch.object(preview, "error_response", lambda msg, status_code: (msg, status_code))
         )
+
+    def _realtime_socket(self, *events):
+        ws = MagicMock()
+        ws.send_json, ws.send_str, ws.close = AsyncMock(), AsyncMock(), AsyncMock()
+        ws.__aiter__.return_value = [NS(data=json.dumps(item)) for item in events]
+        session = NS(ws_connect=AsyncMock(return_value=ws))
+        self.enterContext(patch.object(self.http, "get_http_session", return_value=session))
+        return ws, session.ws_connect
+
+    async def test_realtime_submits_one_script_and_returns_complete_wav(self):
+        ready = {"type": "session.updated"}
+        ws, connect = self._realtime_socket(
+            {"type": "session.created"}, ready, ready,
+            *({"type": "response.output_audio.delta", "delta": base64.b64encode(part).decode()}
+              for part in (PCM[:2], PCM[2:])),
+            {"type": "response.done", "response": {"status": "completed"}},
+        )
+        cfg = dict(REALTIME, base_url="https://relay.invalid/openai", proxy="http://proxy.invalid:1234",
+                   voice_id="voice_custom", speed=1.9)
+        script = "请照读这句话？"
+        # A peer that never acknowledges close must not discard a completed response.
+        ws.close.side_effect = asyncio.Event().wait
+        self.assertEqual(await self.syn.render_audio(cfg, script, total_timeout=0.1), (WAV, "wav"))
+        connect.assert_awaited_once()
+        self.assertEqual(connect.await_args.args, ("https://relay.invalid/openai/v1/realtime?model=gpt-realtime-2.1-mini",))
+        self.assertEqual(connect.await_args.kwargs["proxy"], cfg["proxy"])
+        headers = connect.await_args.kwargs["headers"]
+        self.assertEqual(headers["Authorization"], "Bearer secret")
+        self.assertNotIn("Content-Type", headers)
+        ws.send_json.assert_awaited_once()
+        update = ws.send_json.await_args.args[0]
+        self.assertEqual(update["type"], "session.update")
+        self.assertEqual(update["session"]["audio"]["output"], {
+            "format": {"type": "audio/pcm", "rate": 24000}, "speed": 1.5, "voice": {"id": "voice_custom"},
+        })
+        ws.send_str.assert_awaited_once()
+        event = json.loads(ws.send_str.await_args.args[0])
+        self.assertEqual(event["type"], "response.create")
+        self.assertNotIn(script, event["response"]["instructions"])
+        self.assertEqual(event["response"]["input"][0]["content"], [{"type": "input_text", "text": script}])
+        ws.close.assert_awaited_once()
+
+    async def test_realtime_never_delivers_partial_audio_or_retries(self):
+        chunk = {"type": "response.output_audio.delta", "delta": base64.b64encode(PCM).decode()}
+        done = {"type": "response.done", "response": {"status": "completed"}}
+        for events in (
+            [chunk], [done], [chunk, dict(done, response={"status": "incomplete"})],
+            [chunk, dict(done, response={"status": "completed", "audio": {"output": {"format": "mp3"}}})],
+            [dict(chunk, delta="%%%")], [chunk, {"type": "error", "error": {"message": "secret"}}],
+        ):
+            with self.subTest(events=events):
+                ws, connect = self._realtime_socket({"type": "session.updated"}, *events)
+                with self.assertRaises(RuntimeError) as caught:
+                    await self.syn.render_audio(REALTIME, "你好")
+                self.assertNotIn("secret", str(caught.exception))
+                connect.assert_awaited_once()
+                ws.send_str.assert_awaited_once()
+                ws.close.assert_awaited_once()
+
+    async def test_realtime_rechecks_access_before_handshake_and_before_text(self):
+        started, release, _, sent = self._hold_connection()
+        revoked = False
+
+        async def check():
+            if revoked:
+                raise RuntimeError("权限已变更")
+
+        task = asyncio.create_task(self.syn.render_audio(REALTIME, "你好", check_service=check))
+        await asyncio.wait_for(started.wait(), 1)
+        revoked = True
+        release.set()
+        with self.assertRaisesRegex(RuntimeError, "权限已变更"):
+            await task
+        self.assertEqual(sent, b"")
+        ws, _ = self._realtime_socket({"type": "session.updated"})
+        revoked = False
+
+        async def revoke(_):
+            nonlocal revoked
+            revoked = True
+
+        ws.send_json.side_effect = revoke
+        with self.assertRaisesRegex(RuntimeError, "权限已变更"):
+            await self.syn.render_audio(REALTIME, "你好", check_service=check)
+        ws.send_str.assert_not_awaited()
+        ws.close.assert_awaited_once()
+
+    async def test_realtime_timeout_and_redirect_do_not_resubmit(self):
+        ws, connect = self._realtime_socket({"type": "session.updated"})
+
+        async def stall(_):
+            await asyncio.Event().wait()
+
+        ws.send_str.side_effect = stall
+        with self.assertRaises(TimeoutError):
+            await self.syn.render_audio(REALTIME, "你好", total_timeout=0.05)
+        connect.assert_awaited_once()
+        ws.send_str.assert_awaited_once()
+        ws.close.assert_awaited_once()
+        response = NS(status=302, close=MagicMock())
+
+        async def redirect(*args, **kwargs):
+            await network._reject_socket_redirect(None, None, NS(response=response))
+
+        connect.side_effect = redirect
+        with self.assertRaisesRegex(network.HTTPStatusError, "HTTP 302"):
+            await self.syn.render_audio(REALTIME, "你好")
+        response.close.assert_called_once()
+        self.assertEqual(connect.await_count, 2)
+        self.assertIsNone(network._handshake.get())
+
+    def test_openai_and_fish_model_compatibility(self):
+        prepare = self.syn._prepare_custom_tts_request
+        for voice in ("fable", "nova", "onyx"):
+            with self.assertRaisesRegex(ValueError, "Realtime"):
+                prepare(dict(REALTIME, voice_id=voice), "你好")
+            req = prepare(dict(MODEL, model="tts-1", voice_id=voice), "你好")
+            self.assertEqual(json.loads(req.encoded.payload)["voice"], voice)
+            self.assertEqual(req.request.endpoint, "https://example.invalid/v1/audio/speech")
+        cfg = self._host()
+        cfg.pop("model")
+        host = self.catalog.connected_provider("A")
+        self.assertEqual(self.catalog.provider_model_name(host), "gpt-4o-mini-tts")
+        override = self.catalog.connection_request(host, {"model_id": REALTIME["model"]})
+        self.assertEqual(prepare(override, "你好").encoded.url, "wss://example.invalid/v1/realtime?model=gpt-realtime-2.1-mini")
+        for model in ("s1", "s3-pro", "s3-pro-free", "s2.1-pro-free"):
+            req = prepare(dict(MODEL, protocol="fish_audio", model=model, speed=1.3, volume=4), "你好")
+            self.assertEqual(req.headers["model"], model)
+            self.assertEqual(json.loads(req.encoded.payload)["prosody"], {
+                "speed": 1 if model.endswith("-free") else 1.3, "volume": 0 if model.endswith("-free") else 4,
+            })
 
     def test_cosyvoice_profile_and_encoder_agree_without_rewriting_ids(self):
         canonical = "FunAudioLLM/CosyVoice2-0.5B"

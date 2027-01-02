@@ -57,6 +57,10 @@ def saved_audio_options(protocol, profile, opts):
     try:
         return audio_options(profile, opts)
     except ValueError:
+        if protocol == "openai" and profile.get("realtime"):
+            # A voice saved on Speech may prefer MP3, Opus or FLAC.
+            audio_options(effective_profile(protocol), opts)
+            return audio_options(profile, {})
         if protocol != "dashscope":
             raise
         # CosyVoice and Qwen multimodal have disjoint sample-rate profiles.

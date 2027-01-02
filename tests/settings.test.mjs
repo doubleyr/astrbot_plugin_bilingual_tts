@@ -191,6 +191,26 @@ test('preview examples follow the plan until the user edits the preview text or 
   assert.equal(draft.language, '英语');
 });
 
+test('new OpenAI and Fish presets use current models while legacy catalogs remain selectable', () => {
+  assert.equal(CTTS_PRESETS.fish.model, 's3-pro');
+  assert.equal(CTTS_PRESETS.relay.model, 's3-pro');
+  assert.equal(CTTS_PRESETS.openai.model, 'gpt-realtime-2.1-mini');
+  const voices = model => builtinVoicesFor('openai', model).map(row => row.voice);
+  const realtime = voices(CTTS_PRESETS.openai.model);
+  assert.deepEqual(realtime.sort(), ['alloy', 'ash', 'ballad', 'cedar', 'coral', 'echo', 'marin', 'sage', 'shimmer', 'verse']);
+  assert.deepEqual(voices('gpt-4o-mini-tts').filter(id => !realtime.includes(id)), ['fable', 'nova', 'onyx']);
+  assert.equal(voices('tts-1').length, 9);
+  assert.deepEqual(voices(''), voices('tts-1'));
+});
+
+test('retired Fish Speech presets stay off the mainland SiliconFlow endpoint', () => {
+  const model = 'fishaudio/fish-speech-1.5';
+  assert.equal(builtinVoicesFor('openai', model, CTTS_PRESETS.siliconflow.base_url).length, 0);
+  assert.equal(builtinVoicesFor('openai', model, 'https://api.siliconflow.com/v1').length, 8);
+  const { protocol, model: cosy, base_url } = CTTS_PRESETS.siliconflow;
+  assert.equal(builtinVoicesFor(protocol, cosy, base_url).length, 8);
+});
+
 test('voice search uses the catalog of the selected service, model and region', () => {
   for (const [protocol, model, url] of [
     ['edge_tts', 'edge-tts'], ['stepfun', 'stepaudio-3-tts'],

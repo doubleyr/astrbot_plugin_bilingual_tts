@@ -121,6 +121,40 @@ test('editor suggestions are scoped to the service and require an explicit selec
   assert.deepEqual(await page.evaluate(() => calls), []);
 });
 
+test('Realtime limits the displayed and previewed speed without replacing the saved preference on rename', async t => {
+  const page = await openSettings(t, (config, { saveResult, wav }) => ({
+    apiPost: async (path, body) => {
+      calls.push({ path, body: structuredClone(body) });
+      if (path === 'tts/preview') return { mime: 'audio/wav', audio_base64: wav() };
+      if (path === 'config/save') return saveResult();
+      throw Error(path);
+    },
+  }), false, data => {
+    data.config.custom_tts_models[0].model = 'gpt-realtime-2.1-mini';
+    data.audio_overrides.push({ protocol: 'openai', pattern: '^gpt-realtime', values: { formats: ['wav'], speed_max: 1.5 } });
+    Object.assign(data.routing.voice_presets[0], { voice_id: 'alloy', speed: 1.8 });
+  });
+  await page.click('[data-page=studio]');
+  assert.match(await page.innerText('.tone-row .row-caption'), /1\.5×/);
+  assert.match(await page.innerText('#toneDetail .voice-values'), /1\.5×/);
+  assert.equal(await page.inputValue('#listen-speed'), '1.5');
+  await page.click('#toneDetail [data-op=edit]');
+  assert.equal(await page.inputValue('#speed'), '1.5');
+  assert.ok(await page.isDisabled('#saveVoice'));
+  await page.click('#play');
+  await page.waitForSelector('#download[href]');
+  await page.fill('#voice-name', '改名');
+  await page.click('#saveVoice');
+  await page.waitForSelector('#sync[data-state=saved]', { state: 'attached' });
+  await page.click('#toneDetail [data-op=edit]');
+  await page.fill('#speed', '1.25');
+  await page.click('#saveVoice');
+  await page.waitForFunction(() => calls.length === 3);
+  assert.deepEqual(await page.evaluate(() => calls.map(({ path, body }) =>
+    [path, body.voice_options?.speed ?? body.voice_presets[0].speed])),
+    [['tts/preview', 1.5], ['config/save', 1.8], ['config/save', 1.25]]);
+});
+
 test('tuning defaults sit at the midpoint while pointer and keyboard keep the real units', async t => {
   const page = await editor(t, data => {
     Object.assign(data.audio_profiles.fish_audio, { speed_min: 0.7, speed_max: 1.2, volume_max: 6 });

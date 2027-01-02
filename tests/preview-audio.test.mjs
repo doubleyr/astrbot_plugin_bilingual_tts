@@ -258,6 +258,31 @@ test('cloud IDs survive hosted key rotation while cached takes still use the liv
   assert.equal(row.takes.length, 2);
 });
 
+test('Realtime hosted previews use the live speed range and restore an untouched preference after a model change', async () => {
+  const realtime = 'gpt-realtime-2.1-mini';
+  const provider = { id: 'host', protocol: 'openai', model: 'tts-1' };
+  const saved = { id: 'one', tts_provider_id: 'host', speed: 1.8 };
+  loadState({ providers: [provider], models: [], hostModels: new Map(), voices: [saved],
+    audioProfiles: { openai: { formats: ['mp3'], rates: [0], speed: true } },
+    audioOverrides: [{ protocol: 'openai', pattern: /^gpt-realtime/, values: { formats: ['wav'], speed_max: 1.5 } }],
+  });
+  let live = realtime;
+  bridge.apiGet = async () => ({ tts_providers: [{ ...provider, model: live }] });
+  const speeds = [];
+  bridge.apiPost = async (_, body) => {
+    speeds.push(body.voice_options.speed);
+    return { audio_base64: 'YQ==' };
+  };
+  const play = speed => requestPreview({ ...saved, speed }, { text: '试听' }, { valid });
+  assert.match((await play(1.8)).summary, /1\.5×/);
+  provider.model = realtime;
+  live = 'tts-1';
+  assert.match((await play(1.5)).summary, /1\.8×/);
+  await play(1.2);
+  assert.deepEqual(speeds, [1.5, 1.8, 1.2]);
+  assert.equal(saved.speed, 1.8);
+});
+
 test('live hosted playback restores preferred tuning and respects explicit model choices', async () => {
   const provider = { id: 'host', protocol: 'dashscope', model: 'qwen3-tts-flash' };
   const saved = { id: 'one', tts_provider_id: 'host', format: 'opus', sample_rate: 24000, speed: 1.6, volume: 7 };

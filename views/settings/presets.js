@@ -198,6 +198,8 @@ function builtinRows(proto, model, baseUrl) {
   } else if (proto === 'openai') {
     if (lowModel === COSYVOICE_MODEL.toLowerCase()) rows = SILICONFLOW_COSY_VOICES;
     else if (model === FISH_SPEECH_SF_MODEL) {
+      // SiliconFlow retired Fish Speech on its mainland API in March 2025.
+      if (/^https?:\/\/api\.siliconflow\.cn(?:[:/]|$)/.test(lowUrl)) return [];
       rows = SILICONFLOW_COSY_VOICES.map((row) => [
         row[0].replace(COSYVOICE_MODEL + ':', FISH_SPEECH_SF_MODEL + ':'),
         row[1],
@@ -206,8 +208,8 @@ function builtinRows(proto, model, baseUrl) {
         row[4],
         row[5],
       ]);
-    } else if (lowModel.startsWith('tts-1')) rows = filterScoped(OPENAI_ALL_VOICES, 'tts1');
-    else if (lowModel.startsWith('gpt-realtime')) rows = filterScoped(OPENAI_ALL_VOICES, 'rt');
+    } else if (!lowModel || lowModel.startsWith('tts-1')) rows = filterScoped(OPENAI_ALL_VOICES, 'tts1');
+    else if (/^gpt-realtime(?:-|$)/.test(lowModel)) rows = filterScoped(OPENAI_ALL_VOICES, 'rt');
     else rows = filterScoped(OPENAI_ALL_VOICES, '4o');
   } else if (proto === 'dashscope') {
     if (lowModel.startsWith('qwen-audio')) rows = DASHSCOPE_QWEN_AUDIO_VOICES;

@@ -87,8 +87,8 @@ function openConnectionPicker({
   });
 }
 const knownModels = {
-  openai: ['gpt-4o-mini-tts', 'tts-1', 'tts-1-hd'],
-  fish_audio: ['s1', 's3-pro', 's2-pro', 'speech-1.5'],
+  openai: [CTTS_PRESETS.openai.model, 'gpt-4o-mini-tts', 'tts-1', 'tts-1-hd'],
+  fish_audio: [CTTS_PRESETS.fish.model, 's3-pro-free', 'drama-3', 's2.1-pro', 's2-pro'],
   minimax: ['speech-2.8-hd', 'speech-2.8-turbo', 'speech-02-hd', 'speech-02-turbo'],
   mimo: ['mimo-v2.5-tts', 'mimo-v2.5-tts-voicedesign'],
   elevenlabs: ['eleven_multilingual_v2', 'eleven_flash_v2_5', 'eleven_v3', 'eleven_v4', 'eleven_v4_turbo'],
@@ -133,7 +133,7 @@ const protocolHints = {
 };
 const presetOptionLabels = {
   edge_tts: 'Edge TTS（免费免 Key · 推荐）',
-  fish: 'Fish Audio 官方（免费额度高 · 支持转发）',
+  fish: 'Fish Audio 官方（支持转发）',
   siliconflow: '硅基流动 CosyVoice2（国内直连）',
   minimax: 'MiniMax T2A v2（国内直连）',
   dashscope: '阿里云百炼 DashScope（国内直连）',
@@ -255,11 +255,31 @@ function modelFields(value = '') {
   return `<div class="field" id="modelField"><label for="catalog">语音模型</label>
   <div class="select-wrap"><select id="catalog"></select>${icon('down')}</div>
   <input id="modelId" aria-label="自定义模型 ID" maxlength="120" placeholder="输入模型 ID" value="${esc(value)}">
-  </div><small id="probeStatus" role="status">${probeHint}</small>`;
+  </div><small id="modelNotice" hidden></small><small id="probeStatus" role="status">${probeHint}</small>`;
 }
-function bindCatalog(protocol, request) {
+function bindCatalog(protocol, request, selected = () => $('#modelId').value.trim()) {
   const picker = $('#catalog'),
     input = $('#modelId');
+  function modelNotice() {
+    const notice = $('#modelNotice');
+    const model = selected();
+    let message = '';
+    if (protocol() === 'openai') {
+      if (/^gpt-realtime(?:-|$)/i.test(model))
+        message = 'Realtime 需支持 WebSocket，输出 24 kHz WAV，语速最高 1.5 倍。朗读可能改词。原用 fable、nova、onyx 的声音需另选音色。';
+      else if (/^fishaudio\/fish-speech-1\.[45]$/i.test(model))
+        message = '硅基流动中国站已下线此模型，请改用 CosyVoice2 并重新选择音色。国际站请以当地目录为准。';
+      else if (!model || /^(tts-1(-hd)?|gpt-4o-mini-tts(-2025-(03-20|12-15))?)$/.test(model))
+        message = 'OpenAI 官方计划于 2027 年 1 月 6 日停用此模型，可改用 ' + CTTS_PRESETS.openai.model + '。兼容服务请以服务商为准。';
+    } else if (protocol() === 'fish_audio') {
+      if (model === 's1') message = 'Fish Audio 官方已将 s1 请求转至 s3-pro，旧情绪标记需改用方括号。';
+      else if (model === 's3-pro-free' || model === 's2.1-pro-free') message = '免费开发版固定语速和音量。';
+      else if (!model || model === 's3-pro' || model === 'speech-1.5')
+        message = 'Fish Audio 官方默认按 S3 Pro 计费，免费开发版请选择 s3-pro-free。';
+    }
+    notice.textContent = message;
+    notice.hidden = !message;
+  }
   function fill(ids = []) {
     const choices = [...new Set([...ids, ...(knownModels[protocol()] || [])])];
     const custom = !choices.includes(input.value);
@@ -268,10 +288,14 @@ function bindCatalog(protocol, request) {
         .map((id, n) => opt(id, id + (ids.length && n >= ids.length ? '（预设）' : ''), id === input.value))
         .join('') + opt('', '手动输入模型 ID', custom);
     input.hidden = !custom;
+    modelNotice();
   }
+  input.oninput = modelNotice;
+  $('#followHost')?.addEventListener('change', modelNotice);
   picker.onchange = () => {
     input.hidden = !!picker.value;
     input.value = picker.value;
+    modelNotice();
     if (!input.hidden) input.focus();
   };
   const reset = bindProbe($('#ping'), $('#probeStatus'), () => {
@@ -343,7 +367,8 @@ function editHost(host, v, back) {
   follow.onchange();
   bindCatalog(
     () => host.protocol,
-    () => ({ tts_provider_id: host.id, model_id: selected() })
+    () => ({ tts_provider_id: host.id, model_id: selected() }),
+    selected
   );
   dialog.querySelector('[data-a=ok]').onclick = () => {
     const value = selected();

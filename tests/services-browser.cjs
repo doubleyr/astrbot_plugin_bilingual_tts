@@ -157,6 +157,29 @@ test('a direct model change keeps tuning through an unrelated voice edit and res
   assert.deepEqual(await page.evaluate(() => calls.map(c => c.path)), Array(3).fill('config/save'));
 });
 
+test('model notices follow the current service and preserve saved Speech selections', async t => {
+  const page = await openManager(t, false, 375);
+  await page.click(direct + ' [data-edit]');
+  assert.equal(await page.inputValue('#catalog'), 'tts-1');
+  assert.match(await page.innerText('#modelNotice'), /2027 年 1 月 6 日/);
+  await page.click(cancel);
+  await page.click('#newService');
+  await page.selectOption('#preset', 'openai');
+  assert.equal(await page.inputValue('#catalog'), 'gpt-realtime-2.1-mini');
+  assert.match(await page.innerText('#modelNotice'), /WebSocket/);
+  await page.selectOption('#preset', 'fish');
+  assert.equal(await page.inputValue('#catalog'), 's3-pro');
+  assert.match(await page.innerText('#modelNotice'), /计费/);
+  await page.selectOption('#catalog', 's3-pro-free');
+  assert.match(await page.innerText('#modelNotice'), /固定语速和音量/);
+  await page.selectOption('#catalog', '');
+  await page.fill('#modelId', 's1');
+  assert.match(await page.innerText('#modelNotice'), /方括号/);
+  await page.selectOption('#preset', 'siliconflow');
+  assert.equal(await page.isVisible('#modelNotice'), false);
+  assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
 test('new service fields follow the provider and stale directory results cannot cross targets', async t => {
   const page = await openManager(t, false, 375);
   await page.click('#newService');

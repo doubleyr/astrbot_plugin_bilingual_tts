@@ -190,9 +190,9 @@ TTS =&gt; 语音合成
             <summary>海外服务与克隆要求</summary>
             <dl>
               <dt><a target="_blank" rel="noopener noreferrer" href="https://fish.audio">Fish Audio</a></dt>
-              <dd>社区音色，有免费额度。即时克隆用 10–30 秒录音，必填原文。</dd>
+              <dd>默认 <code>s3-pro</code>，免费开发版选 <code>s3-pro-free</code>。即时克隆用 10–30 秒录音，必填原文。</dd>
               <dt><a target="_blank" rel="noopener noreferrer" href="https://platform.openai.com">OpenAI</a></dt>
-              <dd><code>gpt-4o-mini-tts</code> 提供 13 个音色。云端创建的录音最长 60 秒，另需按<a target="_blank" rel="noopener noreferrer" href="https://developers.openai.com/api/docs/guides/custom-voices">官方指南</a>提供本人声明录音或 ID。</dd>
+              <dd><code>gpt-realtime-2.1-mini</code> 提供 10 个预置音色，使用 WebSocket。云端创建的录音最长 60 秒，另需按<a target="_blank" rel="noopener noreferrer" href="https://developers.openai.com/api/docs/guides/custom-voices">官方指南</a>提供本人声明录音或 ID。</dd>
               <dt><a target="_blank" rel="noopener noreferrer" href="https://elevenlabs.io">ElevenLabs</a></dt>
               <dd>使用 <code>xi-api-key</code>，有免费额度。云端创建需 Starter+ 订阅，建议录音 10 秒–3 分钟，无需原文。</dd>
               <dt><a target="_blank" rel="noopener noreferrer" href="https://aistudio.google.com">Gemini</a></dt>
@@ -217,7 +217,7 @@ TTS =&gt; 语音合成
               <dt>MiniMax 国际站</dt><dd><code>/minimax</code></dd>
               <dt>微软 Azure</dt><dd><code>/azure/eastus</code>，按实际区域替换 <code>eastus</code>，支持测试连接和合成。</dd>
             </dl>
-            <p>模板也转发 Fish Audio 和 ElevenLabs 样音。</p>
+            <p>OpenAI Realtime 需重新部署支持 WebSocket 的模板。模板也转发 Fish Audio 和 ElevenLabs 样音。</p>
             <p>Fish Audio 签名样音超时，可将核实过的 <code>*.r2.cloudflarestorage.com</code> 主机名填入 Worker 环境变量 <code>FISH_R2_HOST</code> 后重新部署。可在 Worker 可观测性设置中隐藏查询参数。</p>
             <p class="script-title">
               <strong>tts-worker.mjs</strong>
@@ -309,6 +309,19 @@ export default {
       host = region + '.' + host;
     }
     let path = '/' + parts.join('/');
+    if (service === 'openai' &amp;&amp; path === '/v1/realtime') {
+      if (method !== 'GET' || url.protocol !== 'https:' || url.search !== '?model=gpt-realtime-2.1-mini' ||
+          request.headers.get('upgrade')?.toLowerCase() !== 'websocket' ||
+          request.headers.has('sec-websocket-protocol')) return missing();
+      const authorization = request.headers.get(key);
+      if (!/^Bearer [^\s,]+$/i.test(authorization || '')) return new Response('Missing API key', { status: 401 });
+      // Workers handles the WebSocket handshake. Return the upgraded response untouched.
+      const response = await fetch('https://' + host + path + url.search, {
+        headers: { authorization, upgrade: 'websocket' }, redirect: 'manual'
+      });
+      if (response.status === 101 &amp;&amp; response.webSocket) return response;
+      return new Response('WebSocket upgrade failed', { status: response.status &gt;= 400 ? response.status : 502 });
+    }
     const fishR2Host = String(env?.FISH_R2_HOST || '').trim().toLowerCase();
     if (method === 'GET' &amp;&amp; path === '/__tts_sample' &amp;&amp; ['fishaudio', 'elevenlabs'].includes(service)) {
       return sampleResponse(service, url.searchParams.get('url'), fishR2Host);

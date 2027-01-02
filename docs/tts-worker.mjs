@@ -84,6 +84,19 @@ export default {
       host = region + '.' + host;
     }
     let path = '/' + parts.join('/');
+    if (service === 'openai' && path === '/v1/realtime') {
+      if (method !== 'GET' || url.protocol !== 'https:' || url.search !== '?model=gpt-realtime-2.1-mini' ||
+          request.headers.get('upgrade')?.toLowerCase() !== 'websocket' ||
+          request.headers.has('sec-websocket-protocol')) return missing();
+      const authorization = request.headers.get(key);
+      if (!/^Bearer [^\s,]+$/i.test(authorization || '')) return new Response('Missing API key', { status: 401 });
+      // Workers handles the WebSocket handshake. Return the upgraded response untouched.
+      const response = await fetch('https://' + host + path + url.search, {
+        headers: { authorization, upgrade: 'websocket' }, redirect: 'manual'
+      });
+      if (response.status === 101 && response.webSocket) return response;
+      return new Response('WebSocket upgrade failed', { status: response.status >= 400 ? response.status : 502 });
+    }
     const fishR2Host = String(env?.FISH_R2_HOST || '').trim().toLowerCase();
     if (method === 'GET' && path === '/__tts_sample' && ['fishaudio', 'elevenlabs'].includes(service)) {
       return sampleResponse(service, url.searchParams.get('url'), fishR2Host);

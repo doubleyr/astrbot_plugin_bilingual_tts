@@ -194,6 +194,10 @@ AUDIO_PROFILES = {
 # Sent to the panel together with AUDIO_PROFILES. Patterns use syntax
 # common to Python and JavaScript, in first-match order.
 AUDIO_OVERRIDES = [
+    dict(protocol="openai", pattern=openai.REALTIME_PATTERN.pattern,
+         values=dict(formats=["wav"], speed_max=1.5, realtime=True)),
+    dict(protocol="fish_audio", pattern=r"^(s3|s2\.1)-pro-free$",
+         values=dict(speed=False, volume=False)),
     dict(protocol="openai", pattern=openai.COSYVOICE_PATTERN.pattern,
          values=dict(cloning="instant", transcript="required")),
     dict(protocol="elevenlabs", pattern="^eleven_v4", values={"speed": False}),

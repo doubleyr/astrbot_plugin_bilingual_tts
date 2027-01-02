@@ -443,6 +443,21 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
                 for turn in (first, second):
                     self.assertEqual(self.plans.still_allowed(turn), value == -6)
 
+    async def test_openai_realtime_switch_preserves_speech_preferences(self):
+        self.config["custom_tts_models"][0].update(protocol="openai", model="gpt-4o-mini-tts")
+        self.config["voice_presets"][0].update(format="mp3", sample_rate=0, speed=1.8, voice_id="ash")
+        first, second = self.share_voice_and_rule()
+        for turn, model, fmt in ((first, "gpt-realtime-2.1-mini", "wav"), (second, "gpt-4o-mini-tts", "mp3")):
+            request = self.payload()
+            request["custom_tts_models"][0]["model"] = model
+            self.assertTrue((await self.save(request))["saved"])
+            voice = self.config["voice_presets"][0]
+            self.assertEqual((voice["voice_id"], voice["format"], voice["speed"]), ("ash", "mp3", 1.8))
+            async with self.plans.voice_scope(turn):
+                self.assertEqual(self.plans.get_active_custom_tts_model()["format"], fmt)
+            if fmt == "wav":
+                self.assertEqual((await self.save(self.new_voice_for_first_plan(format="mp3")))["code"], 400)
+
     async def test_direct_model_switch_adapts_playback_and_preserves_saved_tuning(self):
         self.config["custom_tts_models"][0].update(protocol="dashscope", model="cosyvoice-v3-flash")
         self.config["voice_presets"][0].update(

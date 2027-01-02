@@ -49,11 +49,17 @@
 
 | 服务 | 音色与连接 | 克隆 |
 | --- | --- | --- |
-| [Fish Audio](https://fish.audio) | 社区音色，有免费额度 | 即时 |
-| [OpenAI](https://platform.openai.com) | `gpt-4o-mini-tts`，13 个音色 | 云端 |
+| [Fish Audio](https://fish.audio) | 默认 `s3-pro`，免费开发版选 `s3-pro-free` | 即时 |
+| [OpenAI](https://platform.openai.com) | `gpt-realtime-2.1-mini`，10 个预置音色，需 WebSocket | 云端 |
 | [ElevenLabs](https://elevenlabs.io) | 使用 `xi-api-key`，有免费额度 | 云端（Starter+） |
 | [Gemini](https://aistudio.google.com) | 30 个音色，24 kHz WAV，高级参数支持双人对话 | — |
 | [微软 Azure](https://portal.azure.com) | 14 个音色，F0 有免费额度。地址中的 `eastus` 换成资源所在区域 | — |
+
+**已有连接的模型迁移**
+
+- OpenAI [计划于 2027 年 1 月 6 日停用](https://developers.openai.com/api/docs/deprecations) `tts-1`、`tts-1-hd`、`gpt-4o-mini-tts` 及其两个日期版本。使用官方服务时，请在共享服务中选择 `gpt-realtime-2.1-mini`。原用 `fable`、`nova`、`onyx` 的声音需另选音色。旧 Worker 需更新下方模板，其他中转请先确认支持 WebSocket。测试连接只检查目录，无法验证合成。
+- [Realtime](https://developers.openai.com/api/docs/guides/text-to-speech) 使用 24 kHz WAV，语速最高 1.5 倍。模型可能改动原文，计费方式也有变化。插件保留原有连接的模型选择，跟随 AstrBot 的连接可在插件内单独改模型。
+- [Fish Audio 已于 2026 年 12 月 31 日停用 S1](https://docs.fish.audio/developer-guide/models-pricing/migrate-from-s1)。官方仍接收 `s1`，按 `s3-pro` 合成和计费。旧情绪标记需手动从 `(happy)` 改为 `[happy]`。免费开发版固定语速和音量。
 
 <details>
 <summary><strong>Cloudflare Workers 转发</strong></summary>
