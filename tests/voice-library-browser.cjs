@@ -301,6 +301,37 @@ test('adding via phone details reveals invalid tuning without losing the selecte
   assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action)), ['discover', 'preview_sample']);
 });
 
+for (const filtered of [false, true]) {
+  test('invalid tuning returns the original player from ' + (filtered ? 'filtered' : 'favorite') + ' recording details', async t => {
+    const page = await library(t, true);
+    const row = page.locator('.tone-row:has-text("录音")');
+    if (!filtered) {
+      await row.locator('.tone-star').click();
+      await row.locator('.tone-star[aria-pressed=true]').waitFor();
+      await page.click('[data-op=favorites]');
+    }
+    await row.locator('.tone-pick').click();
+    const original = await page.$('#toneDetail .sample-player');
+    if (filtered) await page.fill('#findTone', '没有匹配项');
+    await page.click('#dockToggle');
+    await page.fill('#listen-speed', '9');
+    if (filtered) await page.click('#auditionStage [data-op=details]');
+    else await row.locator('.tone-more').click();
+    await page.click('#dialog .tone-action[data-op=edit]');
+    await page.waitForSelector('#listen-speed:invalid:focus');
+    assert.equal(await page.inputValue('#listen-speed'), '9');
+    assert.ok(await original.evaluate(el => el.closest('#toneDetail') && el.isConnected));
+    assert.equal(await page.locator('#toneDetail [data-service]').count(), 1);
+    await page.fill('#listen-speed', '0.85');
+    if (filtered) await page.fill('#findTone', '');
+    await row.locator('.tone-hear').click();
+    await row.locator('.tone-hear[aria-pressed=true]').waitFor();
+    await page.waitForFunction(() => document.querySelector('#toneDetail .sample-player input').valueAsNumber > 0);
+    assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action || c.endpoint)),
+      filtered ? ['read'] : ['favorite', 'read']);
+  });
+}
+
 test('adding a voice imports a recording and transcript without leaving the tuned draft', async t => {
   const page = await library(t);
   await page.click('[data-page=studio]');

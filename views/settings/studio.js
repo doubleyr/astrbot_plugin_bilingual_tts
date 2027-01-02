@@ -213,11 +213,11 @@ function validTuning() {
   if (compact.matches && !viewState.dockExpanded) $('#dockToggle').click();
   const sheet = dialog.open && dialog.querySelector('.tone-sheet');
   if (sheet) {
-    // Keep the invalid input mounted. The sheet hides the dock and owns
-    // the sample player until the dialog's close handler removes it.
+    // The sheet borrowed the recording player. Restore its slot without
+    // replacing the audition inputs that need validation.
     sheet.dataset.keepPlayer = '';
     dialog.addEventListener('close', () => {
-      bindDetail($('#toneDetail'), selected);
+      refreshToneHeader();
       invalid.reportValidity();
     }, { once: true });
     dialog.close();
@@ -514,11 +514,12 @@ function recordingAction(row, cloud) {
   }, { once: true });
 }
 
-// The header owns the supplier sample. The synthesized audition beside it
-// keeps its transport, pending request and script while the directory changes.
+// Refresh the sample or recording controls independently of the audition.
 function refreshToneHeader() {
   const root = $('#toneDetail');
-  root.querySelector('.tone-info').outerHTML = detailHeader(selected);
+  const choice = selected.clip && binding(selected);
+  const selectorInPlayer = !!root.querySelector('#auditionStage [data-service]');
+  root.querySelector('.tone-info').outerHTML = detailHeader(selected, choice, selectorInPlayer);
   bindDetail(root, selected);
 }
 
