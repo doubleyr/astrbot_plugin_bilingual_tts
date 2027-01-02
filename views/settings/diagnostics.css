@@ -89,7 +89,7 @@
 .record-heading button { gap: 5px; padding-left: 8px; }
 .record-heading button[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
 .runtime .logDebug, .runtime .logLimit { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0 6px; }
-.runtime [data-collapse], .turn-nav { display: none; }
+.runtime [data-collapse], .turn-nav, .turn-extra { display: none; }
 .runtime [data-more] { width: 100%; margin: 0 0 16px; }
 .filter-summary { display: flex; flex-wrap: wrap; gap: 6px; }
 .filter-summary:not(:empty) { margin: 0 0 12px; }
@@ -115,10 +115,8 @@
 .record-filters b { font-size: 12px; font-weight: 550; }
 .record-filters button:hover { color: var(--strong); }
 .record-filters button[aria-pressed=true] { color: white; background: var(--brand-solid); }
-.logFilters .dialog-title { display: flex; justify-content: space-between; align-items: center; padding-block: 8px; }
+.logFilters .dialog-title { padding: 8px 12px 8px 20px; }
 .logFilters h3 { font-size: 17px; }
-.logFilters [data-cancel] { width: 44px; height: 44px; border-radius: 50%; color: var(--dim); margin-right: -9px; }
-.logFilters [data-cancel]:hover { background: var(--field); }
 .logFilters .dialog-body { display: grid; gap: 16px 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .logFilters label { position: relative; display: grid; min-width: 0; gap: 6px; font-size: 13px; }
 .logFilters label:first-child:nth-last-child(3) { grid-column: 1 / -1; }
@@ -129,8 +127,7 @@
 }
 .logFilters select:has(option:checked:not([value=""])) { border-color: var(--edge); color: var(--strong); }
 .logFilters .action { display: flex; align-items: center; justify-content: space-between; }
-.logFilters [data-reset] { color: var(--dim); min-height: 44px; min-width: 50px; }
-.runtime .logFilters [data-done] { min-height: 44px; min-width: 48%; }
+.runtime .logFilters [data-done] { min-width: 48%; }
 .runtime [data-sensitive], .runtime .env-warning, .runtime summary b { color: var(--warn); }
 .runtime ol {
   margin: 8px 0; padding: 0; list-style: none; max-height: clamp(300px, 54dvh, 640px);
@@ -385,14 +382,14 @@
     grid-area: duration; display: flex; justify-content: flex-end; flex-wrap: wrap;
     gap: 0 8px; font-size: 12px; color: var(--dim); min-width: 0;
   }
-  .runtime .turn-phase { display: block; margin-left: 0; }
   .runtime .turn-info { grid-area: info; }
   .runtime .turn-result { order: -1; font-weight: 550; }
   .runtime .turn-result b { font-size: 13px; }
-  .runtime li > details:not([open]) :is(.turn-hint, .turn-phase, .turn-context span) { display: none; }
+  .runtime li > details > summary :is(.turn-hint, .turn-phase, .turn-context span) { display: none; }
+  .turn-extra { display: grid; gap: 3px; padding-bottom: 10px; overflow-wrap: anywhere; }
+  .turn-extra small { font-size: 13px; }
   .turn-context { display: grid; gap: 0 8px; grid-template-columns: minmax(0, 1fr) auto; font-size: 13px; }
   .turn-context strong { font-weight: 400; color: var(--dim); }
-  .turn-context span { grid-area: 2 / 1 / auto / -1; }
   .turn-more {
     grid-area: more; width: 44px; height: 44px; display: grid; place-items: center;
     border-radius: 50%; background: var(--tint);

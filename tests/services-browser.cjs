@@ -142,8 +142,8 @@ test('a direct model change keeps tuning through an unrelated voice edit and res
   };
   await changeModel('qwen3-tts-flash');
   assert.equal(await page.locator('#speed, #volume, #pitch').count(), 0);
-  await page.click('.voice-advanced summary');
-  assert.equal(await page.inputValue('#audioFormat'), 'wav');
+  assert.match(await page.innerText('.fixed-audio'), /WAV/);
+  assert.equal(await page.locator('.voice-advanced').count(), 0);
   await page.fill('#voiceId', 'second-tone');
   await page.click('#saveVoice');
   const { voice_id, format, sample_rate, speed, volume, pitch } = (await lastSave(page)).voice_presets[0];

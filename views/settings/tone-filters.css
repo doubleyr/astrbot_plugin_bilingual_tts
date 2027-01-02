@@ -47,9 +47,7 @@
 #toneFilters fieldset button:hover { border-color: var(--edge); color: var(--strong); }
 #filterHint:not(:empty) { display: block; margin-top: 9px; }
 #toneFilters .action { justify-content: space-between; padding: 13px 21px 15px; box-shadow: none; }
-#toneFilters .primary { font-size: 13px; min-width: 136px; height: 38px; }
-#toneFilters .link { min-height: 38px; font-weight: 500; color: var(--dim); padding: 0 4px; }
-#toneFilters .link:hover { color: var(--strong); background: none; }
+#toneFilters .primary { min-width: 48%; }
 @media (max-width: 620px) {
   #toneFilters {
     inset: auto 0 0;
@@ -62,10 +60,9 @@
   }
   @keyframes filter-sheet { from { transform: translateY(15px); } }
   #toneFilters::backdrop { background: rgb(15 18 40 / 38%); backdrop-filter: blur(2px); }
-  #toneFilters .dialog-title { padding: 13px 14px 10px 19px; }
+  #toneFilters .dialog-title { padding: 13px 12px 10px 19px; }
   #toneFilters .dialog-body { padding: 3px 19px 21px; }
   #toneFilters .action { padding: 12px 19px max(15px, env(safe-area-inset-bottom)); }
-  #toneFilters .primary { height: 41px; }
   #toneFilters fieldset button { min-height: 36px; font-size: 13px; }
   #toneFilters [data-group=language] > div { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   #toneFilters [data-group=status] > div { grid-template-columns: repeat(2, minmax(0, 1fr)); }

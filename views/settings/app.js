@@ -128,6 +128,7 @@ function loadData(data) {
   viewState.initialVoiceId = (state.voices[state.plans[0]?.voice] || state.voices[0])?.id;
   suggestPreviewLanguage(state.plans[0]?.lang);
   render();
+  if (backTopBtn) $('#top .brand').append(backTopBtn);
   $('#alert').hidden = !data.native_tts_enabled;
   if ($('#masterOff')) $('#masterOff').hidden = state.enabled;
   $('#version').textContent = 'v' + data.version;
@@ -311,7 +312,7 @@ document.addEventListener('click', (e) => {
     return flushChanges();
   }
   if (!p) return;
-  if (a === 'fold' || (a === 'rename' && !openSet.has(p.id))) return controlPlan(p, 'fold');
+  if (a === 'fold') return controlPlan(p, 'fold');
   if (a === 'rename') return rename(p);
   if (a === 'collapse') return controlPlan(p, 'collapse');
   if (a === 'mode' || a === 'threshold' || a === 'smart') return chooseSegment(btn, p);

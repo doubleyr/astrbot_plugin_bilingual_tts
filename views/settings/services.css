@@ -23,7 +23,6 @@
 .service-row { display: flex; align-items: center; gap: 12px; }
 .service-info { flex: 1; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
 .service-actions { gap: 8px; }
-.service-actions button { font-size: 13px; min-height: 34px; }
 .service-impact, .service-advanced {
   border-top: 1px solid var(--line);
   font-size: 13px;
@@ -56,9 +55,8 @@
   .service-actions .btn { flex: 1; }
 }
 @media (max-width: 410px) {
-  #studioHead .btn { padding-inline: 7px; font-size: 13px; }
   #dialog:has(#probeStatus) .action { gap: 5px; padding-inline: 8px; }
-  #dialog:has(#probeStatus) .action button { padding-inline: 8px; font-size: 13px; }
+  #dialog:has(#probeStatus) .action button { padding-inline: 8px; }
 }
 @media (max-width: 350px) {
   #studioHead .btn svg { display: none; }

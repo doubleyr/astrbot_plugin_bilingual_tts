@@ -195,10 +195,10 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
     ${field('声音名称', 'voice-name', v.name, 255)}
     ${impact('受影响的方案', users)}
   </section>
-  <section class="voice-tuning${inLibrary ? ' editor-dock' : ''}">
+  ${inLibrary ? `<button type="button" id="editorDock" aria-expanded="false" aria-controls="editorTuning">
+    ${icon('sliders')}调音与试听${icon('down')}</button>` : ''}
+  <section id="editorTuning" class="voice-tuning">
     <div class="source-label"><strong>个性化调音</strong>
-      ${inLibrary ? `<button type="button" class="link" id="editorDock" aria-expanded="false">
-        ${icon('sliders')}调音与试听${icon('up')}</button>` : ''}
       ${tunable ? '<button type="button" class="link" id="resetTuning" data-reset-tuning title="仅恢复语速、音量和音调">' + icon('reset') + '恢复默认</button>' : ''}
     </div>
     ${params}
@@ -229,7 +229,6 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
   const dock = $('#editorDock');
   function expandTuning(show) {
     dock.setAttribute('aria-expanded', String(show));
-    dock.closest('.editor-dock').classList.toggle('expanded', show);
   }
   if (dock) {
     expandTuning(!!original);

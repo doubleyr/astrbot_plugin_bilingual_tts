@@ -148,6 +148,111 @@ test('library categories reuse featured tags and mark recordings and exact servi
     ['favorite', 'tts/preview', 'favorite', 'favorite', 'favorite']);
 });
 
+test('the mobile player stays in place when toggled from the same point on both pages', async t => {
+  const page = await library(t, true);
+  const controls = page.locator('.listen-picked, #auditionStage .preview-wave, #scriptPlay, #dockToggle');
+  const positions = () => controls.evaluateAll(nodes => nodes.map(el => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return { x, y, width, height };
+  }));
+  for (const section of ['library', 'studio']) {
+    if (section === 'studio') await page.click('[data-page=studio]');
+    await page.waitForSelector('#dockToggle[aria-expanded=false]');
+    for (const [width, height] of [[320, 560], [390, 844], [800, 500]]) {
+      await page.setViewportSize({ width, height });
+      const before = await positions();
+      assert.equal(before.length, 4);
+      const toggle = before.at(-1);
+      assert.ok(toggle.width >= 48 && toggle.height >= 48);
+      assert.ok(toggle.x + toggle.width <= width && toggle.y + toggle.height <= height);
+      for (const open of [true, false]) {
+        await page.mouse.click(toggle.x + toggle.width / 2, toggle.y + toggle.height / 2);
+        assert.equal(await page.isVisible('#scriptText'), open);
+        assert.deepEqual(await positions(), before);
+      }
+    }
+  }
+  assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
+test('opening the floating player preserves a scrolled list on both pages', async t => {
+  const page = await openSettings(t, fixture, false, data => {
+    const voices = data.routing.voice_presets;
+    for (let i = 1; i < 16; i++) voices.push({ ...voices[0], id: 'voice-' + i, name: '声音 ' + i });
+    data.library = voices.map(({ id, name }) => ({ id, name, voice: id, source: 'm:direct' }));
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const rows = page.locator('#toneRows');
+  const layout = () => rows.evaluate(el => {
+    const { top, bottom } = el.getBoundingClientRect();
+    return { top, bottom, scroll: el.scrollTop, first: el.firstElementChild.getBoundingClientRect().top };
+  });
+  for (const section of ['studio', 'library']) {
+    await page.click('[data-page=' + section + ']');
+    if (section === 'library') await page.click('.tone-tabs [data-op=custom]');
+    await page.waitForSelector('#dockToggle[aria-expanded=false]');
+    await rows.evaluate(el => { el.scrollTop = 170; });
+    const before = await layout();
+    assert.ok(before.scroll > 0);
+    await page.click('#dockToggle');
+    const panel = await page.locator('#auditionPanel').boundingBox();
+    assert.ok(panel.y < before.bottom && panel.y > before.top);
+    assert.deepEqual(await layout(), before);
+    await page.click('#dockToggle');
+    assert.deepEqual(await layout(), before);
+    await page.click('#dockToggle');
+    await page.press('#toneRows', 'End');
+    assert.ok(await page.locator('.tone-row:last-child .tone-pick').evaluate(el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return el === document.activeElement && el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    }));
+  }
+  assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
+test('editor tuning opens below its button and a second tap never synthesizes', async t => {
+  const page = await library(t, true);
+  await page.click('.tone-row:has-text("第二项") .tone-more');
+  await page.click('#dialog .tone-action[data-op=edit]');
+  const dock = page.locator('#editorDock');
+  const save = page.locator('#saveVoice');
+  const before = await dock.boundingBox();
+  const button = await save.boundingBox();
+  const arrow = await dock.locator('svg:last-child').boundingBox();
+  assert.ok(before.height >= 48 && button.height >= 44);
+  for (const open of [true, false]) {
+    await page.mouse.click(arrow.x + arrow.width / 2, arrow.y + arrow.height / 2);
+    assert.equal(await page.isVisible('#speed'), open);
+    if (open) assert.ok((await page.locator('#editorTuning').boundingBox()).y >= before.y + before.height);
+    assert.deepEqual(await dock.boundingBox(), before);
+    assert.deepEqual(await save.boundingBox(), button);
+  }
+  assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
+test('online sorting and the first result stay reachable above the expanded player on a short phone', async t => {
+  const page = await library(t, true, true);
+  await page.setViewportSize({ width: 360, height: 640 });
+  await searchDirectory(page, 'm:fish_audio');
+  await page.click('.tone-pick');
+  const row = page.locator('.tone-row').first();
+  const before = await row.boundingBox();
+  const more = await row.locator('.tone-more').boundingBox();
+  const pager = await page.locator('#tonePager').boundingBox();
+  await page.click('#dockToggle');
+  assert.ok(await page.isVisible('#onlineSort'));
+  const toggle = page.locator('#dockToggle');
+  const expanded = await toggle.boundingBox();
+  await page.locator('#auditionPanel').evaluate(el => { el.scrollTop = el.scrollHeight; });
+  assert.deepEqual(await toggle.boundingBox(), expanded);
+  assert.deepEqual(await row.boundingBox(), before);
+  assert.deepEqual(await page.locator('#tonePager').boundingBox(), pager);
+  assert.ok(before.y + before.height <= (await page.locator('#auditionStage').boundingBox()).y);
+  await page.mouse.click(more.x + more.width / 2, more.y + more.height / 2);
+  await page.waitForSelector('#dialog .tone-sheet');
+  assert.match(await page.innerText('#dialog'), /在线样本/);
+});
+
 test('mobile dock carries the script and tuning to a different tone, audition and saved voice', async t => {
   const page = await library(t, true);
   await page.click('#dockToggle');
@@ -163,7 +268,9 @@ test('mobile dock carries the script and tuning to a different tone, audition an
   assert.equal(await page.inputValue('#scriptText'), '同一句话');
   await page.click('#scriptPlay');
   await page.waitForSelector(currentTakeDownload);
-  await page.click('#auditionStage .dock-edit');
+  assert.equal(await page.isVisible('#auditionStage [data-op=details]'), false);
+  await page.click('.tone-row[aria-current=true] .tone-more');
+  await page.click('#dialog .tone-action[data-op=edit]');
   await page.waitForSelector('#editorDock');
   assert.equal(await page.isVisible('#speed'), false);
   await page.click('#editorDock');
@@ -176,6 +283,22 @@ test('mobile dock carries the script and tuning to a different tone, audition an
   assert.deepEqual([preview.voice_options.voice_id, preview.voice_options.speed, preview.text], ['same', 0.85, '同一句话']);
   const added = save.voice_presets.at(-1);
   assert.deepEqual([added.active_custom_tts_id, added.voice_id, added.speed], ['fish_audio', 'same', 0.85]);
+});
+
+test('adding via phone details reveals invalid tuning without losing the selected sample', async t => {
+  const page = await library(t, true, true);
+  await searchDirectory(page, 'm:fish_audio');
+  await page.click('.tone-pick');
+  await page.click('#dockToggle');
+  await page.fill('#listen-speed', '9');
+  await page.click('.tone-row .tone-more');
+  await page.click('#dialog .tone-action[data-op=edit]');
+  await page.waitForSelector('#listen-speed:invalid:focus');
+  assert.equal(await page.inputValue('#listen-speed'), '9');
+  await page.fill('#listen-speed', '0.85');
+  await page.click('.tone-row .tone-hear');
+  await page.waitForSelector('#toneDetail .sample-player input:enabled', { state: 'attached' });
+  assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action)), ['discover', 'preview_sample']);
 });
 
 test('adding a voice imports a recording and transcript without leaving the tuned draft', async t => {
@@ -822,7 +945,7 @@ test('mobile selection, dock and detail sample are separate actions; stale repli
   const page = await library(t, true);
   await page.click('.tone-pick:has-text("第二项")');
   assert.equal(await page.isVisible('#scriptText'), false);
-  assert.equal(await page.isVisible('#auditionStage .dock-edit'), true);
+  assert.equal(await page.locator('#auditionStage [data-op=edit]').count(), 0);
   assert.ok((await page.locator('#scriptPlay').boundingBox()).y > 740);
   assert.equal(await page.evaluate(() => calls.length), 0);
   await page.evaluate(() => { window.hold = true; });
@@ -845,7 +968,8 @@ test('mobile selection, dock and detail sample are separate actions; stale repli
   assert.match(await page.innerText('#dialog [data-op=clone]'), /云端创建/);
   await page.keyboard.press('Escape');
   await page.click('.tone-pick:has-text("云端 ID")');
-  await page.click('#auditionStage .dock-edit');
+  await page.click('.tone-row[aria-current=true] .tone-more');
+  await page.click('#dialog .tone-action[data-op=edit]');
   assert.equal(await page.inputValue('#voiceId'), 'cloud');
   assert.equal(await page.isVisible('#voiceRecording'), false);
   await page.click('#saveVoice');
@@ -982,7 +1106,9 @@ test('a phone can pause filtered recordings and online samples, then edit the cu
   await applyOnlineFilters(page, { language: '日语' });
   await page.waitForSelector('#toneRows[aria-busy=false] .catalog-empty');
   await page.click('#pauseSample');
-  await page.click('#auditionStage .dock-edit');
+  await page.click('#dockToggle');
+  await page.click('#auditionStage [data-op=details]');
+  await page.click('#dialog .tone-action[data-op=edit]');
   assert.equal(await page.inputValue('#voiceId'), 'remote');
   assert.match(await page.innerText('#model'), /Fish/);
   await page.click('#dialog .action [data-a=cancel]');

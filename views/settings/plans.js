@@ -180,8 +180,7 @@ function targetGroupsHtml(p) {
   </div>`;
 }
 function planCaption(p, missing = missingFields(p)) {
-  const open = openSet.has(p.id),
-    v = state.voices[p.voice];
+  const v = state.voices[p.voice];
   const { personas, sessions, users } = p;
   const wideParts = [];
   const narrowParts = [];
@@ -209,9 +208,7 @@ function planCaption(p, missing = missingFields(p)) {
   const draft = p.status === 'draft' ? '<span class="draft-label">草稿</span>' : '';
   return draft + (missing.length
     ? `<span class="pending" title="缺少${missing.join('、')}，暂不发声"><span class="cut">待选${missing.join('、')}</span></span>`
-    : open
-      ? `${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')}</span><span class="sep"></span><span class="cut">${esc(p.lang)}</span><span class="output-summary"><span class="sep"></span>${outputs[p.out].label}</span>`
-      : `${who}<span class="sep"></span>${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')} · ${esc(p.lang)}</span>`);
+    : `${who}<span class="sep"></span>${icon('wave')}<span class="cut">${esc(v?.name || '未选声音')} · ${esc(p.lang)}</span><span class="output-summary"><span class="sep"></span>${outputs[p.out].label}</span>`);
 }
 function card(p) {
   const open = openSet.has(p.id);
@@ -225,9 +222,9 @@ function card(p) {
  ${action('drag', 'grip', '拖动排序，或按上下键移动', 'handle')}
  ${wave(p.id)}
  <div class="fill">
- <button class="name" data-a="rename" title="${open ? '修改名称' : '展开方案'}"><span class="cut" title="${esc(p.name)}">${esc(p.name)}</span>${icon('pen')}</button>
+ <button class="name" data-a="fold" aria-expanded="${open}"><span class="cut" title="${esc(p.name)}">${esc(p.name)}</span></button>
  <div class="caption">${planCaption(p, missing)}</div></div>
- <div class="tools">${power}${action('deletePlan', 'bin', '删除方案', 'icon trash')}${action('fold', 'down', open ? '收起方案' : '展开方案', 'icon fold', `aria-expanded="${open}"`)}</div>
+ <div class="tools">${action('rename', 'pen', '修改方案名称', 'icon')}${power}${action('deletePlan', 'bin', '删除方案', 'icon trash')}${action('fold', 'down', open ? '收起方案' : '展开方案', 'icon fold', `aria-expanded="${open}"`)}</div>
  </div>
  <div class="slide editor ${open ? 'shown' : ''}" ${open ? '' : 'inert'}><div class="inner">${open ? planBody(p, missing) : ''}</div></div></article>`;
 }
@@ -557,11 +554,10 @@ function setPlanOpen(plan, yes) {
   else openSet.delete(plan.id);
   node.classList.toggle('open', yes);
   const fold = node.querySelector('.fold');
-  node.querySelector('.name').title = yes ? '修改名称' : '展开方案';
+  node.querySelector('.name')?.setAttribute('aria-expanded', String(yes));
   fold.title = yes ? '收起方案' : '展开方案';
   fold.setAttribute('aria-label', fold.title);
   fold.setAttribute('aria-expanded', String(yes));
-  node.querySelector('.caption').innerHTML = planCaption(plan);
   const editor = node.querySelector('.editor');
   const inner = editor.firstElementChild;
   clearTimeout(editor.releaseTimer);
@@ -577,6 +573,11 @@ function setPlanOpen(plan, yes) {
 }
 function controlPlan(p, block) {
   const yes = !openSet.has(p.id);
+  const node = list.querySelector('[data-id="' + p.id + '"]');
+  // Switching two panels as one layout change keeps the tapped heading in view.
+  const switching = yes && openSet.size > 0;
+  const top = node.getBoundingClientRect().top;
+  if (switching) list.classList.add('switching');
   if (yes) {
     for (const otherId of [...openSet]) {
       if (otherId !== p.id) {
@@ -587,8 +588,14 @@ function controlPlan(p, block) {
     }
   }
   setPlanOpen(p, yes);
+  if (switching) {
+    const next = node.getBoundingClientRect().top;
+    list.classList.remove('switching');
+    if (block === 'fold' && top < innerHeight && next < top) {
+      window.scrollBy({ top: next - Math.max(top, $('header').getBoundingClientRect().bottom), behavior: 'instant' });
+    }
+  }
   if (block === 'collapse') {
-    const node = list.querySelector('[data-id="' + p.id + '"]');
     node?.querySelector('.fold')?.focus({ preventScroll: true });
     node?.scrollIntoView({ block: 'start' });
   }
@@ -682,7 +689,7 @@ function insertPlan(p, copy) {
   slot.insertAdjacentHTML(copy ? 'afterend' : 'afterbegin', card(p));
   const node = list.querySelector('[data-id="' + p.id + '"]');
   fadeIn(node);
-  controlPlan(p, 'fold');
+  controlPlan(p);
   flushChanges();
   if (!copy) {
     requestAnimationFrame(() => {

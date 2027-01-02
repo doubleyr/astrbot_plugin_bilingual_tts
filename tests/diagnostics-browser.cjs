@@ -886,6 +886,27 @@ test('short tool turns count as missing scripts only when already empty before c
   assert.match(await panel.locator('[data-met=passed]').innerText(), /达标[^0-9]*1/);
 });
 
+test('tapping a visible reply twice at the same point leaves the list in place', async t => {
+  const page = await openDiagnostics(t, true);
+  const rows = page.locator('.runtime ol li');
+  const record = rows.nth(1);
+  const arrow = record.locator('.turn-more');
+  const box = await arrow.boundingBox();
+  for (const open of [true, false]) {
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    if (open) await record.locator('.turn-detail').waitFor();
+    assert.equal(await record.locator('.turn-extra').isVisible(), open);
+    assert.deepEqual(await arrow.boundingBox(), box);
+  }
+  const next = rows.nth(4).locator('.turn-more');
+  await next.evaluate(el => window.scrollBy(0, el.getBoundingClientRect().bottom - innerHeight + 18));
+  await page.waitForSelector('#backTop');
+  assert.ok(await next.evaluate(el => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  }));
+});
+
 test('mobile tool shortcut, sticky header and collapse keep the selected turn in reach', async t => {
   const page = await openDiagnostics(t, true, 'dashboard');
   await page.evaluate(() => {

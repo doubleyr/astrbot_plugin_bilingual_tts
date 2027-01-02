@@ -211,7 +211,17 @@ function validTuning() {
   const invalid = $('#auditionStage .audition-tuning input:invalid');
   if (!invalid) return true;
   if (compact.matches && !viewState.dockExpanded) $('#dockToggle').click();
-  invalid.reportValidity();
+  const sheet = dialog.open && dialog.querySelector('.tone-sheet');
+  if (sheet) {
+    // Keep the invalid input mounted. The sheet hides the dock and owns
+    // the sample player until the dialog's close handler removes it.
+    sheet.dataset.keepPlayer = '';
+    dialog.addEventListener('close', () => {
+      bindDetail($('#toneDetail'), selected);
+      invalid.reportValidity();
+    }, { once: true });
+    dialog.close();
+  } else invalid.reportValidity();
   return false;
 }
 
@@ -272,7 +282,6 @@ function restoreTake(take) {
 }
 
 function centerSelection() {
-  audition?.measureDock();
   const list = $('#toneRows');
   const active = list.querySelector('[aria-current=true]');
   if (active) list.scrollTop = active.offsetTop - (list.clientHeight - active.offsetHeight) / 2;
@@ -329,8 +338,9 @@ function renderDetail(restored) {
         refreshToneHeader();
       },
     });
-    if (!row.voice) $('#auditionStage #dockToggle').insertAdjacentHTML('beforebegin',
-      button('edit', 'plus', '添加<span>到我的声音</span>', 'btn soft dock-edit'));
+    // Filtered and historical tones may have no list row to open details from.
+    if (!row.voice) body.insertAdjacentHTML('beforebegin',
+      button('details', 'more', '当前音色详情', 'link dock-details'));
   } else historyPlayer();
   bindDetail(root, row);
 }
@@ -426,6 +436,7 @@ function bindDetail(root, row) {
     if (!btn.dataset.op) return;
     event.stopPropagation();
     switch (btn.dataset.op) {
+      case 'details': return showDetail(selected);
       case 'edit': return openEditor(row);
       case 'copy': return createVoice({ ...row.voice, name: row.name + ' 副本' }, { copy: true });
       case 'delete': return deleteVoice(row.index, () => dialog.close());
@@ -683,6 +694,20 @@ function displayPicker(restore) {
   if (!remote) renderList(restore);
   bindLibraryRefresh(refreshLibrary);
 }
+
+// Keyboard focus can reach a row or pager behind the floating panel.
+studio.addEventListener('focusin', ({ target }) => {
+  if (!compact.matches || !viewState.dockExpanded || !target.matches('.tone-picker button:focus-visible')) return;
+  const stage = $('#auditionStage.expanded:not([hidden])');
+  if (!stage) return;
+  const edge = stage.getBoundingClientRect().top;
+  const overlap = target.getBoundingClientRect().bottom - edge;
+  if (overlap <= 0) return;
+  const rows = target.closest('#toneRows');
+  if (rows) rows.scrollTop += Math.ceil(overlap);
+  // At the end of the list there may be no more room to scroll.
+  if (target.getBoundingClientRect().bottom > edge) $('#dockToggle').click();
+});
 
 compact.addEventListener('change', () => {
   const sheet = dialog.querySelector('.tone-sheet');

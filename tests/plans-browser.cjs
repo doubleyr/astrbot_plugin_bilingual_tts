@@ -84,6 +84,29 @@ test('an incompatible settings version blocks editing before any save', async t 
   assert.equal(await page.evaluate(() => calls.length), 0);
 });
 
+test('switching plans keeps the new heading on screen and tapping its name always toggles', async t => {
+  const page = await openPlans(t, false, ({ routing }) => {
+    routing.voice_plans.push({ ...routing.voice_plans[0], plan_id: 'next', name: '名称很长的第二个语音方案' });
+  });
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.click(advanced);
+  const card = page.locator('article.card').nth(1);
+  const caption = await card.locator('.caption').innerText();
+  const title = card.locator('.name');
+  const width = (await title.boundingBox()).width;
+  await card.locator('.fold').click();
+  assert.equal(await title.getAttribute('aria-expanded'), 'true');
+  assert.equal(await card.locator('.caption').innerText(), caption);
+  const after = await title.boundingBox();
+  assert.equal(after.width, width);
+  assert.ok(after.y >= (await page.locator('header').boundingBox()).height && after.y < 700);
+  await title.click();
+  assert.equal(await title.getAttribute('aria-expanded'), 'false');
+  await card.locator('[data-a=rename]').click();
+  assert.equal(await page.inputValue('#title'), '名称很长的第二个语音方案');
+  assert.equal(await page.evaluate(() => calls.length), 0);
+});
+
 test('advanced settings open only on request, stay open across edits and never alter a plan by themselves', async t => {
   const page = await openPlans(t);
   const extras = ['[data-a=rules]', '[data-a=mode]', '[data-key=limit]', '[data-key=cooldown]'];

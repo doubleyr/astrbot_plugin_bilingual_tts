@@ -55,9 +55,40 @@ test('a blank voice starts with service choices and offers only supported tone s
   assert.ok(await page.isVisible('#toneMode [data-kind=clip]'));
   assert.equal(await page.inputValue('#voice-name'), '小声说话');
   assert.equal(await page.inputValue('#voiceId'), '');
+  await page.click('#editorDock');
+  const format = page.locator('.voice-advanced summary');
+  await format.scrollIntoViewIfNeeded();
+  const before = await format.boundingBox();
+  await page.mouse.click(before.x + before.width / 2, before.y + before.height / 2);
+  assert.deepEqual(await format.boundingBox(), before);
+  assert.ok(await page.isVisible('#audioFormat'));
+  await page.click('#editorDock');
   await page.click('#model');
   await page.click('[data-conn="m:other"]');
   assert.equal(await page.inputValue('#voiceId'), 'my-id');
+  assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
+test('saved voice fields and tuning scroll together while save remains reachable', async t => {
+  const page = await openSettings(t, () => ({}));
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.click('[data-page=studio]');
+  await page.click('.tone-row .tone-more');
+  await page.click('#dialog [data-op=edit]');
+  const body = page.locator('#dialog .dialog-body');
+  const disclosure = page.locator('#editorDock');
+  const save = page.locator('#saveVoice');
+  const button = await save.boundingBox();
+  const start = await disclosure.boundingBox();
+  assert.ok(start.y >= (await page.locator('.voice-fields').boundingBox()).y);
+  assert.ok((await page.locator('#editorTuning').boundingBox()).y >= start.y + start.height);
+  await body.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  assert.ok((await disclosure.boundingBox()).y < start.y);
+  const play = await page.locator('#play').boundingBox();
+  assert.ok(play.y + play.height <= button.y);
+  assert.deepEqual(await save.boundingBox(), button);
+  await body.evaluate(el => { el.scrollTop = 0; });
+  assert.deepEqual(await disclosure.boundingBox(), start);
   assert.deepEqual(await page.evaluate(() => calls), []);
 });
 
