@@ -148,27 +148,39 @@ test('library categories reuse featured tags and mark recordings and exact servi
     ['favorite', 'tts/preview', 'favorite', 'favorite', 'favorite']);
 });
 
+async function waitForDockLayout(page, section) {
+  // Both pages share the selector. Measure the active page after the button settles.
+  await page.waitForSelector(`[data-page="${section}"][aria-current=page]`);
+  const toggle = await page.waitForSelector('#dockToggle[aria-expanded=false]');
+  await toggle.waitForElementState('stable');
+}
+
 test('the mobile player stays in place when toggled from the same point on both pages', async t => {
   const page = await library(t, true);
-  const controls = page.locator('.listen-picked, #auditionStage .preview-wave, #scriptPlay, #dockToggle');
-  const positions = () => controls.evaluateAll(nodes => nodes.map(el => {
-    const { x, y, width, height } = el.getBoundingClientRect();
-    return { x, y, width, height };
-  }));
+  const positions = () => page.evaluate(() => {
+    const controls = document.querySelectorAll('#auditionStage :is(.listen-picked, .preview-wave, #scriptPlay, #dockToggle)');
+    return Array.from(controls, el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return { id: el.id, x, y, width, height };
+    });
+  });
   for (const section of ['library', 'studio']) {
     if (section === 'studio') await page.click('[data-page=studio]');
-    await page.waitForSelector('#dockToggle[aria-expanded=false]');
     for (const [width, height] of [[320, 560], [390, 844], [800, 500]]) {
       await page.setViewportSize({ width, height });
+      await waitForDockLayout(page, section);
       const before = await positions();
-      assert.equal(before.length, 4);
-      const toggle = before.at(-1);
-      assert.ok(toggle.width >= 48 && toggle.height >= 48);
-      assert.ok(toggle.x + toggle.width <= width && toggle.y + toggle.height <= height);
+      const viewport = `${section} ${width}×${height}`;
+      assert.equal(before.length, 4, viewport);
+      const toggle = before.find(el => el.id === 'dockToggle');
+      const measured = `${viewport} #dockToggle ${toggle.width}×${toggle.height} at (${toggle.x}, ${toggle.y})`;
+      assert.ok(toggle.width >= 48 && toggle.height >= 48, `${measured} must be at least 48×48`);
+      assert.ok(toggle.x >= 0 && toggle.y >= 0 && toggle.x + toggle.width <= width && toggle.y + toggle.height <= height,
+        `${measured} must fit in the viewport`);
       for (const open of [true, false]) {
         await page.mouse.click(toggle.x + toggle.width / 2, toggle.y + toggle.height / 2);
-        assert.equal(await page.isVisible('#scriptText'), open);
-        assert.deepEqual(await positions(), before);
+        assert.equal(await page.isVisible('#scriptText'), open, measured);
+        assert.deepEqual(await positions(), before, `${measured} after ${open ? 'expanding' : 'collapsing'}`);
       }
     }
   }
@@ -190,7 +202,7 @@ test('opening the floating player preserves a scrolled list on both pages', asyn
   for (const section of ['studio', 'library']) {
     await page.click('[data-page=' + section + ']');
     if (section === 'library') await page.click('.tone-tabs [data-op=custom]');
-    await page.waitForSelector('#dockToggle[aria-expanded=false]');
+    await waitForDockLayout(page, section);
     await rows.evaluate(el => { el.scrollTop = 170; });
     const before = await layout();
     assert.ok(before.scroll > 0);
