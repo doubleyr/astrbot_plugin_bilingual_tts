@@ -206,17 +206,17 @@ test('voice search uses the catalog of the selected service, model and region', 
   }
 });
 
-test('tone filters recognize provider IDs, localized labels and abbreviated language lists', () => {
+test('tone filters use built-in language and gender data for each model', () => {
   loadState({ voices: [], library: [] });
   for (const [service, id, gender, languages] of [
-    [CTTS_PRESETS.volcengine, 'zh_female_vv_uranus_bigtts', '女声', ['中文', '英语', '日语', '多语种']],
+    [CTTS_PRESETS.volcengine, 'zh_female_vv_uranus_bigtts', '女声', ['中文', '英语', '日语']],
     [CTTS_PRESETS.volcengine, 'ICL_uranus_zh_male_zhuanyefuwu_xiaodai_tob', '男声', ['中文']],
     [{ protocol: 'volcengine', model: 'seed-tts-1.0' }, 'multi_zh_male_youyoujunzi_moon_bigtts', '男声', ['日语']],
     [{ protocol: 'volcengine', base: '/api/v1/tts' }, 'BV524_streaming', '男声', ['日语']],
     [CTTS_PRESETS.azure, 'zh-TW-HsiaoChenNeural', '女声', ['中文']],
     [CTTS_PRESETS.dashscope, 'longanyang', '男声', ['中文', '英语']],
     [CTTS_PRESETS.dashscope, 'longjiaxin_v3', '女声', ['粤语', '英语']],
-    [{ protocol: 'dashscope', model: 'qwen3-tts' }, 'Kiki', '女声', ['中文', '英语', '日语', '韩语', '粤语', '多语种']],
+    [{ protocol: 'dashscope', model: 'qwen3-tts' }, 'Kiki', '女声', ['中文', '英语', '日语', '韩语', '粤语']],
     [CTTS_PRESETS.siliconflow, CTTS_PRESETS.siliconflow.model + ':alex', '男声', ['中文', '英语', '日语', '韩语']],
     [CTTS_PRESETS.stepfun, 'kailangqingnian', '男声', ['中文', '英语']],
     [CTTS_PRESETS.dashscope, 'longjiqi_v3', '', ['中文', '英语']],
@@ -224,6 +224,7 @@ test('tone filters recognize provider IDs, localized labels and abbreviated lang
     const tone = serviceTones({ ...service, key: 'm:test' }).get(id);
     assert.equal(tone.gender, gender, id);
     for (const language of languages) assert.ok(tone.languages.includes(language), id + ' ' + language);
+    if (languages.length > 1) assert.ok(tone.info.includes('多语种'), id);
   }
 });
 
@@ -244,9 +245,13 @@ test('other matches unlisted values alongside named options, including mixed-lan
   assert.ok(matchesMetadata(online('zh-CN, fr-FR'), { language: '中文', gender: '其他' }));
   assert.ok(matchesMetadata(online('zh-CN, fr-FR'), { language: '其他', gender: '其他' }));
   assert.ok(matchesMetadata(online('en, vi'), { language: '其他' }));
+  assert.ok(matchesMetadata(online('中文, 闽南话'), { language: '中文' }));
+  assert.ok(matchesMetadata(online('中文, 闽南话'), { language: '其他' }));
   assert.ok(matchesMetadata({}, { language: '其他', gender: '其他' }));
   assert.equal(matchesMetadata(online('zh-CN, en-US'), { language: '其他' }), false);
   assert.equal(matchesMetadata(online('zh-HK'), { language: '其他' }), false);
+  assert.equal(matchesMetadata(online('粤语, 英语, 方言, 多语种'), { language: '其他' }), false);
+  assert.ok(matchesMetadata(online('zh-HK, fr'), { language: '其他' }));
   assert.equal(matchesMetadata(bilingual, { language: '其他', gender: '其他' }), false);
 });
 
@@ -270,7 +275,30 @@ test('dialect tags stay searchable without adding a language to Hong Kong voices
   }
 });
 
-test('an explicit language count can establish support beyond the named choices', () => {
+test('specific dialects outside the five choices remain selectable alongside English', () => {
+  for (const [model, minnan, northeast, shaanxi, cantonese] of [
+    ['cosyvoice-v2', 'longanmin', 'longlaotie_v2', 'longshange', 'longtao_v2'],
+    ['cosyvoice-v3-flash', 'longanmin_v3', 'longlaotie_v3', 'longshange_v3', 'longjiaxin_v3'],
+  ]) {
+    const service = { key: 'm:test', protocol: 'dashscope', model, discoverable: false };
+    loadState({ voices: [], library: [{ id: 'saved', source: service.key, voice: minnan, favorite: true }] });
+    const catalog = buildCatalog([service], new Map());
+    for (const rows of [catalog.favorites, catalog.custom, catalog.featured]) {
+      const tone = rows.find(row => row.id === minnan);
+      assert.ok(tone.languages.includes('闽南话'));
+      assert.ok(matchesMetadata(tone, { language: '英语', gender: '女声' }), minnan);
+      assert.ok(matchesMetadata(tone, { language: '其他', gender: '女声' }), minnan);
+      assert.equal(matchesMetadata(tone, { language: '其他', gender: '男声' }), false);
+    }
+    for (const id of [northeast, shaanxi, cantonese]) {
+      const tone = catalog.featured.find(row => row.id === id);
+      assert.ok(matchesMetadata(tone, { language: '英语' }), id);
+      assert.equal(matchesMetadata(tone, { language: '其他' }), id !== cantonese, id);
+    }
+  }
+});
+
+test('only structured language data and counts affect the language filter', () => {
   const presets = builtinVoicesFor('deepseek');
   assert.ok(presets.length);
   for (const preset of presets) {
@@ -278,9 +306,12 @@ test('an explicit language count can establish support beyond the named choices'
     assert.ok(matchesMetadata(meta, { language: '英语' }), preset.voice);
     assert.ok(matchesMetadata(meta, { language: '其他' }), preset.voice);
   }
-  const named = toneMetadata('example', { meta: '5 语种 中文 日语 英语 韩语 粤语 方言 多语种' });
+  const named = toneMetadata('example', {
+    languages: ['中文', '日语', '英语', '韩语', '粤语'], meta: '方言 多语种 法语 10 语种',
+  });
   assert.equal(matchesMetadata(named, { language: '其他' }), false);
-  const unknown = toneMetadata('example', { meta: '方言 多语种' });
+  const unknown = toneMetadata('example', { name: '英语老师', tag: '日语', meta: '方言 多语种' });
+  assert.equal(matchesMetadata(unknown, { language: '英语' }), false);
   assert.ok(matchesMetadata(unknown, { language: '其他' }));
 });
 
@@ -314,10 +345,12 @@ test('online tone filters use structured fields only within the same service and
   const find = (protocol, voice = id) => byKey.get(toneKey('m:' + protocol, voice));
   const edge = find('edge_tts', 'en-US-TestMultilingualNeural');
   assert.equal(edge.gender, '男声');
-  assert.deepEqual(edge.languages, ['英语', '多语种']);
+  assert.deepEqual(edge.languages, ['英语']);
+  assert.ok(edge.info.includes('多语种'));
   assert.equal(find('gemini').name, '别名');
   assert.equal(find('gemini').gender, '女声');
-  assert.deepEqual(find('gemini').languages, ['日语', '英语', '多语种']);
+  assert.deepEqual(find('gemini').languages, ['日语', '英语']);
+  assert.ok(find('gemini').info.includes('多语种'));
   assert.equal(find('elevenlabs').gender, '男声');
   assert.deepEqual(find('elevenlabs').languages, ['韩语']);
   for (const p of ['fish_audio', 'edge_tts']) {

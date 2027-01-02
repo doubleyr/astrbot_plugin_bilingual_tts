@@ -1,17 +1,19 @@
+import { presetGroup } from './preset-group.js';
+
 // Official StepFun TTS built-in voices (73 total: 52 zh/dialect + 21 en, scoped by model).
 // Verified 2026-12-25. Strict casing preserved.
-// Format: [voiceId, displayName, categoryTag, featured?, searchMeta?, note?, modelScopes]
+// Format: [voiceId, displayName, categoryTag, featured?, searchMeta?, note?, modelScopes, languages?]
 
-const STEPFUN_VOICES = [
+const mandarin = presetGroup(['中文'], [
   ["qingshunvsheng", "轻熟女声", "客服教育", 1, "女声 中文(普通话) 通用 客服教育 配音有声", "语音助手、客服、配音、自然对话", "3"],
   ["tianrunnvsheng", "甜润女声", "客服教育", 1, "女声 中文(普通话) 通用 客服教育 配音有声", "语音助手、客服、配音、自然对话", "3"],
   ["qingjuannvsheng", "清隽女声", "客服教育", 1, "女声 中文(普通话) 通用 客服教育 配音有声", "语音助手、客服、口播、自然对话", "3,2.5"],
-  ["nuanxinlizi", "暖心栗子", "客服教育", 1, "中文/中英 通用 客服教育 配音有声", "StepAudio 3 新增；中英贴近真人", "3"],
+  ["nuanxinlizi", "暖心栗子", "客服教育", 1, "中文/中英 通用 客服教育 配音有声", "StepAudio 3 新增；中英贴近真人", "3", ['中文', '英语']],
   ["xiaoyue", "小跃", "客服教育", 0, "中文(普通话) 通用 客服教育 配音有声 角色", "助手、教育、陪伴、播客", "3,2.5"],
   ["elegantgentle-female", "气质温婉", "客服教育", 1, "女声 中文(普通话) 通用 客服教育", "客服、口播、教育、陪伴", "3,2.5,2,mini"],
   ["livelybreezy-female", "活力轻快", "客服教育", 1, "女声 中文(普通话) 通用 客服教育", "陪伴、教育、营销、客服", "3,2.5,2,mini"],
-  ["kailangqingnian", "开朗青年", "客服教育", 1, "男声 中文/中英 通用 客服教育 配音有声", "StepAudio 3 新增；中英贴近真人", "3"],
-  ["linjiagege", "邻家哥哥", "客服教育", 1, "男声 中文/中英 通用 客服教育 配音有声", "StepAudio 3 新增；中英贴近真人", "3"],
+  ["kailangqingnian", "开朗青年", "客服教育", 1, "男声 中文/中英 通用 客服教育 配音有声", "StepAudio 3 新增；中英贴近真人", "3", ['中文', '英语']],
+  ["linjiagege", "邻家哥哥", "客服教育", 1, "男声 中文/中英 通用 客服教育 配音有声", "StepAudio 3 新增；中英贴近真人", "3", ['中文', '英语']],
   ["zixinnansheng", "自信男声", "客服教育", 0, "男声 中文(普通话) 通用 客服教育 配音有声", "有声书、陪伴、教育、营销", "3,2.5,2"],
   ["wenroushunv", "温柔熟女", "客服教育", 0, "女声 中文(普通话) 通用 客服教育", "客服、口播、教育、自然对话", "3,2.5,2,mini,vivid"],
   ["jingdiannvsheng", "经典女声", "客服教育", 0, "女声 中文(普通话) 通用 客服教育", "客服、情感陪伴", "3,2.5,2,mini,vivid"],
@@ -53,8 +55,14 @@ const STEPFUN_VOICES = [
   ["qinhenvsheng", "亲和女声", "客服教育", 0, "女声 中文(普通话) 客服教育 通用", "电话客服/催收；不支持 `step-tts-mini`", "3,2.5,2,vivid"],
   ["ganliannvsheng", "干练女声", "客服教育", 0, "女声 中文(普通话) 客服教育 通用", "电话客服/催收；不支持 `step-tts-mini`", "3,2.5,2,vivid"],
   ["xiaoqi", "小琪", "配音有声", 0, "中文(普通话) 角色 配音有声", "口播、视频配音", "3,2.5"],
+]);
+
+const shanghainese = presetGroup(['中文', '上海话'], [
   ["shanghaifemale", "沪上阿姐", "方言", 0, "女声 中文(上海话) 方言 角色 配音有声", "口播、视频配音", "3,2.5"],
   ["shanghaimale", "沪地阿哥", "方言", 0, "男声 中文(上海话) 方言 角色 配音有声", "口播、视频配音", "3,2.5"],
+]);
+
+const english = presetGroup(['英语'], [
   ["Lisa", "Lisa · 英语通用女声", "英语", 1, "女声 英语 通用 配音有声", "自然对话英文示例", "3,2.5"],
   ["Nick", "Nick · 英语通用男声", "英语", 1, "男声 英语 通用 配音有声", "自然对话英文示例", "3,2.5"],
   ["velvet-youth", "Julian · 英语青年男声", "英语", 0, "男声 英语 角色 配音有声", "助手、有声书、配音、自然对话", "3,2.5"],
@@ -76,6 +84,8 @@ const STEPFUN_VOICES = [
   ["Matthew", "Matthew · 纪录片英语男声", "英语", 0, "男声 英语 配音有声", "纪录片配音、有声书", "3,2.5"],
   ["soft-girl", "Elowen · 柔和英语女声", "英语", 0, "女声 英语 角色 配音有声", "有声书、播客、自然对话", "3,2.5"],
   ["Alfie", "Alfie · 英语男声", "英语", 0, "男声 英语 配音有声", "仅支持 `stepaudio-3-tts`", "3"],
-];
+]);
+
+const STEPFUN_VOICES = [...mandarin, ...shanghainese, ...english];
 
 export { STEPFUN_VOICES };

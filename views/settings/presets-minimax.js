@@ -1,8 +1,10 @@
+import { presetGroup } from './preset-group.js';
+
 // Official MiniMax T2A v2 built-in system voices (189 curated across CN & Global).
 // Verified 2026-12-25. Preserves exact casing, internal spaces, and parentheses.
 // Format: [voiceId, displayName, categoryTag, featured?, searchMeta?, note?]
 
-const MINIMAX_VOICES = [
+const mandarin = presetGroup(['中文'], [
   ["male-qn-qingse", "青涩青年音色", "通用", 1, "男声 中文(普通话) 通用", "官方 API 示例音色"],
   ["male-qn-jingying", "精英青年音色", "客服教育", 1, "男声 中文(普通话) 通用 客服教育", "国内站独有"],
   ["male-qn-badao", "霸道青年音色", "角色", 0, "男声 中文(普通话) 角色", "国内站独有"],
@@ -67,12 +69,18 @@ const MINIMAX_VOICES = [
   ["Chinese (Mandarin)_ExplorativeGirl", "探索少女", "角色", 0, "女声 中文(普通话) 角色", "国际站文档独有；含内部空格"],
   ["Chinese (Mandarin)_Warm-HeartedAunt", "热心阿姨", "角色", 0, "女声 中文(普通话) 角色", "国际站文档独有；含内部空格"],
   ["Chinese (Mandarin)_BashfulGirl", "害羞少女", "角色", 0, "女声 中文(普通话) 角色", "国际站文档独有；含内部空格"],
+]);
+
+const cantonese = presetGroup(['粤语'], [
   ["Cantonese_ProfessionalHost (F)", "专业女主持 · 粤语", "方言", 1, "女声 粤语 方言 配音有声", "含内部空格与括号"],
   ["Cantonese_GentleLady", "温柔女声 · 粤语", "方言", 0, "女声 粤语 方言 通用", "国内/国际通用"],
   ["Cantonese_ProfessionalHost (M)", "专业男主持 · 粤语", "方言", 1, "男声 粤语 方言 配音有声", "含内部空格与括号"],
   ["Cantonese_PlayfulMan", "活泼男声 · 粤语", "方言", 0, "男声 粤语 方言 角色", "国内/国际通用"],
   ["Cantonese_CuteGirl", "可爱女孩 · 粤语", "方言", 0, "女声 粤语 方言 角色", "国内/国际通用"],
   ["Cantonese_KindWoman", "善良女声 · 粤语", "方言", 0, "女声 粤语 方言 通用", "国内/国际通用"],
+]);
+
+const japanese = presetGroup(['日语'], [
   ["Japanese_IntellectualSenior", "知性前辈 · 日语", "日语", 0, "男声 日语 角色", "国内/国际通用"],
   ["Japanese_DecisivePrincess", "果断公主 · 日语", "日语", 0, "女声 日语 角色", "国内/国际通用"],
   ["Japanese_LoyalKnight", "忠诚骑士 · 日语", "日语", 0, "男声 日语 角色", "国内/国际通用"],
@@ -88,6 +96,9 @@ const MINIMAX_VOICES = [
   ["Japanese_SportyStudent", "运动系学生 · 日语", "日语", 0, "男声 日语 角色", "国内/国际通用"],
   ["Japanese_InnocentBoy", "纯真少年 · 日语", "日语", 0, "男声 日语 角色", "国内/国际通用"],
   ["Japanese_GracefulMaiden", "优雅少女 · 日语", "日语", 1, "女声 日语 角色", "国内/国际通用"],
+]);
+
+const english = presetGroup(['英语'], [
   ["English_Trustworthy_Man", "Trustworthy Man · 沉稳男声", "英语", 1, "男声 英语 通用", "国内/国际通用；国际站拼写为 English_Trustworth_Man"],
   ["English_Aussie_Bloke", "Aussie Bloke · 澳洲男声", "英语", 0, "男声 英语 通用", "国内/国际通用"],
   ["English_Whispering_girl", "Whispering Girl · 轻语女声", "英语", 0, "女声 英语 通用", "国内/国际通用"],
@@ -143,6 +154,9 @@ const MINIMAX_VOICES = [
   ["English_Jovialman", "Jovialman · 英语", "英语", 0, "男声 英语 角色", "国际站独有英文"],
   ["English_WhimsicalGirl", "Whimsical Girl · 英语", "英语", 0, "女声 英语 角色", "国际站独有英文"],
   ["English_Kind-heartedGirl", "Kind Hearted Girl · 英语", "英语", 0, "女声 英语 角色", "国际站独有英文"],
+]);
+
+const korean = presetGroup(['韩语'], [
   ["Korean_SweetGirl", "甜美女孩 · 韩语", "韩语", 0, "女声 韩语 角色", "国内/国际通用"],
   ["Korean_DecisiveQueen", "果断女王 · 韩语", "韩语", 0, "女声 韩语 角色", "国内/国际通用"],
   ["Korean_CheerfulBoyfriend", "开朗男友 · 韩语", "韩语", 0, "男声 韩语 角色", "国内/国际通用"],
@@ -192,6 +206,8 @@ const MINIMAX_VOICES = [
   ["Korean_WiseElf", "智慧精灵 · 韩语", "韩语", 0, "中性 韩语 角色", "国内/国际通用"],
   ["Korean_OptimisticYouth", "乐观青年 · 韩语", "韩语", 0, "男声 韩语 角色", "国内/国际通用"],
   ["Korean_CheerfulCoolJunior", "爽朗酷学弟 · 韩语", "韩语", 0, "男声 韩语 角色", "国内/国际通用"],
-];
+]);
+
+const MINIMAX_VOICES = [...mandarin, ...cantonese, ...japanese, ...english, ...korean];
 
 export { MINIMAX_VOICES };

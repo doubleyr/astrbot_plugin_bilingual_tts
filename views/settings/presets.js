@@ -1,3 +1,5 @@
+import { presetGroup } from './preset-group.js';
+import { localeLanguages } from './tone-metadata.js';
 import {
   VOLCENGINE_1_VOICES,
   VOLCENGINE_2_VOICES,
@@ -19,7 +21,7 @@ const FISH_SPEECH_SF_MODEL = 'fishaudio/fish-speech-1.5';
 
 // Verified official built-in voices grouped by protocol (and model where voices differ).
 // Format: [voiceId, displayName, tag, featured?, searchMeta?, note?]
-const EDGE_VOICES = [
+const EDGE_VOICES = presetGroup(localeLanguages, [
   ["zh-CN-XiaoxiaoNeural", "晓晓 · 温暖通用女声（默认）", "新闻播报", 1, "女声 中文(普通话) 通用 新闻播报 配音有声", "默认推荐；官方风格：Warm；类别：News, Novel"],
   ["zh-CN-XiaoyiNeural", "晓伊 · 活泼卡通/有声女声", "配音有声", 1, "女声 中文(普通话) 角色 配音有声", "官方风格：Lively；类别：Cartoon, Novel"],
   ["zh-CN-YunjianNeural", "云健 · 激情体育/有声男声", "配音有声", 1, "男声 中文(普通话) 配音有声 角色", "官方风格：Passion；类别：Sports, Novel"],
@@ -59,9 +61,9 @@ const EDGE_VOICES = [
   ["en-GB-HollieNeural", "Hollie · 友善积极英式女声", "英语", 1, "女声 英语(英国) 英语 通用", "实时列表 `en-GB` 仅此 2 个之一"],
   ["en-GB-OliverNeural", "Oliver · 友善积极英式男声", "英语", 1, "男声 英语(英国) 英语 通用", "实时列表 `en-GB` 仅此 2 个之一"],
   ["en-AU-WilliamMultilingualNeural", "William · 澳式英语多语种男声", "英语", 0, "男声 英语(澳大利亚)/多语种 英语 多语种 通用", "6 个多语种音色之一"],
-];
+]);
 
-const AZURE_VOICES = [
+const AZURE_VOICES = presetGroup(localeLanguages, [
   ['zh-CN-XiaoxiaoNeural', '晓晓 · 多情绪女声（默认）', '中文', 1],
   ['zh-CN-YunxiNeural', '云希 · 多情绪男声', '中文', 1],
   ['zh-CN-XiaoyiNeural', '晓伊 · 活泼多风格女声', '中文', 1],
@@ -76,9 +78,9 @@ const AZURE_VOICES = [
   ['en-US-JennyNeural', 'Jenny · 美式多风格女声', '英语', 1],
   ['en-US-AriaNeural', 'Aria · 美式多风格女声', '英语'],
   ['en-US-GuyNeural', 'Guy · 美式多风格男声', '英语'],
-];
+]);
 
-const OPENAI_ALL_VOICES = [
+const OPENAI_ALL_VOICES = presetGroup(['英语'], [
   ["marin", "Marin · 官方推荐", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "不支持 tts-1 和 tts-1-hd", "4o,rt"],
   ["cedar", "Cedar · 官方最佳推荐", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "**不支持 `tts-1`/`tts-1-hd`**；支持 Realtime API", "4o,rt"],
   ["coral", "Coral · 官方示例音色", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
@@ -92,9 +94,9 @@ const OPENAI_ALL_VOICES = [
   ["sage", "Sage · 全模型通用音色", "客服教育", 0, "多语种（英语优化） 通用 客服教育 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
   ["shimmer", "Shimmer · 全模型通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
   ["verse", "Verse · 新代通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "不支持 tts-1 和 tts-1-hd", "4o,rt"],
-];
+]);
 
-const SILICONFLOW_COSY_VOICES = [
+const SILICONFLOW_COSY_VOICES = presetGroup(['中文', '英语', '日语', '韩语'], [
   ["FunAudioLLM/CosyVoice2-0.5B:alex", "Alex · 沉稳男声（默认）", "男声", 1, "男声 多语种（中/英/日/韩/方言） 通用 多语种", "官方文档示例默认音色（Steady Male Voice）"],
   ["FunAudioLLM/CosyVoice2-0.5B:benjamin", "Benjamin · 低沉男声", "男声", 0, "男声 多语种（中/英/日/韩/方言） 通用 多语种", "Deep Male Voice"],
   ["FunAudioLLM/CosyVoice2-0.5B:charles", "Charles · 磁性男声", "男声", 0, "男声 多语种（中/英/日/韩/方言） 通用 配音有声 多语种", "Magnetic Male Voice"],
@@ -103,14 +105,14 @@ const SILICONFLOW_COSY_VOICES = [
   ["FunAudioLLM/CosyVoice2-0.5B:bella", "Bella · 热情女声", "女声", 0, "女声 多语种（中/英/日/韩/方言） 通用 多语种", "Passionate Female Voice"],
   ["FunAudioLLM/CosyVoice2-0.5B:claire", "Claire · 温柔女声", "女声", 1, "女声 多语种（中/英/日/韩/方言） 通用 多语种", "Gentle Female Voice"],
   ["FunAudioLLM/CosyVoice2-0.5B:diana", "Diana · 欢快女声", "女声", 0, "女声 多语种（中/英/日/韩/方言） 通用 多语种", "Cheerful Female Voice"],
-];
+]);
 
-const DEEPSEEK_VOICES = [
+const DEEPSEEK_VOICES = presetGroup(['英语', '日语', '韩语'], [
   ["stella", "海星 · 默认多语种女声", "多语种", 1, "女声 多语种（自动识别 10 语种） 通用 多语种 方言 英语 日语 韩语", "官方默认音色；支持 HTTP 与 WebSocket 流式；不支持调语速"],
   ["tide", "暗潮 · 多语种男声", "多语种", 1, "男声 多语种（自动识别 10 语种） 通用 多语种 方言 英语 日语 韩语", "支持 HTTP 与 WebSocket 流式；不支持调语速"],
-];
+], 10);
 
-const GEMINI_VOICES = [
+const GEMINI_VOICES = presetGroup([], [
   ["Kore", "Kore · 坚定女声（默认）", "通用", 1, "女声 多语种（自动检测） 通用 多语种", "风格：Firm；官方示例默认音色"],
   ["Zephyr", "Zephyr · 明亮女声", "通用", 1, "女声 多语种（自动检测） 通用 多语种", "风格：Bright"],
   ["Puck", "Puck · 轻快男声", "角色", 1, "男声 多语种（自动检测） 通用 角色 多语种", "风格：Upbeat"],
@@ -141,25 +143,30 @@ const GEMINI_VOICES = [
   ["Vindemiatrix", "Vindemiatrix · 温柔细腻女声", "配音有声", 0, "女声 多语种（自动检测） 配音有声 多语种", "风格：Gentle"],
   ["Sadachbia", "Sadachbia · 生动活泼男声", "配音有声", 0, "男声 多语种（自动检测） 角色 配音有声 多语种", "风格：Lively"],
   ["Sadaltager", "Sadaltager · 博学沉稳男声", "新闻播报", 0, "男声 多语种（自动检测） 客服教育 新闻播报 多语种", "风格：Knowledgeable"],
-];
+]);
 
-const MIMO_VOICES = [
+const mimoDefault = presetGroup([], [
   ["mimo_default", "MiMo-默认（集群自适应）", "多语种", 1, "女声 多语种（按集群） 通用 多语种", "国内集群默认 `冰糖`，海外集群默认 `Mia`"],
+]);
+
+const mimoChinese = presetGroup(['中文'], [
   ["冰糖", "冰糖 · 中文女声（国内默认）", "通用", 1, "女声 中文 通用 角色", "ID 直接为中文字符；支持方言/唱歌标签"],
   ["茉莉", "茉莉 · 中文女声", "通用", 1, "女声 中文 通用 角色", "ID 直接为中文字符；支持导演模式与音频标签"],
   ["苏打", "苏打 · 中文男声", "通用", 1, "男声 中文 通用 角色", "ID 直接为中文字符；支持导演模式与音频标签"],
   ["白桦", "白桦 · 中文男声", "通用", 1, "男声 中文 通用 角色", "ID 直接为中文字符；支持导演模式与音频标签"],
+]);
+
+const mimoEnglish = presetGroup(['英语'], [
   ["Mia", "Mia · 英文女声（海外默认）", "英语", 1, "女声 英语 通用", "非中国集群默认音色；区分大小写"],
   ["Chloe", "Chloe · 英文女声", "英语", 0, "女声 英语 通用", "官方示例音色；区分大小写"],
   ["Milo", "Milo · 英文男声", "英语", 0, "男声 英语 通用", "区分大小写"],
   ["Dean", "Dean · 英文男声", "英语", 0, "男声 英语 通用", "区分大小写"],
-];
+]);
+
+const MIMO_VOICES = [...mimoDefault, ...mimoChinese, ...mimoEnglish];
 
 function filterScoped(rows, scopeKey) {
-  return rows.filter((row) => {
-    const scopes = String(row[6] || '').split(',');
-    return scopes.includes(scopeKey);
-  });
+  return rows.filter(row => row.scopes.split(',').includes(scopeKey));
 }
 
 function stepfunScope(lowModel) {
@@ -174,13 +181,13 @@ function minimaxRows(lowUrl) {
   if (!lowUrl.includes('minimax.io')) return MINIMAX_VOICES;
   // International endpoint uses English_Trustworth_Man (without 'y').
   return MINIMAX_VOICES.map((row) =>
-    row[0] === 'English_Trustworthy_Man'
-      ? ['English_Trustworth_Man', row[1], row[2], row[3], row[4], '国际站拼写（国内站为 English_Trustworthy_Man）']
+    row.voice === 'English_Trustworthy_Man'
+      ? { ...row, voice: 'English_Trustworth_Man', note: '国际站拼写（国内站为 English_Trustworthy_Man）' }
       : row
   );
 }
 
-function builtinRows(proto, model, baseUrl) {
+function builtinVoicesFor(proto, model = '', baseUrl = '') {
   const lowModel = String(model || '').trim().toLowerCase();
   const lowUrl = String(baseUrl || '').trim().toLowerCase().replace(/\/+$/, '');
   let rows = [];
@@ -198,14 +205,9 @@ function builtinRows(proto, model, baseUrl) {
   } else if (proto === 'openai') {
     if (lowModel === COSYVOICE_MODEL.toLowerCase()) rows = SILICONFLOW_COSY_VOICES;
     else if (model === FISH_SPEECH_SF_MODEL) {
-      rows = SILICONFLOW_COSY_VOICES.map((row) => [
-        row[0].replace(COSYVOICE_MODEL + ':', FISH_SPEECH_SF_MODEL + ':'),
-        row[1],
-        row[2],
-        row[3],
-        row[4],
-        row[5],
-      ]);
+      rows = SILICONFLOW_COSY_VOICES.map(row => ({
+        ...row, voice: row.voice.replace(COSYVOICE_MODEL + ':', FISH_SPEECH_SF_MODEL + ':'),
+      }));
     } else if (lowModel.startsWith('tts-1')) rows = filterScoped(OPENAI_ALL_VOICES, 'tts1');
     else if (lowModel.startsWith('gpt-realtime')) rows = filterScoped(OPENAI_ALL_VOICES, 'rt');
     else rows = filterScoped(OPENAI_ALL_VOICES, '4o');
@@ -225,17 +227,6 @@ function builtinRows(proto, model, baseUrl) {
   return rows;
 }
 
-function builtinVoicesFor(protocol, model = '', baseUrl = '') {
-  return builtinRows(protocol, model, baseUrl).map(([voice, name, tag, featured, meta, note]) => ({
-    voice,
-    name,
-    tag,
-    featured: !!featured,
-    meta: meta || '',
-    note: note || '',
-  }));
-}
-
 // Each service snapshot owns one index for both local lists and online filters.
 export function builtinIndex(service) {
   return service.presets ??= new Map(builtinVoicesFor(service.protocol, service.model, service.base)
@@ -245,8 +236,8 @@ export function builtinIndex(service) {
 function builtinVoiceName(protocol, model, voiceId, baseUrl = '') {
   const id = String(voiceId || '').trim();
   if (!id) return '';
-  const hit = builtinRows(protocol, model, baseUrl).find(([voice]) => voice === id);
-  return hit?.[1] || '';
+  const hit = builtinVoicesFor(protocol, model, baseUrl).find(row => row.voice === id);
+  return hit?.name || '';
 }
 
 export { builtinVoicesFor, builtinVoiceName };

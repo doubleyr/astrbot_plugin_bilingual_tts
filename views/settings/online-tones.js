@@ -117,7 +117,7 @@ function openDirectory(active, render, refresh) {
       const meta = toneMetadata(protocol, builtinIndex(service).get(item.voice), item);
       if (!matchesMetadata(meta, filters)) return false;
       return !localSearch ||
-        [item.name, item.voice, item.tag, item.desc, item.language, ...meta.languages, meta.gender]
+        [item.name, item.voice, item.tag, item.desc, item.language, ...meta.languages, ...meta.languageTags, meta.gender]
           .join(' ').toLowerCase().includes(term);
     },
     onChange() {

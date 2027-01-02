@@ -133,7 +133,8 @@ export function serviceTones(service, { items = [], current, origin, samples } =
       favorite: !!star, featured: !!preset?.featured, builtin: !!preset, tag: preset?.tag,
       kind: local ? '自定义' : preset ? '预设音色' : onlineTone ? '在线音色' : '音色 ID',
       onlineOrigin, staleFavorite: stale, missing: stale, preview: hit ? hit.preview_url : samples?.get(id),
-      info: [preset?.name, preset?.tag, preset?.meta, note, hit?.desc, ...metadata.languages, metadata.gender].filter(Boolean).join(' '),
+      info: [preset?.name, preset?.tag, preset?.meta, note, hit?.desc,
+        ...metadata.languages, ...metadata.languageTags, metadata.gender].filter(Boolean).join(' '),
       ...metadata, note,
     });
   }
