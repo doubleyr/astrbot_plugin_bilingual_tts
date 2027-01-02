@@ -37,38 +37,16 @@ function addLocale(languages, locale) {
   if (code === 'zh' && (subtags.includes('hk') || subtags.includes('yue'))) languages.add('粤语');
 }
 
-// Only bundled search metadata and trusted catalog fields identify a language.
-// Neither user-defined names nor text about a character or scenario is evidence.
-function presetLanguages(protocol, preset, languages) {
-  if (preset.languageCodes) {
-    for (const code of preset.languageCodes) addLocale(languages, code);
-    return;
-  }
-  if (protocol === 'azure' || protocol === 'edge_tts') {
-    addLocale(languages, preset.voice);
-    if (preset.voice.includes('Multilingual')) languages.add('多语种');
-    return;
-  }
-  const meta = preset.meta || '';
-  for (const name of meta.match(/粤语|中文|英语|日语|韩语|多语种|法语|西班牙语|德语|印尼语|俄语|意大利语|葡萄牙语/g) || [])
-    languages.add(name);
-  if (/中\/?英/.test(meta)) languages.add('中文');
-  if (/中英|\/英/.test(meta)) languages.add('英语');
-  if (/中英日|\/日/.test(meta)) languages.add('日语');
-  if (/\/韩/.test(meta)) languages.add('韩语');
-}
-
 export function toneMetadata(protocol, preset, online) {
   if (protocol === 'minimax' && online?.voice_type && online.voice_type !== 'system_voice') preset = null;
   const labels = preset ? [preset.tag, preset.meta, preset.name].join(' ') : '';
   const genders = new Set(labels.match(/[男女]声/g));
   const languages = new Set();
-  if (preset) {
-    presetLanguages(protocol, preset, languages);
-    if (protocol === 'volcengine') {
-      const match = preset.voice.match(/^(?:ICL_uranus_)?(?:multi|[a-z]{2})(?:_zh)?_(female|male)_/);
-      if (match) genders.add(genderLabels.get(match[1]));
-    }
+  // Voice IDs and search text may mention languages the voice doesn't support.
+  for (const code of preset?.languageCodes ?? []) addLocale(languages, code);
+  if (preset && protocol === 'volcengine') {
+    const match = preset.voice.match(/^(?:ICL_uranus_)?(?:multi|[a-z]{2})(?:_zh)?_(female|male)_/);
+    if (match) genders.add(genderLabels.get(match[1]));
   }
   if (online) {
     for (const locale of (online.language || '').split(/[,，、;；/|\s]+/)) addLocale(languages, locale);
