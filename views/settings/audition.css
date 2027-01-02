@@ -101,13 +101,22 @@
 .listen-editor .preview-wave > div { height: 43px; }
 .listen-editor .preview-wave small { font-size: 11px; }
 .listen-actions { justify-content: space-between; }
-.listen-actions small { line-height: 1.5; overflow-wrap: anywhere; }
+/* Size the row with the full notice even when a playback summary replaces it. */
+.listen-actions small {
+  display: grid;
+  min-width: 0;
+  align-items: center;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.listen-actions small::before, .listen-actions small span { grid-area: 1 / 1; }
+.listen-actions small::before { content: attr(data-notice); visibility: hidden; }
 .listen-actions .btn { flex: none; gap: 7px; }
-#scriptPlay { min-width: 126px; padding-inline: 19px; }
+/* Reserve four characters plus the icon, gap, padding and borders. */
+#scriptPlay { min-width: max(126px, 4em + 63px); padding-inline: 19px; }
 .listen-actions .btn:not(.synthesize) svg, .take-state svg { fill: currentColor; stroke-width: .9; }
 .take-state svg { width: 15px; height: 15px; }
-/* Reserve the full synthesis label when it changes to pause or replay. */
-#play { min-width: 108px; padding-inline: 13px; }
+#play { min-width: max(108px, 4em + 51px); padding-inline: 13px; }
 .listen-picked, .listen-snippet, #dockToggle, .dock-details { display: none; }
 .history-label { display: none; }
 .listen-options { gap: 14px; align-items: baseline; }
@@ -215,7 +224,6 @@
   #scriptPlay { grid-area: 1 / 2; }
   #scriptHint { grid-column: 1 / -1; }
   #auditionStage .audition-tuning .parameter { min-height: 38px; }
-  #auditionStage .tuning-head { min-height: 32px; }
   #takes { margin-top: 3px; }
   #auditionStage .listen-body:has(.audition-tuning) {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
@@ -272,7 +280,6 @@
     border-bottom: 1px solid var(--line);
   }
   #auditionStage .listen-body { flex: none; margin-inline: 14px; }
-  #auditionStage .tuning-head { min-height: 32px; }
   #auditionStage .audition-tuning .parameter { min-height: 34px; }
   #auditionStage .tuning-save { padding-block: 2px; }
   #takeHistory { margin-inline: 14px; }
@@ -325,14 +332,14 @@
   .listen-picked small { font-size: 11.5px; font-weight: 400; }
   .listen-picked small:has(span) { display: flex; align-items: center; gap: 3px; font-size: 11px; }
   .listen-picked small span:last-child { flex: none; }
-  #auditionStage.sends-recording .listen-controls { flex-wrap: wrap; row-gap: 2px; }
+  #auditionStage.has-recording .listen-controls { flex-wrap: wrap; row-gap: 2px; }
   #scriptHint { order: -1; width: 100%; font-size: 12px; }
-  #auditionStage:not(.sends-recording) #scriptHint { display: none; }
+  #auditionStage:not(.has-recording) #scriptHint { display: none; }
   #auditionStage .preview-wave { flex: 1; gap: 6px; }
   #auditionStage .preview-wave > div { height: 46px; }
   #auditionStage .preview-wave canvas { inset-block: 7px; height: 32px; }
   #auditionStage .preview-wave small { font-size: 10.5px; }
-  #scriptPlay { min-width: 96px; padding-inline: 8px; gap: 4px; }
+  #scriptPlay { min-width: max(96px, 4em + 38px); padding-inline: 8px; gap: 4px; }
   #dockToggle {
     display: inline-flex;
     flex: none;
@@ -367,7 +374,7 @@
   }
   #auditionStage .audition-tuning { grid-area: 1 / 2 / 6; align-self: start; }
   #auditionStage .listen-controls { padding-inline: 17px 7px; gap: 7px 10px; }
-  #scriptPlay { min-width: 114px; gap: 7px; padding-inline: 16px; }
+  #scriptPlay { min-width: max(114px, 4em + 57px); gap: 7px; padding-inline: 16px; }
   .listen-picked { flex: 0 1 150px; }
 }
 @media (min-width: 761px) and (max-width: 855px) {
@@ -389,7 +396,7 @@
   .listen-picked strong { font-size: 13px; }
   .listen-picked small, .listen-picked small:has(span) { font-size: 10.5px; gap: 2px; }
   #takes .take-card { gap: 3px; }
-  #scriptPlay { min-width: 88px; padding-inline: 5px; }
+  #scriptPlay { min-width: max(88px, 4em + 32px); padding-inline: 5px; }
   .sample-languages { gap: 4px; }
   .sample-languages button { font-size: 12px; }
 }
@@ -404,18 +411,15 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 38px;
+  min-height: var(--button-height);
   gap: 7px;
 }
 .audition-tuning .tuning-head strong { font-size: 14px; }
 .audition-tuning .field { margin: 0; }
-.audition-tuning [data-reset-tuning] { min-height: 32px; font-size: 12px; }
-.audition-tuning [data-reset-tuning] svg { width: 14px; height: 14px; }
 .tuning-save { padding-block: 5px; }
 .tuning-save .rule-users { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; margin: 0; }
 .tuning-save .rule-users .tags { max-height: 52px; }
-#saveTuning { flex: none; margin-left: auto; font-size: 13px; height: 36px; gap: 5px; padding-inline: 11px; }
-#saveTuning svg { width: 15px; height: 15px; }
+#saveTuning { flex: none; margin-left: auto; }
 @media (max-width: 855px) {
   #auditionStage .audition-tuning { margin: 0; }
 }

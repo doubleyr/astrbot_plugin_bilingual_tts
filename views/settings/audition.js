@@ -6,23 +6,23 @@ import { esc, icon, message } from './components.js';
 import { state, viewState } from './store.js';
 import { onlineOriginFor } from './tones.js';
 import { discardOnlineDirectory, OnlineToneExpired } from './voice-directory.js';
-import { languages, controlsFor, effectiveProfile, needsTone, serviceLabel } from './models.js';
+import { languages, controlsFor, needsTone, serviceLabel } from './models.js';
 
 function previewAction(voice, line, gallery) {
   const service = controlsFor(voice);
   if (!service || needsTone(voice)) return {
     disabled: true, replay: false, label: '试听',
-    hint: service ? '请先选择音色。' : '选择语音服务后即可试听。',
-  };
-  if (canReplay(voice, line)) return {
-    disabled: false, replay: true, label: '回放', hint: '直接播放上次合成的音频，不会重新合成。',
+    notice: service ? '请先选择音色。' : '选择语音服务后即可试听。',
   };
   const hints = gallery && voice.sample_id ? [] : ['按原文朗读，不翻译。'];
-  if (voice.sample_id)
-    hints.push('合成会上传参考音频' + (effectiveProfile(voice).transcript === 'required' ? '和原文' : '') + '。');
+  if (voice.sample_id) {
+    const audio = service.protocol === 'gpt_sovits' ? '使用本机录音' : '上传参考音频';
+    hints.push('合成会' + audio + (voice.sample_text ? '和原文' : '') + '。');
+  }
   if (service.protocol === 'minimax') hints.push('首次克隆可能另收费。');
   if (service.protocol !== 'edge_tts') hints.push('可能计费。');
-  return { replay: false, label: '合成试听', hint: hints.join(''), disabled: false };
+  const replay = canReplay(voice, line);
+  return { disabled: false, replay, label: replay ? '回放' : '合成试听', notice: hints.join('') };
 }
 
 // Do not replace or dismiss an open plan editor to confirm a paid rerun.
@@ -105,7 +105,7 @@ export function mountAudition(root, { draft, buildVoice, restoreTake, subtitle, 
       ${waveform}
     </div>` : waveform}
     <div class="listen-actions">
-      ${historyOnly ? '' : `<small id="${gallery ? 'scriptHint' : 'dialogHint'}"></small>`}
+      ${historyOnly ? '' : `<small id="${gallery ? 'scriptHint' : 'dialogHint'}"><span></span></small>`}
       ${historyOnly ? '' : `<button type="button" class="btn ${gallery ? 'primary' : 'soft'}" id="${gallery ? 'scriptPlay' : 'play'}"
         aria-describedby="${gallery ? 'scriptHint' : 'dialogHint'}"></button>`}
       ${gallery ? '<button type="button" id="dockToggle" class="icon" aria-controls="auditionPanel"></button>' : ''}
@@ -114,6 +114,7 @@ export function mountAudition(root, { draft, buildVoice, restoreTake, subtitle, 
   ${gallery ? '' : `<div class="listen-options"><a id="download" hidden download>${icon('download')}下载</a></div>`}`;
   const textArea = get('textarea');
   const playBtn = get('.listen-actions .btn');
+  const hint = get('.listen-actions > small');
   const download = get('#download');
   const statusEl = get('[role=status]');
   const tray = get('.take-list');
@@ -168,8 +169,11 @@ export function mountAudition(root, { draft, buildVoice, restoreTake, subtitle, 
     const previous = audio.playing || audio.paused ? audio.take : null;
     const count = Array.from(spoken(line)).length + ' 字';
     get('[data-count]').textContent = gallery ? count : count + ' · ' + serviceLabel(voice);
-    get('.listen-actions > small').textContent = previous ?
-      (audio.paused ? '已暂停' : '正在播放') + ' · ' + previous.voice.name + ' · ' + previous.summary : action.hint;
+    const description = action.replay ? '直接播放已有音频。' : action.notice;
+    hint.dataset.notice = action.notice;
+    hint.firstElementChild.classList.toggle('cut', !!previous);
+    hint.firstElementChild.textContent = previous ?
+      (audio.paused ? '已暂停' : '正在播放') + ' · ' + previous.voice.name + ' · ' + previous.summary : description;
     restore.hidden = !line.text;
     playBtn.dataset.replay = String(action.replay);
     playBtn.disabled = pending || (!previous && action.disabled);
@@ -183,12 +187,12 @@ export function mountAudition(root, { draft, buildVoice, restoreTake, subtitle, 
       button.setAttribute('aria-pressed', String(button.dataset.language === line.language));
     if (!gallery) return;
     for (const button of tray.querySelectorAll('[data-restore]')) button.disabled = pending;
-    const sendsRecording = !previous && !action.replay && !!voice.sample_id;
-    const fee = action.hint.includes('计费') && '可能计费';
+    root.classList.toggle('has-recording', !!voice.sample_id);
+    const fee = description.includes('计费') && '可能计费';
     // Replaying a take never changes the source used by the adjacent Add button.
     get('.listen-picked strong').textContent = voice.name;
     const meta = get('.listen-picked small');
-    if (sendsRecording) {
+    if (voice.sample_id && !previous && !action.replay) {
       meta.textContent = subtitle;
     } else if (previous && previous.voice.name !== voice.name) {
       meta.textContent = '回放 · ' + previous.voice.name;
@@ -201,8 +205,7 @@ export function mountAudition(root, { draft, buildVoice, restoreTake, subtitle, 
         [fee, subtitle, !fee && (speed !== 1 ? speed + '×' : line.language)];
       meta.textContent = info.filter(Boolean).join(' · ');
     }
-    root.classList.toggle('sends-recording', sendsRecording);
-    get('.listen-picked').title = previous?.text || voice.name + ' · ' + action.hint;
+    get('.listen-picked').title = previous?.text || voice.name + ' · ' + description;
     get('.listen-snippet span').textContent = previous?.text || spoken(line);
   }
   function refreshDraft() {

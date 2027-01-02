@@ -132,12 +132,12 @@
 #knownTones button span { flex: 1; min-width: 0; text-align: left; }
 #knownTones button small { max-width: 57%; font-size: 11.5px; }
 #knownTones button:hover, #knownTones [aria-selected=true] { background: var(--surface); color: var(--strong); }
-#toneDefault, #resetTuning { min-height: 24px; padding: 0; font-size: 12.5px; font-weight: 450; }
-#toneDefault { margin-left: auto; }
+#toneDefault { margin-left: auto; min-height: 24px; padding: 0; font-size: 12.5px; font-weight: 450; }
 .voice-identity:not(.source-summary) #toneDefault { margin-block: -3px; }
 
 .voice-tuning { border-left: 1px solid var(--line); padding-left: 25px; min-width: 0; }
 .voice-tuning > .source-label { font-size: 15px; }
+.voice-tuning [data-reset-tuning] { min-height: var(--button-height); font-size: var(--button-font); }
 .voice-tuning #direct { margin-top: 9px; gap: 0; }
 .voice-tuning .voice-advanced summary { color: var(--secondary); }
 .voice-tuning .voice-advanced .audio-pair select { height: 35px; }
