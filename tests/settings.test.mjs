@@ -8,6 +8,7 @@ import {
 } from '../views/settings/models.js';
 import { loadState, targetIndex } from '../views/settings/store.js';
 import { builtinVoiceName, builtinVoicesFor } from '../views/settings/presets.js';
+import { matchesMetadata, toneMetadata } from '../views/settings/tone-metadata.js';
 import { buildCatalog, cloneChoice, serviceTones, toneKey } from '../views/settings/tones.js';
 
 function savedPlan() {
@@ -223,6 +224,42 @@ test('tone filters recognize provider IDs, localized labels and abbreviated lang
     const tone = serviceTones({ ...service, key: 'm:test' }).get(id);
     assert.equal(tone.gender, gender, id);
     for (const language of languages) assert.ok(tone.languages.includes(language), id + ' ' + language);
+  }
+});
+
+test('other matches unlisted values alongside named options, including mixed-language presets', () => {
+  loadState({ voices: [], library: [] });
+  const qwen = serviceTones({ key: 'm:q', protocol: 'dashscope', model: 'qwen3-tts-flash' });
+  assert.ok(qwen.has('Cherry'));
+  for (const tone of qwen.values()) {
+    assert.ok(matchesMetadata(tone, { language: '中文' }), tone.id);
+    assert.ok(matchesMetadata(tone, { language: '其他' }), tone.id);
+  }
+  const volc = serviceTones({ key: 'm:v', protocol: 'volcengine', model: 'seed-tts-1.0' });
+  const bilingual = volc.get('multi_female_maomao_conversation_wvae_bigtts');
+  assert.ok(matchesMetadata(bilingual, { language: '日语' }));
+  assert.ok(matchesMetadata(bilingual, { language: '其他', gender: '女声' }));
+
+  const online = language => toneMetadata('gemini', null, { language, gender: 'neutral' });
+  assert.ok(matchesMetadata(online('zh-CN, fr-FR'), { language: '中文', gender: '其他' }));
+  assert.ok(matchesMetadata(online('zh-CN, fr-FR'), { language: '其他', gender: '其他' }));
+  assert.ok(matchesMetadata(online('en, vi'), { language: '其他' }));
+  assert.ok(matchesMetadata({}, { language: '其他', gender: '其他' }));
+  assert.equal(matchesMetadata(online('zh-CN, en-US'), { language: '其他' }), false);
+  assert.equal(matchesMetadata(online('zh-HK'), { language: '其他' }), false);
+  assert.equal(matchesMetadata(bilingual, { language: '其他', gender: '其他' }), false);
+});
+
+test('the same mixed metadata matches in online results, favorites, custom and featured', () => {
+  const service = { key: 'm:g', protocol: 'gemini' };
+  const item = { voice: 'Kore', language: 'zh,fr', gender: '中性' };
+  loadState({ voices: [], library: [{ id: 'saved', source: service.key, voice: item.voice, favorite: true }] });
+  const catalog = buildCatalog([service], new Map([[service.key, { items: [item] }]]));
+  const online = toneMetadata('gemini', service.presets.get(item.voice), item);
+  for (const row of [online, catalog.favorites[0], catalog.custom[0], catalog.featured.find(t => t.id === item.voice)]) {
+    assert.ok(matchesMetadata(row, { language: '中文', gender: '女声' }));
+    assert.ok(matchesMetadata(row, { language: '其他', gender: '其他' }));
+    assert.equal(matchesMetadata(row, { language: '其他', gender: '男声' }), false);
   }
 });
 

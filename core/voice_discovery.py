@@ -188,12 +188,20 @@ def _safe_preview_href(raw: Any, protocol: str, base_url: str) -> str:
         return ""
 
 
+def _language_codes(codes: Any, primary: Any = None) -> list[str]:
+    # Keep every language for filtering, even when the display text is abbreviated.
+    if not isinstance(codes, list):
+        codes = [codes]
+    values = (code.strip() for code in [primary, *codes] if isinstance(code, str))
+    return list(dict.fromkeys(code for code in values if code))
+
+
 def _parse_fish_item(item: dict[str, Any], base_url: str) -> dict[str, Any] | None:
     vid = str(item.get("_id") or item.get("id") or "").strip()
     if not vid:
         return None
     title = str(item.get("title") or vid).strip()
-    langs = [str(x).strip() for x in (item.get("languages") or []) if str(x).strip()]
+    langs = _language_codes(item.get("languages"))
     tags = [str(x).strip() for x in (item.get("tags") or []) if str(x).strip()]
     desc = str(item.get("description") or "").strip()
     samples = item.get("samples") if isinstance(item.get("samples"), list) else []
@@ -215,7 +223,7 @@ def _parse_fish_item(item: dict[str, Any], base_url: str) -> dict[str, Any] | No
         "voice": vid,
         "name": title[:80],
         "tag": tag[:16],
-        "language": ", ".join(langs[:4]),
+        "language": ", ".join(langs),
         "gender": "",
         "desc": " · ".join(meta_parts)[:220],
         "preview_url": preview,
@@ -228,23 +236,22 @@ def _parse_elevenlabs_voice(item: dict[str, Any], base_url: str, *, account: boo
         return None
     if account:
         labels = item.get("labels") if isinstance(item.get("labels"), dict) else {}
-        lang = str(labels.get("language") or "").strip()
-        if not lang and isinstance(item.get("verified_languages"), list):
-            langs = (str(x.get("language") or x.get("locale") or "").strip()
-                     for x in item["verified_languages"] if isinstance(x, dict))
-            lang = ", ".join(dict.fromkeys(x for x in langs if x))[:32]
+        primary = labels.get("language")
         category = str(item.get("category") or "").strip()
         tags = {"premade": "官方", "cloned": "克隆", "generated": "设计", "professional": "专业"}
         tag = tags.get(category.lower(), category or "账号")
         use_case = str(labels.get("use_case") or labels.get("use case") or "").strip()
-        detail = lang
     else:
         labels = item
-        lang = str(item.get("language") or item.get("locale") or "").strip()
+        primary = str(item.get("language") or item.get("locale") or "").strip()
         use_case = str(item.get("use_case") or "").strip()
-        tag = lang.upper() if lang else (use_case or "社区")
-        detail = str(item.get("descriptive") or "").strip()
+        tag = primary.upper() if primary else (use_case or "社区")
 
+    verified = item.get("verified_languages")
+    if isinstance(verified, list):
+        verified = [x.get("language") or x.get("locale") for x in verified if isinstance(x, dict)]
+    lang = ", ".join(_language_codes(verified, primary))
+    detail = lang[:32] if account else str(item.get("descriptive") or "").strip()
     gender = _gender_label(labels.get("gender"))
     age = str(labels.get("age") or "").strip()
     accent = str(labels.get("accent") or "").strip()
@@ -280,11 +287,10 @@ def _parse_gemini_voice(item: dict[str, Any]) -> dict[str, Any] | None:
         return None
     display = str(item.get("displayName") or item.get("display_name") or vid).strip()
     gender = _gender_label(item.get("gender"))
-    lang = str(item.get("languageCode") or item.get("language_code") or "").strip()
-    if not lang:
-        codes = item.get("languageCodes") or item.get("language_codes") or []
-        if isinstance(codes, list):
-            lang = ", ".join(str(x).strip() for x in codes[:4] if str(x).strip())
+    codes = _language_codes(
+        item.get("languageCodes") or item.get("language_codes"),
+        item.get("languageCode") or item.get("language_code"),
+    )
     persona = item.get("persona") or item.get("personas") or ""
     if isinstance(persona, list):
         persona = ", ".join(str(x).strip() for x in persona[:3] if str(x).strip())
@@ -292,15 +298,15 @@ def _parse_gemini_voice(item: dict[str, Any]) -> dict[str, Any] | None:
         persona = str(persona).strip()
     pitch = str(item.get("pitch") or "").strip()
     desc = str(item.get("description") or "").strip()
-    tag = lang.split(",")[0].strip() if lang else (persona or ("自定义" if vid.startswith("voice_") else "扩展"))
-    info = [p for p in (gender, lang, persona, pitch) if p]
+    tag = codes[0] if codes else (persona or ("自定义" if vid.startswith("voice_") else "扩展"))
+    info = [p for p in (gender, ", ".join(codes[:4]), persona, pitch) if p]
     if desc:
         info.append(desc[:140])
     return {
         "voice": vid,
         "name": display[:80],
         "tag": tag[:16],
-        "language": lang,
+        "language": ", ".join(codes),
         "gender": gender,
         "desc": " · ".join(info)[:220],
         "preview_url": "",

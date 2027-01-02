@@ -7,16 +7,20 @@ const genderLabels = new Map([
   ['男', '男声'], ['女', '女声'], ['男声', '男声'], ['女声', '女声'], ['male', '男声'], ['female', '女声'],
 ]);
 export const commonLanguages = ['中文', '日语', '英语', '韩语', '粤语'];
+const commonGenders = [...new Set(genderLabels.values())];
 
-// A bilingual entry gets the synthetic label 多语种. It only belongs to
-// 其他 when an actual language is outside the list or no language is known.
-export function matchesMetadata({ languages = [], gender }, filters) {
-  const group = gender === '男声' || gender === '女声' ? gender : '其他';
-  if (filters.gender && filters.gender !== group) return false;
-  if (!filters.language) return true;
-  if (filters.language !== '其他') return languages.includes(filters.language);
-  return !languages.some(name => commonLanguages.includes(name)) ||
-    languages.some(name => name !== '多语种' && !commonLanguages.includes(name));
+// A tone can match a named option and 其他 at the same time.
+function matchesChoice(selected, values, choices) {
+  if (!selected) return true;
+  if (selected !== '其他') return values.includes(selected);
+  return !values.length || values.some(value => !choices.includes(value));
+}
+
+export function matchesMetadata({ languages = [], gender, genders = [gender] }, filters) {
+  if (!matchesChoice(filters.gender, genders, commonGenders)) return false;
+  // A bilingual label alone doesn't imply support for another language.
+  const values = filters.language === '其他' ? languages.filter(name => name !== '多语种') : languages;
+  return matchesChoice(filters.language, values, commonLanguages);
 }
 
 // Only the bundled catalog has trusted names and provider-specific ID formats.
@@ -24,13 +28,13 @@ export function matchesMetadata({ languages = [], gender }, filters) {
 export function toneMetadata(protocol, preset, online) {
   const labels = preset ? [preset.tag, preset.meta, preset.name].join(' ') : '';
   const languages = new Set(labels.match(/粤语|中文|英语|日语|韩语|多语种|法语|西班牙语|德语|印尼语|俄语|意大利语|葡萄牙语/g));
-  const genders = new Set(labels.match(/[男女]声/g));
+  const genders = new Set(labels.match(/[男女]声|中性/g));
   function addLocale(locale) {
     const code = locale.toLowerCase().split(/[-_]/)[0];
     const language = languagesByCode.get(code);
     if (language) languages.add(language);
     else if (commonLanguages.includes(code)) languages.add(code);
-    else if (/^[a-z]{2,3}$/.test(code)) languages.add('其他');
+    else if (/^[a-z]{2,3}$/.test(code) || code.endsWith('语')) languages.add('其他');
     if (/^zh[-_]hk(?:[-_]|$)/i.test(locale)) languages.add('粤语');
   }
 
@@ -48,22 +52,23 @@ export function toneMetadata(protocol, preset, online) {
   if (/中英|\/英/.test(labels)) languages.add('英语');
   if (/中英日|\/日/.test(labels)) languages.add('日语');
   if (/\/韩/.test(labels)) languages.add('韩语');
+  if (labels.includes('西语')) languages.add('西班牙语');
   if (labels.includes('双语')) languages.add('多语种');
   if (protocol === 'dashscope' && preset?.meta.includes('10语种')) {
-    // Qwen3 lists Chinese, English, Japanese and Korean among the ten.
-    for (const language of ['中文', '英语', '日语', '韩语', '多语种']) languages.add(language);
+    for (const code of ['zh', 'en', 'ja', 'ko', 'fr', 'de', 'ru', 'it', 'es', 'pt']) addLocale(code);
   }
 
   // Discovery returns language codes separately from the free-form tags and description.
   if (online) {
-    for (const locale of (online.language || '').split(/[,，\s]+/)) addLocale(locale);
+    for (const locale of (online.language || '').split(/[,，、/\s]+/)) addLocale(locale);
     if (protocol === 'edge_tts' && online.voice.includes('Multilingual')) languages.add('多语种');
-    const gender = genderLabels.get(online.gender?.trim().toLowerCase());
-    if (gender && !genders.size) genders.add(gender);
+    const gender = online.gender?.trim().toLowerCase();
+    if (gender) genders.add(genderLabels.get(gender) || '其他');
   }
   // A single Hong Kong locale can carry both 中文 and 粤语.
   if (languages.size > 1 && !(languages.size === 2 && languages.has('中文') && languages.has('粤语')))
     languages.add('多语种');
   if (/方言|闽南话|东北话|陕西话/.test(labels)) languages.add('方言');
-  return { languages: [...languages], gender: genders.size === 1 ? [...genders][0] : '' };
+  const values = [...genders];
+  return { languages: [...languages], genders: values, gender: values.find(name => commonGenders.includes(name)) || '' };
 }

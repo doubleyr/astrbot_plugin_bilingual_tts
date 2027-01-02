@@ -999,6 +999,21 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         continued = b"OggS\0\x05" + OPUS[page + 6 : page + 26] + b"\x01\x01\0"
         self.assertEqual(speech.compressed_audio_format(unfinished + continued), "ogg")
 
+    async def test_voice_filters_keep_languages_beyond_the_display_summary(self):
+        service = cloning.VoiceDiscovery(http=self.http)
+        codes = ["zh-CN", "en-US", "ja-JP", "ko-KR", "yue-HK", "fr-FR"]
+        verified = [{"locale": code} for code in codes]
+        for protocol, directory in (
+            ("fish_audio", {"items": [{"_id": "demo", "languages": codes}]}),
+            ("gemini", {"voices": [{"name": "demo", "languageCode": codes[0], "languageCodes": codes[1:]}]}),
+            ("elevenlabs", {"voices": [{"voice_id": "demo", "labels": {"language": codes[0]},
+                                        "verified_languages": verified}]}),
+        ):
+            with self.subTest(protocol=protocol):
+                service._request_json = AsyncMock(return_value=directory)
+                result = await service.discover(dict(MODEL, protocol=protocol), {"scope": "account"})
+                self.assertEqual(result["items"][0]["language"], ", ".join(codes))
+
     async def test_hosted_voice_search_authenticates_catalog_but_not_sample(self):
         host = self._host()
         manager = self._cloning("fish_audio")
