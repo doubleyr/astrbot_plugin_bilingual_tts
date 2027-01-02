@@ -278,19 +278,19 @@ test('online tone filters use structured fields only within the same service and
 
 test('language filters distinguish dialects, unknowns and real extra languages across catalogs', () => {
   loadState({ voices: [], library: [] });
-  const groups = item => ['中文', '英语', '日语', '韩语', '粤语', '其他']
+  const groups = item => ['中文', '英语', '日语', '韩语', '其他']
     .filter(language => matchesMetadata(item, { language }));
   for (const [service, id, expected] of [
     [CTTS_PRESETS.stepfun, 'shanghaifemale', ['中文']],
-    [CTTS_PRESETS.edge_tts, 'zh-HK-HiuGaaiNeural', ['中文', '粤语']],
+    [CTTS_PRESETS.edge_tts, 'zh-HK-HiuGaaiNeural', ['中文']],
     [CTTS_PRESETS.edge_tts, 'zh-TW-HsiaoChenNeural', ['中文']],
-    [CTTS_PRESETS.dashscope, 'longanhuan_v3', ['中文', '英语', '粤语']],
-    [{ protocol: 'dashscope', model: 'qwen3-tts-flash' }, 'Kiki', ['中文', '英语', '日语', '韩语', '粤语', '其他']],
+    [CTTS_PRESETS.dashscope, 'longanhuan_v3', ['中文', '英语']],
+    [{ protocol: 'dashscope', model: 'qwen3-tts-flash' }, 'Kiki', ['中文', '英语', '日语', '韩语', '其他']],
     [{ protocol: 'volcengine', model: 'seed-tts-1.0' }, 'en_male_jason_conversation_wvae_bigtts', ['中文']],
     [{ protocol: 'volcengine', base: '/api/v1/tts' }, 'BV522_streaming', ['日语']],
-    [CTTS_PRESETS.volcengine, 'zh_female_vv_uranus_bigtts', ['中文', '英语', '日语', '韩语', '粤语', '其他']],
-    [CTTS_PRESETS.deepseek, 'stella', ['中文', '英语', '日语', '韩语', '粤语', '其他']],
-    [CTTS_PRESETS.siliconflow, CTTS_PRESETS.siliconflow.model + ':alex', ['中文', '英语', '日语', '韩语', '粤语']],
+    [CTTS_PRESETS.volcengine, 'zh_female_vv_uranus_bigtts', ['中文', '英语', '日语', '韩语', '其他']],
+    [CTTS_PRESETS.deepseek, 'stella', ['中文', '英语', '日语', '韩语', '其他']],
+    [CTTS_PRESETS.siliconflow, CTTS_PRESETS.siliconflow.model + ':alex', ['中文', '英语', '日语', '韩语']],
   ]) {
     const tone = serviceTones({ ...service, key: 'm:test' }).get(id);
     assert.deepEqual(groups(tone), expected, id);
@@ -299,9 +299,11 @@ test('language filters distinguish dialects, unknowns and real extra languages a
     language, voice: 'ja-JP-fictional', name: '英语', desc: '日语', tag: '粤语',
   }));
   assert.deepEqual(remote(''), ['其他']);
+  assert.deepEqual(remote('yue-HK'), ['中文']);
+  assert.deepEqual(remote('粤语, fr'), ['中文', '其他']);
   assert.deepEqual(remote('zh_Hant_TW, eng, ko-KR'), ['中文', '英语', '韩语']);
-  assert.deepEqual(remote('ja-JP, en-GB, ko, fr, zh-Hant-HK'), ['中文', '英语', '日语', '韩语', '粤语', '其他']);
-  assert.deepEqual(remote('Cantonese, Japanese, Korean'), ['中文', '日语', '韩语', '粤语']);
+  assert.deepEqual(remote('ja-JP, en-GB, ko, fr, zh-Hant-HK'), ['中文', '英语', '日语', '韩语', '其他']);
+  assert.deepEqual(remote('Cantonese, Japanese, Korean'), ['中文', '日语', '韩语']);
   assert.deepEqual(groups(toneMetadata('minimax', null,
     { voice_type: 'system_voice', voice: 'English_Trustworth_Man' })), ['英语']);
   const preset = builtinVoicesFor('minimax').find(row => row.voice === 'male-qn-qingse');

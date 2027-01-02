@@ -1,4 +1,6 @@
-export const commonLanguages = ['中文', '日语', '英语', '韩语', '粤语'];
+export const commonLanguages = ['中文', '日语', '英语', '韩语'];
+// Keep the original dialect label for display and keyword searches.
+export const languageGroup = name => name === '粤语' ? '中文' : name;
 const languageNames = new Map();
 for (const [name, aliases] of [
   ['中文', 'zh zho chi cmn chinese mandarin 中文 汉语 华语 普通话'],
@@ -21,9 +23,9 @@ export function matchesMetadata({ languages = [], gender }, filters) {
   const group = gender === '男声' || gender === '女声' ? gender : '其他';
   if (filters.gender && filters.gender !== group) return false;
   if (!filters.language) return true;
-  if (filters.language !== '其他') return languages.includes(filters.language);
-  return !languages.some(name => commonLanguages.includes(name)) ||
-    languages.some(name => name !== '多语种' && name !== '方言' && !commonLanguages.includes(name));
+  const groups = languages.filter(name => name !== '多语种' && name !== '方言').map(languageGroup);
+  if (filters.language !== '其他') return groups.includes(filters.language);
+  return !groups.length || groups.some(name => !commonLanguages.includes(name));
 }
 
 function addLocale(languages, locale) {

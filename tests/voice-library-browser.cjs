@@ -368,7 +368,7 @@ test('live filters survive dismissal, tab switches and reload without persisting
   await page.click('.tone-tabs [data-op=featured]');
   await page.click('#filterTones');
   assert.deepEqual(await page.locator('#toneFilters legend').allTextContents(), ['服务商', '语言', '性别']);
-  assert.deepEqual(await page.locator('[data-filter=language]').allTextContents(), ['全部', '中文', '日语', '英语', '韩语', '粤语', '其他']);
+  assert.deepEqual(await page.locator('[data-filter=language]').allTextContents(), ['全部', '中文', '日语', '英语', '韩语', '其他']);
   assert.deepEqual(await page.locator('[data-filter=gender]').allTextContents(), ['全部', '男', '女', '其他']);
   assert.deepEqual(await page.locator('[data-filter][aria-pressed=true]').allTextContents(), ['全部', '全部', '全部']);
   await page.click('[data-filter=source][value="m:edge_tts"]');
@@ -390,7 +390,11 @@ test('live filters survive dismissal, tab switches and reload without persisting
   await page.fill('#scriptText', '不要持久化');
   await page.evaluate(() => localStorage.setItem('btts.filters.custom',
     JSON.stringify({ language: '多语种', status: 'linked', audio: true, used: true })));
+  await page.evaluate(() => localStorage.setItem('btts.filters.favorites', JSON.stringify({ language: '粤语' })));
   await page.reload();
+  await page.click('#filterTones');
+  assert.equal(await page.innerText('[data-filter=language][aria-pressed=true]'), '中文');
+  await page.keyboard.press('Escape');
   await page.click('.tone-tabs [data-op=featured]');
   await page.waitForSelector('.tone-row');
   assert.match(await page.innerText('#filterTones'), /3/);

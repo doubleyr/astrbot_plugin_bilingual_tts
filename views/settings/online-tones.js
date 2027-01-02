@@ -31,7 +31,7 @@ let directory, searchTimer;
 
 // Fish accepts repeated language parameters, matching any listed code.
 const fishLanguages = {
-  中文: 'zh,zh-CN,zh-TW,zh-HK,yue,yue-HK', 粤语: 'yue,zh-HK,yue-HK',
+  中文: 'zh,zh-CN,zh-TW,zh-HK,yue,yue-HK',
   英语: 'en,en-US,en-GB,en-AU', 日语: 'ja,ja-JP', 韩语: 'ko,ko-KR',
 };
 
