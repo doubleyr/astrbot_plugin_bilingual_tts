@@ -29,8 +29,11 @@ const pageLength = 10;
 const view = tabs.online;
 let directory, searchTimer;
 
-const locales = { 中文: 'zh', 英语: 'en', 日语: 'ja', 韩语: 'ko', 粤语: 'yue' };
-const geminiLocales = { 中文: 'zh-CN', 英语: 'en-US', 日语: 'ja-JP', 韩语: 'ko-KR' };
+// Fish accepts repeated language parameters, matching any listed code.
+const fishLanguages = {
+  中文: 'zh,zh-CN,zh-TW,zh-HK,yue,yue-HK',
+  英语: 'en,en-US,en-GB,en-AU', 日语: 'ja,ja-JP', 韩语: 'ko,ko-KR',
+};
 
 function controls(id, label, items, selected) {
   return !items ? '' : `<div class="select-wrap"><select id="${id}" aria-label="${label}">
@@ -65,8 +68,10 @@ function queryFor(service) {
   const query = cfg.full ? '' : view.query;
   const body = { action: 'discover', source: key, query, scope, sort: sort || '', language: '', gender: '' };
   if (!cfg.full) {
-    body.language = (protocol === 'gemini' ? geminiLocales : locales)[language] || '';
-    if (protocol !== 'fish_audio') body.gender = ({ 男声: 'male', 女声: 'female' })[gender] || '';
+    // Gemini matches an exact locale and ElevenLabs can exclude secondary
+    // verified languages. Apply the language filter locally to each page.
+    if (protocol === 'fish_audio') body.language = fishLanguages[language] || '';
+    else body.gender = ({ 男声: 'male', 女声: 'female' })[gender] || '';
   }
   if (protocol === 'fish_audio') body.page = 1;
   if (protocol === 'elevenlabs' && scope !== 'account') body.page = 0;

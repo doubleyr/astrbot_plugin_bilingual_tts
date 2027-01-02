@@ -1,6 +1,7 @@
 import { state } from './store.js';
 import { builtinIndex } from './presets.js';
 import { toneMetadata } from './tone-metadata.js';
+import { playbackSpeed } from './tuning-scale.js';
 import {
   audioValues, controlsFor, effectiveProfile, extraDisabled, needsTone, playbackVolume,
   remoteSovits, sharedModel, sourceKey, voiceUsers,
@@ -217,7 +218,7 @@ export function previewVoice(voice) {
   const schema = state.extraSchemas?.[controlsFor(voice).protocol];
   return {
     ...voice, ...audio, voice_id: voice.voice_id || '',
-    speed: profile.speed ? Number(voice.speed || 1) : undefined,
+    speed: profile.speed ? playbackSpeed(profile, voice.speed) : undefined,
     volume: profile.volume ? playbackVolume(profile, voice.volume) : undefined,
     pitch: profile.pitch ? Number(voice.pitch || 0) : undefined,
     extra: Object.fromEntries(Object.entries(voice.extra || {}).filter(([key]) => {

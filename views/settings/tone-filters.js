@@ -1,5 +1,5 @@
 import { backdropClick, esc, icon } from './components.js';
-import { commonLanguages, matchesMetadata } from './tone-metadata.js';
+import { commonLanguages, languageGroup, matchesMetadata } from './tone-metadata.js';
 
 const initial = tab => tab === 'voices' ? { source: '', status: '' } : { source: '', language: '', gender: '' };
 const languages = [...commonLanguages, '其他'];
@@ -15,7 +15,8 @@ function tabState(tab) {
     if (tab === 'voices') {
       if (typeof stored?.status === 'string' && Object.hasOwn(statuses, stored.status)) filters.status = stored.status;
     } else {
-      if (languages.includes(stored?.language)) filters.language = stored.language;
+      const language = languageGroup(stored?.language);
+      if (languages.includes(language)) filters.language = language;
       if (typeof stored?.gender === 'string' && Object.hasOwn(genders, stored.gender)) filters.gender = stored.gender;
     }
   } catch { /* Opaque plugin frames can still remember filters while mounted. */ }

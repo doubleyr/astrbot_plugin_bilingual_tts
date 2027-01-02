@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import socket
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
+from contextvars import ContextVar
 
 import aiohttp
 
@@ -12,13 +14,22 @@ from ..defaults import MAX_PREVIEW_AUDIO_BYTES
 
 SendCheck = Callable[[], Awaitable[None]]
 PROXY_AUTH_FAILED = "代理认证失败，请检查代理账号和密码。"
+# aiohttp's ws_connect does not accept trace_request_ctx. Scope the guard
+# to the handshake task so concurrent requests can share the same session.
+_handshake: ContextVar[SendCheck | None] = ContextVar("tts_handshake", default=None)
 
 
 async def _before_headers(session, context, params):
     # aiohttp calls this after acquiring the connection, before serializing
     # headers. The check belongs to one request, never to the pooled session.
-    if check := context.trace_request_ctx:
+    if check := context.trace_request_ctx or _handshake.get():
         await check()
+
+
+async def _reject_socket_redirect(session, context, params):
+    if _handshake.get() is not None:
+        params.response.close()
+        raise HTTPStatusError(params.response.status)
 
 
 class HTTPStatusError(RuntimeError):
@@ -59,11 +70,48 @@ class Transport:
             connector = aiohttp.TCPConnector(ttl_dns_cache=300)
             trace = aiohttp.TraceConfig()
             trace.on_request_headers_sent.append(_before_headers)
+            trace.on_request_redirect.append(_reject_socket_redirect)
             self._http_session = aiohttp.ClientSession(
                 connector=connector, trust_env=True, cookie_jar=aiohttp.DummyCookieJar(),
                 trace_configs=[trace],
             )
         return self._http_session
+
+    async def websocket(
+        self, url: str, *, headers: dict, proxy: str, timeout: float,
+        before_send: SendCheck, exchange: Callable[[aiohttp.ClientWebSocketResponse], Awaitable[bytes]],
+    ) -> bytes:
+        """Run one exchange. The deadline covers connection and audio, not the closing handshake."""
+        ws = None
+
+        async def run():
+            nonlocal ws
+            await before_send()
+            token = _handshake.set(before_send)
+            try:
+                # Handshake over HTTP(S) so trust_env uses the same proxy as /models.
+                handshake_url = "http" + url[2:]  # ws:// → http://, wss:// → https://
+                ws = await self.get_http_session().ws_connect(handshake_url, headers=headers, proxy=proxy or None)
+            finally:
+                _handshake.reset(token)
+            await before_send()
+            return await exchange(ws)
+
+        try:
+            return await asyncio.wait_for(run(), timeout)
+        except aiohttp.WSServerHandshakeError as exc:
+            raise HTTPStatusError(exc.status) from None
+        except (aiohttp.ClientProxyConnectionError, aiohttp.ClientHttpProxyError) as exc:
+            if getattr(exc, "status", None) == 407:
+                raise ServiceConnectionError(PROXY_AUTH_FAILED) from None
+            raise ServiceConnectionError("无法通过代理连接，请检查代理设置。") from None
+        except aiohttp.ClientError:
+            raise ServiceConnectionError("Realtime 网络请求失败，请检查 WebSocket 支持") from None
+        finally:
+            if ws is not None:
+                # A silent peer should not hold the synthesis slot for another 10 seconds.
+                with suppress(asyncio.TimeoutError, aiohttp.ClientError, OSError):
+                    await asyncio.wait_for(ws.close(), 0.25)
 
     @staticmethod
     async def read_aiohttp_bytes_limited(

@@ -15,7 +15,7 @@ from ..defaults import (
     TUNING_FIELDS,
     VALID_OUTPUT_MODES,
 )
-from ..providers import AUDIO_PROFILES, codec
+from ..providers import AUDIO_PROFILES, MODEL_DEFAULTS, codec
 
 
 PLAN_KEYS = {
@@ -189,7 +189,7 @@ def normalize_custom_tts_models(raw: Any, *, preserve_unknown=False) -> list[dic
             "protocol": protocol,
             "base_url": str(item.get("base_url") or "").strip()[:500],
             "api_key": str(item.get("api_key") or "").strip()[:500],
-            "model": str(item.get("model") or "").strip()[:120],
+            "model": str(item.get("model") or "").strip()[:120] or MODEL_DEFAULTS.get(protocol, ""),
             **({"proxy": proxy} if proxy else {}),
         })
     return out

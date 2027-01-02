@@ -604,4 +604,60 @@ const VOLCENGINE_V1_VOICES = [
   ['BV213_streaming', '广西表哥 · 方言', 'v1'],
 ];
 
+// Keep language assignments scoped to the bundled tables. A custom speaker
+// with a similar ID does not inherit these capabilities.
+const languagesByVoice = new Map();
+const chineseEnglish = ['zh', 'en'];
+// Languages named in the 2.0 automatic detection list. The final entry
+// names a country (India), not a specific language.
+const automatic = [
+  'zh', 'en', 'ja', 'ko', 'ru', 'id', 'de', 'ar', 'fr', 'nl', 'pt', 'es', 'tl', 'it',
+  'th', 'vi', 'pl', 'tr', 'sv', 'ms', 'no', 'uk', 'fi', 'da', 'cs', 'hu', 'el', 'ro',
+];
+const automaticWithCantonese = [...automatic, 'yue'];
+
+// In the 2.0 catalog all Chinese voices also support English. The 90
+// automatic entries exclude Tuanzi and the ICL character voices.
+for (const [id] of VOLCENGINE_2_VOICES) {
+  const code = id.replace(/^ICL_uranus_/, '').split('_', 1)[0];
+  if (code !== 'zh') languagesByVoice.set(id, [code === 'mx' ? 'es' : code]);
+  else if (id.startsWith('ICL_') || id === 'zh_female_tuanzi_uranus_bigtts')
+    languagesByVoice.set(id, chineseEnglish);
+  else languagesByVoice.set(id, automatic);
+}
+for (const id of [
+  'zh_female_vv_uranus_bigtts', 'zh_female_xiaohe_uranus_bigtts',
+  'zh_male_m191_uranus_bigtts', 'zh_male_taocheng_uranus_bigtts',
+]) languagesByVoice.set(id, automaticWithCantonese);
+
+// The 1.0 list sometimes uses a single ID for rows in two languages.
+for (const [id] of VOLCENGINE_1_VOICES) {
+  if (id.startsWith('multi_')) languagesByVoice.set(id, ['ja', 'es']);
+  else languagesByVoice.set(id, [id.startsWith('en_') ? 'en' : 'zh']);
+}
+for (const id of [
+  'zh_female_shuangkuaisisi_moon_bigtts', 'zh_female_cancan_mars_bigtts',
+  'zh_male_wennuanahu_moon_bigtts', 'zh_male_shaonianzixin_moon_bigtts',
+  'zh_female_shuangkuaisisi_emo_v2_mars_bigtts', 'zh_female_yingyujiaoyu_mars_bigtts',
+  'zh_male_xudong_conversation_wvae_bigtts', 'zh_male_jingqiangkanye_moon_bigtts',
+  'zh_male_M100_conversation_wvae_bigtts', 'zh_female_jitangmeimei_mars_bigtts',
+  'zh_female_tiexinnvsheng_mars_bigtts', 'zh_female_mengyatou_mars_bigtts',
+]) languagesByVoice.set(id, chineseEnglish);
+languagesByVoice.set('en_male_jason_conversation_wvae_bigtts', ['zh']);
+languagesByVoice.set('zh_female_yueyunv_mars_bigtts', ['zh', 'yue']);
+languagesByVoice.set('multi_female_gaolengyujie_moon_bigtts', ['ja']);
+languagesByVoice.set('multi_zh_male_youyoujunzi_moon_bigtts', ['ja']);
+languagesByVoice.set('multi_male_M100_conversation_wvae_bigtts', ['es']);
+
+// Legacy HTTP voices use a separate table at
+// https://docs.volcengine.com/docs/doubao-voice/tone-list
+for (const [id] of VOLCENGINE_V1_VOICES) languagesByVoice.set(id, ['zh']);
+languagesByVoice.set('BV700_streaming', ['zh', 'en', 'ja', 'pt', 'es', 'id']);
+languagesByVoice.set('BV522_streaming', ['ja']);
+languagesByVoice.set('BV524_streaming', ['ja']);
+
+export function volcengineLanguages(voice) {
+  return languagesByVoice.get(voice) || [];
+}
+
 export { VOLCENGINE_2_VOICES, VOLCENGINE_1_VOICES, VOLCENGINE_V1_VOICES };

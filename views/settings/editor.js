@@ -44,6 +44,7 @@ import { bindToneInput, toneInput } from './tone-input.js';
 import { endSample } from './player.js';
 import { audioFields, bindAudio } from './audio.js';
 import { bindTuning, tuningFields } from './tuning.js';
+import { preferredSpeed } from './tuning-scale.js';
 import { createClone, importRecording } from './recordings.js';
 import { detachConnection, editHost, editModel, openConnectionPicker, serviceEntries, serviceInfo } from './connections.js';
 
@@ -410,6 +411,7 @@ function editVoice(p, i, draft, back, { copy = false, sources = new Map(), origi
     for (const key of ['speed', 'volume', 'pitch'])
       if (!profile[key] && saved[key] != null) voice[key] = saved[key];
     // The editor shows the playable level. A rename must not overwrite an older preference.
+    if (profile.speed) voice.speed = preferredSpeed(profile, voice.speed, saved.speed);
     if (profile.volume && saved.volume != null && Number(voice.volume) === playbackVolume(profile, saved.volume))
       voice.volume = saved.volume;
     return voice;

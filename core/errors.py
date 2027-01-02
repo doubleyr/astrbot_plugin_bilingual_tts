@@ -34,6 +34,12 @@ def preview_error(exc, sample=False):
         return "鉴权失败或权限不足，请检查密钥、模型和音色权限。"
     if code == 429:
         return "请求受限，请稍后再试。"
+    if "openai 模型已移除" in reason:
+        return "该 OpenAI 模型已移除，请在语音服务设置中选择 Realtime 模型。"
+    if "realtime 服务的 api 根地址" in reason:
+        return "请填写 Realtime 服务的 API 根地址。"
+    if "realtime" in reason:
+        return "Realtime 合成未完成，请检查模型、音色和中转服务的 WebSocket 支持。"
     if "参考音频不存在" in reason:
         return "参考音频已不可用，请重新选择音色。"
     if "参考音频原文" in reason:

@@ -124,7 +124,9 @@ function controlsFor(v) {
 export function serviceProfile(protocol, model = '') {
   const base = state.audioProfiles[protocol];
   if (!base) return null;
-  const override = state.audioOverrides?.find(o => o.protocol === protocol && o.pattern.test(model.trim()));
+  model = model.trim() || (protocol === 'fish_audio' ? CTTS_PRESETS.fish.model :
+    protocol === 'openai' ? CTTS_PRESETS.openai.model : '');
+  const override = state.audioOverrides?.find(o => o.protocol === protocol && o.pattern.test(model));
   return override ? { ...base, ...override.values } : base;
 }
 // api_v2 reads a path on the server. Only the adapter's loopback hosts can read our temp file.
@@ -271,7 +273,7 @@ const CTTS_PRESETS = {
     name: 'Fish Audio 官方',
     protocol: 'fish_audio',
     base_url: 'https://api.fish.audio',
-    model: 's1',
+    model: 's3-pro-free',
   },
   siliconflow: {
     name: '硅基流动 CosyVoice2',
@@ -313,7 +315,7 @@ const CTTS_PRESETS = {
     name: 'OpenAI 官方 TTS',
     protocol: 'openai',
     base_url: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini-tts',
+    model: 'gpt-realtime-2.1-mini',
   },
   elevenlabs: {
     name: 'ElevenLabs 官方',
@@ -349,7 +351,7 @@ const CTTS_PRESETS = {
     name: '自定义中转兼容',
     protocol: 'fish_audio',
     base_url: 'https://',
-    model: 's1',
+    model: 's3-pro-free',
   },
 };
 function connectionName(m) {

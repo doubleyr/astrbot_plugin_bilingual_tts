@@ -368,7 +368,7 @@ test('live filters survive dismissal, tab switches and reload without persisting
   await page.click('.tone-tabs [data-op=featured]');
   await page.click('#filterTones');
   assert.deepEqual(await page.locator('#toneFilters legend').allTextContents(), ['服务商', '语言', '性别']);
-  assert.deepEqual(await page.locator('[data-filter=language]').allTextContents(), ['全部', '中文', '日语', '英语', '韩语', '粤语', '其他']);
+  assert.deepEqual(await page.locator('[data-filter=language]').allTextContents(), ['全部', '中文', '日语', '英语', '韩语', '其他']);
   assert.deepEqual(await page.locator('[data-filter=gender]').allTextContents(), ['全部', '男', '女', '其他']);
   assert.deepEqual(await page.locator('[data-filter][aria-pressed=true]').allTextContents(), ['全部', '全部', '全部']);
   await page.click('[data-filter=source][value="m:edge_tts"]');
@@ -390,7 +390,11 @@ test('live filters survive dismissal, tab switches and reload without persisting
   await page.fill('#scriptText', '不要持久化');
   await page.evaluate(() => localStorage.setItem('btts.filters.custom',
     JSON.stringify({ language: '多语种', status: 'linked', audio: true, used: true })));
+  await page.evaluate(() => localStorage.setItem('btts.filters.favorites', JSON.stringify({ language: '粤语' })));
   await page.reload();
+  await page.click('#filterTones');
+  assert.equal(await page.innerText('[data-filter=language][aria-pressed=true]'), '中文');
+  await page.keyboard.press('Escape');
   await page.click('.tone-tabs [data-op=featured]');
   await page.waitForSelector('.tone-row');
   assert.match(await page.innerText('#filterTones'), /3/);
@@ -400,6 +404,31 @@ test('live filters survive dismissal, tab switches and reload without persisting
   assert.doesNotMatch(await page.innerText('#filterTones'), /\d/);
   assert.ok(await page.isVisible('.tone-pick:has-text("录音")'));
   assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
+test('Gemini language filters include regional variants and skip unrelated voices on later pages', async t => {
+  const page = await openSettings(t, fixture, false, config => {
+    Object.assign(config.config.custom_tts_models[0], { protocol: 'gemini', model: 'gemini-3.8-flash-tts' });
+    config.audio_profiles.gemini = { formats: ['wav'], rates: [0] };
+  });
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    api.apiPost = async (endpoint, body) => {
+      if (body.action !== 'discover') return post(endpoint, body);
+      if (body.language) return { items: [] };
+      if (body.page_token) return { items: [
+        { voice: 'sydney', name: '澳洲', language: 'en-AU' },
+        { voice: 'london', name: '伦敦', language: 'en-GB' },
+      ] };
+      return { items: [{ voice: 'other', name: '英语老师', language: 'ja-JP' }],
+        has_more: true, next_page_token: 'next' };
+    };
+  });
+  await page.click('[data-page=library]');
+  await searchDirectory(page, 'm:direct');
+  await applyOnlineFilters(page, { language: '英语' });
+  await page.waitForSelector('#toneRows[aria-busy=false] .tone-row:has-text("伦敦")');
+  assert.deepEqual(await page.locator('.tone-pick strong').allTextContents(), ['澳洲', '伦敦']);
 });
 
 test('online language and gender filters keep playing the selected tone through one and zero matches', async t => {
@@ -1286,7 +1315,7 @@ test('rotating a key in either editor drops stale samples and waits for a manual
   ]);
   assert.equal(calls[0].body.host_revision, 'host');
   assert.equal(calls[1].body.query, '查询词');
-  assert.equal(calls[1].body.language, 'zh');
+  assert.equal(calls[1].body.language, ''); // Verified secondary languages are matched locally.
   assert.equal(calls[2].body.page, 1);
   assert.equal(calls[1].body.config_revision, 'plans');
   assert.equal(calls[2].body.config_revision, 'plans');
@@ -1340,8 +1369,9 @@ test('changing online filters during a query cannot restore results from the pre
     api.apiPost = async (endpoint, body) => {
       if (body.action !== 'discover') return post(endpoint, body);
       if (!body.gender) await new Promise(resolve => { window.finishQuery = resolve; });
-      return { items: [{ voice: 'filtered', name: body.language + '-' + body.gender,
-        language: body.language, gender: body.gender }] };
+      if (body.language) return { items: [] }; // Its primary language is English.
+      return { items: [{ voice: 'filtered', name: 'ja-' + body.gender,
+        language: 'en, ja-JP', gender: body.gender }] };
     };
   });
   await applyOnlineFilters(page, { language: '日语' });

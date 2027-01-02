@@ -10,7 +10,7 @@ const DASHSCOPE_COSY_V3_PLUS_VOICES = [
 const DASHSCOPE_COSY_V3_FLASH_VOICES = [
   ["longanyang", "龙安洋 · 阳光大男孩（默认）", "通用", 1, "男声 中/英 通用", "标杆；支持 SSML/Instruct/时间戳；京/新"],
   ["longanhuan", "龙安欢 · 欢脱元气女", "通用", 1, "女声 中/英 通用", "标杆；支持 SSML/Instruct/时间戳；京/新"],
-  ["longanhuan_v3", "龙安欢(V3) · 9方言女", "方言", 1, "女声 9方言/英 方言", "Instruct 可切粤/东北/豫/湘/陕/鲁/川/皖"],
+  ["longanhuan_v3", "龙安欢(V3) · 9方言女", "方言", 1, "女声 中文(普通话、粤语等9方言) 英语 方言", "Instruct 可切粤/东北/豫/湘/陕/鲁/川/皖"],
   ["longhuhu_v3", "龙呼呼 · 天真女童", "角色", 1, "女声 中/英 角色", "童声标杆；支持情感/角色 Instruct"],
   ["longpaopao_v3", "龙泡泡 · 飞天泡泡音", "角色", 0, "女声 中/英 角色", "智能玩具（6~15岁）"],
   ["longjielidou_v3", "龙杰力豆 · 顽皮男童", "角色", 0, "男声 中/英 角色", "智能玩具（10岁）；京/新"],
@@ -18,12 +18,12 @@ const DASHSCOPE_COSY_V3_FLASH_VOICES = [
   ["longling_v3", "龙铃 · 稚气呆板女", "角色", 0, "女声 中/英 角色", "智能玩具（10岁）"],
   ["longshanshan_v3", "龙闪闪 · 戏剧化童声", "配音有声", 0, "中性 中/英 角色 配音有声", "儿童有声书；京/新"],
   ["longniuniu_v3", "龙牛牛 · 阳光男童声", "配音有声", 0, "男声 中/英 角色 配音有声", "儿童有声书；京/新"],
-  ["longjiaxin_v3", "龙嘉欣 · 优雅粤语女", "方言", 0, "女声 粤语/英 方言", "30~35岁"],
-  ["longjiayi_v3", "龙嘉怡 · 知性粤语女", "方言", 0, "女声 粤语/英 方言", "25~30岁"],
-  ["longanyue_v3", "龙安粤 · 欢脱粤语男", "方言", 0, "男声 粤语/英 方言", "25~35岁；京/新"],
-  ["longlaotie_v3", "龙老铁 · 东北直率男", "方言", 0, "男声 东北话/英 方言", "25~30岁"],
-  ["longshange_v3", "龙陕哥 · 原味陕北男", "方言", 0, "男声 陕西话/英 方言", "25~35岁；京/新"],
-  ["longanmin_v3", "龙安闽 · 清纯萝莉女", "方言", 0, "女声 闽南话/英 方言", "18~25岁；京/新"],
+  ["longjiaxin_v3", "龙嘉欣 · 优雅粤语女", "方言", 0, "女声 中文(粤语) 英语 方言", "30~35岁"],
+  ["longjiayi_v3", "龙嘉怡 · 知性粤语女", "方言", 0, "女声 中文(粤语) 英语 方言", "25~30岁"],
+  ["longanyue_v3", "龙安粤 · 欢脱粤语男", "方言", 0, "男声 中文(粤语) 英语 方言", "25~35岁；京/新"],
+  ["longlaotie_v3", "龙老铁 · 东北直率男", "方言", 0, "男声 中文(东北话) 英语 方言", "25~30岁"],
+  ["longshange_v3", "龙陕哥 · 原味陕北男", "方言", 0, "男声 中文(陕西话) 英语 方言", "25~35岁；京/新"],
+  ["longanmin_v3", "龙安闽 · 清纯萝莉女", "方言", 0, "女声 中文(闽南话) 英语 方言", "18~25岁；京/新"],
   ["longfei_v3", "龙飞 · 热血磁性男", "配音有声", 0, "男声 中/英 配音有声", "诗词朗诵"],
   ["longyingxiao_v3", "龙应笑 · 清甜推销女", "客服教育", 0, "女声 中/英 客服教育", "电话销售；京/新"],
   ["longyingxun_v3", "龙应询 · 年轻青涩男", "客服教育", 0, "男声 中/英 客服教育", "客服；京/新"],
@@ -103,9 +103,9 @@ const DASHSCOPE_COSY_V2_VOICES = [
   ["longjiqi", "龙机器 · 呆萌机器人", "角色", 0, "中性 中/英 角色 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
   ["longhouge", "龙猴哥 · 经典猴哥", "角色", 0, "男声 中/英 角色 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
   ["longjixin", "龙机心 · 电销/短视频女声", "角色", 0, "女声 中/英 角色 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
-  ["longanyue", "龙安粤 · 欢脱粤语男", "方言", 0, "男声 粤语/英 方言 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
-  ["longshange", "龙陕哥 · 原味陕北男", "方言", 0, "男声 陕西话/英 方言 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
-  ["longanmin", "龙安闽 · 清纯萝莉女", "方言", 0, "女声 闽南话/英 方言 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
+  ["longanyue", "龙安粤 · 欢脱粤语男", "方言", 0, "男声 中文(粤语) 英语 方言 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
+  ["longshange", "龙陕哥 · 原味陕北男", "方言", 0, "男声 中文(陕西话) 英语 方言 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
+  ["longanmin", "龙安闽 · 清纯萝莉女", "方言", 0, "女声 中文(闽南话) 英语 方言 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
   ["longdaiyu", "龙黛玉 · 娇率才女音", "角色", 0, "女声 中/英 角色 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
   ["longgaoseng", "龙高僧 · 沉稳诵读男声", "角色", 0, "男声 中/英 角色 电销/短视频/方言", "CosyVoice V2 · 电销/短视频/方言（仅北京地域，不支持 Instruct）"],
   ["longanli", "龙安莉 · 利落从容女", "通用", 1, "女声 中/英 通用 语音助手", "CosyVoice V2 · 语音助手（仅北京地域，不支持 Instruct）"],
@@ -171,9 +171,9 @@ const DASHSCOPE_COSY_V2_VOICES = [
   ["longling_v2", "龙铃 · 稚气呆板女", "角色", 0, "女声 中/英 角色 童声", "CosyVoice V2 · 童声（仅北京地域，不支持 Instruct）"],
   ["longke_v2", "龙可 · 可爱童声女", "角色", 0, "女声 中/英 角色 童声", "CosyVoice V2 · 童声（仅北京地域，不支持 Instruct）"],
   ["longxian_v2", "龙仙 · 豪放可爱女", "角色", 0, "女声 中/英 角色 童声", "CosyVoice V2 · 童声（仅北京地域，不支持 Instruct）"],
-  ["longlaotie_v2", "龙老铁 · 东北直率男", "方言", 1, "男声 东北话/英 方言", "CosyVoice V2 · 方言（仅北京地域，不支持 Instruct）"],
-  ["longjiayi_v2", "龙嘉怡 · 知性粤语女", "方言", 0, "女声 粤语/英 方言", "CosyVoice V2 · 方言（仅北京地域，不支持 Instruct）"],
-  ["longtao_v2", "龙桃 · 粤语女声", "方言", 0, "女声 粤语/英 方言", "CosyVoice V2 · 方言（仅北京地域，不支持 Instruct）"],
+  ["longlaotie_v2", "龙老铁 · 东北直率男", "方言", 1, "男声 中文(东北话) 英语 方言", "CosyVoice V2 · 方言（仅北京地域，不支持 Instruct）"],
+  ["longjiayi_v2", "龙嘉怡 · 知性粤语女", "方言", 0, "女声 中文(粤语) 英语 方言", "CosyVoice V2 · 方言（仅北京地域，不支持 Instruct）"],
+  ["longtao_v2", "龙桃 · 粤语女声", "方言", 0, "女声 中文(粤语) 英语 方言", "CosyVoice V2 · 方言（仅北京地域，不支持 Instruct）"],
   ["longfei_v2", "龙飞 · 热血磁性男", "新闻播报", 0, "男声 中/英 新闻播报 诗词/新闻", "CosyVoice V2 · 诗词/新闻（仅北京地域，不支持 Instruct）"],
   ["libai_v2", "李白 · 诗词朗诵男声", "新闻播报", 0, "男声 中/英 新闻播报 诗词/新闻", "CosyVoice V2 · 诗词/新闻（仅北京地域，不支持 Instruct）"],
   ["longjin_v2", "龙津 · 诗词/新闻男声", "新闻播报", 0, "男声 中/英 新闻播报 诗词/新闻", "CosyVoice V2 · 诗词/新闻（仅北京地域，不支持 Instruct）"],
@@ -259,7 +259,24 @@ const DASHSCOPE_QWEN3_VOICES = [
 ];
 
 const DASHSCOPE_QWEN_AUDIO_VOICES = [
-  ["longanhuan_v3.1", "龙安欢 v3.1 · 官方音色", "通用", 1, "女声 中/英 通用", "Qwen-Audio-TTS 官方音色"],
+  ["longanhuan_v3.1", "龙安欢 v3.1 · 官方音色", "通用", 1, "女声 通用", "Qwen-Audio-TTS 官方音色"],
 ];
+
+// The two Cantonese entries list 中文（粤语） plus the same nine foreign languages.
+const qwen3Languages = ['zh', 'en', 'ja', 'ko', 'fr', 'de', 'ru', 'it', 'es', 'pt'];
+// The 3.1 multilingual example lists this voice for both models. Only Flash
+// explicitly lists 广东话 for it in the system voice table.
+const longanhuan31Languages = ['zh', 'en', 'ja', 'ko', 'fr', 'de', 'ru', 'es', 'ar', 'th', 'vi', 'id', 'ms', 'tl', 'it', 'pt'];
+
+export function dashscopeLanguages(lowModel, voice) {
+  if (!lowModel.startsWith('qwen')) return undefined;
+  if (/^qwen3-tts(?:-flash(?:-realtime)?)?$/.test(lowModel))
+    return voice === 'Kiki' || voice === 'Rocky' ? ['zh', 'yue', ...qwen3Languages.slice(1)] : qwen3Languages;
+  if (voice === 'longanhuan_v3.1') {
+    if (lowModel === 'qwen-audio-3.1-tts-flash') return [...longanhuan31Languages, 'yue'];
+    if (lowModel === 'qwen-audio-3.1-tts-plus') return longanhuan31Languages;
+  }
+  return [];
+}
 
 export { DASHSCOPE_COSY_V3_PLUS_VOICES, DASHSCOPE_COSY_V3_FLASH_VOICES, DASHSCOPE_COSY_V2_VOICES, DASHSCOPE_QWEN3_VOICES, DASHSCOPE_QWEN_AUDIO_VOICES };

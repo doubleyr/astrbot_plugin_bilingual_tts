@@ -1,10 +1,12 @@
 import {
+  volcengineLanguages,
   VOLCENGINE_1_VOICES,
   VOLCENGINE_2_VOICES,
   VOLCENGINE_V1_VOICES,
 } from './presets-volcengine.js';
 import { MINIMAX_VOICES } from './presets-minimax.js';
 import {
+  dashscopeLanguages,
   DASHSCOPE_COSY_V2_VOICES,
   DASHSCOPE_COSY_V3_FLASH_VOICES,
   DASHSCOPE_COSY_V3_PLUS_VOICES,
@@ -16,6 +18,7 @@ import { CTTS_PRESETS } from './models.js';
 
 const COSYVOICE_MODEL = CTTS_PRESETS.siliconflow.model;
 const FISH_SPEECH_SF_MODEL = 'fishaudio/fish-speech-1.5';
+const usesRealtimePresets = model => !model || /^gpt-realtime(?:-|$)/.test(model);
 
 // Verified official built-in voices grouped by protocol (and model where voices differ).
 // Format: [voiceId, displayName, tag, featured?, searchMeta?, note?]
@@ -78,21 +81,18 @@ const AZURE_VOICES = [
   ['en-US-GuyNeural', 'Guy · 美式多风格男声', '英语'],
 ];
 
-const OPENAI_ALL_VOICES = [
-  ["marin", "Marin · 官方推荐", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "不支持 tts-1 和 tts-1-hd", "4o,rt"],
-  ["cedar", "Cedar · 官方最佳推荐", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "**不支持 `tts-1`/`tts-1-hd`**；支持 Realtime API", "4o,rt"],
-  ["coral", "Coral · 官方示例音色", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
-  ["alloy", "Alloy · 全模型通用音色（直连默认）", "通用", 1, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
-  ["ash", "Ash · 全模型通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
-  ["ballad", "Ballad · 新代通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "不支持 tts-1 和 tts-1-hd", "4o,rt"],
-  ["echo", "Echo · 全模型通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
-  ["fable", "Fable · 旧代兼容音色", "配音有声", 0, "多语种（英语优化） 配音有声 英语 多语种", "**不支持 Realtime API**，迁移前须更换", "tts1,4o"],
-  ["nova", "Nova · 旧代兼容音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "**不支持 Realtime API**，迁移前须更换", "tts1,4o"],
-  ["onyx", "Onyx · 旧代兼容音色", "新闻播报", 0, "多语种（英语优化） 新闻播报 英语 多语种", "**不支持 Realtime API**，迁移前须更换", "tts1,4o"],
-  ["sage", "Sage · 全模型通用音色", "客服教育", 0, "多语种（英语优化） 通用 客服教育 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
-  ["shimmer", "Shimmer · 全模型通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "全模型通用；支持迁移至 Realtime API", "tts1,4o,rt"],
-  ["verse", "Verse · 新代通用音色", "通用", 0, "多语种（英语优化） 通用 英语 多语种", "不支持 tts-1 和 tts-1-hd", "4o,rt"],
-];
+const OPENAI_REALTIME_VOICES = [
+  ['marin', 'Marin · 官方推荐', '通用', 1],
+  ['cedar', 'Cedar · 官方推荐', '通用', 1],
+  ['coral', 'Coral', '通用', 1],
+  ['alloy', 'Alloy · 直连默认', '通用', 1],
+  ['ash', 'Ash', '通用'],
+  ['ballad', 'Ballad', '通用'],
+  ['echo', 'Echo', '通用'],
+  ['sage', 'Sage', '客服教育'],
+  ['shimmer', 'Shimmer', '通用'],
+  ['verse', 'Verse', '通用'],
+].map(([id, name, tag, featured]) => [id, name, tag, featured, '多语种（英语优化）']);
 
 const SILICONFLOW_COSY_VOICES = [
   ["FunAudioLLM/CosyVoice2-0.5B:alex", "Alex · 沉稳男声（默认）", "男声", 1, "男声 多语种（中/英/日/韩/方言） 通用 多语种", "官方文档示例默认音色（Steady Male Voice）"],
@@ -198,17 +198,17 @@ function builtinRows(proto, model, baseUrl) {
   } else if (proto === 'openai') {
     if (lowModel === COSYVOICE_MODEL.toLowerCase()) rows = SILICONFLOW_COSY_VOICES;
     else if (model === FISH_SPEECH_SF_MODEL) {
+      // SiliconFlow retired Fish Speech on its mainland API in March 2025.
+      if (/^https?:\/\/api\.siliconflow\.cn(?:[:/]|$)/.test(lowUrl)) return [];
       rows = SILICONFLOW_COSY_VOICES.map((row) => [
         row[0].replace(COSYVOICE_MODEL + ':', FISH_SPEECH_SF_MODEL + ':'),
         row[1],
         row[2],
         row[3],
-        row[4],
+        row[4].replace('中/英/日/韩/方言', '中/英/日/韩等'),
         row[5],
       ]);
-    } else if (lowModel.startsWith('tts-1')) rows = filterScoped(OPENAI_ALL_VOICES, 'tts1');
-    else if (lowModel.startsWith('gpt-realtime')) rows = filterScoped(OPENAI_ALL_VOICES, 'rt');
-    else rows = filterScoped(OPENAI_ALL_VOICES, '4o');
+    } else if (usesRealtimePresets(lowModel)) rows = OPENAI_REALTIME_VOICES;
   } else if (proto === 'dashscope') {
     if (lowModel.startsWith('qwen-audio')) rows = DASHSCOPE_QWEN_AUDIO_VOICES;
     else if (lowModel.startsWith('qwen')) rows = DASHSCOPE_QWEN3_VOICES;
@@ -225,12 +225,43 @@ function builtinRows(proto, model, baseUrl) {
   return rows;
 }
 
+// Use explicit language groups for tables whose display text omits languages
+// or whose IDs describe a different language than the catalog entry.
+function presetLanguages(protocol, model, voice) {
+  // Representative locales for the filters, including French for 其他.
+  // https://ai.google.dev/gemini-api/docs/speech-generation#languages
+  if (protocol === 'gemini') {
+    const codes = ['zh', 'en', 'ja', 'ko', 'fr'];
+    if (model.startsWith('gemini-3.8-')) codes.push('yue');
+    return codes;
+  }
+  // The six bundled Edge multilingual voices share these groups. Keep the
+  // primary locale first for display. https://speech.microsoft.com/portal/voicegallery
+  if (protocol === 'edge_tts' && voice.endsWith('MultilingualNeural')) {
+    const primary = voice.split('-')[0];
+    return [primary, ...['en', 'zh', 'zh-HK', 'ja', 'ko', 'fr'].filter(code => code !== primary)];
+  }
+  if (protocol === 'volcengine') return volcengineLanguages(voice);
+  if (protocol === 'dashscope') return dashscopeLanguages(model, voice);
+  if (protocol === 'deepseek') return ['zh', 'yue', 'en', 'ja', 'ko', 'ms', 'ar', 'id', 'th', 'vi'];
+  if (protocol === 'openai') {
+    // Realtime language support applies to the model. English is optimized.
+    // https://developers.openai.com/api/docs/guides/voice-prompting
+    if (usesRealtimePresets(model)) return ['en', 'zh', 'ja', 'ko', 'fr'];
+    if (model === COSYVOICE_MODEL.toLowerCase()) return ['zh', 'en', 'ja', 'ko', 'yue'];
+    if (model === FISH_SPEECH_SF_MODEL)
+      return ['zh', 'en', 'ja', 'de', 'fr', 'es', 'ko', 'ar', 'ru', 'nl', 'it', 'pl', 'pt'];
+  }
+}
+
 function builtinVoicesFor(protocol, model = '', baseUrl = '') {
+  const lowModel = String(model || '').trim().toLowerCase();
   return builtinRows(protocol, model, baseUrl).map(([voice, name, tag, featured, meta, note]) => ({
     voice,
     name,
     tag,
     featured: !!featured,
+    languageCodes: presetLanguages(protocol, lowModel, voice),
     meta: meta || '',
     note: note || '',
   }));

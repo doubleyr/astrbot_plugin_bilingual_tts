@@ -2,6 +2,7 @@ import { esc, icon, message, opt } from './components.js';
 import { toneName } from './voice-search.js';
 import { sharedVoice } from './tone-action.js';
 import { previewVoice } from './tones.js';
+import { playbackSpeed } from './tuning-scale.js';
 import { bounded, bridge } from './bridge.js';
 import { viewState } from './store.js';
 import { makeClip } from './preview-audio.js';
@@ -43,7 +44,7 @@ function description(row, options = []) {
   if (row.staleFavorite) return join([row.service.name, '请到「在线搜索」重新查找']);
   if (row.missing) return '原服务不可用';
   if (row.voice) return join([row.tone?.name || toneName(row.voice), row.service?.name,
-    row.service?.profile.speed && (row.voice.speed || 1) + '×']);
+    row.service?.profile.speed && playbackSpeed(row.service.profile, row.voice.speed) + '×']);
   if (row.clip) {
     const format = row.clip.mime === 'audio/wav' ? 'WAV' : 'MP3';
     return join(['克隆音色', options.length === 1 ? options[0].label : format, suffix(row)]);

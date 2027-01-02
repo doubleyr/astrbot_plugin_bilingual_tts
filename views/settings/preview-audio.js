@@ -3,7 +3,8 @@ import {
   audioValues, effectiveProfile, modelFor, playbackVolume, providerFor, serviceLabel, serviceProfile, sourceKey,
 } from './models.js';
 import { state, syncState } from './store.js';
-import { onlineOriginFor } from './tones.js';
+import { onlineOriginFor, rememberOnlineOrigin } from './tones.js';
+import { playbackSpeed, preferredSpeed } from './tuning-scale.js';
 import { directories, liveHostedProvider, OnlineToneExpired } from './voice-directory.js';
 
 export const example = row => state.samples[row.language] || state.samples.中文 || '';
@@ -22,6 +23,10 @@ export async function hostedPreviewVoice(voice) {
   for (const key of ['speed', 'volume', 'pitch']) {
     if (!profile?.[key]) delete result[key];
     else if (!previous?.[key] && saved?.[key] != null) result[key] = saved[key];
+  }
+  if (result.speed != null) {
+    const speed = previous?.speed ? preferredSpeed(previous, result.speed, saved?.speed) : result.speed;
+    result.speed = playbackSpeed(profile, speed);
   }
   if (result.volume != null) result.volume = playbackVolume(profile, result.volume);
   return result;
@@ -196,6 +201,8 @@ export async function requestPreview(draft, row, { valid, force, replayOnly }) {
     const voice = await hostedPreviewVoice(draft);
     if (!valid()) return;
     body = previewPayload(voice, body.text);
+    if (voice.speed !== draft.speed)
+      draft = rememberOnlineOrigin({ ...draft, speed: voice.speed }, onlineOriginFor(draft));
   } else if (body.custom_tts_model) {
     const origin = onlineOriginFor(draft);
     if (origin) {
