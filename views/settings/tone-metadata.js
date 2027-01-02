@@ -7,6 +7,7 @@ const genderLabels = new Map([
   ['男', '男声'], ['女', '女声'], ['男声', '男声'], ['女声', '女声'], ['male', '男声'], ['female', '女声'],
 ]);
 export const commonLanguages = ['中文', '日语', '英语', '韩语', '粤语'];
+const languageTags = new Set(['多语种', '方言']);
 const commonGenders = [...new Set(genderLabels.values())];
 
 // A tone can match a named option and 其他 at the same time.
@@ -16,17 +17,21 @@ function matchesChoice(selected, values, choices) {
   return !values.length || values.some(value => !choices.includes(value));
 }
 
-export function matchesMetadata({ languages = [], gender, genders = [gender] }, filters) {
+export function matchesMetadata({ languages = [], languageCount = 0, gender, genders = [gender] }, filters) {
   if (!matchesChoice(filters.gender, genders, commonGenders)) return false;
-  // A bilingual label alone doesn't imply support for another language.
-  const values = filters.language === '其他' ? languages.filter(name => name !== '多语种') : languages;
-  return matchesChoice(filters.language, values, commonLanguages);
+  if (filters.language === '其他') {
+    // Some presets give the total without listing every supported language.
+    if (languageCount > commonLanguages.length) return true;
+    languages = languages.filter(name => !languageTags.has(name));
+  }
+  return matchesChoice(filters.language, languages, commonLanguages);
 }
 
 // Only the bundled catalog has trusted names and provider-specific ID formats.
 // A saved alias, a manual ID or a community description never supplies filter labels.
 export function toneMetadata(protocol, preset, online) {
   const labels = preset ? [preset.tag, preset.meta, preset.name].join(' ') : '';
+  const languageCount = Number(preset?.meta?.match(/(\d+)\s*语种/)?.[1] || 0);
   const languages = new Set(labels.match(/粤语|中文|英语|日语|韩语|多语种|法语|西班牙语|德语|印尼语|俄语|意大利语|葡萄牙语/g));
   const genders = new Set(labels.match(/[男女]声|中性/g));
   function addLocale(locale) {
@@ -54,7 +59,7 @@ export function toneMetadata(protocol, preset, online) {
   if (/\/韩/.test(labels)) languages.add('韩语');
   if (labels.includes('西语')) languages.add('西班牙语');
   if (labels.includes('双语')) languages.add('多语种');
-  if (protocol === 'dashscope' && preset?.meta.includes('10语种')) {
+  if (protocol === 'dashscope' && languageCount === 10) {
     for (const code of ['zh', 'en', 'ja', 'ko', 'fr', 'de', 'ru', 'it', 'es', 'pt']) addLocale(code);
   }
 
@@ -70,5 +75,8 @@ export function toneMetadata(protocol, preset, online) {
     languages.add('多语种');
   if (/方言|闽南话|东北话|陕西话/.test(labels)) languages.add('方言');
   const values = [...genders];
-  return { languages: [...languages], genders: values, gender: values.find(name => commonGenders.includes(name)) || '' };
+  return {
+    languages: [...languages], languageCount,
+    genders: values, gender: values.find(name => commonGenders.includes(name)) || '',
+  };
 }

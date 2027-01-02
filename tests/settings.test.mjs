@@ -250,6 +250,40 @@ test('other matches unlisted values alongside named options, including mixed-lan
   assert.equal(matchesMetadata(bilingual, { language: '其他', gender: '其他' }), false);
 });
 
+test('dialect tags stay searchable without adding a language to Hong Kong voices', () => {
+  const service = { key: 'm:edge', protocol: 'edge_tts', discoverable: true };
+  const voice = 'zh-HK-HiuMaanNeural';
+  loadState({ voices: [], library: [{ id: 'saved', source: service.key, voice, favorite: true }] });
+  const items = [voice, 'zh-HK-HiuGaaiNeural', 'zh-HK-WanLungNeural'].map(voice => ({ voice, language: 'zh-HK' }));
+  const catalog = buildCatalog([service], new Map([[service.key, { items }]]));
+  for (const item of items) {
+    const online = toneMetadata(service.protocol, service.presets.get(item.voice), item);
+    assert.ok(matchesMetadata(online, { language: '中文' }), item.voice);
+    assert.ok(matchesMetadata(online, { language: '粤语' }), item.voice);
+    assert.equal(matchesMetadata(online, { language: '其他' }), false, item.voice);
+  }
+  for (const rows of [catalog.favorites, catalog.custom, catalog.featured]) {
+    const row = rows.find(t => t.id === voice);
+    assert.ok(row.info.includes('方言'));
+    assert.ok(matchesMetadata(row, { language: '粤语', gender: '女声' }));
+    assert.equal(matchesMetadata(row, { language: '其他', gender: '女声' }), false);
+  }
+});
+
+test('an explicit language count can establish support beyond the named choices', () => {
+  const presets = builtinVoicesFor('deepseek');
+  assert.ok(presets.length);
+  for (const preset of presets) {
+    const meta = toneMetadata('deepseek', preset);
+    assert.ok(matchesMetadata(meta, { language: '英语' }), preset.voice);
+    assert.ok(matchesMetadata(meta, { language: '其他' }), preset.voice);
+  }
+  const named = toneMetadata('example', { meta: '5 语种 中文 日语 英语 韩语 粤语 方言 多语种' });
+  assert.equal(matchesMetadata(named, { language: '其他' }), false);
+  const unknown = toneMetadata('example', { meta: '方言 多语种' });
+  assert.ok(matchesMetadata(unknown, { language: '其他' }));
+});
+
 test('the same mixed metadata matches in online results, favorites, custom and featured', () => {
   const service = { key: 'm:g', protocol: 'gemini' };
   const item = { voice: 'Kore', language: 'zh,fr', gender: '中性' };
