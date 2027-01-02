@@ -276,6 +276,27 @@ test('online tone filters use structured fields only within the same service and
   }
 });
 
+test('multilingual presets remain filterable offline when saved and bookmarked', () => {
+  for (const [service, voice] of [
+    [CTTS_PRESETS.gemini, 'Kore'],
+    [CTTS_PRESETS.edge_tts, 'en-US-EmmaMultilingualNeural'],
+  ]) {
+    const key = 'm:test';
+    loadState({ voices: [], library: [{ id: 'saved', source: key, voice, name: '别名', favorite: true }] });
+    const tones = serviceTones({ ...service, key });
+    const saved = tones.get(voice);
+    assert.ok(saved.featured && saved.favorite && saved.preset);
+    assert.equal(saved.name, '别名');
+    const rows = [...tones.values()].filter(t => service.protocol === 'gemini' ||
+      /^en-US-.*MultilingualNeural$/.test(t.id));
+    for (const tone of rows) {
+      for (const language of ['中文', '日语', '英语', '韩语', '其他'])
+        assert.ok(matchesMetadata(tone, { language }), tone.id + ' ' + language);
+      assert.ok(tone.languages.includes('粤语'), tone.id);
+    }
+  }
+});
+
 test('language filters distinguish dialects, unknowns and real extra languages across catalogs', () => {
   loadState({ voices: [], library: [] });
   const groups = item => ['中文', '英语', '日语', '韩语', '其他']

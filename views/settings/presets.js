@@ -227,6 +227,17 @@ function builtinRows(proto, model, baseUrl) {
 // Use explicit language groups for tables whose display text omits languages
 // or whose IDs describe a different language than the catalog entry.
 function presetLanguages(protocol, model, voice) {
+  // Representative locales for the filters, including French for 其他.
+  // https://ai.google.dev/gemini-api/docs/speech-generation#languages
+  if (protocol === 'gemini') {
+    const codes = ['zh', 'en', 'ja', 'ko', 'fr'];
+    if (model.startsWith('gemini-3.8-')) codes.push('yue');
+    return codes;
+  }
+  // Microsoft's supported-language table lists these four voices together.
+  // https://learn.microsoft.com/azure/ai-services/speech-service/speech-synthesis-markup-voice
+  if (protocol === 'edge_tts' && /^en-US-(Andrew|Ava|Brian|Emma)MultilingualNeural$/.test(voice))
+    return ['en', 'zh', 'zh-HK', 'ja', 'ko', 'fr'];
   if (protocol === 'volcengine') return volcengineLanguages(voice);
   if (protocol === 'dashscope') return dashscopeLanguages(model, voice);
   if (protocol === 'deepseek') return ['zh', 'yue', 'en', 'ja', 'ko', 'ms', 'ar', 'id', 'th', 'vi'];

@@ -88,7 +88,7 @@ test('leaving online search cancels pending pages and preserves the last visible
   await page.evaluate(() => finishPage());
   assert.deepEqual(await directory(page), items.map(t => t.voice));
   assert.deepEqual(await page.evaluate(() => calls.slice(1).map(c => [c.query, c.language, c.page])),
-    [1, 1, 2, 2].map(p => ['旁白', 'zh', p]));
+    [1, 1, 2, 2].map(p => ['旁白', 'zh,zh-CN,zh-TW,zh-HK,yue,yue-HK', p]));
 });
 
 test('online typing waits 500 ms after composition, Enter submits once, and navigation cancels drafts', async t => {
