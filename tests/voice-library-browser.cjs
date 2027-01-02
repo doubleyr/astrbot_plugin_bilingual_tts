@@ -203,6 +203,7 @@ test('opening the floating player preserves a scrolled list on both pages', asyn
     await page.click('[data-page=' + section + ']');
     if (section === 'library') await page.click('.tone-tabs [data-op=custom]');
     await waitForDockLayout(page, section);
+    assert.equal(await page.isVisible('#scriptHint'), false);
     await rows.evaluate(el => { el.scrollTop = 170; });
     const before = await layout();
     assert.ok(before.scroll > 0);
@@ -222,6 +223,89 @@ test('opening the floating player preserves a scrolled list on both pages', asyn
   assert.deepEqual(await page.evaluate(() => calls), []);
 });
 
+async function lastRecording(t, section, width) {
+  const page = await openSettings(t, fixture, false, config => {
+    config.config.custom_tts_models.push({ id: 'fish', name: 'Fish', protocol: 'fish_audio', model: 's1' });
+    config.audio_profiles.fish_audio = { ...fishProfile, speed: true };
+    config.library = Array.from({ length: 13 }, (_, i) => ({
+      id: 'clip' + i, name: 'clip' + i + ' ' + '很长的录音名称'.repeat(8), mime: 'audio/wav', transcript: '原文',
+    }));
+    config.routing.voice_presets = config.library.map(({ id, name }, i) => ({
+      id: i ? 'voice' + i : 'one', name, active_custom_tts_id: 'fish', sample_id: id, sample_text: '原文',
+    }));
+  });
+  await page.setViewportSize({ width, height: 844 });
+  await page.click('[data-page=' + section + ']');
+  if (section === 'library') await page.click('.tone-tabs [data-op=custom]');
+  await waitForDockLayout(page, section);
+  await page.press('#toneRows', 'End');
+  await page.waitForSelector('.tone-row:last-child[aria-current=true]');
+  return page;
+}
+
+for (const [section, width] of [['library', 390], ['studio', 320]]) {
+  test(section + ' keeps the recording notice space through playback and tuning', async t => {
+    const page = await lastRecording(t, section, width);
+    // The full notice can need two lines with larger type on a narrow phone.
+    if (width === 320) await page.addStyleTag({
+      content: '#scriptHint { font-size: 16px } #scriptPlay { font-size: 18px }',
+    });
+    const layout = async label => {
+      const play = await page.waitForSelector(`#scriptPlay:has-text("${label}")`);
+      await play.waitForElementState('stable');
+      return page.locator('#toneRows, #scriptHint, #scriptPlay, #dockToggle').evaluateAll(nodes => nodes.map(el => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return { id: el.id, x, y, width, height, scroll: el.scrollTop };
+      }));
+    };
+    const before = await layout('合成试听');
+    assert.ok(before.find(el => el.id === 'toneRows').scroll > 0);
+    const name = await page.innerText('.tone-row[aria-current=true] .tone-pick strong');
+    assert.equal(await page.innerText('.listen-picked strong'), name);
+    const notice = page.locator('#scriptHint');
+    assert.ok(await notice.evaluate(el => el.checkVisibility() && el.scrollWidth <= el.clientWidth));
+    assert.match(await notice.innerText(), /上传参考音频和原文.*可能计费/);
+    await page.evaluate(() => { window.hold = window.longPreview = true; });
+    await page.click('#scriptPlay');
+    await page.waitForFunction(() => !!window.finishRequest);
+    assert.deepEqual(await layout('准备中'), before);
+    await page.evaluate(() => window.finishRequest());
+    await page.waitForSelector('#auditionStage .preview-wave input:enabled');
+    assert.deepEqual(await layout('暂停'), before);
+    await page.click('#scriptPlay');
+    assert.deepEqual(await layout('继续'), before);
+    await page.click('#scriptPlay');
+    await page.press('#auditionStage .preview-wave input:enabled', 'End');
+    assert.deepEqual(await layout('回放'), before);
+    assert.doesNotMatch(await notice.innerText(), /上传|计费/);
+    await page.click('#scriptPlay');
+    assert.deepEqual(await layout('暂停'), before);
+    await page.click('#dockToggle');
+    await page.fill('#listen-speed', '0.85');
+    assert.deepEqual(await layout('合成试听'), before);
+    assert.match(await notice.innerText(), /上传参考音频和原文.*可能计费/);
+    assert.deepEqual(await page.evaluate(() => calls.map(({ endpoint, body }) =>
+      [endpoint, body.custom_tts_model?.id, body.voice_options?.sample_id, body.voice_options?.sample_text])),
+      [['tts/preview', 'fish', name.split(' ')[0], '原文']]);
+  });
+}
+
+test('keyboard add from the last row returns focus to the visible invalid tuning field', async t => {
+  const page = await lastRecording(t, 'library', 390);
+  await page.click('#dockToggle');
+  await page.fill('#listen-speed', '9');
+  await page.keyboard.press('Escape');
+  await page.press('.tone-row:last-child .tone-more', 'Enter');
+  await page.press('#dialog .tone-action[data-op=edit]', 'Enter');
+  const invalid = await page.waitForSelector('#listen-speed:invalid:focus');
+  assert.equal(await invalid.inputValue(), '9');
+  assert.ok(await invalid.evaluate(el => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return document.elementFromPoint(x + width / 2, y + height / 2) === el;
+  }));
+  assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
 test('editor tuning opens below its button and a second tap never synthesizes', async t => {
   const page = await library(t, true);
   await page.click('.tone-row:has-text("第二项") .tone-more');
@@ -235,7 +319,10 @@ test('editor tuning opens below its button and a second tap never synthesizes', 
   for (const open of [true, false]) {
     await page.mouse.click(arrow.x + arrow.width / 2, arrow.y + arrow.height / 2);
     assert.equal(await page.isVisible('#speed'), open);
-    if (open) assert.ok((await page.locator('#editorTuning').boundingBox()).y >= before.y + before.height);
+    if (open) {
+      assert.ok((await page.locator('#editorTuning').boundingBox()).y >= before.y + before.height);
+      assert.equal((await page.locator('#resetTuning').boundingBox()).height, button.height);
+    }
     assert.deepEqual(await dock.boundingBox(), before);
     assert.deepEqual(await save.boundingBox(), button);
   }
@@ -2330,6 +2417,9 @@ test('remote GPT-SoVITS accepts a server path only, switching from local cannot 
   await page.selectOption('#toneDetail [data-service]', 'm:local');
   await page.click('#toneDetail [data-op=edit]');
   assert.equal(await page.inputValue('#voiceRecording'), 'clip');
+  assert.match(await page.innerText('#dialogHint'), /使用本机录音。/);
+  await page.fill('#voiceTranscript', '选填原文');
+  assert.match(await page.innerText('#dialogHint'), /使用本机录音和原文/);
   await page.click('#model');
   await page.click('[data-conn="m:remote"]');
   assert.equal(await page.isVisible('[data-kind=clip]'), false);

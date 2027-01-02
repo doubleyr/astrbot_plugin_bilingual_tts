@@ -25,6 +25,11 @@ function player(t, single = false) {
   });
 }
 
+async function checkTuningButtons(page, height) {
+  for (const selector of ['#scriptPlay', '.audition-tuning [data-reset-tuning]', '#saveTuning'])
+    assert.equal((await page.locator(selector).boundingBox()).height, height, selector);
+}
+
 test('phone tuning survives collapse and filtering but is discarded when switching saved voices or leaving', async t => {
   const page = await player(t);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -34,6 +39,7 @@ test('phone tuning survives collapse and filtering but is discarded when switchi
   await page.click('#dockToggle');
   await page.fill('#scriptText', '照旧');
   await page.fill('#listen-speed', '0.8');
+  await checkTuningButtons(page, 44);
   await page.click('#dockToggle');
   await page.click('.tone-row[aria-current=true] .tone-more');
   await page.waitForSelector('#dialog .tone-sheet [data-op=edit]');
@@ -69,6 +75,7 @@ test('only explicit save updates the selected shared voice, retaining untouched 
   await page.click('.tone-pick:has-text("晚安")');
   assert.equal(await page.isVisible('#saveTuning'), false);
   await page.fill('#listen-speed', '0.8');
+  await checkTuningButtons(page, 38);
   assert.deepEqual(await page.locator('.tuning-save .tags span').allTextContents(), ['方案', '备用']);
   await page.click('.audition-tuning [data-reset-tuning]');
   assert.equal(await page.inputValue('#listen-speed'), '0.9');

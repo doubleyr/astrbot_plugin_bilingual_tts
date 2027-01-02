@@ -212,7 +212,12 @@ function renderList(restore) {
 function validTuning() {
   const invalid = $('#auditionStage .audition-tuning input:invalid');
   if (!invalid) return true;
-  if (compact.matches && !viewState.dockExpanded) $('#dockToggle').click();
+  function report() {
+    // Closing the dialog first returns keyboard focus to the list, which
+    // can collapse the panel to reveal the focused row.
+    if (compact.matches && !viewState.dockExpanded) $('#dockToggle').click();
+    invalid.reportValidity();
+  }
   const sheet = dialog.open && dialog.querySelector('.tone-sheet');
   if (sheet) {
     // The sheet borrowed the recording player. Restore its slot without
@@ -220,10 +225,10 @@ function validTuning() {
     sheet.dataset.keepPlayer = '';
     dialog.addEventListener('close', () => {
       refreshToneHeader();
-      invalid.reportValidity();
+      report();
     }, { once: true });
     dialog.close();
-  } else invalid.reportValidity();
+  } else report();
   return false;
 }
 
