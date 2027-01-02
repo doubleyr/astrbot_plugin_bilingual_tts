@@ -223,6 +223,8 @@ function turnHtml(report, index) {
   const selected = [row.plan, row.preset_name || row.preset].filter(Boolean).join(' · ');
   const phase = longestPhase(report.spans);
   const times = milestones(report.times);
+  const extra = [selected, phase && '最久 · ' + phase, hint].filter(Boolean)
+    .map(text => '<small>' + esc(text) + '</small>').join('');
   return `<li><details data-index="${index}"><summary>
     <span class="turn-time"><time>${time}</time><small>#${esc(row.id)}</small></span>
     <span class="turn-info">
@@ -236,7 +238,8 @@ function turnHtml(report, index) {
     </span>
     <span class="turn-duration">${times.length ? times.map(t => `<span>${t}</span>`).join('') : '记录 ' + duration(row.ms)}</span>
     <span class="turn-more"><span>详情</span></span>
-    </summary><button class="btn soft" type="button" data-copy-turn>复制本轮</button>
+    </summary>${extra ? `<div class="turn-extra">${extra}</div>` : ''}
+    <button class="btn soft" type="button" data-copy-turn>复制本轮</button>
     <button class="btn" type="button" data-collapse>收起本轮 ${icon('up')}</button></details></li>`;
 }
 function latencyTable(latency) {
@@ -378,9 +381,9 @@ export function mountDiagnostics(parent) {
       </div>
       <dialog class="logFilters" id="turn-filters" aria-labelledby="filter-title">
         <div class="dialog-title"><h3 id="filter-title"></h3>
-          <button type="button" data-cancel aria-label="取消">${icon('x')}</button></div>
+          <button type="button" class="icon" data-cancel aria-label="关闭">${icon('x')}</button></div>
         <div class="dialog-body"></div>
-        <div class="action"><button type="button" data-reset>重置</button>
+        <div class="action"><button type="button" class="link" data-reset>${icon('reset')}重置</button>
           <button type="button" class="btn primary" data-done></button></div>
       </dialog>
       <div class="filter-summary"></div>
@@ -577,7 +580,6 @@ export function mountDiagnostics(parent) {
       if (!item.matches('details[data-index]')) return;
       if (item.open) {
         detailFor(item);
-        if (mobile.matches) item.querySelector('summary').scrollIntoView({ block: 'start' });
       } else {
         for (const inner of item.querySelectorAll('details[open]')) inner.open = false;
       }
@@ -586,14 +588,13 @@ export function mountDiagnostics(parent) {
     function openTurn(index) {
       if (!list.children[index]) showMore();
       const item = list.children[index].firstElementChild;
-      const wasOpen = item.open;
       item.open = true;
+      detailFor(item);
       const target = item.querySelector('summary');
       target.focus({ preventScroll: true });
       if (mobile.matches) {
-        if (wasOpen) target.scrollIntoView({ block: 'start' });
+        target.scrollIntoView({ block: 'start' });
       } else {
-        detailFor(item);
         list.scrollTop += target.getBoundingClientRect().top - list.getBoundingClientRect().top;
         list.scrollIntoView({ block: 'nearest' });
       }

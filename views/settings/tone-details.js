@@ -35,7 +35,7 @@ function action(row, choice, inline = false) {
     symbol = cloud ? 'mic' : 'pen';
     label = cloud ? '云端创建' : '录音原文';
   }
-  if (!inline) return button(op, symbol, label, 'btn tone-action');
+  if (!inline) return button(op, symbol, label, 'btn primary tone-action');
   return `<button type="button" class="row-action" data-op="${op}" aria-label="${label} · ${esc(row.name)}">
     <span>${icon(symbol)}${label}</span></button>`;
 }

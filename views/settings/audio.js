@@ -93,6 +93,12 @@ export function bindAudio(root, { profile, model }, voice, schema) {
   panel.oninput = describe;
   updateFormat();
   describe();
+  if (format.disabled && rate.disabled && fields.every(({ input }) => input.disabled)) {
+    const label = document.createElement('small');
+    label.className = 'fixed-audio';
+    label.textContent = '音频格式 · ' + panel.querySelector('summary small').textContent;
+    panel.replaceWith(label);
+  }
 
   return {
     read: () => ({ format: format.value, sample_rate: Number(rate.value), extra: readExtra() }),

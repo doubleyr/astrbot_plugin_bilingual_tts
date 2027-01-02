@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Floating Back-to-Top & Toast
+   Back-to-Top & Toast
    ========================================================================== */
 .back-top { display: none; }
 .toast {
@@ -52,19 +52,17 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
   .workspace > section > .heading { margin-bottom: 12px; }
   .heading p { font-size: 12px; }
 
-  .btn { padding: 0 12px; height: 36px; font-size: 13px; }
-  .btn svg { width: 15px; height: 15px; }
+  .btn { padding-inline: 12px; }
 
   .stack { gap: 10px; }
   .head { gap: 8px; padding: 12px 10px 12px 5px; min-height: 70px; }
   .wave { width: 34px; height: 34px; border-radius: 10px; }
   .wave svg { width: 19px; height: 19px; }
   .name { font-size: 15px; }
-  .card:not(.open) .name svg { display: none; }
   .caption { font-size: 12px; gap: 4px; }
   .caption .wide { display: none; }
   .caption .compact { display: flex; align-items: center; gap: 4px; flex-shrink: 0; max-width: 56%; overflow: hidden; }
-  .head > .tools { gap: 3px; }
+  .head > .tools { gap: 1px; }
   .switch { width: 36px; height: 21px; }
   .switch::after { width: 15px; height: 15px; }
   .switch[aria-checked="true"]::after { transform: translateX(15px); }
@@ -74,7 +72,6 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
   .tags, .sound { gap: 6px; }
   .select { padding: 0 10px; gap: 7px; font-size: 13px; }
   .select small { display: none; }
-  .sound .listen { width: 38px; }
   .delivery { gap: 10px; border-top: 1px solid var(--line); padding-top: 16px; }
   .delivery:has(.language-edit) { flex-direction: column; align-items: stretch; }
   .switches, .limits-card { padding: 12px; }
@@ -85,42 +82,35 @@ main:has(#studio:not([hidden])) ~ .toast { bottom: 86px; }
   .rule-part { padding: 13px; }
   .rule-part textarea { min-height: 76px; }
 
-  /* Floating Back-to-Top */
+  /* Reuse the sticky logo slot without covering controls in the page. */
+  .brand { position: relative; }
+  .brand:has(.back-top:not([hidden])) > svg { visibility: hidden; }
   .back-top {
-    position: fixed;
-    right: 14px;
-    bottom: calc(20px + env(safe-area-inset-bottom));
-    z-index: 8;
     display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 40px;
-    height: 40px;
-    padding: 0;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--paper) 94%, transparent);
-    color: var(--strong);
-    border: 1px solid var(--edge);
-    box-shadow: var(--shadow);
+    position: absolute;
+    inset: 50% auto auto 50%;
+    width: var(--icon-size);
+    height: var(--icon-size);
+    margin: calc(var(--icon-size) / -2);
+    border-radius: var(--button-radius);
   }
-  .back-top svg { width: 18px; height: 18px; }
-  main:has(#studio:not([hidden]) #auditionStage) ~ .back-top { display: none; }
   main:has(#studio:not([hidden])) ~ .toast { bottom: 90px; }
 }
 
 @media (max-width: 480px) {
+  .head { gap: 4px; padding-inline: 3px; }
   .head > .wave { display: none; }
   .output-summary { display: none; }
   .caption > .cut:nth-child(4) { flex-shrink: 0; max-width: 42%; }
   #empty { padding: 34px 16px; }
-  .dialog-title { padding: 15px 14px 12px 16px; }
+  .dialog-title { padding: 12px 12px 12px 16px; }
   .dialog-body { padding: 0 16px 15px; }
   .action { padding: 12px 16px; }
   .option-row { padding-right: 3px; gap: 0; }
   .option-main { gap: 8px; padding: 9px 8px; }
   .option-copy small { font-size: 11.5px; }
   dialog:has(#choices) .action { gap: 6px; padding: 10px 12px; }
-  dialog:has(#choices) .action button { font-size: 12.5px; padding-inline: 10px; }
+  dialog:has(#choices) .action button { padding-inline: 10px; }
 }
 
 @media (max-width: 380px) {

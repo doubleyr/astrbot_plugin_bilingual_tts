@@ -26,6 +26,10 @@
   --r-md: 11px;
   --r-lg: 16px;
   --r-xl: 20px;
+  --button-height: 38px;
+  --button-font: 13.5px;
+  --button-radius: 12px;
+  --icon-size: 36px;
 
   --shadow-sm: 0 1px 2px rgba(20, 24, 54, .04);
   --shadow: 0 1px 3px rgba(20, 24, 54, .04), 0 6px 20px rgba(20, 24, 54, .045);
@@ -36,6 +40,14 @@
 
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   font-size: 14px;
+}
+
+@media (max-width: 855px), (pointer: coarse) {
+  :root {
+    --button-height: 44px;
+    --button-font: 14px;
+    --icon-size: 44px;
+  }
 }
 
 @media (prefers-color-scheme: dark) {
@@ -151,7 +163,7 @@ button, .head, .card, .select, input, select, textarea, .wave, .name, .caption, 
     transform .18s var(--ease);
 }
 
-button:active:not(:disabled, :has(input), .handle, .switch) {
+button:active:not(:disabled, :has(input), .handle, .switch, [aria-expanded]) {
   transform: scale(.97);
 }
 button.handle:active { transform: none; }
@@ -389,9 +401,7 @@ nav svg { width: 16px; height: 16px; }
   font-weight: 550;
 }
 #masterOff .btn {
-  height: 30px;
   padding: 0 12px;
-  font-size: 12.5px;
   color: var(--warn);
   border-color: color-mix(in srgb, var(--warn) 36%, transparent);
 }
@@ -453,14 +463,15 @@ nav svg { width: 16px; height: 16px; }
    Buttons, Icons, Switches, Segments, Selects
    ========================================================================== */
 .btn {
-  border-radius: var(--r-md);
-  height: 38px;
+  border-radius: var(--button-radius);
+  height: var(--button-height);
   padding: 0 15px;
   border: 1px solid var(--border);
   background: var(--paper);
-  font-size: 13.5px;
+  font-size: var(--button-font);
   font-weight: 550;
 }
+.btn svg { width: 16px; height: 16px; }
 .btn.primary {
   background: var(--brand-solid);
   border-color: var(--brand-solid);
@@ -506,9 +517,9 @@ select:hover:not(:disabled) {
 .link svg { width: 15px; height: 15px; }
 
 .icon {
-  height: 34px;
-  width: 34px;
-  border-radius: 9px;
+  height: var(--icon-size);
+  width: var(--icon-size);
+  border-radius: var(--button-radius);
   color: var(--dim);
   flex-shrink: 0;
 }

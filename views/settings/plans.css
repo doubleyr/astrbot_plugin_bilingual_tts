@@ -31,8 +31,6 @@
   .head:hover {
     background: color-mix(in srgb, var(--tint) 32%, transparent);
   }
-  .btn:not(:disabled):hover { transform: translateY(-1px); }
-  .btn:not(:disabled):active { transform: scale(.97); }
 }
 
 .head {
@@ -74,8 +72,6 @@
   justify-content: flex-start;
   gap: 7px;
 }
-.name svg { color: var(--faint); width: 14px; height: 14px; }
-.card:not(.open) .name svg { opacity: 0; }
 
 .caption {
   font-size: 12.5px;
@@ -109,7 +105,6 @@
 .scope-summary { overflow-wrap: anywhere; }
 .scope-summary p + p { color: var(--strong); }
 
-.head .trash { color: var(--dim); width: 34px; height: 34px; border-radius: 9px; }
 .head .trash:hover, .head .trash:focus-visible {
   background: color-mix(in srgb, var(--danger) 11%, transparent);
   color: var(--danger);
@@ -118,6 +113,7 @@
 .open .fold svg { transform: rotate(180deg); color: var(--brand); }
 
 /* Accordion Slide */
+.stack.switching .slide { transition: none; }
 .slide {
   display: grid;
   grid-template-rows: 0fr;
@@ -211,8 +207,8 @@
 .add:hover { background: var(--tint); }
 
 .miniwave { color: var(--brand); display: flex; }
-.sound .btn { height: 40px; color: var(--brand); padding: 0 13px; }
-.sound .listen { width: 40px; padding: 0; flex-shrink: 0; background: var(--tint); border-color: transparent; }
+.sound .btn { color: var(--brand); padding: 0 13px; }
+.sound .listen { width: var(--button-height); padding: 0; flex-shrink: 0; background: var(--tint); border-color: transparent; }
 .sound .listen:hover { background: var(--tint-strong); }
 
 .delivery { gap: 16px; margin-bottom: 7px; }
@@ -259,7 +255,6 @@
   font-size: 13px;
 }
 .foot button { min-height: 32px; }
-.foot .icon { height: 32px; width: 32px; }
 .foot .gather { gap: 4px; }
 .foot [data-a="collapse"] { color: var(--strong); min-height: 36px; font-size: 13.5px; }
 .foot [data-a="collapse"]:hover { color: var(--brand); }

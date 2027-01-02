@@ -74,7 +74,8 @@ export function mountAudition(root, { draft, buildVoice, restoreTake, subtitle, 
   // 跟随正文 is a plan setting with the same sample as 中文. Keep it when inherited.
   const examples = line.language === languages[0] ? languages : languages.slice(1);
   const get = selector => root.querySelector(selector);
-  root.innerHTML = `${historyOnly ? '<small role="status"></small>' : `<div class="listen-body">
+  root.innerHTML = `${gallery ? '<div id="auditionPanel">' : ''}
+  ${historyOnly ? '<small role="status"></small>' : `<div class="listen-body">
     <div class="script-bar"><strong>${gallery ? '试听台词' : '合成试听 <small>可选</small>'}</strong>
       ${gallery ? serviceSelect : `<button type="button" class="link" id="recentTakes" aria-expanded="false"
         aria-controls="editorTakes" ${takes.length ? '' : 'hidden'}>${icon('history')}最近试听</button>`}
@@ -93,11 +94,11 @@ export function mountAudition(root, { draft, buildVoice, restoreTake, subtitle, 
   ${gallery ? `<section id="takeHistory" aria-label="试听历史" hidden>
     <div class="take-heading"><strong>试听历史</strong><small></small><small>点记录恢复设置</small>
       <button type="button" class="link" id="clearHistory">清空</button></div>
-    <div id="takes" class="take-list"></div></section>` : ''}
+    <div id="takes" class="take-list"></div></section></div>` : ''}
   <div class="listen-controls">
     ${historyOnly ? '<strong class="history-label">试听历史</strong>' : ''}
     ${gallery && !historyOnly ? `<div class="listen-title">
-      <button type="button" class="listen-picked" aria-controls="auditionStage">
+      <button type="button" class="listen-picked" aria-controls="auditionPanel">
         <strong class="cut"></strong><small class="cut"></small>
       </button>
       <button type="button" class="listen-snippet" aria-label="编辑试听台词"><span class="cut"></span>${icon('pen')}</button>
@@ -107,7 +108,7 @@ export function mountAudition(root, { draft, buildVoice, restoreTake, subtitle, 
       ${historyOnly ? '' : `<small id="${gallery ? 'scriptHint' : 'dialogHint'}"></small>`}
       ${historyOnly ? '' : `<button type="button" class="btn ${gallery ? 'primary' : 'soft'}" id="${gallery ? 'scriptPlay' : 'play'}"
         aria-describedby="${gallery ? 'scriptHint' : 'dialogHint'}"></button>`}
-      ${gallery ? '<button type="button" id="dockToggle" class="icon" aria-controls="auditionStage"></button>' : ''}
+      ${gallery ? '<button type="button" id="dockToggle" class="icon" aria-controls="auditionPanel"></button>' : ''}
     </div>
   </div>
   ${gallery ? '' : `<div class="listen-options"><a id="download" hidden download>${icon('download')}下载</a></div>`}`;
@@ -120,7 +121,8 @@ export function mountAudition(root, { draft, buildVoice, restoreTake, subtitle, 
   const restore = get('.restore-line');
   const phone = matchMedia('(max-width: 855px)');
   const studio = root.closest('#studio');
-  let dockObserver;
+  const bar = get('.listen-controls');
+  let barObserver;
   const showRegenerate = !historyOnly && bindRegenerate(get(gallery ? '.take-heading' : '.listen-options'), () => generate(true));
   let pending = false;
   let disposed = false;
@@ -213,16 +215,15 @@ export function mountAudition(root, { draft, buildVoice, restoreTake, subtitle, 
     if (textArea) textArea.placeholder = example(line);
     render();
   }
-  // Measure synchronously on selection too. The restored controls may
-  // leave less room for the voice list above the dock.
-  function measureDock() {
+  // Only the persistent bar reserves list space. The panel floats over the rows.
+  function measureBar() {
     if (!active()) return;
-    if (phone.matches) studio.style.setProperty('--dock-height', root.offsetHeight + 'px');
-    else studio.style.removeProperty('--dock-height');
+    if (phone.matches) studio.style.setProperty('--player-bar-height', bar.offsetHeight + 'px');
+    else studio.style.removeProperty('--player-bar-height');
   }
   if (gallery) {
-    dockObserver = new ResizeObserver(measureDock);
-    dockObserver.observe(root);
+    barObserver = new ResizeObserver(measureBar);
+    barObserver.observe(bar, { box: 'border-box' });
     get('#clearHistory').onclick = () => {
       clearPreviewHistory(line);
       if (historyOnly) {
@@ -329,16 +330,17 @@ export function mountAudition(root, { draft, buildVoice, restoreTake, subtitle, 
     textArea.value = line.text;
   }
   refreshDraft();
+  // A newly selected voice can be focused before the first resize notification.
+  if (gallery) measureBar();
   return {
     render,
     refreshDraft,
-    measureDock,
     revealTake,
     dispose() {
       disposed = true;
-      if (dockObserver) {
-        dockObserver.disconnect();
-        studio.style.removeProperty('--dock-height');
+      if (barObserver) {
+        barObserver.disconnect();
+        studio.style.removeProperty('--player-bar-height');
       }
       audio.dispose();
     },

@@ -6,7 +6,7 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   --secondary: color-mix(in srgb, var(--dim) 78%, var(--ink));
 }
 #studioHead.service-heading { margin-bottom: 4px; }
-#myServices { gap: 6px; font-size: 13px; color: var(--dim); min-height: 38px; padding-inline: 5px; }
+#myServices { gap: 6px; font-size: 13px; color: var(--dim); min-height: var(--button-height); padding-inline: 5px; }
 #myServices:hover { color: var(--strong); }
 #myServices svg, #studioHead .btn svg, .tone-tabs svg { width: 16px; height: 16px; }
 .tone-family strong small {
@@ -17,7 +17,6 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   color: inherit;
   font-weight: 550;
 }
-#studioHead .btn { height: 39px; font-size: 13.5px; }
 .catalog {
   --catalog-inset: 22px;
   --list-inset: 20px;
@@ -137,7 +136,7 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
 #findTone:placeholder-shown::-webkit-search-cancel-button { display: none; }
 .tone-search small { white-space: nowrap; }
 #filterTones svg { width: 17px; height: 17px; stroke-width: 2.15; }
-#filterTones { gap: 7px; height: auto; min-width: 96px; padding-inline: 15px; color: var(--secondary); font-size: 13.5px; }
+#filterTones { gap: 7px; height: auto; min-width: 96px; padding-inline: 15px; color: var(--secondary); }
 #filterTones:has(b), #filterTones[aria-expanded=true] { color: var(--strong); border-color: var(--edge); background: var(--surface); }
 #filterTones b {
   display: grid;
@@ -158,10 +157,10 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
 }
 .custom-actions .link {
   flex: 1;
-  min-height: 40px;
-  font-size: 13px;
+  min-height: var(--button-height);
+  font-size: var(--button-font);
   gap: 6px;
-  border-radius: 9px;
+  border-radius: var(--button-radius);
   background: var(--surface);
 }
 .custom-actions .link:hover, .custom-actions .over { background: var(--tint); }
@@ -185,8 +184,8 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   border-radius: 10px;
 }
 .tone-hear {
-  width: 40px;
-  height: 44px;
+  width: var(--icon-size);
+  height: var(--icon-size);
   flex: none;
   color: var(--strong);
   background: transparent;
@@ -212,8 +211,8 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   font-weight: 450;
 }
 .tone-star {
-  width: 36px;
-  height: 40px;
+  width: var(--icon-size);
+  height: var(--icon-size);
   flex: none;
   color: var(--dim);
 }
@@ -279,7 +278,7 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
 
 /* The entire height of each action is clickable, including around the button face. */
 .row-action { height: 100%; flex: none; border-radius: 9px; }
-.row-action span, .btn.tone-action {
+.row-action span {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -298,7 +297,7 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   white-space: nowrap;
 }
 .row-action svg, .tone-action svg { width: 15px; height: 15px; stroke-width: 2; }
-.row-action:not(.tone-more) span, .btn.tone-action {
+.row-action:not(.tone-more) span {
   color: var(--strong);
   border-color: color-mix(in srgb, var(--brand) 35%, var(--paper));
   background: color-mix(in srgb, var(--brand) 5%, var(--paper));
@@ -309,12 +308,12 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   outline: 2px solid var(--brand);
   outline-offset: 2px;
 }
-.row-action:active span, .btn.tone-action:active {
+.row-action:active span {
   background: var(--tint-strong);
   border-color: var(--brand);
   box-shadow: inset 0 1px 3px #130e4317;
 }
-.btn.tone-action { font-size: 13.5px; height: 37px; padding-inline: 13px; }
+.btn.tone-action { padding-inline: 13px; }
 .tone-more { display: none; }
 #toneDetail:has(.audition-tuning) .voice-values { display: none; }
 .catalog-empty strong { color: var(--ink); }
@@ -333,7 +332,7 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
 @media (hover: hover) {
   .tone-row:hover::before, .tone-row:hover + .tone-row::before { display: none; }
   .tone-row[aria-current=false]:hover, .relative:hover, .source-tone:hover { background: var(--subtle); }
-  .row-action:hover span, .btn.tone-action:hover { background: var(--tint); color: var(--strong); border-color: var(--edge); }
+  .row-action:hover span { background: var(--tint); color: var(--strong); border-color: var(--edge); }
   .tone-tabs button[aria-pressed]:hover, .child-voice:hover strong, .tone-code:hover { color: var(--strong); }
 }
 
@@ -356,7 +355,6 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   color: var(--secondary);
   overflow-wrap: anywhere;
 }
-.tone-info .icon { color: var(--dim); width: 34px; height: 34px; }
 .tone-info .icon:hover { color: var(--strong); background: var(--tint); }
 .tone-info :is([data-op=delete]:hover, [data-op=remove]) { color: var(--danger); }
 .tone-menu { position: relative; flex: none; }
@@ -448,13 +446,8 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
 .voice-values > div + div { border-left: 1px solid var(--line); }
 .tone-warning { background: var(--warn-bg); color: var(--warn); font-size: 12.5px; border-radius: 10px; padding: 10px 13px; }
 .voice-actions { margin-top: 14px; gap: 10px; }
-.voice-actions .btn { flex: 1; height: 38px; font-size: 14px; }
+.voice-actions .btn { flex: 1; }
 .voice-actions .primary { flex: 1.18; }
-.voice-actions .primary, #studio .service-heading .primary {
-  background: linear-gradient(109deg, #7767f7, #5743d8);
-  border: 0;
-  box-shadow: 0 2px 5px #3b249a1a, inset 0 1px 0 #ffffff22;
-}
 .tone-family { padding: 17px var(--catalog-inset) 10px; margin-top: 14px; font-size: 15px; }
 .tone-family strong small { color: var(--dim); }
 #toneDetail .tone-family:not(:has(.relative)) { padding-block: 18px; }
@@ -544,7 +537,6 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   #toneDetail .tone-info:has(.voice-actions) { padding-block: 10px; }
   #toneDetail .source-tone { margin-top: 5px; padding-block: 6px; }
   #toneDetail .voice-actions { margin-top: 7px; }
-  #toneDetail .voice-actions .btn { height: 35px; }
 }
 @media (min-width: 856px) and (max-width: 1030px) {
   .catalog {
@@ -565,14 +557,14 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
 
 @media (max-width: 855px) {
   #studio #studioHead { margin-bottom: 14px; }
-  #studioHead .btn { height: 37px; padding-inline: 12px; }
+  #studioHead .btn { padding-inline: 12px; }
   .catalog {
     --list-height: max(300px, 100dvh - 276px - env(safe-area-inset-bottom));
     display: block;
     height: auto;
   }
   main:has(#studio:not([hidden]) #auditionStage:not([hidden])) { padding-bottom: calc(80px + max(10px, env(safe-area-inset-bottom))); }
-  .tone-picker { max-height: min(var(--list-height), max(136px, 100dvh - 188px - var(--dock-height, 0px) - env(safe-area-inset-bottom))); }
+  .tone-picker { max-height: min(var(--list-height), max(136px, 100dvh - 188px - var(--player-bar-height, 0px) - env(safe-area-inset-bottom))); }
   /* The inspector is hidden on a phone. Keep pause accessible if filtering
      takes the playing sample or recording out of the list. */
   .tone-picker:not(:has(.tone-row .tone-hear[aria-pressed=true])) #pauseSample {
@@ -582,20 +574,25 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   }
   #pauseSample svg { fill: currentColor; }
   #studioHead:has(+ .library) { display: none; }
-  #studio:has(.library) { --picker-height: 100dvh - 155px - max(10px, env(safe-area-inset-bottom)) - var(--dock-height, 0px); }
+  /* Keep the list and its pager in place when the floating panel opens. */
+  .library {
+    --picker-space: 100dvh - 155px - max(10px, env(safe-area-inset-bottom));
+    --picker-min: 192px;
+  }
+  .library:has(.custom-actions) { --picker-min: 234px; }
+  .library:has(#onlineControls) { --picker-min: 282px; }
   .library .tone-picker {
-    height: max(180px, var(--picker-height));
+    height: max(var(--picker-min), var(--picker-space) - var(--player-bar-height, 0px));
     max-height: none;
   }
   .library .tone-search { margin: 12px 0 1px; }
+  .tone-search { min-height: var(--button-height); }
   .catalog-tools { gap: 10px; margin-bottom: 5px; }
   .library .tone-row { height: 63px; }
   .library .tone-row:has(.tone-hear) .usage-count { display: none; }
   .tone-tabs button[aria-pressed]:last-child { flex-grow: 1.35; }
   #tonePager { gap: 9px; padding-top: 3px; }
-  #tonePager button { min-width: 74px; }
-  .library:has(#auditionStage.expanded) #onlineControls { display: none; }
-  .catalog:has(#auditionStage.expanded #takeHistory:not([hidden])) .tone-search { margin-block: 7px 4px; }
+  #tonePager button { min-width: 74px; min-height: var(--button-height); }
   .tone-row:has(.tone-hear) { padding-left: 4px; }
   #toneDetail { overflow: visible; }
   #toneDetail :is(.tone-info, .tone-family, .catalog-empty), .row-id { display: none; }
@@ -603,7 +600,7 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   .tone-more { display: inline-flex; }
   .tone-row:has(.tone-star) { gap: 4px; }
   .tone-row .row-action.tone-more span {
-    min-width: 36px;
+    min-width: var(--icon-size);
     border: 0;
     background: transparent;
     color: var(--dim);
@@ -612,7 +609,6 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   }
   .tone-row .tone-more svg { height: 19px; width: 19px; stroke-width: 3; }
   .tone-row:has(.tone-star) .row-action:not(.tone-more) span { padding-inline: 8px; min-width: 0; }
-  .tone-star { width: 38px; height: 44px; }
   .row-action span { height: 38px; padding-inline: 9px; min-width: 72px; gap: 4px; }
   .tone-pick .assignment { font-size: 11px; }
   .tone-pick .row-caption { font-size: 12px; letter-spacing: -.08px; }
@@ -630,10 +626,8 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
     border: none;
   }
   #dialog:has(.tone-sheet)::backdrop { background: rgb(16 19 43 / 40%); backdrop-filter: blur(2px); }
-  #dialog:has(.tone-sheet) .dialog-title { padding: 11px calc(var(--sheet-inset) + 2px) 10px calc(var(--sheet-inset) + 6px); }
+  #dialog:has(.tone-sheet) .dialog-title { padding: 11px 12px 10px calc(var(--sheet-inset) + 6px); }
   #dialog:has(.tone-sheet) .dialog-title h3 { font-size: 16px; }
-  #dialog:has(.tone-sheet) .dialog-title .icon { width: 42px; height: 42px; border-radius: 50%; background: var(--paper); }
-  #dialog:has(.tone-sheet) .dialog-title svg { width: 20px; height: 20px; }
   #dialog:has(.tone-sheet) .dialog-body { padding: 0 var(--sheet-inset) max(16px, env(safe-area-inset-bottom)); }
   .tone-sheet .tone-info { padding: 18px 19px 17px; }
   .tone-sheet .tone-info:has(.tone-kind) {
@@ -643,21 +637,11 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   }
   .tone-sheet .tone-info:has(.tone-kind) .tone-heading-row { display: contents; }
   .tone-sheet .tone-info > :not(.tone-heading-row), .tone-sheet .tone-action { grid-column: 1 / -1; }
-  .tone-sheet .tone-action {
-    grid-row: 5;
-    height: 42px;
-    margin-top: 15px;
-    color: white;
-    font-size: 14px;
-    background: linear-gradient(109deg, #7767f7, #5743d8);
-    border: none;
-    border-radius: 11px;
-  }
+  .tone-sheet .tone-action { grid-row: 5; margin-top: 15px; }
   .tone-sheet .recording-links { grid-row: 6; margin: 13px 0 -17px; border-top: 1px solid var(--line); }
   .tone-sheet .recording-links summary { min-height: 44px; }
-  .tone-sheet .icon { width: 36px; height: 36px; }
   .tone-sheet .voice-actions { margin-top: 15px; }
-  .tone-sheet .voice-actions .btn { height: 42px; padding-inline: 10px; }
+  .tone-sheet .voice-actions .btn { padding-inline: 10px; }
   .tone-sheet .source-tone { margin-top: 21px; padding: 13px; }
   .tone-sheet .voice-values { margin-top: 18px; }
   .tone-sheet .voice-values > div { gap: 5px; }
@@ -679,7 +663,7 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   .tone-sheet .sample-player .preview-wave > div { grid-column: 1 / -1; height: 54px; margin: 0; }
   .tone-sheet .sample-player > button {
     justify-self: start;
-    min-height: 40px;
+    min-height: var(--button-height);
     padding-inline: 11px;
     font-size: 12.5px;
     background: var(--surface);
@@ -695,16 +679,16 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
 }
 @media (max-width: 620px) {
   #toneStats { display: none; }
-  #filterTones { min-width: 78px; gap: 5px; padding-inline: 12px; font-size: 13px; }
+  #filterTones { min-width: 78px; gap: 5px; padding-inline: 12px; }
 }
 @media (max-width: 610px) {
   #studio #studioHead { margin-bottom: 12px; gap: 6px; }
   .tone-tabs svg { width: 15px; height: 15px; }
-  #studioHead .btn { height: 35px; font-size: 13px; gap: 5px; padding-inline: 11px; }
-  #studioHead .btn svg, .tone-query svg { width: 14px; height: 14px; }
+  #studioHead .btn { gap: 5px; padding-inline: 11px; }
+  .tone-query svg { width: 14px; height: 14px; }
   .catalog { --list-inset: 13px; }
   .tone-picker { padding-bottom: 6px; border-radius: 15px; }
-  #studio:has(.library) { --picker-height: 100dvh - 126px - max(10px, env(safe-area-inset-bottom)) - var(--dock-height, 0px); }
+  .library { --picker-space: 100dvh - 126px - max(10px, env(safe-area-inset-bottom)); }
   .tone-tabs { gap: 4px; }
   .tone-tabs button[aria-pressed] { height: 46px; font-size: 13.5px; gap: 5px; }
   .tone-search { margin: 13px 0 11px; gap: 8px; }
@@ -722,7 +706,7 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   .tone-sheet .tone-heading-row .fill > small { font-size: 12px; }
   .tone-sheet .tone-info h3 { font-size: 18px; }
   .tone-sheet .recording-caption button { min-height: 26px; }
-  .tone-sheet .voice-actions .btn { font-size: 13px; gap: 5px; }
+  .tone-sheet .voice-actions .btn { gap: 5px; }
   .child-voice { gap: 6px; }
   .child-voice .fill small { font-size: 11.5px; }
   .child-voice > small { font-size: 11px; padding-inline: 5px; }
@@ -736,7 +720,6 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   .tone-query > svg, #studioHead .count { display: none; }
   .tone-row:has(.tone-star) .usage-count { display: none; }
   .tone-row:has(.tone-star) .row-action:not(.tone-more) svg { display: none; }
-  .tone-star { width: 33px; }
   .tone-row { gap: 6px; padding-inline: 8px 5px; }
   .tone-row .row-action span { height: 36px; padding-inline: 7px; min-width: 57px; }
   .tone-row:has(.assignment) .row-action:not(.tone-more) span { min-width: 62px; }
@@ -746,7 +729,7 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
   .tone-pick strong { font-size: 14px; }
   .tone-pick .row-caption { font-size: 11.5px; }
   .usage-count { font-size: 10px; padding: 1px 4px; }
-  #studioHead .btn { padding-inline: 9px; font-size: 12.5px; }
+  #studioHead .btn { padding-inline: 9px; }
   #dialog:has(.tone-sheet) { --sheet-inset: 8px; }
   .tone-sheet .tone-paper { padding-inline: 12px; }
 }
@@ -762,14 +745,8 @@ main:has(#studio:not([hidden]) .catalog) { padding-bottom: 12px; }
 @media (max-width: 352px) {
   .tone-sheet .voice-actions svg, .child-voice > svg, #studioHead .btn svg { display: none; }
 }
-@media (max-width: 855px) and (max-height: 645px) {
-  .library:has(#auditionStage.expanded) #tonePager { padding: 0; }
-  .library:has(#auditionStage.expanded) #tonePager button { min-height: 33px; }
-  .library:has(#auditionStage.expanded) .tone-tabs button[aria-pressed] { height: 38px; }
-  .library:has(#auditionStage.expanded) .tone-row { height: 56px; }
-}
 @media (max-width: 365px) {
   #tonePager { gap: 6px; }
-  .tone-search #filterTones { min-width: 42px; gap: 0; font-size: 0; padding-inline: 8px; }
+  .tone-search #filterTones { min-width: var(--icon-size); gap: 0; font-size: 0; padding-inline: 8px; }
   .tone-search #filterTones b { margin-left: 4px; }
 }

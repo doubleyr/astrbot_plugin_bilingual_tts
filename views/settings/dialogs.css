@@ -29,6 +29,7 @@ dialog[open]::backdrop { background: rgba(10, 12, 26, .58); }
   padding: 18px 18px 14px 20px;
   gap: 12px;
 }
+.dialog-title .icon svg { width: 20px; height: 20px; }
 .dialog-title h3 { min-width: 0; overflow-wrap: anywhere; }
 .dialog-body {
   min-height: 0;
@@ -50,6 +51,8 @@ dialog[open]::backdrop { background: rgba(10, 12, 26, .58); }
   background: var(--paper);
   box-shadow: 0 -6px 16px -8px color-mix(in srgb, var(--ink) 12%, transparent);
 }
+.action .link { min-height: var(--button-height); font-size: var(--button-font); }
+.action [data-reset] { color: var(--dim); }
 .action .danger, .action #ping, #reloadTargets { margin-right: auto; }
 
 /* Leave-voice confirm dialog */
@@ -57,7 +60,7 @@ dialog[open]::backdrop { background: rgba(10, 12, 26, .58); }
 #leaveVoice .dialog-body { padding-bottom: 16px; }
 #leaveVoice .action { gap: 10px; }
 #leaveVoice .action .btn { min-width: 0; }
-#leaveVoice .action .link { margin-right: auto; min-height: 38px; }
+#leaveVoice .action .link { margin-right: auto; }
 
 /* Choices & Option Rows */
 .choice {
@@ -129,7 +132,6 @@ dialog[open]::backdrop { background: rgba(10, 12, 26, .58); }
 .selected .option-copy strong { color: var(--strong); }
 
 .option-tools { display: flex; align-items: center; gap: 2px; }
-.option-tools .icon { width: 34px; height: 34px; }
 .option-tools svg { width: 16px; height: 16px; }
 .option-tools .trash, .trash:hover { color: var(--danger); }
 @media (hover: hover) {

@@ -30,7 +30,7 @@ test('phone tuning survives collapse and filtering but is discarded when switchi
   await page.setViewportSize({ width: 390, height: 844 });
   await page.click('[data-page=studio]');
   await page.click('.tone-pick:has-text("晚安")');
-  assert.equal(await page.locator('#auditionStage .dock-edit, .tone-row [data-op=edit]').count(), 0);
+  assert.equal(await page.locator('#auditionStage [data-op=edit], .tone-row [data-op=edit]').count(), 0);
   await page.click('#dockToggle');
   await page.fill('#scriptText', '照旧');
   await page.fill('#listen-speed', '0.8');
@@ -220,7 +220,7 @@ test('scrolling ten takes keeps the script, tuning and playback controls in plac
   async function scrollHistory() {
     await list.evaluate(el => { el.scrollTop = 0; });
     const { x, y, width, height } = await list.boundingBox();
-    // The play button lifts on hover. Measure with the pointer over the list both times.
+    // Send the wheel event to the history list.
     await page.mouse.move(x + width / 2, y + height / 2);
     const before = await positions(0);
     await page.mouse.wheel(0, 800);
