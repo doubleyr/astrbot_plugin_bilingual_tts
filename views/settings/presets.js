@@ -18,6 +18,7 @@ import { CTTS_PRESETS } from './models.js';
 
 const COSYVOICE_MODEL = CTTS_PRESETS.siliconflow.model;
 const FISH_SPEECH_SF_MODEL = 'fishaudio/fish-speech-1.5';
+const usesRealtimePresets = model => !model || /^gpt-realtime(?:-|$)/.test(model);
 
 // Verified official built-in voices grouped by protocol (and model where voices differ).
 // Format: [voiceId, displayName, tag, featured?, searchMeta?, note?]
@@ -207,7 +208,7 @@ function builtinRows(proto, model, baseUrl) {
         row[4].replace('中/英/日/韩/方言', '中/英/日/韩等'),
         row[5],
       ]);
-    } else if (!lowModel || /^gpt-realtime(?:-|$)/.test(lowModel)) rows = OPENAI_REALTIME_VOICES;
+    } else if (usesRealtimePresets(lowModel)) rows = OPENAI_REALTIME_VOICES;
   } else if (proto === 'dashscope') {
     if (lowModel.startsWith('qwen-audio')) rows = DASHSCOPE_QWEN_AUDIO_VOICES;
     else if (lowModel.startsWith('qwen')) rows = DASHSCOPE_QWEN3_VOICES;
@@ -234,14 +235,19 @@ function presetLanguages(protocol, model, voice) {
     if (model.startsWith('gemini-3.8-')) codes.push('yue');
     return codes;
   }
-  // Microsoft's supported-language table lists these four voices together.
-  // https://learn.microsoft.com/azure/ai-services/speech-service/speech-synthesis-markup-voice
-  if (protocol === 'edge_tts' && /^en-US-(Andrew|Ava|Brian|Emma)MultilingualNeural$/.test(voice))
-    return ['en', 'zh', 'zh-HK', 'ja', 'ko', 'fr'];
+  // The six bundled Edge multilingual voices share these groups. Keep the
+  // primary locale first for display. https://speech.microsoft.com/portal/voicegallery
+  if (protocol === 'edge_tts' && voice.endsWith('MultilingualNeural')) {
+    const primary = voice.split('-')[0];
+    return [primary, ...['en', 'zh', 'zh-HK', 'ja', 'ko', 'fr'].filter(code => code !== primary)];
+  }
   if (protocol === 'volcengine') return volcengineLanguages(voice);
   if (protocol === 'dashscope') return dashscopeLanguages(model, voice);
   if (protocol === 'deepseek') return ['zh', 'yue', 'en', 'ja', 'ko', 'ms', 'ar', 'id', 'th', 'vi'];
   if (protocol === 'openai') {
+    // Realtime language support applies to the model. English is optimized.
+    // https://developers.openai.com/api/docs/guides/voice-prompting
+    if (usesRealtimePresets(model)) return ['en', 'zh', 'ja', 'ko', 'fr'];
     if (model === COSYVOICE_MODEL.toLowerCase()) return ['zh', 'en', 'ja', 'ko', 'yue'];
     if (model === FISH_SPEECH_SF_MODEL)
       return ['zh', 'en', 'ja', 'de', 'fr', 'es', 'ko', 'ar', 'ru', 'nl', 'it', 'pl', 'pt'];

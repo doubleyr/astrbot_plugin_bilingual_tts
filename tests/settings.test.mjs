@@ -277,22 +277,27 @@ test('online tone filters use structured fields only within the same service and
 });
 
 test('multilingual presets remain filterable offline when saved and bookmarked', () => {
-  for (const [service, voice] of [
-    [CTTS_PRESETS.gemini, 'Kore'],
-    [CTTS_PRESETS.edge_tts, 'en-US-EmmaMultilingualNeural'],
+  for (const [service, expected, featured] of [
+    [CTTS_PRESETS.gemini, 30, 8],
+    [CTTS_PRESETS.edge_tts, 6, 5],
+    [CTTS_PRESETS.openai, 10, 10],
   ]) {
     const key = 'm:test';
-    loadState({ voices: [], library: [{ id: 'saved', source: key, voice, name: '别名', favorite: true }] });
-    const tones = serviceTones({ ...service, key });
-    const saved = tones.get(voice);
-    assert.ok(saved.featured && saved.favorite && saved.preset);
-    assert.equal(saved.name, '别名');
-    const rows = [...tones.values()].filter(t => service.protocol === 'gemini' ||
-      /^en-US-.*MultilingualNeural$/.test(t.id));
-    for (const tone of rows) {
-      for (const language of ['中文', '日语', '英语', '韩语', '其他'])
-        assert.ok(matchesMetadata(tone, { language }), tone.id + ' ' + language);
-      assert.ok(tone.languages.includes('粤语'), tone.id);
+    const voices = builtinVoicesFor(service.protocol, service.model)
+      .filter(row => service.protocol !== 'edge_tts' || row.voice.includes('Multilingual'));
+    assert.equal(voices.length, expected);
+    const library = voices.map(({ voice }) => ({ id: voice, source: key, voice, name: '别名', favorite: true }));
+    loadState({ voices: [], library });
+    const catalog = buildCatalog([{ ...service, key, discoverable: service.protocol !== 'openai' }], new Map());
+    for (const tab of ['featured', 'favorites', 'custom']) {
+      const rows = catalog[tab].filter(row => row.favorite);
+      assert.equal(rows.length, tab === 'featured' ? featured : expected, service.protocol + ' ' + tab);
+      for (const tone of rows) {
+        assert.equal(tone.name, '别名');
+        for (const language of ['中文', '日语', '英语', '韩语', '其他'])
+          assert.ok(matchesMetadata(tone, { language }), tone.id + ' ' + tab + ' ' + language);
+        if (service.protocol !== 'openai') assert.ok(tone.languages.includes('粤语'), tone.id);
+      }
     }
   }
 });
@@ -305,6 +310,9 @@ test('language filters distinguish dialects, unknowns and real extra languages a
     [CTTS_PRESETS.stepfun, 'shanghaifemale', ['中文']],
     [CTTS_PRESETS.edge_tts, 'zh-HK-HiuGaaiNeural', ['中文']],
     [CTTS_PRESETS.edge_tts, 'zh-TW-HsiaoChenNeural', ['中文']],
+    [CTTS_PRESETS.edge_tts, 'en-US-EmmaNeural', ['英语']],
+    [CTTS_PRESETS.edge_tts, 'ko-KR-SunHiNeural', ['韩语']],
+    [{ protocol: 'openai' }, 'marin', ['中文', '英语', '日语', '韩语', '其他']],
     [CTTS_PRESETS.dashscope, 'longanhuan_v3', ['中文', '英语']],
     [{ protocol: 'dashscope', model: 'qwen3-tts-flash' }, 'Kiki', ['中文', '英语', '日语', '韩语', '其他']],
     [{ protocol: 'volcengine', model: 'seed-tts-1.0' }, 'en_male_jason_conversation_wvae_bigtts', ['中文']],
