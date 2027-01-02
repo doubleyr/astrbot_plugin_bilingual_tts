@@ -226,7 +226,39 @@ test('voice search uses the catalog of the selected service, model and region', 
   }
 });
 
-test('tone filters recognize provider IDs, localized labels and abbreviated language lists', () => {
+test('built-in languages come from declared codes, independent of names, IDs and search text', () => {
+  for (const [protocol, model, url] of [
+    ['edge_tts'], ['azure'], ['gemini'], ['deepseek'], ['mimo'], ['stepfun'], ['minimax'],
+    ['openai'], ['openai', CTTS_PRESETS.siliconflow.model], ['openai', 'fishaudio/fish-speech-1.5'],
+    ['dashscope', 'cosyvoice-v2'], ['dashscope', 'cosyvoice-v3-plus'], ['dashscope', 'cosyvoice-v3-flash'],
+    ['dashscope', 'qwen3-tts'], ['dashscope', 'qwen-audio-3.1-tts-flash'],
+    ['volcengine', 'seed-tts-2.0'], ['volcengine', 'seed-tts-1.0'], ['volcengine', '', '/api/v1/tts'],
+  ]) {
+    const rows = builtinVoicesFor(protocol, model, url);
+    assert.ok(rows.length, model || protocol);
+    for (const { voice, languageCodes } of rows) {
+      assert.ok(Array.isArray(languageCodes) && languageCodes.every(code => typeof code === 'string' && code), voice);
+    }
+  }
+  const misleading = { voice: 'en-US-ExampleNeural', name: '日语', tag: '英语', meta: '中/英' };
+  for (const protocol of ['edge_tts', 'stepfun']) {
+    assert.deepEqual(toneMetadata(protocol, misleading).languages, []);
+    assert.deepEqual(toneMetadata(protocol, { ...misleading, languageCodes: ['ko'] }).languages, ['韩语']);
+  }
+});
+
+test('language variants stay scoped to the selected model', () => {
+  const codes = (protocol, model, id) => builtinVoicesFor(protocol, model).find(row => row.voice === id).languageCodes;
+  for (const [protocol, id, withYue, withoutYue] of [
+    ['gemini', 'Kore', 'gemini-3.8-flash-tts', 'gemini-2.5-pro-preview-tts'],
+    ['dashscope', 'longanhuan_v3.1', 'qwen-audio-3.1-tts-flash', 'qwen-audio-3.1-tts-plus'],
+  ]) {
+    assert.deepEqual(codes(protocol, withYue, id), [...codes(protocol, withoutYue, id), 'yue']);
+  }
+  assert.deepEqual(codes('dashscope', 'qwen-unknown', 'Kiki'), []);
+});
+
+test('tone filters preserve gender, dialect and multilingual labels across catalogs', () => {
   loadState({ voices: [], library: [] });
   for (const [service, id, gender, languages] of [
     [CTTS_PRESETS.volcengine, 'zh_female_vv_uranus_bigtts', '女声', ['中文', '英语', '日语', '多语种']],
