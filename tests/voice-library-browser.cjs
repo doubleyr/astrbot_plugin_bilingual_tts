@@ -332,6 +332,15 @@ for (const filtered of [false, true]) {
   });
 }
 
+async function waitForDockAfterClose(page, selector, expected) {
+  // The dialog hides before its close handler clears it and rebuilds the dock.
+  await page.waitForSelector('#dialog:not([open]):empty', { state: 'attached' });
+  await page.waitForFunction(([selector, expected]) => {
+    const label = document.querySelector(selector);
+    return label?.checkVisibility() && label.innerText === expected;
+  }, [selector, expected]);
+}
+
 async function mobileRecording(t) {
   const page = await openSettings(t, fixture, false, config => {
     config.config.custom_tts_models.push(
@@ -397,8 +406,7 @@ test('filtered recording links keep the hosted account and transcript in sync wi
   await page.click('#saveText');
   await page.waitForSelector('#toneAction', { state: 'detached' });
   await page.keyboard.press('Escape');
-  await page.waitForSelector('#dialog', { state: 'hidden' });
-  assert.equal(await page.innerText('.listen-picked small'), '托管 Fish');
+  await waitForDockAfterClose(page, '.listen-picked small', '托管 Fish');
   await page.click('#scriptPlay');
   await page.waitForSelector('.take-card', { state: 'attached' });
   assert.deepEqual(await page.evaluate(() => calls.map(({ endpoint, body }) => body.action ||
@@ -1217,8 +1225,7 @@ test('a phone can pause filtered recordings and online samples, then edit the cu
   assert.equal(await page.inputValue('#voiceId'), 'remote');
   assert.match(await page.innerText('#model'), /Fish/);
   await page.click('#dialog .action [data-a=cancel]');
-  await page.waitForSelector('#dialog', { state: 'hidden' });
-  assert.equal(await page.innerText('.listen-picked strong'), '在线样本');
+  await waitForDockAfterClose(page, '.listen-picked strong', '在线样本');
   assert.deepEqual(await page.evaluate(() => calls.map(c => c.body.action || c.endpoint)),
     ['read', 'discover', 'preview_sample', 'discover']);
 });
