@@ -332,6 +332,80 @@ for (const filtered of [false, true]) {
   });
 }
 
+async function mobileRecording(t) {
+  const page = await openSettings(t, fixture, false, config => {
+    config.config.custom_tts_models.push(
+      { id: 'fish', name: '直连 Fish', protocol: 'fish_audio', model: 's1' },
+      { id: 'mimo', name: 'MiMo', protocol: 'mimo', model: 'mimo-v2.5-tts' });
+    config.tts_providers = [{ id: 'hostFish', label: '托管 Fish', protocol: 'fish_audio', model: 's1', revision: 'A' }];
+    config.audio_profiles.fish_audio = { ...fishProfile, speed: true, volume: true };
+    config.audio_profiles.mimo = { formats: ['wav'], rates: [0], cloning: 'instant' };
+    config.library = [{ id: 'clip', mime: 'audio/wav', name: '录音', transcript: '原文', favorite: true }];
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click('[data-page=library]');
+  assert.equal(await page.innerText('.listen-picked small'), '直连 Fish');
+  await page.click('#dockToggle');
+  await page.fill('#listen-speed', '0.85');
+  await page.fill('#listen-speed', '9');
+  return page;
+}
+
+test('switching a favorite recording to MiMo drops inapplicable tuning for both add and preview', async t => {
+  const page = await mobileRecording(t);
+  await page.click('.tone-row .tone-more');
+  await page.selectOption('#dialog [data-service]', 'm:mimo');
+  assert.equal(await page.locator('#listen-speed').count(), 0);
+  await page.click('#dialog .tone-action[data-op=edit]');
+  assert.equal(await page.innerText('#model'), 'MiMo');
+  assert.equal(await page.inputValue('#voiceRecording'), 'clip');
+  await page.click('#dialog .action [data-a=cancel]');
+  await page.waitForSelector('#dialog', { state: 'hidden' });
+  // Both tabs select the very same recording, but remember different services.
+  await page.click('.tone-tabs [data-op=custom]');
+  assert.equal(await page.innerText('.listen-picked small'), '直连 Fish');
+  assert.equal(await page.inputValue('#listen-speed'), '0.85');
+  await page.click('.tone-tabs [data-op=favorites]');
+  assert.equal(await page.innerText('.listen-picked small'), 'MiMo');
+  assert.equal(await page.locator('#listen-speed').count(), 0);
+  await page.click('#scriptPlay');
+  await page.waitForSelector('.take-card', { state: 'attached' });
+  assert.deepEqual(await page.evaluate(() => calls.map(({ endpoint, body }) =>
+    [endpoint, body.custom_tts_model?.id, body.voice_options?.sample_id, body.voice_options?.speed])),
+    [['tts/preview', 'mimo', 'clip', undefined]]);
+});
+
+test('filtered recording links keep the hosted account and transcript in sync with the dock', async t => {
+  const page = await mobileRecording(t);
+  await page.click('#dockToggle');
+  await page.fill('#findTone', '没有匹配项');
+  await page.click('#dockToggle');
+  await page.click('#auditionStage [data-op=details]');
+  await page.click('#dialog .recording-links summary');
+  await page.click('#dialog [data-binding="p:hostFish"]');
+  assert.equal(await page.inputValue('#auditionStage [data-service]'), 'p:hostFish');
+  assert.equal(await page.inputValue('#listen-speed'), '0.85');
+  await page.click('#dialog .tone-action[data-op=edit]');
+  assert.equal(await page.innerText('#model'), '托管 Fish');
+  assert.equal(await page.inputValue('#speed'), '0.85');
+  await page.click('#dialog .action [data-a=cancel]');
+  await page.waitForSelector('#dialog', { state: 'hidden' });
+  await page.click('#dockToggle');
+  await page.click('#auditionStage [data-op=details]');
+  await page.click('#dialog [data-op=transcript]');
+  await page.fill('#referenceText', '新原文');
+  await page.click('#saveText');
+  await page.waitForSelector('#toneAction', { state: 'detached' });
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#dialog', { state: 'hidden' });
+  assert.equal(await page.innerText('.listen-picked small'), '托管 Fish');
+  await page.click('#scriptPlay');
+  await page.waitForSelector('.take-card', { state: 'attached' });
+  assert.deepEqual(await page.evaluate(() => calls.map(({ endpoint, body }) => body.action ||
+    [endpoint, body.tts_provider_id, body.voice_options.sample_id, body.voice_options.sample_text, body.voice_options.speed])),
+    ['transcript', ['tts/preview', 'hostFish', 'clip', '新原文', 0.85]]);
+});
+
 test('adding a voice imports a recording and transcript without leaving the tuned draft', async t => {
   const page = await library(t);
   await page.click('[data-page=studio]');

@@ -28,7 +28,7 @@ export { editVoice, endSample };
 const compact = matchMedia('(max-width: 855px)');
 let libraryTab = 'favorites';
 let tab = 'voices';
-let services, catalog, matches, selected, audition;
+let services, catalog, matches, selected, detailService, audition;
 const view = () => tabs[tab];
 const mine = () => tab === 'voices';
 let sample;
@@ -114,9 +114,8 @@ function binding(row, options = row.bindings) {
     options.find(b => b.kind !== 'unsupported') || options[0];
 }
 
-function draftFor(row, changes) {
+function draftFor(row, changes, choice = row.clip && binding(row)) {
   if (row.voice) return { ...row.voice, ...changes };
-  const choice = row.clip && binding(row);
   const service = row.service || choice?.service;
   const tone = row.historyTone || (row.clip ? choice?.tone : { voice_id: row.id });
   return { ...service?.ref, name: row.name, ...tone, ...changes, ...auditionTuning(service?.profile) };
@@ -202,7 +201,10 @@ function renderList(restore) {
   list.innerHTML = matches.length ? matches.map((row, i) => renderRow(row, i, rowState(row))).join('') :
     `<div class="catalog-empty">${icon(tab === 'favorites' && !count && !v.query ? 'star' : 'search')}${emptyContent()}</div>`;
   list.scrollTop = scroll;
-  if (restore || previous !== selected || !$('#toneDetail').firstElementChild) renderDetail(restore?.voice);
+  // The same recording can be selected on different services in two tabs.
+  const choice = selected?.clip && binding(selected);
+  if (restore || previous !== selected || choice?.service !== detailService || !$('#toneDetail').firstElementChild)
+    renderDetail(choice, restore?.voice);
   else sample?.syncButtons();
   return matches.length;
 }
@@ -287,8 +289,9 @@ function centerSelection() {
   if (active) list.scrollTop = active.offsetTop - (list.clientHeight - active.offsetHeight) / 2;
 }
 
-function renderDetail(restored) {
+function renderDetail(choice, restored) {
   releasePlayer(selected?.clip?.id);
+  detailService = choice?.service;
   const root = $('#toneDetail');
   root.scrollTop = 0;
   function historyPlayer() {
@@ -313,8 +316,8 @@ function renderDetail(restored) {
   // later search updates the display name of the same tone.
   const changes = restored ? restoredOptions(row.voice, restored) : {};
   if (restored && row.voice) Object.assign(changes, auditionTuning(row.service.profile, changes));
-  const draft = () => rememberOnlineOrigin(previewVoice(draftFor(selected, changes)), selected.onlineOrigin);
-  const choice = row.clip && binding(row);
+  // Use the same recording binding for the controls and the outgoing request.
+  const draft = () => rememberOnlineOrigin(previewVoice(draftFor(selected, changes, choice)), selected.onlineOrigin);
   const playable = !row.missing && !needsTone(draft()) && (!row.clip || !!choice?.tone);
   root.innerHTML = `<div class="tone-preview">${detailHeader(row, choice, playable)}
     <div class="listen" id="auditionStage" ${playable ? '' : 'hidden'}></div></div>${related(row)}`;
@@ -348,15 +351,15 @@ function renderDetail(restored) {
 function selectRow(row) {
   const { choice, current } = rowState(row);
   if (current) return;
-  selected = row;
   view().selection = row.key;
   if (choice && choice !== binding(row)) return changeCloneService(row, choice.service.key);
+  selected = row;
   for (const node of $('#toneRows').querySelectorAll('[data-index]')) {
     const chosen = matches[node.dataset.index] === row;
     node.setAttribute('aria-current', String(chosen));
     node.querySelector('.tone-pick').setAttribute('aria-pressed', String(chosen));
   }
-  renderDetail();
+  renderDetail(choice);
 }
 
 function showDetail(row, options) {
@@ -380,9 +383,8 @@ function updateRecordingSheet(sheet, row, focus) {
 
 function changeCloneService(row, key) {
   view().cloneService = key;
-  if (dialog.open) return updateRecordingSheet(dialog.querySelector('.tone-sheet'), row, '[data-service]');
   renderList();
-  renderDetail();
+  if (dialog.open) return updateRecordingSheet(dialog.querySelector('.tone-sheet'), row, '[data-service]');
   if (compact.matches && $('#auditionStage').hidden && viewState.dockExpanded) showDetail(row);
   else $('#toneDetail [data-service]')?.focus({ preventScroll: true });
 }
@@ -508,9 +510,11 @@ function recordingAction(row, cloud) {
     if (!compact.matches) return returnToPanel(sheet);
     // The mobile detail sheet stays under the editor. Rebind it to the saved
     // transcript, or leave the sheet when a new cloud tone is selected.
-    const updated = !tabs.custom.reveal && buildCatalog(services, directories).byKey.get(row.key);
-    if (!updated) return dialog.close();
-    updateRecordingSheet(sheet, updated, cloud ? '[data-op=clone]' : '[data-op=transcript]');
+    if (tabs.custom.reveal) return dialog.close();
+    catalog = buildCatalog(services, directories);
+    if (!catalog.byKey.has(row.key)) return dialog.close();
+    renderList();
+    updateRecordingSheet(sheet, selected, cloud ? '[data-op=clone]' : '[data-op=transcript]');
   }, { once: true });
 }
 
