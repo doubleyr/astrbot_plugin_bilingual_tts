@@ -402,6 +402,31 @@ test('live filters survive dismissal, tab switches and reload without persisting
   assert.deepEqual(await page.evaluate(() => calls), []);
 });
 
+test('Gemini language filters include regional variants and skip unrelated voices on later pages', async t => {
+  const page = await openSettings(t, fixture, false, config => {
+    Object.assign(config.config.custom_tts_models[0], { protocol: 'gemini', model: 'gemini-3.8-flash-tts' });
+    config.audio_profiles.gemini = { formats: ['wav'], rates: [0] };
+  });
+  await page.evaluate(() => {
+    const api = window.AstrBotPluginView, post = api.apiPost;
+    api.apiPost = async (endpoint, body) => {
+      if (body.action !== 'discover') return post(endpoint, body);
+      if (body.language) return { items: [] };
+      if (body.page_token) return { items: [
+        { voice: 'sydney', name: '澳洲', language: 'en-AU' },
+        { voice: 'london', name: '伦敦', language: 'en-GB' },
+      ] };
+      return { items: [{ voice: 'other', name: '英语老师', language: 'ja-JP' }],
+        has_more: true, next_page_token: 'next' };
+    };
+  });
+  await page.click('[data-page=library]');
+  await searchDirectory(page, 'm:direct');
+  await applyOnlineFilters(page, { language: '英语' });
+  await page.waitForSelector('#toneRows[aria-busy=false] .tone-row:has-text("伦敦")');
+  assert.deepEqual(await page.locator('.tone-pick strong').allTextContents(), ['澳洲', '伦敦']);
+});
+
 test('online language and gender filters keep playing the selected tone through one and zero matches', async t => {
   const page = await library(t, false, false, 'm:edge_tts');
   await page.evaluate(() => {
@@ -1286,7 +1311,7 @@ test('rotating a key in either editor drops stale samples and waits for a manual
   ]);
   assert.equal(calls[0].body.host_revision, 'host');
   assert.equal(calls[1].body.query, '查询词');
-  assert.equal(calls[1].body.language, 'zh');
+  assert.equal(calls[1].body.language, ''); // Verified secondary languages are matched locally.
   assert.equal(calls[2].body.page, 1);
   assert.equal(calls[1].body.config_revision, 'plans');
   assert.equal(calls[2].body.config_revision, 'plans');
@@ -1340,8 +1365,9 @@ test('changing online filters during a query cannot restore results from the pre
     api.apiPost = async (endpoint, body) => {
       if (body.action !== 'discover') return post(endpoint, body);
       if (!body.gender) await new Promise(resolve => { window.finishQuery = resolve; });
-      return { items: [{ voice: 'filtered', name: body.language + '-' + body.gender,
-        language: body.language, gender: body.gender }] };
+      if (body.language) return { items: [] }; // Its primary language is English.
+      return { items: [{ voice: 'filtered', name: 'ja-' + body.gender,
+        language: 'en, ja-JP', gender: body.gender }] };
     };
   });
   await applyOnlineFilters(page, { language: '日语' });

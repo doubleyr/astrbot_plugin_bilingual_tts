@@ -87,8 +87,8 @@ function openConnectionPicker({
   });
 }
 const knownModels = {
-  openai: [CTTS_PRESETS.openai.model, 'gpt-4o-mini-tts', 'tts-1', 'tts-1-hd'],
-  fish_audio: [CTTS_PRESETS.fish.model, 's3-pro-free', 'drama-3', 's2.1-pro', 's2-pro'],
+  openai: [CTTS_PRESETS.openai.model],
+  fish_audio: [CTTS_PRESETS.fish.model, 's3-pro', 'drama-3', 's2.1-pro', 's2-pro'],
   minimax: ['speech-2.8-hd', 'speech-2.8-turbo', 'speech-02-hd', 'speech-02-turbo'],
   mimo: ['mimo-v2.5-tts', 'mimo-v2.5-tts-voicedesign'],
   elevenlabs: ['eleven_multilingual_v2', 'eleven_flash_v2_5', 'eleven_v3', 'eleven_v4', 'eleven_v4_turbo'],
@@ -265,17 +265,15 @@ function bindCatalog(protocol, request, selected = () => $('#modelId').value.tri
     const model = selected();
     let message = '';
     if (protocol() === 'openai') {
-      if (/^gpt-realtime(?:-|$)/i.test(model))
-        message = 'Realtime 需支持 WebSocket，输出 24 kHz WAV，语速最高 1.5 倍。朗读可能改词。原用 fable、nova、onyx 的声音需另选音色。';
+      if (!model || /^gpt-realtime(?:-|$)/i.test(model))
+        message = 'Realtime 需支持 WebSocket，输出 24 kHz WAV，语速最高 1.5 倍。朗读可能改词。';
       else if (/^fishaudio\/fish-speech-1\.[45]$/i.test(model))
         message = '硅基流动中国站已下线此模型，请改用 CosyVoice2 并重新选择音色。国际站请以当地目录为准。';
-      else if (!model || /^(tts-1(-hd)?|gpt-4o-mini-tts(-2025-(03-20|12-15))?)$/.test(model))
-        message = 'OpenAI 官方计划于 2027 年 1 月 6 日停用此模型，可改用 ' + CTTS_PRESETS.openai.model + '。兼容服务请以服务商为准。';
     } else if (protocol() === 'fish_audio') {
       if (model === 's1') message = 'Fish Audio 官方已将 s1 请求转至 s3-pro，旧情绪标记需改用方括号。';
-      else if (model === 's3-pro-free' || model === 's2.1-pro-free') message = '免费开发版固定语速和音量。';
-      else if (!model || model === 's3-pro' || model === 'speech-1.5')
-        message = 'Fish Audio 官方默认按 S3 Pro 计费，免费开发版请选择 s3-pro-free。';
+      else if (!model || model === CTTS_PRESETS.fish.model || model === 's2.1-pro-free') message = '免费开发版固定语速和音量。';
+      else if (model === 's3-pro' || model === 'speech-1.5')
+        message = 'Fish Audio 官方按 S3 Pro 计费。免费开发版请选择 s3-pro-free。';
     }
     notice.textContent = message;
     notice.hidden = !message;

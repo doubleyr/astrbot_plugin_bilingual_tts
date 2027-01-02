@@ -443,11 +443,11 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
                 for turn in (first, second):
                     self.assertEqual(self.plans.still_allowed(turn), value == -6)
 
-    async def test_openai_realtime_switch_preserves_speech_preferences(self):
-        self.config["custom_tts_models"][0].update(protocol="openai", model="gpt-4o-mini-tts")
+    async def test_realtime_switch_preserves_compatible_service_preferences(self):
+        self.config["custom_tts_models"][0].update(protocol="openai", model="custom-tts")
         self.config["voice_presets"][0].update(format="mp3", sample_rate=0, speed=1.8, voice_id="ash")
         first, second = self.share_voice_and_rule()
-        for turn, model, fmt in ((first, "gpt-realtime-2.1-mini", "wav"), (second, "gpt-4o-mini-tts", "mp3")):
+        for turn, model, fmt in ((first, "gpt-realtime-2.1-mini", "wav"), (second, "custom-tts", "mp3")):
             request = self.payload()
             request["custom_tts_models"][0]["model"] = model
             self.assertTrue((await self.save(request))["saved"])

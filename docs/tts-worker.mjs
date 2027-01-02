@@ -1,6 +1,6 @@
 const routes = [
   ['fishaudio', 'api.fish.audio', /^(GET \/model(\/[\w-]+)?|POST \/v1\/tts)$/, 'authorization', 'model'],
-  ['openai', 'api.openai.com', /^(GET \/v1\/models|POST \/v1\/audio\/(speech|voices|voice_consents))$/, 'authorization'],
+  ['openai', 'api.openai.com', /^(GET \/v1\/models|POST \/v1\/audio\/(voices|voice_consents))$/, 'authorization'],
   ['elevenlabs', 'api.elevenlabs.io', /^(GET \/v1\/(models|shared-voices)|GET \/v2\/voices|POST \/v1\/(voices\/add(\/[\w-]+\/[\w-]+)?|text-to-speech\/[\w.-]+))$/, 'xi-api-key'],
   ['gemini', 'generativelanguage.googleapis.com', /^(GET \/v1beta\/(models|voices)|POST \/v1beta\/models\/[\w.-]+:generateContent)$/, 'x-goog-api-key'],
   ['minimax', 'api.minimax.io', /^POST \/v1\/(t2a_v2|get_voice|files\/upload|voice_clone)$/, 'authorization'],

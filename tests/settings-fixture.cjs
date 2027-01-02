@@ -19,7 +19,7 @@ const data = {
   config: {
     config_version: 4, enable: true, tts_concurrency: 4, provider_models: [],
     custom_tts_models: [{ id: 'direct', name: '服务', protocol: 'openai',
-      base_url: 'https://one.invalid', model: 'tts-1', has_api_key: true }],
+      base_url: 'https://one.invalid', model: 'gpt-realtime-2.1-mini', has_api_key: true }],
   },
   routing: {
     voice_plans: [], voice_rules: [{ ...defaultRule, id: 'rule' }], rule_template: ruleTemplate,

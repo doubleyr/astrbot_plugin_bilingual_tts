@@ -11,14 +11,14 @@ from .common import Encoded, SpeechInput, encode_json, raw_audio, response_objec
 
 BASE_URL = "https://api.openai.com/v1"
 PATH = "/audio/speech"
+DEFAULT_MODEL = "gpt-realtime-2.1-mini"
+RETIRED_MODEL = re.compile(r"(?:tts-1(?:-hd)?(?:-\d+)?|gpt-4o-mini-tts(?:-\d{4}-\d{2}-\d{2})?)", re.I)
 DISPLAY_NAME = "OpenAI 兼容直连"
 COSYVOICE_PATTERN = re.compile("^" + re.escape(COSYVOICE_MODEL) + "$", re.I)
 REALTIME_PATTERN = re.compile(r"^gpt-realtime(?:-|$)", re.I)
 
 
 def _realtime(req: SpeechInput, headers: dict[str, str]) -> Encoded:
-    if req.voice.lower() in {"fable", "nova", "onyx"}:
-        raise ValueError("Realtime 不支持这个旧音色，请重新选择音色")
     target = urlsplit(req.endpoint)
     if target.query or target.fragment or not target.path.endswith(PATH):
         raise ValueError("请填写 Realtime 服务的 API 根地址")
@@ -84,10 +84,13 @@ async def realtime_audio(ws, req: SpeechInput, encoded: Encoded, before_send) ->
 
 
 def encode(req: SpeechInput, headers: dict[str, str]) -> Encoded:
+    if RETIRED_MODEL.fullmatch(req.model):
+        raise ValueError("OpenAI 模型已移除，请选择 Realtime 模型")
     if REALTIME_PATTERN.match(req.model):
         return _realtime(req, headers)
+    # Other providers, including SiliconFlow, use the HTTP speech protocol.
     body = {
-        "model": req.model or "tts-1",
+        "model": req.model,
         "input": req.text,
         "voice": {"id": req.voice} if req.voice.startswith("voice_") else req.voice or "alloy",
         "response_format": req.format,

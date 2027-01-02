@@ -17,6 +17,7 @@ from ..defaults import (
     TTS_TIMEOUT_SEC,
 )
 from ..providers import (
+    MODEL_DEFAULTS,
     SpeechInput,
     audio_options,
     codec,
@@ -164,7 +165,7 @@ class Synthesizer:
         protocol = str(model_cfg.get("protocol") or "fish_audio").lower()
         url = endpoint(str(model_cfg.get("base_url") or ""), protocol)
         api_key = str(model_cfg.get("api_key") or "").strip()
-        model_name = str(model_cfg.get("model") or "").strip()
+        model_name = str(model_cfg.get("model") or "").strip() or MODEL_DEFAULTS.get(protocol, "")
         voice_id = str(model_cfg.get("voice_id") or "").strip()
         profile = effective_profile(protocol, model_name)
         audio = audio_options(profile, model_cfg)

@@ -190,7 +190,7 @@ TTS =&gt; 语音合成
             <summary>海外服务与克隆要求</summary>
             <dl>
               <dt><a target="_blank" rel="noopener noreferrer" href="https://fish.audio">Fish Audio</a></dt>
-              <dd>默认 <code>s3-pro</code>，免费开发版选 <code>s3-pro-free</code>。即时克隆用 10–30 秒录音，必填原文。</dd>
+              <dd>默认使用免费开发版 <code>s3-pro-free</code>，语速和音量固定。需要调节时可选付费版 <code>s3-pro</code>。即时克隆用 10–30 秒录音，必填原文。</dd>
               <dt><a target="_blank" rel="noopener noreferrer" href="https://platform.openai.com">OpenAI</a></dt>
               <dd><code>gpt-realtime-2.1-mini</code> 提供 10 个预置音色，使用 WebSocket。云端创建的录音最长 60 秒，另需按<a target="_blank" rel="noopener noreferrer" href="https://developers.openai.com/api/docs/guides/custom-voices">官方指南</a>提供本人声明录音或 ID。</dd>
               <dt><a target="_blank" rel="noopener noreferrer" href="https://elevenlabs.io">ElevenLabs</a></dt>
@@ -225,7 +225,7 @@ TTS =&gt; 语音合成
             </p>
             <textarea id="workerCode" aria-label="Worker 代码" rows="7" readonly spellcheck="false">const routes = [
   ['fishaudio', 'api.fish.audio', /^(GET \/model(\/[\w-]+)?|POST \/v1\/tts)$/, 'authorization', 'model'],
-  ['openai', 'api.openai.com', /^(GET \/v1\/models|POST \/v1\/audio\/(speech|voices|voice_consents))$/, 'authorization'],
+  ['openai', 'api.openai.com', /^(GET \/v1\/models|POST \/v1\/audio\/(voices|voice_consents))$/, 'authorization'],
   ['elevenlabs', 'api.elevenlabs.io', /^(GET \/v1\/(models|shared-voices)|GET \/v2\/voices|POST \/v1\/(voices\/add(\/[\w-]+\/[\w-]+)?|text-to-speech\/[\w.-]+))$/, 'xi-api-key'],
   ['gemini', 'generativelanguage.googleapis.com', /^(GET \/v1beta\/(models|voices)|POST \/v1beta\/models\/[\w.-]+:generateContent)$/, 'x-goog-api-key'],
   ['minimax', 'api.minimax.io', /^POST \/v1\/(t2a_v2|get_voice|files\/upload|voice_clone)$/, 'authorization'],

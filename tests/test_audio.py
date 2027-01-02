@@ -50,7 +50,7 @@ def load_audio():
 
 
 speech, network, preview, providers, runtime, cloning = load_audio()
-MODEL = {"id": "voice", "protocol": "openai", "base_url": "https://example.invalid", "api_key": "secret"}
+MODEL = {"id": "voice", "protocol": "openai", "model": "custom-tts", "base_url": "https://example.invalid", "api_key": "secret"}
 MP3 = b"\xff\xfb\x90\x64" + bytes(413)
 REALTIME = dict(MODEL, model="gpt-realtime-2.1-mini")
 PCM = b"\x01\x00\x02\x00"
@@ -217,25 +217,34 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(connect.await_count, 2)
         self.assertIsNone(network._handshake.get())
 
-    def test_openai_and_fish_model_compatibility(self):
+    def test_only_realtime_and_third_party_models_can_synthesize(self):
         prepare = self.syn._prepare_custom_tts_request
-        for voice in ("fable", "nova", "onyx"):
-            with self.assertRaisesRegex(ValueError, "Realtime"):
-                prepare(dict(REALTIME, voice_id=voice), "你好")
-            req = prepare(dict(MODEL, model="tts-1", voice_id=voice), "你好")
-            self.assertEqual(json.loads(req.encoded.payload)["voice"], voice)
-            self.assertEqual(req.request.endpoint, "https://example.invalid/v1/audio/speech")
+        for model in ("tts-1", "tts-1-hd", "gpt-4o-mini-tts", "gpt-4o-mini-tts-2025-03-20", "gpt-4o-mini-tts-2025-12-15"):
+            with self.assertRaisesRegex(ValueError, "模型已移除"):
+                prepare(dict(MODEL, model=model), "你好")
+        custom = prepare(MODEL, "你好")
+        self.assertEqual(json.loads(custom.encoded.payload)["model"], "custom-tts")
+        self.assertEqual(custom.request.endpoint, "https://example.invalid/v1/audio/speech")
         cfg = self._host()
         cfg.pop("model")
         host = self.catalog.connected_provider("A")
-        self.assertEqual(self.catalog.provider_model_name(host), "gpt-4o-mini-tts")
-        override = self.catalog.connection_request(host, {"model_id": REALTIME["model"]})
-        self.assertEqual(prepare(override, "你好").encoded.url, "wss://example.invalid/v1/realtime?model=gpt-realtime-2.1-mini")
-        for model in ("s1", "s3-pro", "s3-pro-free", "s2.1-pro-free"):
-            req = prepare(dict(MODEL, protocol="fish_audio", model=model, speed=1.3, volume=4), "你好")
-            self.assertEqual(req.headers["model"], model)
+        for service in (self.catalog.connection_request(host, {}), dict(MODEL, model="")):
+            req = prepare(service, "你好")
+            self.assertEqual(req.encoded.url, "wss://example.invalid/v1/realtime?model=gpt-realtime-2.1-mini")
+            self.assertEqual(req.request.format, "wav")
+
+    def test_fish_blank_models_always_send_free_tier_and_preserve_explicit_tiers(self):
+        cfg = self._host()
+        cfg.update(type="fishaudio_tts_api", model="")
+        host = self.catalog.connected_provider("A")
+        self.assertEqual(self.catalog.connection_request(host, {})["model"], "s3-pro-free")
+        for model in ("", " ", "s1", "s3-pro", "s3-pro-free", "s2.1-pro-free"):
+            selected = model.strip() or "s3-pro-free"
+            service = dict(MODEL, protocol="fish_audio", model=model, speed=1.3, volume=4)
+            req = self.syn._prepare_custom_tts_request(service, "你好")
+            self.assertEqual(req.headers["model"], selected)
             self.assertEqual(json.loads(req.encoded.payload)["prosody"], {
-                "speed": 1 if model.endswith("-free") else 1.3, "volume": 0 if model.endswith("-free") else 4,
+                "speed": 1 if selected.endswith("-free") else 1.3, "volume": 0 if selected.endswith("-free") else 4,
             })
 
     def test_cosyvoice_profile_and_encoder_agree_without_rewriting_ids(self):
@@ -253,7 +262,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
                 payload = json.loads(self.syn._prepare_custom_tts_request(sample, "你好").encoded.payload)
                 self.assertEqual(payload["references"], [{"audio": "data:audio/wav;base64," + audio, "text": "原文"}])
                 self.assertNotIn("voice", payload)
-        for model in (canonical + "-other", "my/" + canonical, canonical.replace(".", "x"), "tts-1"):
+        for model in (canonical + "-other", "my/" + canonical, canonical.replace(".", "x"), "custom-tts"):
             with self.subTest(model=model):
                 self.assertEqual(providers.effective_profile("openai", model)["cloning"], "cloud")
                 with self.assertRaisesRegex(ValueError, "参考音频"):
@@ -432,7 +441,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.syn._slots)
 
     async def test_preview_and_ping_do_not_write_output_files(self):
-        self.http.request = AsyncMock(side_effect=[(200, MP3), (200, b'{"data":["tts-1"]}')])
+        self.http.request = AsyncMock(side_effect=[(200, MP3), (200, b'{"data":["custom-tts"]}')])
         payload = {"custom_tts_model": MODEL, "voice_options": {}, "text": "你好"}
         with patch.object(preview, "web_request", NS(json=AsyncMock(return_value=payload))):
             self.assertEqual(
@@ -445,22 +454,23 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
             )
             result = await self.preview.api_catalog()
             self.assertTrue(result["ok"])
-            self.assertEqual((result["scope"], result["models"]), ("models", ["tts-1"]))
+            self.assertEqual((result["scope"], result["models"]), ("models", ["custom-tts"]))
         self.assertEqual(list(self.folder.iterdir()), [])
         self.assertIsNone(self.http.request.await_args.kwargs["data"])
         self.assertEqual(self.http.request.await_count, 2)
 
     async def test_connection_filters_credentials_and_bounds_directory_size(self):
-        self.http.request = AsyncMock(return_value=(200, b'{"data":[{"id":"tts-1"},{"id":"secret"}]}'))
+        rows = [{"id": name} for name in ("custom-tts", "tts-1", "gpt-4o-mini-tts-2025-12-15", "secret")]
+        self.http.request = AsyncMock(return_value=(200, json.dumps({"data": rows}).encode()))
         payload = {"custom_tts_model": MODEL}
         with patch.object(preview, "web_request", NS(json=AsyncMock(return_value=payload))):
             result = await self.preview.api_catalog()
-            self.assertEqual(result["models"], ["tts-1"])
+            self.assertEqual(result["models"], ["custom-tts"])
             self.http.request.assert_awaited_once()
             self.assertEqual(self.http.request.await_args.kwargs["max_bytes"], 2 * 1024 * 1024)
 
     async def test_host_ping_uses_chat_limit(self):
-        self.http.request = AsyncMock(return_value=(200, b'{"data":[{"id":"tts-1"}]}'))
+        self.http.request = AsyncMock(return_value=(200, b'{"data":[{"id":"custom-tts"}]}'))
         payload = {"tts_provider_id": "A"}
         with patch.object(preview, "web_request", NS(json=AsyncMock(return_value=payload))):
             async with self.syn.speech_slot():
@@ -625,7 +635,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         body = dict(tts_provider_id="A", custom_tts_model=dict(
             MODEL, base_url="https://other.invalid", protocol="minimax", api_key="client",
         ))
-        self.http.request = AsyncMock(return_value=(200, b'{"data":[{"id":"tts-1"}]}'))
+        self.http.request = AsyncMock(return_value=(200, b'{"data":[{"id":"custom-tts"}]}'))
         with patch.object(preview, "web_request", NS(json=AsyncMock(return_value=body))):
             result = await self.preview.api_catalog()
         self.assertEqual(result["scope"], "models")
@@ -652,7 +662,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
                 cfg["enable"] = False
                 if failure:
                     raise network.HTTPStatusError(404)
-                return 200, b'{"data":[{"id":"tts-1"}]}'
+                return 200, b'{"data":[{"id":"custom-tts"}]}'
 
             self.http.request.side_effect = respond
             for failure in (False, True):
@@ -662,7 +672,7 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
 
     def _host(self):
         cfg = dict(id="A", type="openai_tts_api", api_base="https://example.invalid/v1",
-                   api_key="secret", model="tts-1", proxy="http://proxy.invalid:1234")
+                   api_key="secret", model="custom-tts", proxy="http://proxy.invalid:1234")
         self.catalog = speech.ProviderCatalog(context=NS(get_all_tts_providers=lambda: [NS(provider_config=cfg)]))
         self.preview.catalog = self.syn.catalog = self.catalog
         return cfg
@@ -671,12 +681,12 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         cfg = self._host()
         provider = self.catalog.connected_provider("A")
         listed = self.catalog.list_tts_providers()[0]
-        self.assertEqual(listed["model"], "tts-1")
+        self.assertEqual(listed["model"], "custom-tts")
         self.assertNotIn("api_key", listed)
         self.assertNotIn("proxy", listed)
         model = self.catalog.connection_request(provider, self.plans.voice)
-        self.assertEqual((model["model"], model["proxy"]), ("tts-1", cfg["proxy"]))
-        self.assertEqual(self.catalog.connection_request(provider, {"model_id": "tts-1-hd"})["model"], "tts-1-hd")
+        self.assertEqual((model["model"], model["proxy"]), ("custom-tts", cfg["proxy"]))
+        self.assertEqual(self.catalog.connection_request(provider, {"model_id": "custom-tts-hd"})["model"], "custom-tts-hd")
         key = self.catalog.provider_identity(provider)
         cfg["name"] = "新名字"
         self.assertEqual(self.catalog.provider_identity(provider), key)
@@ -1130,6 +1140,69 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(speech.compressed_audio_format(unfinished), "")
         continued = b"OggS\0\x05" + OPUS[page + 6 : page + 26] + b"\x01\x01\0"
         self.assertEqual(speech.compressed_audio_format(unfinished + continued), "ogg")
+
+    async def test_fish_filter_for_chinese_forwards_cantonese_and_regional_codes(self):
+        directory = cloning.VoiceDiscovery(http=self.http)
+        directory._request_json = AsyncMock(return_value={"items": []})
+        codes = ["zh", "zh-CN", "zh-TW", "zh-HK", "yue", "yue-HK"]
+        await directory.discover(dict(MODEL, protocol="fish_audio"), {"language": ",".join(codes)})
+        params = directory._request_json.await_args.kwargs["params"]
+        self.assertEqual([value for key, value in params if key == "language"], codes)
+
+    async def test_directory_languages_keep_all_fish_and_gemini_codes_without_reading_free_text(self):
+        directory = cloning.VoiceDiscovery(http=self.http)
+        codes = ["en-GB", "fr-FR", "es-ES", "de-DE", "zh-HK", " zh_hk ", None, {"id": "private"}]
+        fish = {"_id": "a" * 32, "languages": codes, "tags": ["ko"], "title_language": "ja"}
+        gemini = {"id": "one", "language_code": "ja-JP", "languageCodes": codes, "prompted": {"input": "private"}}
+        expected = "en-GB, fr-FR, es-ES, de-DE, zh-HK"
+        for protocol, query, response, languages in (
+            ("fish_audio", {}, {"items": [fish]}, [expected]),
+            ("fish_audio", {"query": fish["_id"]}, dict(fish, languages="zh"), ["zh"]),
+            ("gemini", {}, {"voices": [gemini, {"id": "two", "region_code": "JP"}]}, ["ja-JP, " + expected, ""]),
+        ):
+            with self.subTest(protocol=protocol, query=query):
+                directory._request_json = AsyncMock(return_value=response)
+                result = await directory.discover(dict(MODEL, protocol=protocol), query)
+                self.assertEqual([row["language"] for row in result["items"]], languages)
+                self.assertNotIn("private", str(result))
+
+    async def test_directory_languages_join_elevenlabs_labels_and_only_the_selected_models_verification(self):
+        host = self._host()
+        host.update(type="elevenlabs_tts_api", model="eleven_v3")
+        manager = self._cloning("elevenlabs")
+        req = {"source": "p:A", "host_revision": self.catalog.list_tts_providers()[0]["revision"]}
+        codes = ["fr-FR", "it-IT", "de-DE", "es-ES", "ko-KR", "zh-HK"]
+        verified = [
+            {"model_id": "eleven_v3", "language": "zh", "locale": "zh-HK", "preview_url": "private"},
+            {"model_id": "eleven_v3", "language": "ZH"},
+            {"language": "ru"}, None,
+            *({"model_id": "eleven_multilingual_v2", "language": code} for code in codes),
+        ]
+        voice = dict(voice_id="one", language="en", locale="en-GB", labels={"language": "ja"},
+                     verified_languages=verified)
+        manager.discovery._request_json = AsyncMock(return_value={"voices": [voice]})
+        for scope, expected in (("account", "ja, zh, zh-HK"), ("shared", "en, en-GB, zh, zh-HK")):
+            result = await manager._discover(dict(req, scope=scope))
+            self.assertEqual(result["items"][0]["language"], expected)
+            self.assertNotIn("private", str(result))
+        manager.config["provider_models"] = [{"id": "A", "model": "eleven_multilingual_v2"}]
+        voice.pop("labels")
+        result = await manager._discover(dict(req, scope="account"))
+        self.assertEqual(result["items"][0]["language"], ", ".join(codes))
+
+    async def test_directory_languages_keep_minimax_origins_and_edge_locales_separate_from_descriptions(self):
+        directory = cloning.VoiceDiscovery(http=self.http)
+        groups = ("system_voice", "voice_cloning", "voice_generation")
+        data = {kind: [{"voice_id": kind, "description": ["中文"]}] for kind in groups}
+        directory._request_json = AsyncMock(return_value=data)
+        result = await directory.discover(dict(MODEL, protocol="minimax"), {})
+        self.assertEqual({row["voice"]: (row["voice_type"], row["language"]) for row in result["items"]},
+                         {kind: (kind, "") for kind in groups})
+        edge = [{"ShortName": "one", "Locale": "zh-HK"}, {"ShortName": "two", "Locale": {"id": "private"}}]
+        with patch.dict(sys.modules, edge_tts=NS(list_voices=AsyncMock(return_value=edge))):
+            result = await directory.discover({"protocol": "edge_tts"}, {})
+        self.assertEqual({row["voice"]: row["language"] for row in result["items"]}, {"one": "zh-HK", "two": ""})
+        self.assertNotIn("private", str(result))
 
     async def test_hosted_voice_search_authenticates_catalog_but_not_sample(self):
         host = self._host()

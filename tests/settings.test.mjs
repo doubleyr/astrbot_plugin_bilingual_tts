@@ -8,6 +8,7 @@ import {
 } from '../views/settings/models.js';
 import { loadState, targetIndex } from '../views/settings/store.js';
 import { builtinVoiceName, builtinVoicesFor } from '../views/settings/presets.js';
+import { matchesMetadata, toneMetadata } from '../views/settings/tone-metadata.js';
 import { buildCatalog, cloneChoice, serviceTones, toneKey } from '../views/settings/tones.js';
 
 function savedPlan() {
@@ -191,16 +192,16 @@ test('preview examples follow the plan until the user edits the preview text or 
   assert.equal(draft.language, '英语');
 });
 
-test('new OpenAI and Fish presets use current models while legacy catalogs remain selectable', () => {
-  assert.equal(CTTS_PRESETS.fish.model, 's3-pro');
-  assert.equal(CTTS_PRESETS.relay.model, 's3-pro');
+test('OpenAI only offers Realtime presets and Fish defaults to the free tier', () => {
+  assert.equal(CTTS_PRESETS.fish.model, 's3-pro-free');
+  assert.equal(CTTS_PRESETS.relay.model, 's3-pro-free');
   assert.equal(CTTS_PRESETS.openai.model, 'gpt-realtime-2.1-mini');
   const voices = model => builtinVoicesFor('openai', model).map(row => row.voice);
   const realtime = voices(CTTS_PRESETS.openai.model);
   assert.deepEqual(realtime.sort(), ['alloy', 'ash', 'ballad', 'cedar', 'coral', 'echo', 'marin', 'sage', 'shimmer', 'verse']);
-  assert.deepEqual(voices('gpt-4o-mini-tts').filter(id => !realtime.includes(id)), ['fable', 'nova', 'onyx']);
-  assert.equal(voices('tts-1').length, 9);
-  assert.deepEqual(voices(''), voices('tts-1'));
+  for (const id of ['tts-1', 'tts-1-hd', 'gpt-4o-mini-tts', 'gpt-4o-mini-tts-2025-12-15'])
+    assert.equal(voices(id).length, 0);
+  assert.deepEqual(voices('').sort(), realtime);
 });
 
 test('retired Fish Speech presets stay off the mainland SiliconFlow endpoint', () => {
@@ -214,7 +215,7 @@ test('retired Fish Speech presets stay off the mainland SiliconFlow endpoint', (
 test('voice search uses the catalog of the selected service, model and region', () => {
   for (const [protocol, model, url] of [
     ['edge_tts', 'edge-tts'], ['stepfun', 'stepaudio-3-tts'],
-    ['openai', 'tts-1'], ['minimax', 'speech-2.8-hd', 'https://api.minimax.io'],
+    ['openai', CTTS_PRESETS.openai.model], ['minimax', 'speech-2.8-hd', 'https://api.minimax.io'],
     ['volcengine', 'seed-tts-2.0'], ['dashscope', 'cosyvoice-v3-flash'],
   ]) {
     const voices = builtinVoicesFor(protocol, model, url);
@@ -273,6 +274,38 @@ test('online tone filters use structured fields only within the same service and
     assert.equal(find(p).gender, '');
     assert.deepEqual(find(p).languages, []);
   }
+});
+
+test('language filters distinguish dialects, unknowns and real extra languages across catalogs', () => {
+  loadState({ voices: [], library: [] });
+  const groups = item => ['中文', '英语', '日语', '韩语', '粤语', '其他']
+    .filter(language => matchesMetadata(item, { language }));
+  for (const [service, id, expected] of [
+    [CTTS_PRESETS.stepfun, 'shanghaifemale', ['中文']],
+    [CTTS_PRESETS.edge_tts, 'zh-HK-HiuGaaiNeural', ['中文', '粤语']],
+    [CTTS_PRESETS.edge_tts, 'zh-TW-HsiaoChenNeural', ['中文']],
+    [CTTS_PRESETS.dashscope, 'longanhuan_v3', ['中文', '英语', '粤语']],
+    [{ protocol: 'dashscope', model: 'qwen3-tts-flash' }, 'Kiki', ['中文', '英语', '日语', '韩语', '粤语', '其他']],
+    [{ protocol: 'volcengine', model: 'seed-tts-1.0' }, 'en_male_jason_conversation_wvae_bigtts', ['中文']],
+    [{ protocol: 'volcengine', base: '/api/v1/tts' }, 'BV522_streaming', ['日语']],
+    [CTTS_PRESETS.volcengine, 'zh_female_vv_uranus_bigtts', ['中文', '英语', '日语', '韩语', '粤语', '其他']],
+    [CTTS_PRESETS.deepseek, 'stella', ['中文', '英语', '日语', '韩语', '粤语', '其他']],
+    [CTTS_PRESETS.siliconflow, CTTS_PRESETS.siliconflow.model + ':alex', ['中文', '英语', '日语', '韩语', '粤语']],
+  ]) {
+    const tone = serviceTones({ ...service, key: 'm:test' }).get(id);
+    assert.deepEqual(groups(tone), expected, id);
+  }
+  const remote = language => groups(toneMetadata('fish_audio', null, {
+    language, voice: 'ja-JP-fictional', name: '英语', desc: '日语', tag: '粤语',
+  }));
+  assert.deepEqual(remote(''), ['其他']);
+  assert.deepEqual(remote('zh_Hant_TW, eng, ko-KR'), ['中文', '英语', '韩语']);
+  assert.deepEqual(remote('ja-JP, en-GB, ko, fr, zh-Hant-HK'), ['中文', '英语', '日语', '韩语', '粤语', '其他']);
+  assert.deepEqual(remote('Cantonese, Japanese, Korean'), ['中文', '日语', '韩语', '粤语']);
+  assert.deepEqual(groups(toneMetadata('minimax', null,
+    { voice_type: 'system_voice', voice: 'English_Trustworth_Man' })), ['英语']);
+  const preset = builtinVoicesFor('minimax').find(row => row.voice === 'male-qn-qingse');
+  assert.deepEqual(groups(toneMetadata('minimax', preset, { voice_type: 'voice_cloning', voice: preset.voice })), ['其他']);
 });
 
 test('CosyVoice2 model spelling does not change the catalog or the exact voice IDs', () => {

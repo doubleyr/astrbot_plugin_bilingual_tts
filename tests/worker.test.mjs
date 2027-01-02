@@ -39,6 +39,7 @@ test('OpenAI Realtime rejects other routes, models, queries and protocols before
     url.split('?')[0], url.replace('2.1-mini', '2.1'), url + '&model=other', url + '&call_id=test',
   ]) assert.equal((await call(invalid)).status, 404);
   assert.equal((await call(url, handshake, 'POST')).status, 404);
+  assert.equal((await call(base + '/openai/v1/audio/speech', handshake, 'POST')).status, 404);
   assert.equal((await call(url, { authorization: handshake.authorization })).status, 404);
   assert.equal((await call(url, { ...handshake, upgrade: 'h2c' })).status, 404);
   assert.equal((await call(url, { ...handshake, 'sec-websocket-protocol': 'custom' })).status, 404);
